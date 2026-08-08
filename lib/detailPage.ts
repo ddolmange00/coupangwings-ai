@@ -1,0 +1,154 @@
+/**
+ * 쿠팡 상세페이지 HTML 생성기.
+ *
+ * 도매매 원본 상세는 (1) 공급사 추천상품 배너가 섞여 있고 (2) 사양이 이미지에만 있어
+ * 그대로 옮기면 남의 상품 광고까지 실린다. 필요한 것만 골라 우리 양식으로 재구성한다.
+ */
+
+export interface ProductSpec {
+  brand?: string;
+  modelNo?: string;
+  kcCert?: string;
+  material?: string;
+  color?: string;
+  power?: string;
+  size?: string;
+  weight?: string;
+  madeIn?: string;
+  maker?: string;
+  /** 위 고정 항목 외 자유 사양 */
+  extra?: Record<string, string>;
+}
+
+export interface DetailPageInput {
+  title: string;
+  /** 대표 이미지 (600px 이상) */
+  heroImage: string;
+  /** 본문에 넣을 상세 이미지 — 공급사 배너를 걸러낸 것만 */
+  detailImages: string[];
+  spec: ProductSpec;
+  /** 한 줄 소개 */
+  summary?: string;
+  /** 핵심 셀링포인트 */
+  highlights?: string[];
+}
+
+const SPEC_LABELS: [keyof ProductSpec, string][] = [
+  ["brand", "브랜드"],
+  ["modelNo", "모델명"],
+  ["material", "재질"],
+  ["color", "색상"],
+  ["power", "전원"],
+  ["size", "크기"],
+  ["weight", "무게"],
+  ["madeIn", "제조국"],
+  ["maker", "제조사"],
+  ["kcCert", "KC 인증"],
+];
+
+function esc(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+/** 쿠팡 상세설명용 HTML. 인라인 스타일만 사용한다(외부 CSS 반입 불가). */
+/**
+ * 🔴 위탁판매 고지 — **끌 수 없는 필수 문구**.
+ *
+ * 근거: SOURCING-REPORT §4-3 — 구매자 배송정보를 도매업체에 넘기는 것이 위탁의 동작인데,
+ * 고지 없이 하면 개인정보보호법 위반이다. 합의금 50만원/건 실사례가 있고 이를 노린
+ * 조직적 수법이 존재한다(민변 1차 신고 자료). 형사 리스크라 옵션으로 두지 않는다.
+ */
+export const CONSIGNMENT_NOTICE =
+  "이 상품은 위탁판매 상품으로, 주문 정보(수령인·주소·연락처)가 배송을 위해 공급사에 제공됩니다.";
+
+export const CONSIGNMENT_NOTICE_HTML = `<div style="margin:0 20px 32px;padding:14px 16px;border:1px solid #e5e5e5;border-radius:8px;font-size:12px;color:#666;line-height:1.6">
+    <b style="color:#111">위탁판매 고지</b><br/>${CONSIGNMENT_NOTICE}
+  </div>`;
+
+export function buildDetailHtml(input: DetailPageInput): string {
+  const { title, heroImage, detailImages, spec, summary, highlights } = input;
+
+  const rows = SPEC_LABELS.filter(([k]) => spec[k])
+    .map(
+      ([k, label]) =>
+        `<tr><th style="width:28%;padding:10px 14px;background:#f7f7f8;border:1px solid #e5e5e7;font-weight:600;text-align:left;color:#333">${label}</th>` +
+        `<td style="padding:10px 14px;border:1px solid #e5e5e7;color:#111">${esc(String(spec[k]))}</td></tr>`,
+    )
+    .concat(
+      Object.entries(spec.extra ?? {}).map(
+        ([k, v]) =>
+          `<tr><th style="width:28%;padding:10px 14px;background:#f7f7f8;border:1px solid #e5e5e7;font-weight:600;text-align:left;color:#333">${esc(k)}</th>` +
+          `<td style="padding:10px 14px;border:1px solid #e5e5e7;color:#111">${esc(v)}</td></tr>`,
+      ),
+    )
+    .join("");
+
+  const highlightBlock = highlights?.length
+    ? `<div style="margin:0 0 28px">${highlights
+        .map(
+          (h) =>
+            `<div style="display:inline-block;margin:0 8px 8px 0;padding:8px 14px;background:#f0f4ff;border-radius:999px;font-size:14px;color:#2b4acb">${esc(h)}</div>`,
+        )
+        .join("")}</div>`
+    : "";
+
+  const gallery = detailImages
+    .map(
+      (u) =>
+        `<img src="${esc(u)}" alt="${esc(title)} 상세 이미지" style="display:block;width:100%;max-width:860px;margin:0 auto;border:0">`,
+    )
+    .join("\n");
+
+  return `<div style="max-width:860px;margin:0 auto;font-family:-apple-system,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;color:#111;line-height:1.7">
+
+  <div style="text-align:center;padding:32px 20px 24px">
+    ${spec.brand ? `<div style="font-size:13px;letter-spacing:.18em;color:#888;margin-bottom:10px">${esc(spec.brand)}</div>` : ""}
+    <h1 style="margin:0 0 12px;font-size:26px;font-weight:700;line-height:1.35">${esc(title)}</h1>
+    ${summary ? `<p style="margin:0;font-size:15px;color:#666">${esc(summary)}</p>` : ""}
+  </div>
+
+  <img src="${esc(heroImage)}" alt="${esc(title)}" style="display:block;width:100%;max-width:860px;margin:0 auto 32px;border:0">
+
+  ${highlightBlock ? `<div style="text-align:center">${highlightBlock}</div>` : ""}
+
+  ${gallery ? `<div style="margin:0 0 36px">${gallery}</div>` : ""}
+
+  <div style="padding:0 20px 36px">
+    <h2 style="margin:0 0 14px;font-size:19px;font-weight:700;padding-bottom:10px;border-bottom:2px solid #111">제품 사양</h2>
+    <table style="width:100%;border-collapse:collapse;font-size:14px">${rows}</table>
+  </div>
+
+  <div style="padding:0 20px 36px">
+    <h2 style="margin:0 0 14px;font-size:19px;font-weight:700;padding-bottom:10px;border-bottom:2px solid #111">배송 · 교환 · 반품 안내</h2>
+    <ul style="margin:0;padding-left:18px;font-size:14px;color:#444">
+      <li style="margin-bottom:8px">결제 확인 후 영업일 기준 1~2일 이내 출고됩니다.</li>
+      <li style="margin-bottom:8px">단순 변심에 의한 교환·반품 시 왕복 배송비는 구매자 부담입니다.</li>
+      <li style="margin-bottom:8px">상품 하자·오배송의 경우 배송비를 판매자가 부담합니다.</li>
+      <li style="margin-bottom:8px">상품 수령 후 7일 이내 신청 가능하며, 사용·훼손 시 교환·반품이 제한될 수 있습니다.</li>
+      <li>제품 색상은 모니터 설정에 따라 실물과 차이가 있을 수 있습니다.</li>
+    </ul>
+  </div>
+
+  ${
+    spec.kcCert
+      ? `<div style="margin:0 20px 16px;padding:14px 16px;background:#f7f7f8;border-radius:8px;font-size:13px;color:#555">
+    <b style="color:#111">KC 인증정보</b> · ${esc(spec.kcCert)}
+  </div>`
+      : ""
+  }
+  ${CONSIGNMENT_NOTICE_HTML}
+</div>`;
+}
+
+/**
+ * 도매꾹 상세 이미지 중 **공급사 추천상품 배너를 걸러낸다.**
+ * 실측(RESEARCH §2.0.4): 31개 중 뒤쪽은 전혀 다른 상품 배너였고,
+ * 파일 크기 상위가 실제 상세였다. 크기를 알 수 없는 단계에서는 순서로 근사한다.
+ */
+export function pickDetailImages(urls: string[], limit = 8): string[] {
+  return urls.slice(0, limit);
+}

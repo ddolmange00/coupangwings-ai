@@ -1,0 +1,1431 @@
+import path from "node:path";
+import fs from "node:fs";
+import Database from "better-sqlite3";
+
+// ⚠️ 파이프라인(scripts/pipeline.py)이 쓰는 저장소와 **반드시 같아야 한다.**
+//    2026-08-03 까지 이 화면은 구 `keywords.db`(5,664개·1일치)를 읽고 있었고
+//    파이프라인은 `sourcing.db`(101,777개)에 쓰고 있었다 — 화면이 죽은 소스를 보고 있었다.
+const DB_PATH = path.join(process.cwd(), "..", "data", "sourcing.db");
+
+export interface KeywordDaily {
+  snapshot_date: string;
+  keyword: string;
+  pc_qc: number;
+  mobile_qc: number;
+  total_qc: number;
+  comp_idx: string;
+  pl_avg_depth: number;
+  mobile_clk: number;
+  pc_clk: number;
+  seed: string;
+}
+
+function open() {
+  if (!fs.existsSync(DB_PATH)) return null;
+  return new Database(DB_PATH, { readonly: true, fileMustExist: true });
+}
+
+type DB = NonNullable<ReturnType<typeof open>>;
+
+// ── 읽기 결과 계약 ────────────────────────────────────────────────────────
+//
+// 🔴 실패를 빈 배열로 삼키지 않는다(CLAUDE.md §3.4).
+//    수집 스크립트가 아직 한 번도 안 돌았으면 테이블 자체가 없고, better-sqlite3 는
+//    `no such table: X` 를 던진다. 그것을 잡아 **사유 문자열**로 바꿔 화면까지 올린다.
+//    화면은 "데이터 없음" 대신 "무엇을 실행해야 채워지는지"를 읽게 된다.
+
+export type DbResult<T> = { ok: true; data: T } | { ok: false; reason: string };
+
+/** 테이블별 "왜 비었나 · 무엇을 실행해야 하나". 없는 키는 일반 문구로 떨어진다. */
+const MISSING_TABLE_HINT: Record<string, string> = {
+  keyword_category:
+    "카테고리 분류 준비 중 — 앱이 자동으로 분류합니다 (소싱 화면의 '최신 수집'으로 지금 실행 가능)",
+  product_match:
+    "상품 대조 준비 중 — 앱이 자동으로 대조합니다 (소싱 화면의 '최신 수집'으로 지금 실행 가능)",
+  signal_daily: "일별 신호 준비 중 — 수집이 며칠 쌓이면 자동으로 계산됩니다",
+  market_price: "시장가 준비 중 — 키워드 상세를 열면 자동 조회하고, '최신 수집'으로도 채워집니다",
+  keyword_daily: "키워드 수집 준비 중 — 앱을 열면 하루 1회 자동 수집합니다",
+  supply_daily: "공급 수집 준비 중 — 앱이 자동으로 수집합니다 ('최신 수집'으로 지금 실행 가능)",
+  watchlist: "후보 선별 준비 중 — 수집이 끝나면 자동으로 만들어집니다",
+};
+
+/**
+ * 예외를 사람이 읽을 사유로 번역한다.
+ * 테이블 부재와 **컬럼 부재**를 구분한다 — 후자는 수집 스크립트 스키마와
+ * 화면 계약이 어긋났다는 뜻이라 대응이 다르다.
+ */
+function reasonFor(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  const t = /no such table:\s*([A-Za-z0-9_]+)/.exec(msg);
+  if (t) return MISSING_TABLE_HINT[t[1]] ?? `'${t[1]}' 테이블 없음 — 수집 스크립트 첫 실행 대기`;
+  const c = /no such column:\s*([A-Za-z0-9_.]+)/.exec(msg);
+  if (c)
+    return `'${c[1]}' 컬럼 없음 — 수집 스크립트 스키마가 화면 계약과 다릅니다 (schema drift)`;
+  return `저장소 조회 실패 — ${msg}`;
+}
+
+function withDb<T>(run: (db: DB) => T): DbResult<T> {
+  const db = open();
+  if (!db) return { ok: false, reason: `저장소 파일이 없습니다 — ${DB_PATH}` };
+  try {
+    return { ok: true, data: run(db) };
+  } catch (e) {
+    return { ok: false, reason: reasonFor(e) };
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * 선택적 조인 대상(product_match 등)을 미리 확인한다.
+ * 있으면 조인하고 없으면 그 부분만 null 로 두어 **리포트 전체가 죽지 않게** 한다.
+ */
+function tableExists(db: DB, name: string): boolean {
+  return Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name),
+  );
+}
+
+/** 컬럼 존재 확인 — 수집 스크립트가 나중에 추가하는 컬럼(is_product 등)은
+ *  아직 없을 수 있다. 없으면 해당 필터만 생략한다(리포트 전체를 죽이지 않음). */
+function columnExists(db: DB, table: string, column: string): boolean {
+  try {
+    const cols = db.prepare(`PRAGMA table_info(${JSON.stringify(table)})`).all() as {
+      name: string;
+    }[];
+    return cols.some((c) => c.name === column);
+  } catch {
+    return false;
+  }
+}
+
+/** 비상품 판정(is_product=0) 키워드를 걸러내는 술어.
+ *  판정 전(NULL)은 통과 — LLM 배치 판정이 진행될수록 비상품이 자동으로 사라진다.
+ *  컬럼이 아직 없으면 빈 문자열(필터 없음). alias 는 keyword_category 테이블의 것. */
+function productFilter(db: DB, alias: string): string {
+  return columnExists(db, "keyword_category", "is_product")
+    ? ` AND COALESCE(${alias}.is_product, 1) = 1`
+    : "";
+}
+
+function latestSnapshot(db: DB): string | null {
+  const r = db.prepare("SELECT MAX(snapshot_date) AS d FROM keyword_daily").get() as {
+    d: string | null;
+  };
+  return r?.d ?? null;
+}
+
+export function dbStatus():
+  | { exists: false; path: string; reason?: string }
+  | {
+      exists: true;
+      path: string;
+      days: { d: string; n: number }[];
+      distinctKeywords: number;
+      seeds: string[];
+    } {
+  const db = open();
+  if (!db)
+    return { exists: false, path: DB_PATH, reason: `저장소 파일이 없습니다 — ${DB_PATH}` };
+  try {
+    const days = db
+      .prepare(
+        "SELECT snapshot_date AS d, COUNT(*) AS n FROM keyword_daily GROUP BY snapshot_date ORDER BY snapshot_date",
+      )
+      .all() as { d: string; n: number }[];
+    const distinct = db
+      .prepare("SELECT COUNT(DISTINCT keyword) AS n FROM keyword_daily")
+      .get() as { n: number };
+    const seeds = db
+      .prepare(
+        "SELECT DISTINCT seed FROM keyword_daily WHERE snapshot_date=(SELECT MAX(snapshot_date) FROM keyword_daily)",
+      )
+      .all() as { seed: string }[];
+    return {
+      exists: true,
+      path: DB_PATH,
+      days,
+      distinctKeywords: distinct.n,
+      seeds: seeds.map((s) => s.seed),
+    };
+  } catch (e) {
+    // 🔴 스키마가 어긋났는데 "적재 없음"으로 보이면 원인을 못 찾는다 — 사유를 올린다
+    return { exists: false, path: DB_PATH, reason: reasonFor(e) };
+  } finally {
+    db.close();
+  }
+}
+
+export interface SourcingFilter {
+  minVolume: number;
+  depthMin: number;
+  depthMax: number;
+  commercialOnly: boolean;
+  seed?: string;
+  limit: number;
+}
+
+/**
+ * 소싱 후보 조회.
+ * 기본 필터는 SOURCING.md §2.2.1 의 **교정된** 신호다 —
+ * 광고 깊이 0 은 기회가 아니라 비상업 키워드이므로 제외한다.
+ */
+export function sourcingCandidates(
+  f: SourcingFilter,
+): DbResult<(KeywordDaily & { gap_score: number })[]> {
+  return withDb((db) => {
+    const where = [
+      "snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_daily)",
+      "total_qc >= @minVolume",
+      "pl_avg_depth BETWEEN @depthMin AND @depthMax",
+    ];
+    // ⚠️ SQL 에 없는 named 파라미터·boolean 을 넘기지 않는다 — 명시적으로만 바인딩한다
+    const params: Record<string, string | number> = {
+      minVolume: f.minVolume,
+      depthMin: f.depthMin,
+      depthMax: f.depthMax,
+      limit: f.limit,
+    };
+    if (f.commercialOnly) where.push("(mobile_clk > 0 OR pc_clk > 0)");
+    if (f.seed) {
+      where.push("seed = @seed");
+      params.seed = f.seed;
+    }
+    return db
+      .prepare(
+        `SELECT keyword, total_qc, pc_qc, mobile_qc, comp_idx, pl_avg_depth, seed,
+                CAST(total_qc AS REAL) / NULLIF(pl_avg_depth, 0) AS gap_score
+         FROM keyword_daily
+         WHERE ${where.join(" AND ")}
+         ORDER BY gap_score DESC
+         LIMIT @limit`,
+      )
+      .all(params) as (KeywordDaily & { gap_score: number })[];
+  });
+}
+
+/**
+ * 워치리스트 2단 게이트 통과분 + 공급·매입가 + 손익분기가.
+ *
+ * 손익분기가 = (중앙 매입가 + 셀러부담 배송비) / (1 - 실효수수료)
+ * 판매가는 도매꾹이 최소재판매가를 준 10% 에만 존재한다 — 없으면 null 로 두고
+ * 추정하지 않는다(SOURCING §2.8.6).
+ */
+export interface SupplyRow {
+  keyword: string;
+  base_qc: number;
+  supply_count: number;
+  min_cost: number;
+  median_cost: number;
+  ship_fee: number | null;
+  ship_bearer: string | null;
+  resale_min: number | null;
+  gate_note: string;
+  snapshot_date: string;
+  /** 가격비교 사이트에서 잰 대표 시장가(절사 중앙값). 미수집이면 null */
+  market_median: number | null;
+  market_p25: number | null;
+  market_n: number | null;
+  /** 이 시장가를 어느 스냅샷에서 가져왔는지 — "언제 값인가"를 화면이 말할 수 있게 */
+  market_date: string | null;
+  /** 어느 도매 시장의 행인가: supply(위탁) | dome(사입) */
+  supply_market: string;
+}
+
+/**
+ * 워치리스트 confirmed × 최신 공급 × **키워드별 최신** 다나와 배치 시장가.
+ *
+ * 🔴 시장가 조인은 반드시 **키워드별 최신**이어야 한다. 전역 MAX(snapshot_date) 로 걸면
+ *    라이브 조회 1건이 새 날짜를 만드는 순간 나머지 39건의 시장가가 전부 NULL 이 된다
+ *    (적대 검수 B-1). source='danawa' 로 배치분만 본다 — 라이브는 'danawa_live' 로 분리된다.
+ * 🔴 supply_daily 는 market('supply'|'dome') 별로 행이 있어 키워드당 2행이 나올 수 있다.
+ *    그대로 두면 React key 중복 + 매입가가 실행마다 달라진다(적대 검수 B-8).
+ *    위탁(supply)을 우선하고 없으면 사입(dome)을 쓰되 어느 쪽인지 라벨로 남긴다.
+ */
+export function confirmedSupply(limit = 60): DbResult<SupplyRow[]> {
+  return withDb((db) => {
+    // market_price 는 선택 테이블 — 없다고 "공급 데이터 없음"이라는 거짓 사유를 띄우지 않는다
+    const hasMarket = tableExists(db, "market_price");
+    const marketCols = hasMarket
+      ? `m.median AS market_median, m.p25 AS market_p25, m.sample_n AS market_n,
+         m.snapshot_date AS market_date`
+      : `NULL AS market_median, NULL AS market_p25, NULL AS market_n, NULL AS market_date`;
+    const marketJoin = hasMarket
+      ? `LEFT JOIN market_price m
+                ON m.keyword = ls.keyword AND m.source = 'danawa'
+               AND m.snapshot_date = (SELECT MAX(m2.snapshot_date) FROM market_price m2
+                                       WHERE m2.keyword = ls.keyword AND m2.source = 'danawa')`
+      : "";
+
+    return db
+      .prepare(
+        `WITH ls AS (
+           SELECT * FROM (
+             SELECT s.*, ROW_NUMBER() OVER (
+                      PARTITION BY s.keyword
+                      ORDER BY CASE s.market WHEN 'supply' THEN 0 ELSE 1 END
+                    ) AS rn
+             FROM supply_daily s
+             WHERE s.snapshot_date = (SELECT MAX(snapshot_date) FROM supply_daily)
+               AND s.min_cost > 0
+           ) WHERE rn = 1
+         )
+         SELECT ls.keyword, w.base_qc, ls.supply_count, ls.min_cost, ls.median_cost,
+                ls.ship_fee, ls.ship_bearer, ls.resale_min, w.gate_note, ls.snapshot_date,
+                ls.market AS supply_market,
+                ${marketCols}
+         FROM ls
+         JOIN watchlist w ON w.keyword = ls.keyword AND w.status = 'confirmed'
+         ${marketJoin}
+         ${
+           /* 비상품(KT·헬스장 류)은 공급건수가 있어도 소싱 카드에 올리지 않는다.
+              분류 테이블/컬럼이 아직 없으면 필터를 아예 생략 — 리포트를 죽이지 않는다. */
+           columnExists(db, "keyword_category", "is_product")
+             ? `WHERE NOT EXISTS (SELECT 1 FROM keyword_category c
+                                  WHERE c.keyword = ls.keyword AND c.is_product = 0)`
+             : ""
+         }
+         ORDER BY w.base_qc DESC
+         LIMIT @limit`,
+      )
+      .all({ limit }) as SupplyRow[];
+  });
+}
+
+/**
+ * 2단 게이트 집계 — 무엇이 왜 걸러졌는지 화면에 그대로 보여준다.
+ *
+ * 🔴 B-2 와 같은 병: 예전에는 어떤 실패든 null 을 돌려 화면이 "저장소를 열지 못했습니다"라는
+ *    **틀린 사유**를 띄웠다(실제로는 watchlist 테이블만 없는 상태였다). 사유를 그대로 올린다.
+ */
+export function gateSummary(): DbResult<{
+  counts: Record<string, number>;
+  rejected: { keyword: string; base_qc: number; gate_note: string }[];
+  supplyDays: number;
+}> {
+  return withDb((db) => {
+    if (!tableExists(db, "watchlist")) {
+      // 워치리스트가 아직 없다 — 실패가 아니라 "선별 전"이다. 0으로 두고 화면이 안내한다.
+      return { counts: {}, rejected: [], supplyDays: 0 };
+    }
+    const rows = db
+      .prepare("SELECT COALESCE(status,'candidate') AS status, COUNT(*) AS n FROM watchlist GROUP BY 1")
+      .all() as { status: string; n: number }[];
+    const rejected = db
+      .prepare(
+        `SELECT keyword, base_qc, gate_note FROM watchlist
+         WHERE status='rejected' ORDER BY base_qc DESC LIMIT 6`,
+      )
+      .all() as { keyword: string; base_qc: number; gate_note: string }[];
+    // supply_daily 가 아직 없다고 게이트 요약 전체를 null 로 돌려주면 화면이
+    // "저장소를 열지 못했습니다"라는 **틀린 사유**를 띄운다(실측 2026-08-03). 0일로 둔다.
+    const supplyDays = tableExists(db, "supply_daily")
+      ? (db
+          .prepare("SELECT COUNT(DISTINCT snapshot_date) AS n FROM supply_daily")
+          .get() as { n: number })
+      : { n: 0 };
+    return {
+      counts: Object.fromEntries(rows.map((r) => [r.status, r.n])) as Record<string, number>,
+      rejected,
+      supplyDays: supplyDays.n,
+    };
+  });
+}
+
+/** supply_daily 한 행 — `SELECT *` 를 SupplyRow 로 캐스팅하면 없는 필드를
+ *  있다고 주장하게 된다(base_qc·market_median 등은 조인으로만 생긴다). 실제 컬럼만 담는다. */
+export interface SupplyDailyRow {
+  snapshot_date: string;
+  keyword: string;
+  market: string;
+  supply_count: number;
+  min_cost: number;
+  median_cost: number;
+  top_item_no: string | null;
+  resale_min: number | null;
+  ship_fee: number | null;
+  ship_bearer: string | null;
+}
+
+export interface KeywordDetail {
+  latest: KeywordDaily & { pc_ctr: number; mobile_ctr: number };
+  history: { snapshot_date: string; total_qc: number; pl_avg_depth: number }[];
+  supply: SupplyDailyRow | undefined;
+  supplyHistory: {
+    snapshot_date: string;
+    supply_count: number;
+    min_cost: number;
+    median_cost: number;
+  }[];
+  market: {
+    source: string;
+    sample_n: number;
+    median: number;
+    p25: number;
+    p75: number;
+    low: number;
+    high: number;
+    snapshot_date: string;
+  }[];
+  siblings: { keyword: string; total_qc: number; pl_avg_depth: number; comp_idx: string }[];
+  watch: { status: string; gate_note: string; added_date: string } | undefined;
+}
+
+/**
+ * 키워드 1개의 전체 지형 — 상세 페이지용. 없는 것은 null 로 두고 지어내지 않는다.
+ *
+ * 🔴 반환이 `DbResult<KeywordDetail | null>` 인 이유: 예전에는 어떤 실패든 null 을 돌려
+ *    호출부가 notFound() 를 띄웠다 — **schema drift 가 404 로 둔갑**해 원인을 못 찾는다
+ *    (적대 검수 B-15). data === null 은 "keyword_daily 에 그 키워드가 없다" 하나뿐이고,
+ *    나머지 실패는 ok:false + 사유로 화면에 뜬다.
+ */
+export function keywordDetail(keyword: string): DbResult<KeywordDetail | null> {
+  return withDb((db) => {
+    const latest = db
+      .prepare(
+        `SELECT * FROM keyword_daily WHERE keyword=?
+         ORDER BY snapshot_date DESC LIMIT 1`,
+      )
+      .get(keyword) as (KeywordDaily & { pc_ctr: number; mobile_ctr: number }) | undefined;
+    if (!latest) return null;
+
+    const history = db
+      .prepare(
+        `SELECT snapshot_date, total_qc, pl_avg_depth FROM keyword_daily
+         WHERE keyword=? ORDER BY snapshot_date`,
+      )
+      .all(keyword) as { snapshot_date: string; total_qc: number; pl_avg_depth: number }[];
+
+    // 🔴 공급·시장가·워치리스트는 **선택** 테이블이다. 하나가 없다고 전체를 null 로
+    //    돌려주면 호출부가 notFound() 를 띄워 **수요 데이터가 멀쩡한 키워드가 404 로 사라진다**
+    //    (실측 2026-08-03: 신규 DB 에서 상세 페이지 전체가 404). 없으면 그 칸만 비운다.
+    const hasSupply = tableExists(db, "supply_daily");
+    const hasMarket = tableExists(db, "market_price");
+    const hasWatch = tableExists(db, "watchlist");
+
+    // 위탁(supply) 우선 · 없으면 사입(dome). 화면은 supply.market 으로 어느 쪽인지 밝힌다.
+    const supply = hasSupply
+      ? (db
+          .prepare(
+            `SELECT snapshot_date, keyword, market, supply_count, min_cost, median_cost,
+                    top_item_no, resale_min, ship_fee, ship_bearer
+             FROM supply_daily WHERE keyword=?
+             ORDER BY snapshot_date DESC, CASE market WHEN 'supply' THEN 0 ELSE 1 END
+             LIMIT 1`,
+          )
+          .get(keyword) as SupplyDailyRow | undefined)
+      : undefined;
+
+    const supplyHistory = hasSupply
+      ? (db
+          .prepare(
+            `SELECT snapshot_date, supply_count, min_cost, median_cost FROM supply_daily
+             WHERE keyword=? ORDER BY snapshot_date`,
+          )
+          .all(keyword) as {
+          snapshot_date: string;
+          supply_count: number;
+          min_cost: number;
+          median_cost: number;
+        }[])
+      : [];
+
+    const market: {
+      source: string;
+      sample_n: number;
+      median: number;
+      p25: number;
+      p75: number;
+      low: number;
+      high: number;
+      snapshot_date: string;
+    }[] = hasMarket
+      ? (db
+          .prepare(
+            `SELECT source, sample_n, median, p25, p75, low, high, snapshot_date
+             FROM market_price WHERE keyword=?
+             ORDER BY snapshot_date DESC, source`,
+          )
+          .all(keyword) as typeof market)
+      : [];
+
+    // 같은 시드에서 나온 형제 키워드 — "비슷한 상품"의 실데이터 근사
+    const siblings = db
+      .prepare(
+        `SELECT keyword, total_qc, pl_avg_depth, comp_idx FROM keyword_daily
+         WHERE seed = ? AND keyword <> ?
+           AND snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_daily)
+         ORDER BY total_qc DESC LIMIT 24`,
+      )
+      .all(latest.seed, keyword) as {
+      keyword: string;
+      total_qc: number;
+      pl_avg_depth: number;
+      comp_idx: string;
+    }[];
+
+    const watch = hasWatch
+      ? (db
+          .prepare("SELECT status, gate_note, added_date FROM watchlist WHERE keyword=?")
+          .get(keyword) as
+          | { status: string; gate_note: string; added_date: string }
+          | undefined)
+      : undefined;
+
+    return { latest, history, supply, supplyHistory, market, siblings, watch };
+  });
+}
+
+/** 수집 실행 이력 — 조용한 실패를 화면에 드러낸다(CLAUDE.md §2.6). */
+export function collectRuns(limit = 5) {
+  const db = open();
+  if (!db) return [];
+  try {
+    return db
+      .prepare(
+        `SELECT run_id, tier, snapshot_date, seeds_total, seeds_ok, seeds_failed,
+                rows_written, finished_at
+         FROM collect_run ORDER BY run_id DESC LIMIT ?`,
+      )
+      .all(limit) as {
+      run_id: number;
+      tier: string;
+      snapshot_date: string;
+      seeds_total: number;
+      seeds_ok: number;
+      seeds_failed: number;
+      rows_written: number;
+      finished_at: string | null;
+    }[];
+  } catch {
+    return [];
+  } finally {
+    db.close();
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// 카테고리 리포트 — 키워드 10만개를 사람이 읽을 수 있는 단위로 접는다.
+// ─────────────────────────────────────────────────────────────────────────
+
+export interface CategoryNode {
+  name: string;
+  /** 이 분류에 속한 키워드 수 [실측] */
+  keywords: number;
+  /** 월간검색수 합 [실측 합산] */
+  totalQc: number;
+  /** watchlist status='confirmed' 수 [실측] */
+  confirmed: number;
+  /** 평균 광고 깊이 [계산] */
+  avgDepth: number;
+  /** matched · 마진>0 매칭 건수. null = product_match 미적재 */
+  matched: number | null;
+  /** 🔴 유력 후보 = confirmed AND is_product≠0 [실측 카운트] — 카드의 주인공 숫자 */
+  strong: number;
+  /** 광고 깊이 5~7(포화 전) 키워드 수 [실측 카운트] */
+  room: number;
+}
+
+export interface CategoryGroup extends CategoryNode {
+  cat2: CategoryNode[];
+  /** 검색량 상위 5 — 이 분류가 무엇인지 한눈에 알려주는 대표 키워드 */
+  top: { keyword: string; total_qc: number }[];
+}
+
+export interface CategoryReport {
+  snapshotDate: string | null;
+  groups: CategoryGroup[];
+  /** 리포트에 실제로 들어간 키워드 수(범위 필터 통과분) */
+  inScope: number;
+  /** 분류가 붙은 키워드 수 — 전체 */
+  classified: number;
+  /** 최신 스냅샷의 전체 키워드 수 */
+  totalKeywords: number;
+  /** 범위 안에서의 seed/llm 분류 출처별 건수 */
+  bySource: Record<string, number>;
+  /** product_match 를 못 읽은 사유. null 이면 matched 수치가 유효하다 */
+  matchReason: string | null;
+}
+
+const NO_CAT2 = "(중분류 없음)";
+
+/**
+ * 🔴 리포트 범위 — SOURCING §2.2.1 **교정 신호**. `sourcingCandidates` 의 기본 프리셋과
+ *    같은 조건이고, 화면에는 `REPORT_SCOPE_LABEL` 로 반드시 표기한다.
+ *
+ * 왜 전수가 아닌가(실측 2026-08-03):
+ *   ① 성능 — 분류 380,986개 × 스냅샷 386,650행을 매 요청 조인하면 **집계 24초 ·
+ *      대표키워드 64초**가 걸려 화면이 사실상 열리지 않는다. 필터를 걸면 대상이
+ *      16,683행으로 줄어 1.9초(cold) / 0.09초(warm)다.
+ *   ② 의미 — 광고 깊이 0·검색량 0 키워드는 이미 반증된 신호다(SOURCING §2.2.1).
+ *      집계에 넣으면 카드 숫자가 팔 수 없는 키워드로 부풀려진다.
+ * 카테고리 상세(`categoryKeywords`)도 **같은 범위**를 쓴다 — 카드와 목록이 어긋나면 안 된다.
+ */
+export const REPORT_SCOPE_LABEL = "월 3,000회 이상 · 광고 클릭이 있는 상업 키워드";
+const SCOPE_SQL = "k.total_qc >= 3000 AND (k.pc_clk > 0 OR k.mobile_clk > 0)";
+
+/** cat1 × cat2 집계 + 대표 키워드. keyword_category 가 없으면 사유를 돌려준다. */
+export function categoryReport(): DbResult<CategoryReport> {
+  return withDb((db) => {
+    const snap = latestSnapshot(db);
+
+    // ⚠️ 반드시 keyword_daily 를 주 테이블로 둔다 — idx_date_qc(snapshot_date,total_qc)
+    //    범위 스캔 후 keyword_category PK 를 찍는 순서라야 빠르다(실측: 반대 순서 24초).
+    const agg = db
+      .prepare(
+        `SELECT c.cat1 AS c1,
+                COALESCE(NULLIF(TRIM(c.cat2),''), @nocat2) AS c2,
+                COUNT(*) AS n,
+                SUM(COALESCE(k.total_qc,0)) AS qc,
+                SUM(CASE WHEN w.status='confirmed' THEN 1 ELSE 0 END) AS confirmed,
+                SUM(CASE WHEN w.status='confirmed' AND COALESCE(c.is_product,1) <> 0
+                         THEN 1 ELSE 0 END) AS strong,
+                SUM(CASE WHEN k.pl_avg_depth BETWEEN 5 AND 7 THEN 1 ELSE 0 END) AS room,
+                AVG(COALESCE(k.pl_avg_depth,0)) AS depth
+         FROM keyword_daily k
+         JOIN keyword_category c ON c.keyword = k.keyword
+         LEFT JOIN watchlist w ON w.keyword = k.keyword
+         WHERE k.snapshot_date = @snap AND ${SCOPE_SQL}
+           AND TRIM(COALESCE(c.cat1,'')) <> ''${productFilter(db, "c")}
+         GROUP BY 1, 2`,
+      )
+      .all({ snap, nocat2: NO_CAT2 }) as {
+      c1: string;
+      c2: string;
+      n: number;
+      qc: number;
+      confirmed: number;
+      strong: number;
+      room: number;
+      depth: number;
+    }[];
+
+    const tops = db
+      .prepare(
+        `SELECT c1, keyword, total_qc FROM (
+           SELECT c.cat1 AS c1, k.keyword AS keyword, k.total_qc AS total_qc,
+                  ROW_NUMBER() OVER (PARTITION BY c.cat1 ORDER BY k.total_qc DESC) AS rn
+           FROM keyword_daily k
+           JOIN keyword_category c ON c.keyword = k.keyword
+           WHERE k.snapshot_date = @snap AND ${SCOPE_SQL}
+             AND TRIM(COALESCE(c.cat1,'')) <> ''${productFilter(db, "c")}
+         ) WHERE rn <= 5`,
+      )
+      .all({ snap }) as { c1: string; keyword: string; total_qc: number }[];
+
+    // product_match 는 다른 수집 주기라 없을 수 있다 — 없으면 리포트를 죽이지 않고
+    // 그 칸만 null 로 두고 사유를 함께 올린다.
+    let matchReason: string | null = MISSING_TABLE_HINT.product_match;
+    const matchMap = new Map<string, number>();
+    if (tableExists(db, "product_match")) {
+      try {
+        const rows = db
+          .prepare(
+            `SELECT c.cat1 AS c1,
+                    COALESCE(NULLIF(TRIM(c.cat2),''), @nocat2) AS c2,
+                    COUNT(*) AS n
+             FROM product_match pm
+             JOIN keyword_category c ON c.keyword = pm.keyword
+             WHERE pm.verdict = 'matched' AND COALESCE(pm.margin,0) > 0
+             GROUP BY 1, 2`,
+          )
+          .all({ nocat2: NO_CAT2 }) as { c1: string; c2: string; n: number }[];
+        for (const r of rows) matchMap.set(`${r.c1}\u001F${r.c2}`, r.n);
+        matchReason = null;
+      } catch (e) {
+        matchReason = reasonFor(e);
+      }
+    }
+
+    const byCat1 = new Map<string, CategoryGroup>();
+    for (const r of agg) {
+      const g: CategoryGroup = byCat1.get(r.c1) ?? {
+        name: r.c1,
+        keywords: 0,
+        totalQc: 0,
+        confirmed: 0,
+        avgDepth: 0,
+        matched: matchReason ? null : 0,
+        strong: 0,
+        room: 0,
+        cat2: [],
+        top: [],
+      };
+      const m = matchMap.get(`${r.c1}\u001F${r.c2}`) ?? 0;
+      g.cat2.push({
+        name: r.c2,
+        keywords: r.n,
+        totalQc: r.qc,
+        confirmed: r.confirmed,
+        avgDepth: r.depth,
+        matched: matchReason ? null : m,
+        strong: r.strong,
+        room: r.room,
+      });
+      g.keywords += r.n;
+      g.totalQc += r.qc;
+      g.confirmed += r.confirmed;
+      g.strong += r.strong;
+      g.room += r.room;
+      // 가중평균 — 키워드 수로 가중해야 중분류 크기가 반영된다
+      g.avgDepth += r.depth * r.n;
+      if (!matchReason) g.matched = (g.matched ?? 0) + m;
+      byCat1.set(r.c1, g);
+    }
+    for (const g of byCat1.values()) {
+      g.avgDepth = g.keywords > 0 ? g.avgDepth / g.keywords : 0;
+      g.cat2.sort((a, b) => b.strong - a.strong || b.totalQc - a.totalQc);
+      g.top = tops
+        .filter((t) => t.c1 === g.name)
+        .map((t) => ({ keyword: t.keyword, total_qc: t.total_qc }));
+    }
+
+    const classified = (
+      db.prepare("SELECT COUNT(*) AS n FROM keyword_category").get() as { n: number }
+    ).n;
+    const totalKeywords = (
+      db
+        .prepare("SELECT COUNT(*) AS n FROM keyword_daily WHERE snapshot_date=?")
+        .get(snap) as { n: number }
+    ).n;
+    // 출처는 **화면에 오른 키워드 기준**으로 센다 — 전수 스캔(380k)을 피하면서
+    // "지금 보고 있는 숫자가 얼마나 믿을 만한가"에 답한다.
+    const srcRows = db
+      .prepare(
+        `SELECT COALESCE(c.source,'(미상)') AS s, COUNT(*) AS n
+         FROM keyword_daily k
+         JOIN keyword_category c ON c.keyword = k.keyword
+         WHERE k.snapshot_date = @snap AND ${SCOPE_SQL}
+           AND TRIM(COALESCE(c.cat1,'')) <> ''${productFilter(db, "c")}
+         GROUP BY 1`,
+      )
+      .all({ snap }) as { s: string; n: number }[];
+
+    // 🔴 정렬도 기회 강도 순 — 검색량 큰 순은 "팔 수 있나"와 무관하다(대표님 2026-08-03).
+    //    유력 후보 → 매칭 기회 → 검색량 순으로 tie-break.
+    const groups = [...byCat1.values()].sort(
+      (a, b) =>
+        b.strong - a.strong || (b.matched ?? 0) - (a.matched ?? 0) || b.totalQc - a.totalQc,
+    );
+
+    return {
+      snapshotDate: snap,
+      groups,
+      inScope: groups.reduce((n, g) => n + g.keywords, 0),
+      classified,
+      totalKeywords,
+      bySource: Object.fromEntries(srcRows.map((r) => [r.s, r.n])),
+      matchReason,
+    };
+  });
+}
+
+export interface CategoryKeywordRow {
+  keyword: string;
+  cat2: string | null;
+  cat_path: string | null;
+  source: string | null;
+  confidence: number | null;
+  total_qc: number;
+  pl_avg_depth: number;
+  comp_idx: string;
+  status: string | null;
+  gate_note: string | null;
+  /** product_match 행 수. null = 매칭 테이블 미적재 */
+  match_n: number | null;
+  /** matched 중 최대 마진. null = 미적재이거나 matched 없음 */
+  match_margin: number | null;
+}
+
+/** 대분류(+선택 중분류)에 속한 키워드 목록. */
+export function categoryKeywords(
+  cat1: string,
+  cat2?: string,
+  limit = 400,
+): DbResult<{
+  rows: CategoryKeywordRow[];
+  snapshotDate: string | null;
+  matchReason: string | null;
+  cat2s: string[];
+}> {
+  return withDb((db) => {
+    const snap = latestSnapshot(db);
+    const hasMatch = tableExists(db, "product_match");
+    const matchCols = hasMatch
+      ? `(SELECT COUNT(*) FROM product_match pm WHERE pm.keyword = c.keyword) AS match_n,
+         (SELECT MAX(pm.margin) FROM product_match pm
+           WHERE pm.keyword = c.keyword AND pm.verdict='matched') AS match_margin`
+      : `NULL AS match_n, NULL AS match_margin`;
+
+    // 카드 숫자와 같은 범위를 쓴다 — 카드가 500개라는데 목록이 3만개면 둘 다 못 믿는다.
+    const where = [
+      "TRIM(COALESCE(c.cat1,'')) = @cat1",
+      "k.snapshot_date = @snap",
+      SCOPE_SQL,
+      // 카드 집계와 동일한 비상품 제외 — 빠지면 카드 수와 목록 수가 어긋난다(적대 검수 B-4)
+      `1=1${productFilter(db, "c")}`,
+    ];
+    // ⚠️ better-sqlite3 는 SQL 에 없는 named 파라미터를 넘기면 던진다 —
+    //    조건이 붙을 때만 바인딩한다.
+    const params: Record<string, string | number | null> = { cat1, snap, limit };
+    if (cat2 !== undefined) {
+      if (cat2 === NO_CAT2) {
+        where.push("TRIM(COALESCE(c.cat2,'')) = ''");
+      } else {
+        where.push("TRIM(COALESCE(c.cat2,'')) = @cat2");
+        params.cat2 = cat2;
+      }
+    }
+
+    const rows = db
+      .prepare(
+        `SELECT c.keyword, c.cat2, c.cat_path, c.source, c.confidence,
+                COALESCE(k.total_qc,0) AS total_qc,
+                COALESCE(k.pl_avg_depth,0) AS pl_avg_depth,
+                COALESCE(k.comp_idx,'—') AS comp_idx,
+                w.status, w.gate_note,
+                ${matchCols}
+         FROM keyword_daily k
+         JOIN keyword_category c ON c.keyword = k.keyword
+         LEFT JOIN watchlist w ON w.keyword = k.keyword
+         WHERE ${where.join(" AND ")}
+         ORDER BY total_qc DESC
+         LIMIT @limit`,
+      )
+      .all(params) as CategoryKeywordRow[];
+
+    const cat2s = (
+      db
+        .prepare(
+          // 범위 안에 실제로 키워드가 있는 중분류만 — 눌러도 빈 화면인 칩을 만들지 않는다
+          `SELECT DISTINCT COALESCE(NULLIF(TRIM(c.cat2),''), @nocat2) AS c2
+           FROM keyword_daily k
+           JOIN keyword_category c ON c.keyword = k.keyword
+           WHERE TRIM(COALESCE(c.cat1,'')) = @cat1
+             AND k.snapshot_date = @snap AND ${SCOPE_SQL}${productFilter(db, "c")}
+           ORDER BY 1`,
+        )
+        .all({ cat1, snap, nocat2: NO_CAT2 }) as { c2: string }[]
+    ).map((r) => r.c2);
+
+    return {
+      rows,
+      snapshotDate: snap,
+      matchReason: hasMatch ? null : MISSING_TABLE_HINT.product_match,
+      cat2s,
+    };
+  });
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// 상품단위 매칭 — 키워드 대조(5배 게이트)를 대체할 실물 근거
+// ─────────────────────────────────────────────────────────────────────────
+
+export interface ProductMatch {
+  id: number;
+  matched_date: string;
+  keyword: string;
+  dome_no: string | null;
+  dome_market: string | null;
+  dome_name: string | null;
+  dome_price: number | null;
+  deli_fee: number | null;
+  deli_who: string | null;
+  market_source: string | null;
+  market_name: string | null;
+  market_price: number | null;
+  similarity: number | null;
+  verdict: string;
+  verdict_note: string | null;
+  breakeven: number | null;
+  margin: number | null;
+  margin_rate: number | null;
+}
+
+/** 키워드 1개의 최신 매칭 회차 전량 — verdict 가 matched 가 아닌 것도 사유와 함께 보여준다. */
+export function productMatches(
+  keyword: string,
+): DbResult<{ rows: ProductMatch[]; matchedDate: string | null }> {
+  return withDb((db) => {
+    const d = db
+      .prepare("SELECT MAX(matched_date) AS d FROM product_match WHERE keyword=?")
+      .get(keyword) as { d: string | null };
+    if (!d?.d) return { rows: [], matchedDate: null };
+    const rows = db
+      .prepare(
+        `SELECT * FROM product_match
+         WHERE keyword=@k AND matched_date=@d
+         ORDER BY CASE verdict WHEN 'matched' THEN 0 WHEN 'ambiguous' THEN 1 ELSE 2 END,
+                  COALESCE(margin, -999999999) DESC`,
+      )
+      .all({ k: keyword, d: d.d }) as ProductMatch[];
+    return { rows, matchedDate: d.d };
+  });
+}
+
+export interface MatchSummary {
+  byVerdict: Record<string, number>;
+  /** matched 중 마진 > 0 */
+  profitable: number;
+  /** 매칭이 붙은 키워드 수 */
+  keywords: number;
+  latestDate: string | null;
+}
+
+export function matchSummary(): DbResult<MatchSummary> {
+  return withDb((db) => {
+    const v = db
+      .prepare("SELECT COALESCE(verdict,'(미상)') AS v, COUNT(*) AS n FROM product_match GROUP BY 1")
+      .all() as { v: string; n: number }[];
+    const p = db
+      .prepare(
+        "SELECT COUNT(*) AS n FROM product_match WHERE verdict='matched' AND COALESCE(margin,0) > 0",
+      )
+      .get() as { n: number };
+    const k = db
+      .prepare("SELECT COUNT(DISTINCT keyword) AS n FROM product_match")
+      .get() as { n: number };
+    const d = db.prepare("SELECT MAX(matched_date) AS d FROM product_match").get() as {
+      d: string | null;
+    };
+    return {
+      byVerdict: Object.fromEntries(v.map((r) => [r.v, r.n])),
+      profitable: p.n,
+      keywords: k.n,
+      latestDate: d?.d ?? null,
+    };
+  });
+}
+
+export interface BestMatch {
+  keyword: string;
+  matched_date: string;
+  dome_price: number;
+  /** NULL 일 수 있다 — 매칭은 됐으나 시장가를 못 잡은 회차 */
+  market_price: number | null;
+  market_name: string | null;
+  similarity: number | null;
+  margin: number | null;
+  margin_rate: number | null;
+  /** 배송비도 매칭된 상품의 것을 쓴다 — 상세 페이지와 규칙 일치(B-9) */
+  deli_fee: number | null;
+  deli_who: string | null;
+}
+
+/**
+ * 키워드별 **최신 회차**의 최고 마진 matched 행.
+ * 🔴 이것이 있으면 goal.ts 의 5배 휴리스틱을 우회한다 —
+ *    같은 상품끼리 대조한 값이라 "도매는 부품, 소매는 완성품" 문제가 없다(SOURCING §2.7.2).
+ * 🔴 전역 MAX(matched_date) 로 거르면 **부분 회차 실행이 기존 매칭을 전부 증발시킨다**
+ *    (오늘 3개만 다시 돌리면 어제 매칭된 나머지가 화면에서 사라짐 — 적대 검수 B-3).
+ *    그래서 키워드별로 최신 회차를 고른다.
+ */
+export function bestMatches(): DbResult<Record<string, BestMatch>> {
+  return withDb((db) => {
+    const rows = db
+      .prepare(
+        `SELECT keyword, matched_date, dome_price, market_price, market_name,
+                similarity, margin, margin_rate, deli_fee, deli_who FROM (
+           SELECT *, ROW_NUMBER() OVER (
+                    PARTITION BY keyword
+                    ORDER BY matched_date DESC, COALESCE(margin,-999999999) DESC
+                  ) AS rn
+           FROM product_match
+           WHERE verdict='matched'
+         ) WHERE rn = 1`,
+      )
+      .all() as BestMatch[];
+    return Object.fromEntries(rows.map((r) => [r.keyword, r]));
+  });
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// 오늘 주목 키워드 — 대시보드에서 "지금 뭘 볼까"에 답한다
+// ─────────────────────────────────────────────────────────────────────────
+
+export interface Notable {
+  keyword: string;
+  /** 왜 주목인가 — 사유 없이는 목록에 올리지 않는다 */
+  reason: string;
+  kind: "supply_change" | "demand_change" | "gap" | "match" | "fallback";
+  /** 이 숫자가 실측인지 계산인지(CLAUDE.md §6) */
+  basis: "실측" | "계산";
+}
+
+const SIGNAL_LABEL: Record<string, string> = {
+  supply_change: "공급 변화",
+  demand_change: "수요 변화",
+  gap: "수요·공급 격차",
+};
+
+/**
+ * signal_daily 최신일의 변화 신호 + 상품단위 매칭 신규 기회를 섞어 상위 n개.
+ * 신호가 아직 없으면 gap_score 상위로 폴백하되 **그 사실을 label 에 명시**한다
+ * (조용히 다른 값으로 갈아끼우지 않는다 — CLAUDE.md §3.4).
+ */
+export function notableKeywords(n = 8): DbResult<{ items: Notable[]; label: string }> {
+  return withDb((db) => {
+    const items: Notable[] = [];
+    const parts: string[] = [];
+    // 폴백 사유를 정확히 말하기 위해 "테이블이 없다"와 "행이 없다"를 구분한다(적대 검수 B-22)
+    let signalState: "missing" | "empty" | "ok" = "missing";
+
+    if (tableExists(db, "signal_daily")) {
+      const latest = db.prepare(`SELECT MAX("date") AS d FROM signal_daily`).get() as {
+        d: string | null;
+      };
+      signalState = latest?.d ? "ok" : "empty";
+      if (latest?.d) {
+        const rows = db
+          .prepare(
+            `SELECT keyword, kind, value, note FROM signal_daily
+             WHERE "date" = @d AND kind IN ('supply_change','demand_change')
+             ORDER BY ABS(COALESCE(value,0)) DESC LIMIT @n`,
+          )
+          .all({ d: latest.d, n }) as {
+          keyword: string;
+          kind: string;
+          value: number | null;
+          note: string | null;
+        }[];
+        for (const r of rows) {
+          // note 가 있으면 그대로 쓴다. 없으면 값의 **단위를 지어내지 않고** 값만 적는다
+          // (0.12 가 12% 인지 12 인지 화면이 알 수 없다 — 추정 금지).
+          const reason =
+            r.note?.trim() ||
+            `${SIGNAL_LABEL[r.kind] ?? r.kind} 값 ${r.value ?? "—"} (단위 미기재)`;
+          items.push({
+            keyword: r.keyword,
+            reason,
+            kind: r.kind === "supply_change" ? "supply_change" : "demand_change",
+            basis: "계산",
+          });
+        }
+        parts.push(`신호 ${latest.d}`);
+      }
+    }
+
+    if (tableExists(db, "product_match")) {
+      const rows = db
+        .prepare(
+          // 키워드별 최신 회차 기준(전역 MAX 면 부분 회차가 기존 매칭을 지운다 — B-3)
+          `SELECT keyword, margin, margin_rate, similarity, market_name FROM (
+             SELECT *, ROW_NUMBER() OVER (
+                      PARTITION BY keyword ORDER BY matched_date DESC, margin DESC
+                    ) AS rn
+             FROM product_match
+             WHERE verdict='matched' AND COALESCE(margin,0) > 0
+           ) WHERE rn = 1
+           ORDER BY margin DESC LIMIT @n`,
+        )
+        .all({ n }) as {
+        keyword: string;
+        margin: number;
+        margin_rate: number | null;
+        similarity: number | null;
+        market_name: string | null;
+      }[];
+      for (const r of rows) {
+        if (items.some((i) => i.keyword === r.keyword)) continue;
+        items.push({
+          keyword: r.keyword,
+          reason:
+            `상품단위 매칭 마진 +${r.margin.toLocaleString("ko-KR")}원` +
+            (r.margin_rate != null ? ` (${(r.margin_rate * 100).toFixed(0)}%)` : "") +
+            (r.similarity != null ? ` · 유사도 ${(r.similarity * 100).toFixed(0)}%` : ""),
+          kind: "match",
+          basis: "계산",
+        });
+      }
+      if (rows.length) parts.push("상품단위 매칭");
+    }
+
+    if (items.length === 0) {
+      // 폴백 — 무엇으로 대체했는지 반드시 라벨로 말한다
+      const snap = latestSnapshot(db);
+      // 비상품 판정(is_product=0)은 폴백에서도 제외 — 판정 전에는 gap 상위에
+      // 금시세·로또 류가 올라오는 것이 실측됐다(2026-08-03). 판정이 쌓일수록 정화된다.
+      const pf = tableExists(db, "keyword_category")
+        ? `AND NOT EXISTS (SELECT 1 FROM keyword_category c
+                           WHERE c.keyword = keyword_daily.keyword${
+                             columnExists(db, "keyword_category", "is_product")
+                               ? " AND c.is_product = 0"
+                               : " AND 1=0"
+                           })`
+        : "";
+      const rows = db
+        .prepare(
+          `SELECT keyword, total_qc, pl_avg_depth,
+                  CAST(total_qc AS REAL) / NULLIF(pl_avg_depth,0) AS gap
+           FROM keyword_daily
+           WHERE snapshot_date=@snap AND total_qc >= 3000
+             AND pl_avg_depth BETWEEN 5 AND 8
+             AND (mobile_clk > 0 OR pc_clk > 0)
+             ${pf}
+           ORDER BY gap DESC LIMIT @more`,
+        )
+        .all({ snap, more: n * 2 }) as {
+        keyword: string;
+        total_qc: number;
+        pl_avg_depth: number;
+        gap: number;
+      }[];
+      // 대소문자·공백만 다른 중복(챗GPT/CHATGPT)은 하나만 남긴다
+      const seen = new Set<string>();
+      for (const r of rows) {
+        const key = r.keyword.replace(/\s+/g, "").toUpperCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (items.length >= n) break;
+        items.push({
+          keyword: r.keyword,
+          reason: `월 ${r.total_qc.toLocaleString("ko-KR")}회 검색 · 광고 깊이 ${r.pl_avg_depth} (gap ${Math.round(r.gap).toLocaleString("ko-KR")})`,
+          kind: "fallback",
+          basis: "계산",
+        });
+      }
+      const why =
+        signalState === "missing"
+          ? "신호 테이블 없음"
+          : signalState === "empty"
+            ? "신호 테이블은 있으나 적재된 날짜가 없음"
+            : "오늘자 신호에 해당 키워드 없음";
+      return {
+        items,
+        label: `${why} — 검색량÷광고깊이(gap) 상위로 대체했습니다 [계산]`,
+      };
+    }
+
+    return { items: items.slice(0, n), label: `${parts.join(" · ")} 기준 [계산]` };
+  });
+}
+
+export interface MarketBand {
+  source: string;
+  snapshot_date: string;
+  median: number;
+  p25: number;
+  p75: number;
+  low: number;
+  high: number;
+  sample_n: number;
+}
+
+/**
+ * 키워드의 시장 가격 대역 — 매입 후보가 **같은 급 상품인지** 판정하는 자 역할.
+ *
+ * 🔴 왜 필요한가(실측 2026-08-03): "제습기" 상세에서 시장가는 41만원(진짜 제습기)인데
+ *    매입처 후보 1위는 4,363원짜리 **제습제**였다. 급이 다른 물건이 한 화면에 아무 표시 없이
+ *    섞이면 셀러는 "제습기를 4천원에 떼올 수 있다"고 오독한다.
+ *    배치(danawa)와 라이브 저장분(danawa_live) 중 최신을 쓴다.
+ */
+export function marketBand(keyword: string): DbResult<MarketBand | null> {
+  return withDb((db) => {
+    if (!tableExists(db, "market_price")) return null;
+    const r = db
+      .prepare(
+        `SELECT source, snapshot_date, median, p25, p75, low, high, sample_n
+         FROM market_price
+         WHERE keyword = ? AND source IN ('danawa','danawa_live')
+         ORDER BY snapshot_date DESC LIMIT 1`,
+      )
+      .get(keyword) as MarketBand | undefined;
+    return r ?? null;
+  });
+}
+
+/** 키워드의 분류 — 카테고리별 수수료율 조회에 쓴다(lib/fees.ts) */
+export function keywordCategory(
+  keyword: string,
+): DbResult<{ cat1: string; cat2: string | null; cat_path: string | null } | null> {
+  return withDb((db) => {
+    if (!tableExists(db, "keyword_category")) return null;
+    const r = db
+      .prepare("SELECT cat1, cat2, cat_path FROM keyword_category WHERE keyword = ?")
+      .get(keyword) as { cat1: string; cat2: string | null; cat_path: string | null } | undefined;
+    return r ?? null;
+  });
+}
+
+/** 실스키마 대조 완료(2026-08-04): created_at·coupang_product_id·dome_no·kind·detail·resolved */
+export interface WatchAlert {
+  created_at: string;
+  coupang_product_id: string | null;
+  dome_no: string;
+  /** soldout | price_up | price_down | ship_change | gone */
+  kind: string;
+  detail: string | null;
+  resolved: number | null;
+}
+
+/**
+ * 공급사 감시 경보 — 품절·가격변동(SOURCING-REPORT §4-1 · §7 P2-5).
+ *
+ * 🔴 품절은 **위탁 1번 사망원인**이다. 재고를 내가 안 들고 있어서 품절을 모르고,
+ *    품절 → 판매자점수 하락 → 아이템위너 박탈 → 판매중지로 이어진다.
+ *    적재는 워처(파이썬)가 하고 앱은 읽어서 보여준다.
+ */
+export function watchAlerts(limit = 20): DbResult<WatchAlert[]> {
+  return withDb((db) => {
+    if (!tableExists(db, "watch_alert")) return [];
+    return db
+      .prepare(
+        `SELECT created_at, coupang_product_id, dome_no, kind, detail, resolved
+         FROM watch_alert
+         ORDER BY COALESCE(resolved,0) ASC, created_at DESC
+         LIMIT ?`,
+      )
+      .all(limit) as WatchAlert[];
+  });
+}
+
+/** 감시 대기 사유 — 테이블이 아직 없을 때 화면이 쓸 문구 */
+export const WATCH_PENDING_NOTE =
+  "감시 대기 — 등록 상품이 생기면 자동 감시합니다";
+
+export interface KeywordProduct {
+  /** 도매꾹 상품번호 — 상품 상세 라우트의 키 */
+  dome_no: string;
+  market: string;
+  name: string | null;
+  cost: number | null;
+  deli_fee: number | null;
+  deli_who: string | null;
+  /** 매칭된 시장 상품 */
+  market_name: string | null;
+  market_price: number | null;
+  similarity: number | null;
+  verdict: string | null;
+  verdict_note: string | null;
+  margin: number | null;
+  margin_rate: number | null;
+  matched_date: string | null;
+}
+
+/**
+ * 키워드 → **그 키워드의 상품들**. 가지치기 드릴다운의 마지막 가지.
+ *
+ * 🔴 대표님 방향(2026-08-03): "핵심은 그 제품이야. 그 제품의 원가·판매가·마진이 핵심."
+ *    카테고리·키워드는 상품에 닿기 위한 경로일 뿐이고, 판단은 상품 단위에서 난다.
+ *
+ * 저장분(product_match)만 읽는다 — 도매꾹 실시간 조회는 화면의 버튼(/api/supply)이 한다.
+ */
+export function keywordProducts(keyword: string): DbResult<KeywordProduct[]> {
+  return withDb((db) => {
+    if (!tableExists(db, "product_match")) return [];
+    return db
+      .prepare(
+        `SELECT dome_no, dome_market AS market, dome_name AS name, dome_price AS cost,
+                deli_fee, deli_who, market_name, market_price, similarity,
+                verdict, verdict_note, margin, margin_rate, matched_date
+         FROM (
+           SELECT *, ROW_NUMBER() OVER (
+                    PARTITION BY dome_no ORDER BY matched_date DESC
+                  ) AS rn
+           FROM product_match WHERE keyword = ?
+         ) WHERE rn = 1
+         ORDER BY CASE verdict WHEN 'matched' THEN 0 WHEN 'ambiguous' THEN 1 ELSE 2 END,
+                  COALESCE(margin, -999999999) DESC`,
+      )
+      .all(keyword) as KeywordProduct[];
+  });
+}
+
+/** 상품 상세용 — 상품번호로 저장된 매칭 이력 전량(최신순). */
+export function productByNo(no: string): DbResult<KeywordProduct[]> {
+  return withDb((db) => {
+    if (!tableExists(db, "product_match")) return [];
+    return db
+      .prepare(
+        `SELECT dome_no, dome_market AS market, dome_name AS name, dome_price AS cost,
+                deli_fee, deli_who, market_name, market_price, similarity,
+                verdict, verdict_note, margin, margin_rate, matched_date, keyword
+         FROM product_match WHERE dome_no = ?
+         ORDER BY matched_date DESC`,
+      )
+      .all(no) as (KeywordProduct & { keyword: string })[];
+  });
+}
+
+export interface MarketSegment {
+  seg: number;
+  label: string | null;
+  low: number;
+  high: number;
+  median: number;
+  n: number;
+  source: string;
+  snapshot_date: string;
+}
+
+/**
+ * 키워드 시장의 **가격 급(세그먼트)** — 단일 중앙값이 숨기는 것을 드러낸다.
+ *
+ * 🔴 왜 필요한가(실측 2026-08-03): "제습기" 시장 중앙값 41만원 하나만 보면
+ *    6만원짜리 소형 제습기도 4천원짜리 제습제도 전부 "대역 아래"로 뭉개진다.
+ *    실제로는 압축기식/미니/소모품이 **다른 시장**이고, 셀러는 그중 하나를 고르는 것이다.
+ *
+ * ⚠️ market_segment 는 데이터 쪽에서 채우는 중이라 **테이블은 있어도 행이 0**일 수 있다.
+ *    그때는 빈 배열을 돌려주고 화면이 폴백(단일 대역 4상태 라벨)으로 내려간다.
+ */
+export function marketSegments(keyword: string): DbResult<MarketSegment[]> {
+  return withDb((db) => {
+    if (!tableExists(db, "market_segment")) return [];
+    // 최신 스냅샷 우선 — 같은 날짜면 **LLM 라벨이 있는 출처**를 우선한다.
+    // 라이브 조회는 응답 속도 때문에 라벨을 생략하므로(수집기 설계),
+    // 최신순만 보면 무라벨 danawa_live 가 라벨 있는 배치분을 가린다(실측 2026-08-03:
+    // "고급형 제습기" 라벨이 있는데 화면엔 가격대 문자열만 떴다).
+    const head = db
+      .prepare(
+        `SELECT snapshot_date, source,
+                SUM(CASE WHEN label IS NOT NULL AND TRIM(label) <> ''
+                          AND label NOT LIKE '%~%원' THEN 1 ELSE 0 END) AS labeled
+         FROM market_segment
+         WHERE keyword = ?
+         GROUP BY snapshot_date, source
+         ORDER BY snapshot_date DESC, labeled DESC, source ASC
+         LIMIT 1`,
+      )
+      .get(keyword) as { snapshot_date: string; source: string } | undefined;
+    if (!head) return [];
+    return db
+      .prepare(
+        `SELECT seg, label, low, high, median, n, source, snapshot_date
+         FROM market_segment
+         WHERE keyword = @k AND snapshot_date = @d AND source = @s
+         ORDER BY seg`,
+      )
+      .all({ k: keyword, d: head.snapshot_date, s: head.source }) as MarketSegment[];
+  });
+}
+
+/**
+ * 🔴 **퇴화 세그먼트 판정** — 급 분리가 거짓말이 되는 것을 막는다.
+ *
+ * 실측(2026-08-03): "제습기" market_segment 가 `8,970~1,682,520원` **한 구간**으로 들어왔다.
+ * 급 분리가 아니라 분포 전체를 통째로 담은 것이다. 그대로 쓰면
+ *   "중앙 410,700원 − 최저 원가구성 62,486원 = +348,214원/개"
+ * 라는 숫자가 나오는데, 41만원(압축기식) 시장가에 6만원(소형기) 원가를 붙인 **가짜 마진**이다.
+ *
+ * 구간이 1개뿐인데 상/하한이 10배를 넘으면 "아직 안 나뉜 것"으로 본다.
+ */
+export function isDegenerateSegments(segs: MarketSegment[]): boolean {
+  if (segs.length === 0) return true;
+  if (segs.length > 1) return false;
+  const s = segs[0];
+  return s.low > 0 && s.high / s.low > 10;
+}
+
+/**
+ * 화면·API 가 함께 쓰는 세그먼트 진입점 — 퇴화 판정까지 끝난 값을 준다.
+ * 두 곳이 각자 판정하면 한쪽만 고쳐져 화면과 API 가 어긋난다(SSOT).
+ */
+export function usableSegments(keyword: string): {
+  segs: MarketSegment[];
+  reason: string | null;
+} {
+  const res = marketSegments(keyword);
+  if (!res.ok) return { segs: [], reason: res.reason };
+  const raw = res.data;
+  if (!isDegenerateSegments(raw)) return { segs: raw, reason: null };
+  return {
+    segs: [],
+    reason:
+      raw.length === 0
+        ? "가격 급 분석 중 — 시장가 조회가 끝나면 표시됩니다"
+        : `가격대가 연속적이라 급이 나뉘지 않았습니다 (${raw[0].low.toLocaleString(
+            "ko-KR",
+          )}~${raw[0].high.toLocaleString("ko-KR")}원) — 이 시장은 가격 구간이 끊기지 않아 급별 수익을 따로 내지 않습니다`,
+  };
+}
+
+export interface DomeMatch {
+  dome_no: string;
+  market_name: string | null;
+  market_price: number | null;
+  verdict: string;
+  similarity: number | null;
+  verdict_note: string | null;
+  matched_date: string;
+}
+
+/**
+ * 도매꾹 상품번호 → 상품단위 매칭 결과.
+ * 매입 후보 카드에 "이 상품의 시장 매칭"을 붙여, 후보별로 급이 맞는지 바로 보이게 한다.
+ */
+export function matchesByDomeNo(keyword: string): DbResult<Record<string, DomeMatch>> {
+  return withDb((db) => {
+    if (!tableExists(db, "product_match")) return {};
+    const rows = db
+      .prepare(
+        `SELECT dome_no, market_name, market_price, verdict, similarity, verdict_note, matched_date
+         FROM (
+           SELECT *, ROW_NUMBER() OVER (
+                    PARTITION BY dome_no ORDER BY matched_date DESC
+                  ) AS rn
+           FROM product_match WHERE keyword = ?
+         ) WHERE rn = 1`,
+      )
+      .all(keyword) as DomeMatch[];
+    return Object.fromEntries(rows.map((r) => [String(r.dome_no), r]));
+  });
+}
+
+/**
+ * 시장가 확보 현황 — 화면 문구를 **실데이터에서 파생**시키기 위한 것.
+ * 하드코딩된 "시장가를 못 가져온다"가 실제로는 가져오고 있는데도 계속 떠서
+ * 같은 화면 안에서 모순이 났다(적대 검수 B-7).
+ */
+export function marketCoverage(): DbResult<{
+  keywords: number;
+  latestDate: string | null;
+  sources: string[];
+}> {
+  return withDb((db) => {
+    if (!tableExists(db, "market_price"))
+      return { keywords: 0, latestDate: null, sources: [] };
+    const k = db.prepare("SELECT COUNT(DISTINCT keyword) AS n FROM market_price").get() as {
+      n: number;
+    };
+    const d = db.prepare("SELECT MAX(snapshot_date) AS d FROM market_price").get() as {
+      d: string | null;
+    };
+    const s = db.prepare("SELECT DISTINCT source AS s FROM market_price").all() as {
+      s: string;
+    }[];
+    return { keywords: k.n, latestDate: d?.d ?? null, sources: s.map((x) => x.s) };
+  });
+}
+
+/**
+ * 마지막 수집 실행 상태 — 온디맨드 갱신(/api/refresh)의 판단 근거.
+ * 스케줄러를 쓰지 않으므로(2026-08-03 방향 결정) "언제 마지막으로 돌았나"를
+ * collect_run 에서 직접 읽어 자동 실행 여부를 정한다.
+ */
+export function lastCollectRun(): DbResult<{
+  finishedAt: string | null;
+  startedAt: string | null;
+  running: boolean;
+  tier: string | null;
+}> {
+  return withDb((db) => {
+    const r = db
+      .prepare(
+        `SELECT started_at, finished_at, tier FROM collect_run
+         ORDER BY run_id DESC LIMIT 1`,
+      )
+      .get() as
+      | { started_at: string; finished_at: string | null; tier: string }
+      | undefined;
+    return {
+      finishedAt: r?.finished_at ?? null,
+      startedAt: r?.started_at ?? null,
+      running: Boolean(r && !r.finished_at),
+      tier: r?.tier ?? null,
+    };
+  });
+}
+
+// depthDistribution 은 참조 0건이라 제거했다(2026-08-03 grep 확인).
+// 광고 깊이 분포는 셀러가 그것으로 할 행동이 없는 진단 지표이고 근거는
+// docs/SOURCING.md 에 남아 있다 — 화면에는 판단에 쓰이는 것만 둔다(CLAUDE.md §5).
