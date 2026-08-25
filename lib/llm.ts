@@ -150,6 +150,7 @@ export async function ollamaChat(
     format?: object;
     timeoutMs?: number;
     numPredict?: number;
+    temperature?: number;
   },
 ): Promise<Response> {
   const status = await llmStatus();
@@ -165,7 +166,7 @@ export async function ollamaChat(
       stream: options?.stream ?? false,
       think: false,
       format: options?.format,
-      options: { temperature: 0.15, num_predict: options?.numPredict ?? 700, num_ctx: 32_768 },
+      options: { temperature: options?.temperature ?? 0.15, num_predict: options?.numPredict ?? 700, num_ctx: 32_768 },
     }),
     signal: AbortSignal.timeout(options?.timeoutMs ?? 180_000),
     cache: "no-store",
@@ -205,6 +206,8 @@ export async function llmChat(
     numPredict?: number;
     /** Anthropic 쪽 출력 상한 — 비용 가드라 보수적으로 둔다 */
     maxTokens?: number;
+    /** 판정류는 0 — 같은 입력이 실행마다 뒤집히지 않게 */
+    temperature?: number;
   },
 ): Promise<LlmChatResult> {
   const status = await llmStatus();
@@ -218,6 +221,7 @@ export async function llmChat(
       format: options?.schema,
       timeoutMs: options?.timeoutMs,
       numPredict: options?.numPredict,
+      temperature: options?.temperature,
     });
     const json = (await res.json()) as { message?: { content?: string } };
     return { text: json.message?.content ?? "", provider: "ollama", model: status.model };
@@ -298,6 +302,16 @@ export interface KeywordClassification {
   confidence: number;
 }
 
+/**
+ * 프롬프트가 부적합 예시로 못박은 키워드 — LLM 이 예시조차 무시하고 true 를 주는
+ * 비결정성이 실측됐다(2026-08-26: '밴드'가 1차 판정 false → 재판정 true 로 뒤집힘).
+ * 예시로 명명한 것만큼은 코드가 결정적으로 강제한다. 프롬프트와 이 목록이 SSOT 쌍이다.
+ */
+export const UNFIT_EXAMPLES = new Set([
+  "아반떼", "그랜저", "복숭아", "수박", "워터파크", "헬스장",
+  "밴드", "클립", "시계", "크림", "가방", "신발", "의자",
+]);
+
 /** Anthropic 구조화 출력도 같은 스키마를 쓰므로 additionalProperties 를 닫아둔다. */
 const CLASSIFICATION_FORMAT = {
   type: "object",
@@ -340,18 +354,25 @@ export async function classifyKeywords(keywords: string[]): Promise<KeywordClass
       "sourcingFit: 온라인 위탁판매 셀러가 이 검색어로 팔 구체 상품군을 특정할 수 있으면 true. " +
       "다음은 전부 false — 자동차·전자기기 모델명(아반떼, 그랜저: 검색자는 차를 찾지 용품이 아님), " +
       "신선식품 원물(복숭아, 수박), 장소·시설(워터파크, 헬스장), 여러 뜻으로 갈리는 포괄어(밴드, 클립), " +
-      "브랜드명 단독, 미디어·콘텐츠 제목. 반대로 캠핑의자·차량용청소기·복숭아젤리 같은 구체 상품군은 true. " +
+      "한 단어짜리 대분류급 초포괄어(시계, 크림, 가방, 신발, 의자: 어떤 상품을 원하는지 특정 불가), " +
+      "브랜드명 단독, 미디어·콘텐츠 제목. 반대로 캠핑의자·차량용청소기·손목시계스트랩·수분크림처럼 " +
+      "수식어가 붙어 상품군이 좁혀진 것은 true. " +
       "category와 subcategory는 짧은 한국어 명사로 답합니다.",
     [{ role: "user", content: `다음 키워드를 입력 순서대로 분류하십시오:\n${keywords.join("\n")}` }],
-    { schema: CLASSIFICATION_FORMAT, timeoutMs: 240_000, numPredict: 1200, maxTokens: 2_000 },
+    { schema: CLASSIFICATION_FORMAT, timeoutMs: 240_000, numPredict: 1200, maxTokens: 2_000, temperature: 0 },
   );
   const parsed = JSON.parse(res.text || "{}") as { items?: KeywordClassification[] };
   const items = (parsed.items ?? [])
     .filter((x) => allowed.has(x.keyword) && typeof x.isProduct === "boolean")
     .map((x) => ({
       ...x,
-      // 구모델 응답에 sourcingFit 이 없으면 "판정 안 함"으로 관대하게 true — 거짓 제외 방지
-      sourcingFit: typeof x.sourcingFit === "boolean" ? x.sourcingFit : true,
+      // 구모델 응답에 sourcingFit 이 없으면 "판정 안 함"으로 관대하게 true — 거짓 제외 방지.
+      // 단 프롬프트의 부정 예시는 LLM 답과 무관하게 항상 false(비결정성 가드).
+      sourcingFit: UNFIT_EXAMPLES.has(x.keyword)
+        ? false
+        : typeof x.sourcingFit === "boolean"
+          ? x.sourcingFit
+          : true,
       category: String(x.category ?? "").trim(),
       subcategory: String(x.subcategory ?? "").trim(),
       confidence: Math.max(0, Math.min(1, Number(x.confidence) || 0)),

@@ -567,9 +567,25 @@ export function persistProductMatchRow(db: DatabaseSync, row: ProductMatchRow): 
 }
 
 function matchTargets(db: DatabaseSync, snapshotDate: string): { keyword: string }[] {
+  // 비상품·소싱 부적합 판정 키워드는 대조 예산(회당 LIMIT)에서 뺀다 — 아반떼류에
+  // 도매꾹·시장가 호출을 태우면 그만큼 진짜 후보의 매칭이 늦어진다(2026-08-26).
+  // 분류 테이블이 없는 DB(부분 파이프라인 테스트 등)에선 이 필터만 생략한다.
+  const hasCategory = Boolean(
+    db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='keyword_category'")
+      .get(),
+  );
+  const unfitGate = hasCategory
+    ? `AND NOT EXISTS (
+         SELECT 1 FROM keyword_category c
+         WHERE c.keyword = w.keyword
+           AND (c.is_product = 0 OR COALESCE(c.sourcing_fit, 1) = 0)
+       )`
+    : "";
   return db.prepare(
     `SELECT w.keyword FROM watchlist w
      WHERE w.active=1 AND w.status IN ('confirmed','starred')
+       ${unfitGate}
      ORDER BY CASE WHEN EXISTS(
        SELECT 1 FROM product_match pm WHERE pm.keyword=w.keyword AND pm.matched_date=@date
      ) THEN 1 ELSE 0 END,w.base_qc DESC

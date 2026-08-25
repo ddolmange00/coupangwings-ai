@@ -78,8 +78,10 @@ export function evaluateProductMatch(
   }
 
   const similarity = Math.round(best.similarity * 1000) / 1000;
+  // 🔴 matched 문턱 0.58→0.75 상향(대표님 2026-08-26): 67% 유사도가 "같은 상품"으로
+  //    통과해 아반떼 키워드에 쏘나타 쿠션 마진이 붙었다. 같은 상품 주장은 강한 근거에서만.
   const verdict: MatchVerdict =
-    similarity >= 0.58 ? "matched" : similarity >= 0.38 ? "ambiguous" : "no_match";
+    similarity >= 0.75 ? "matched" : similarity >= 0.5 ? "ambiguous" : "no_match";
   const margin =
     verdict === "matched" && Number.isFinite(input.cost) && input.cost > 0
       ? calcMargin({

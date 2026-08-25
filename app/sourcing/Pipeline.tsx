@@ -153,12 +153,14 @@ export default function Pipeline() {
   });
 
   // 목표 매출이 개당 이익 × 판매량이므로 **개당 순이익이 큰 쪽이 유리하다**(CLAUDE.md §1).
-  // 마진을 아는 것을 먼저 세우고, 그 안에서 순이익 순으로 정렬한다.
+  // 🔴 추천 = 흑자 매칭뿐이다. 흑자가 없다고 적자·미매칭을 "그나마 상위"로 채워 올리면
+  //    적자가 추천으로 둔갑한다(실사고 2026-08-26: 전부 적자인 3장이 추천 그리드에 뜸).
+  //    없으면 없다고 말하고, 나머지는 전부 아래 "추가 확인" 으로 보낸다.
   cards.sort((a, b) => (b.mk?.margin ?? -Infinity) - (a.mk?.margin ?? -Infinity));
-  const profitableCards = cards.filter((card) => card.mk && card.mk.margin > 0);
-  const actionableCards = profitableCards.length > 0 ? profitableCards : cards.slice(0, 3);
+  const actionableCards = cards.filter((card) => card.mk && card.mk.margin > 0);
   const actionableKeywords = new Set(actionableCards.map((card) => card.r.keyword));
   const reviewCards = cards.filter((card) => !actionableKeywords.has(card.r.keyword));
+  const matchedCount = cards.filter((card) => card.match).length;
 
   // 하단 문구를 실제 수집 상태에서 파생시키기 위한 실측값
   const withMarket = cards.filter((c) => c.sell > 0).length;
@@ -177,8 +179,11 @@ export default function Pipeline() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {running && (
-            <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-950/50 dark:text-blue-300">
-              수집 중 {won(running.seeds_ok)}/{won(running.seeds_total)}
+            <span
+              className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-950/50 dark:text-blue-300"
+              title="아래 목록은 직전 수집 기준입니다 — 이번 수집·분류가 끝나면 자동으로 갱신됩니다"
+            >
+              수집 중 {won(running.seeds_ok)}/{won(running.seeds_total)} · 목록은 직전 수집 기준
             </span>
           )}
           <div className="flex overflow-hidden rounded-lg border border-neutral-200 bg-white text-xs dark:border-neutral-800 dark:bg-neutral-900">
@@ -209,6 +214,18 @@ export default function Pipeline() {
         <div className="rounded-2xl border border-dashed border-neutral-300 p-8 text-center text-sm text-neutral-500 dark:border-neutral-700">
           공급 데이터가 아직 없습니다 — 위 <strong>최신 수집</strong> 버튼을 누르면 앱이
           자동으로 모읍니다.
+        </div>
+      ) : actionableCards.length === 0 ? (
+        /* 흑자 상품쌍이 아직 없다 — 적자를 추천으로 둔갑시키지 않고 상태를 그대로 말한다 */
+        <div className="rounded-2xl border border-dashed border-neutral-300 p-8 text-center dark:border-neutral-700">
+          <p className="text-sm font-medium">아직 이익이 확인된 상품이 없습니다</p>
+          <p className="mx-auto mt-2 max-w-lg text-xs leading-relaxed text-neutral-500">
+            상품단위 대조가 붙은 키워드 {won(matchedCount)}개는 전부 적자였고, 나머지{" "}
+            {won(cards.length - matchedCount)}개는 아직 매칭 전입니다. 수집이 돌 때마다
+            검색량 상위 후보부터 자동으로 대조가 쌓입니다
+            {running ? " — 지금 수집이 진행 중입니다." : " — [최신 수집]을 실행해 두십시오."}
+            {" "}적자·미매칭 후보는 아래 <b>추가 확인</b>에서 볼 수 있습니다.
+          </p>
         </div>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
