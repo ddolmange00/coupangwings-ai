@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 /**
  * AI 일꾼 작업 현황 — 수집 파이프라인이 지금 무엇을 하고 있는지 실시간으로 보여준다
@@ -43,6 +43,10 @@ interface Status {
 
 export default function WorkerPanel() {
   const [status, setStatus] = useState<Status | null>(null);
+  // ETA 샘플 — 폴링 사이 처리량으로 남은 시간을 추정한다(설계 A4).
+  // 🔴 샘플 3개 미만이면 말하지 않는다 — 첫 두 값으로 지어내면 "곧 끝나요"의 무한 반복이 된다.
+  const samplesRef = useRef<{ at: number; phase: string; done: number }[]>([]);
+  const [etaText, setEtaText] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -53,6 +57,30 @@ export default function WorkerPanel() {
         const j = (await r.json()) as Status;
         if (!alive) return;
         setStatus(j);
+
+        const samples = samplesRef.current;
+        if (j.running && j.unitsTotal > j.unitsDone) {
+          const last = samples.at(-1);
+          if (!last || last.phase !== j.phase || j.unitsDone < last.done) {
+            samples.push({ at: Date.now(), phase: j.phase ?? "", done: j.unitsDone });
+          }
+          if (samples.length > 6) samples.shift();
+        } else {
+          samples.length = 0;
+        }
+        if (samples.length >= 3 && j.running) {
+          const first = samples[0];
+          const last = samples.at(-1)!;
+          const rate = (last.done - first.done) / Math.max(1, (last.at - first.at) / 1000);
+          setEtaText(
+            rate > 0
+              ? `예상 남은 시간 약 ${Math.max(1, Math.round((j.unitsTotal - j.unitsDone) / rate / 60))}분`
+              : "예상 시간 계산 중…",
+          );
+        } else {
+          setEtaText(j.running ? "예상 시간 계산 중…" : null);
+        }
+
         // 돌고 있을 때만 촘촘히 — 안 돌면 느긋하게(30초) 확인만 한다
         timer = setTimeout(tick, j.running ? 2_500 : 30_000);
       } catch {
@@ -98,6 +126,7 @@ export default function WorkerPanel() {
             {status.unitsDone.toLocaleString()}/{status.unitsTotal.toLocaleString()}개 처리
             {status.unitsFailed > 0 && ` · 실패 ${status.unitsFailed}`}
             {status.rowsWritten > 0 && ` · 적재 ${status.rowsWritten.toLocaleString()}행`}
+            {etaText && ` · ${etaText}`}
           </p>
         </div>
       </div>
