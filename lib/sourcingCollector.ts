@@ -92,6 +92,7 @@ export function ensureSourcingDb(): void {
         source TEXT,
         confidence REAL,
         is_product INTEGER,
+        sourcing_fit INTEGER,
         product_note TEXT,
         classified_at TEXT NOT NULL DEFAULT ''
       );
@@ -136,6 +137,7 @@ export function ensureSourcingDb(): void {
       if (!columns(table).has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${declaration}`);
     };
     addColumn("keyword_category", "product_note", "TEXT");
+    addColumn("keyword_category", "sourcing_fit", "INTEGER");
     addColumn("keyword_category", "classified_at", "TEXT NOT NULL DEFAULT ''");
     addColumn("seed_universe", "cat1", "TEXT");
     addColumn("seed_universe", "cat2", "TEXT");
@@ -320,12 +322,13 @@ async function classifyTopKeywords(
 
   const upsert = db.prepare(`
     INSERT INTO keyword_category(
-      keyword, cat1, cat2, cat_path, source, confidence, is_product, product_note, classified_at
+      keyword, cat1, cat2, cat_path, source, confidence, is_product, sourcing_fit, product_note, classified_at
     )
-    VALUES(@keyword, @cat1, @cat2, @catPath, @source, @confidence, @isProduct, NULL, @classifiedAt)
+    VALUES(@keyword, @cat1, @cat2, @catPath, @source, @confidence, @isProduct, @sourcingFit, NULL, @classifiedAt)
     ON CONFLICT(keyword) DO UPDATE SET
       cat1=excluded.cat1, cat2=excluded.cat2, cat_path=excluded.cat_path,
       source=excluded.source, confidence=excluded.confidence, is_product=excluded.is_product,
+      sourcing_fit=excluded.sourcing_fit,
       product_note=NULL, classified_at=excluded.classified_at
   `);
   let count = 0;
@@ -344,6 +347,7 @@ async function classifyTopKeywords(
           source: `${classified.provider}:${classified.model}`,
           confidence: item.confidence,
           isProduct: item.isProduct ? 1 : 0,
+          sourcingFit: item.sourcingFit ? 1 : 0,
           classifiedAt: new Date().toISOString(),
         });
         count += 1;

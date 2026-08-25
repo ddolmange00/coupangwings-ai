@@ -100,13 +100,31 @@ function columnExists(db: DB, table: string, column: string): boolean {
   }
 }
 
-/** 비상품 판정(is_product=0) 키워드를 걸러내는 술어.
- *  판정 전(NULL)은 통과 — LLM 배치 판정이 진행될수록 비상품이 자동으로 사라진다.
- *  컬럼이 아직 없으면 빈 문자열(필터 없음). alias 는 keyword_category 테이블의 것. */
+/** 비상품(is_product=0)·소싱 부적합(sourcing_fit=0) 키워드를 걸러내는 술어.
+ *  sourcing_fit 은 "상품이긴 한데 팔 상품을 특정할 수 없는" 축이다 — 아반떼(차 모델명)·
+ *  복숭아(신선 원물)·워터파크(장소)·밴드(포괄 모호어)가 상품 판정을 통과해 추천 후보에
+ *  올랐던 실사고(대표님 2026-08-26)의 재발 방지 게이트.
+ *  판정 전(NULL)은 통과 — LLM 배치 판정이 진행될수록 자동으로 정제된다.
+ *  컬럼이 아직 없으면 그 항만 생략(리포트를 죽이지 않음). alias 는 keyword_category 의 것. */
 function productFilter(db: DB, alias: string): string {
-  return columnExists(db, "keyword_category", "is_product")
-    ? ` AND COALESCE(${alias}.is_product, 1) = 1`
-    : "";
+  let sql = "";
+  if (columnExists(db, "keyword_category", "is_product")) {
+    sql += ` AND COALESCE(${alias}.is_product, 1) = 1`;
+  }
+  if (columnExists(db, "keyword_category", "sourcing_fit")) {
+    sql += ` AND COALESCE(${alias}.sourcing_fit, 1) = 1`;
+  }
+  return sql;
+}
+
+/** NOT EXISTS 형 소비처(추천 후보·변화 추세)용 — 부적합 판정이 하나라도 있으면 제외 */
+function unfitExists(db: DB, keywordExpr: string): string {
+  const conds: string[] = [];
+  if (columnExists(db, "keyword_category", "is_product")) conds.push("c.is_product = 0");
+  if (columnExists(db, "keyword_category", "sourcing_fit")) conds.push("c.sourcing_fit = 0");
+  if (conds.length === 0) return "";
+  return `NOT EXISTS (SELECT 1 FROM keyword_category c
+                      WHERE c.keyword = ${keywordExpr} AND (${conds.join(" OR ")}))`;
 }
 
 function latestSnapshot(db: DB): string | null {
@@ -464,12 +482,12 @@ export function confirmedSupply(limit = 60): DbResult<SupplyRow[]> {  return wit
          ) kd ON kd.keyword = ls.keyword
          ${marketJoin}
          ${
-           /* 비상품(KT·헬스장 류)은 공급건수가 있어도 소싱 카드에 올리지 않는다.
+           /* 비상품·소싱 부적합은 공급건수가 있어도 소싱 카드에 올리지 않는다.
               분류 테이블/컬럼이 아직 없으면 필터를 아예 생략 — 리포트를 죽이지 않는다. */
-           columnExists(db, "keyword_category", "is_product")
-             ? `WHERE NOT EXISTS (SELECT 1 FROM keyword_category c
-                                  WHERE c.keyword = ls.keyword AND c.is_product = 0)`
-             : ""
+           (() => {
+             const gate = unfitExists(db, "ls.keyword");
+             return gate ? `WHERE ${gate}` : "";
+           })()
          }
          ORDER BY w.base_qc DESC
          LIMIT @limit`,
@@ -1825,12 +1843,10 @@ export function keywordTrends(limit = 20): DbResult<KeywordTrends> {
       );
     }
     const [latestDate, prevDate] = [days[0].d, days[1].d];
-    // 비상품(말복·웹툰·계산기 류) 제외 — 소싱 화면에 뉴스·서비스 검색어를 올리지 않는다
+    // 비상품·소싱 부적합(말복·웹툰·아반떼·복숭아 류) 제외 — 소싱 화면에 올리지 않는다
     //(대표님 2026-08-26 "소싱 관련된 것만"). 분류 전(NULL)은 통과 — LLM 판정이 쌓일수록 정제된다.
-    const noNonProduct = columnExists(db, "keyword_category", "is_product")
-      ? `AND NOT EXISTS (SELECT 1 FROM keyword_category c
-                         WHERE c.keyword = a.keyword AND c.is_product = 0)`
-      : "";
+    const unfitGate = unfitExists(db, "a.keyword");
+    const noNonProduct = unfitGate ? `AND ${unfitGate}` : "";
     const deltas = db
       .prepare(
         `SELECT a.keyword,

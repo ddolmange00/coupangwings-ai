@@ -27,7 +27,8 @@ export async function GET() {
       const res = await classifyKeywords(items.map((t) => t.keyword));
       classifyCache = {
         at: now,
-        verdicts: new Map(res.items.map((x) => [x.keyword, x.isProduct])),
+        // 상품이면서 소싱 검색어로도 적합한 것만 통과(아반떼·복숭아 류 차단)
+        verdicts: new Map(res.items.map((x) => [x.keyword, x.isProduct && x.sourcingFit])),
       };
     }
     const verdicts = classifyCache.verdicts;

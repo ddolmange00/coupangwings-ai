@@ -286,6 +286,13 @@ export function ollamaTextStream(body: ReadableStream<Uint8Array>): ReadableStre
 export interface KeywordClassification {
   keyword: string;
   isProduct: boolean;
+  /**
+   * 소싱 검색어로서의 적합성 — isProduct 와 다른 축이다(대표님 2026-08-26 실사고:
+   * 아반떼·복숭아·밴드·워터파크가 "상품"이라 통과해 추천 후보에 올랐다).
+   * false = 차량·기기 모델명(그 자체를 팔 수 없음), 신선 원물, 장소·시설,
+   *         뜻이 여러 개로 갈리는 포괄어 등 "이 검색어로 팔 구체 상품을 특정할 수 없는" 것.
+   */
+  sourcingFit: boolean;
   category: string;
   subcategory: string;
   confidence: number;
@@ -302,12 +309,13 @@ const CLASSIFICATION_FORMAT = {
         properties: {
           keyword: { type: "string" },
           isProduct: { type: "boolean" },
+          sourcingFit: { type: "boolean" },
           category: { type: "string" },
           subcategory: { type: "string" },
           confidence: { type: "number" },
         },
         additionalProperties: false,
-        required: ["keyword", "isProduct", "category", "subcategory", "confidence"],
+        required: ["keyword", "isProduct", "sourcingFit", "category", "subcategory", "confidence"],
       },
     },
   },
@@ -327,7 +335,13 @@ export async function classifyKeywords(keywords: string[]): Promise<KeywordClass
   if (keywords.length === 0) return { items: [], provider: "none", model: "" };
   const allowed = new Set(keywords);
   const res = await llmChat(
-    "쿠팡 상품 소싱 키워드 분류기입니다. 검색량이나 가격을 만들지 말고, 입력 키워드만 분류합니다. 서비스·장소·인물·뉴스·금융·도박 검색어는 상품이 아닙니다. category와 subcategory는 짧은 한국어 명사로 답합니다.",
+    "쿠팡 상품 소싱 키워드 분류기입니다. 검색량이나 가격을 만들지 말고, 입력 키워드만 분류합니다. " +
+      "isProduct: 서비스·장소·인물·뉴스·금융·도박 검색어는 상품이 아닙니다. " +
+      "sourcingFit: 온라인 위탁판매 셀러가 이 검색어로 팔 구체 상품군을 특정할 수 있으면 true. " +
+      "다음은 전부 false — 자동차·전자기기 모델명(아반떼, 그랜저: 검색자는 차를 찾지 용품이 아님), " +
+      "신선식품 원물(복숭아, 수박), 장소·시설(워터파크, 헬스장), 여러 뜻으로 갈리는 포괄어(밴드, 클립), " +
+      "브랜드명 단독, 미디어·콘텐츠 제목. 반대로 캠핑의자·차량용청소기·복숭아젤리 같은 구체 상품군은 true. " +
+      "category와 subcategory는 짧은 한국어 명사로 답합니다.",
     [{ role: "user", content: `다음 키워드를 입력 순서대로 분류하십시오:\n${keywords.join("\n")}` }],
     { schema: CLASSIFICATION_FORMAT, timeoutMs: 240_000, numPredict: 1200, maxTokens: 2_000 },
   );
@@ -336,6 +350,8 @@ export async function classifyKeywords(keywords: string[]): Promise<KeywordClass
     .filter((x) => allowed.has(x.keyword) && typeof x.isProduct === "boolean")
     .map((x) => ({
       ...x,
+      // 구모델 응답에 sourcingFit 이 없으면 "판정 안 함"으로 관대하게 true — 거짓 제외 방지
+      sourcingFit: typeof x.sourcingFit === "boolean" ? x.sourcingFit : true,
       category: String(x.category ?? "").trim(),
       subcategory: String(x.subcategory ?? "").trim(),
       confidence: Math.max(0, Math.min(1, Number(x.confidence) || 0)),
