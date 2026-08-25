@@ -1,8 +1,10 @@
 @import "tailwindcss";
 
+/* macOS 는 신호등 버튼 높이(36px)가 필요하고, Windows/Linux 는 로고가 창 상단에
+   딱 붙어 잘려 보이지 않게 숨을 조금만 준다(대표님 실측 스크린샷 2026-08-26). */
 html[data-platform="win32"] .desktop-title-spacer,
 html[data-platform="linux"] .desktop-title-spacer {
-  display: none;
+  height: 0.75rem;
 }
 
 :root {

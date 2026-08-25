@@ -10,12 +10,15 @@ import { RefreshButton } from "@/app/RefreshControls";
  */
 export type SourcingTab = "picks" | "topics" | "keywords" | "trends" | "categories";
 
+/**
+ * 주제 탐색 탭은 키워드 검색 안의 "카테고리 탐색"으로 통합됐다(대표님 2026-08-26
+ * "소주제가 따로따로 나오니 정신없다"). /sourcing/topics 는 리다이렉트만 남는다.
+ */
 const TABS: { key: SourcingTab; href: string; label: string }[] = [
   { key: "picks", href: "/sourcing", label: "추천 후보" },
-  { key: "topics", href: "/sourcing/topics", label: "주제 탐색" },
   { key: "keywords", href: "/sourcing/keywords", label: "키워드 검색" },
   { key: "trends", href: "/sourcing/trends", label: "변화 추세" },
-  { key: "categories", href: "/sourcing/categories", label: "카테고리" },
+  { key: "categories", href: "/sourcing/categories", label: "카테고리 관리" },
 ];
 
 export default function SourcingChrome({

@@ -96,3 +96,116 @@ export function bidLadder(topBid: number | null): number[] {
   const round10 = (n: number) => Math.max(70, Math.ceil(n / 10) * 10);
   return [round10(topBid * 0.5), round10(topBid), round10(topBid * 2)];
 }
+
+// ─────────────────────────────────────────────────────────────────────────
+// 키워드 메리트 판정 — "광고를 하겠다"가 아니라 "이 키워드가 진짜 좋은 키워드인가"
+// (대표님 2026-08-26: 광고비 표가 아니라 숨은 꿀 키워드 여부를 판정하는 게 목적)
+// ─────────────────────────────────────────────────────────────────────────
+
+export interface MeritInput {
+  /** 월 검색량(PC+모바일) */
+  totalQc: number;
+  /** 평균 광고 깊이 0~10 — 광고주가 얼마나 붙어 있나(경쟁 대리) */
+  plAvgDepth: number;
+  /** 네이버 경쟁도 라벨(낮음/중간/높음) — 타이브레이크용 */
+  compIdx: string;
+  /** 시나리오 중 최저 매출대비 광고비율(실측 Estimate). 계산 불가면 null */
+  bestAdRate: number | null;
+  /** 그 시나리오의 한 건당 광고비. 계산 불가면 null */
+  adCostPerOrder: number | null;
+  /** 무광고 개당 순익. 시장가·매입가 미확정이면 null */
+  baseMargin: number | null;
+}
+
+export type MeritGrade = "숨은 꿀" | "좋음" | "보통" | "비추" | "판정 보류";
+
+export interface MeritVerdict {
+  grade: MeritGrade;
+  /** 한 줄 결론 */
+  headline: string;
+  /** 판정 근거 — 신호별 사실 문장(추측 없음) */
+  reasons: string[];
+}
+
+/**
+ * 실측 신호 3축으로 판정한다: ①수요(검색량) ②경쟁(광고 깊이) ③광고 효율(매출대비 광고비율).
+ * 🔴 시장가·마진이 없으면 "좋다/나쁘다"를 지어내지 않고 보류로 말한다 — 있는 신호만 근거로 남긴다.
+ */
+export function keywordMerit(x: MeritInput): MeritVerdict {
+  const reasons: string[] = [];
+  const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
+
+  // ① 수요
+  const demandHigh = x.totalQc >= 30_000;
+  const demandOk = x.totalQc >= 5_000;
+  const demandMin = x.totalQc >= 3_000;
+  reasons.push(
+    `수요: 월 ${x.totalQc.toLocaleString("ko-KR")}회 — ${
+      demandHigh ? "큰 시장" : demandOk ? "충분" : demandMin ? "기준(3천) 통과" : "기준 미달"
+    }`,
+  );
+
+  // ② 경쟁(광고 깊이 = 그 키워드에 입찰 중인 광고주 수의 대리)
+  const compLoose = x.plAvgDepth > 0 && x.plAvgDepth <= 6;
+  const compSaturated = x.plAvgDepth >= 9;
+  reasons.push(
+    `경쟁: 광고 깊이 ${x.plAvgDepth || "미상"}${x.compIdx ? ` · 경쟁도 ${x.compIdx}` : ""} — ${
+      x.plAvgDepth === 0 ? "광고 신호 없음" : compLoose ? "여유" : compSaturated ? "포화" : "보통"
+    }`,
+  );
+
+  // ③ 광고 효율 — 실측 Estimate 기반
+  if (x.bestAdRate != null) {
+    reasons.push(
+      `광고 효율: 매출의 ${pct(x.bestAdRate)}가 광고비 (통설 10% 대비 ${
+        x.bestAdRate <= 0.1 ? "싸다" : x.bestAdRate <= 0.2 ? "감당 가능" : "비싸다"
+      })`,
+    );
+  } else {
+    reasons.push("광고 효율: 시장가 미확정이라 매출대비 비율 계산 불가");
+  }
+  if (x.adCostPerOrder != null && x.baseMargin != null) {
+    const survives = x.baseMargin - x.adCostPerOrder;
+    reasons.push(
+      `광고 후 마진: 무광고 ${x.baseMargin.toLocaleString("ko-KR")}원 − 건당 광고 ${x.adCostPerOrder.toLocaleString(
+        "ko-KR",
+      )}원 = ${survives > 0 ? "+" : ""}${survives.toLocaleString("ko-KR")}원/개`,
+    );
+  }
+
+  // 종합 — 마진·광고비율을 모르면 보류(지어내지 않는다)
+  if (!demandMin) {
+    return { grade: "비추", headline: "수요가 후보 기준(월 3,000회)에 못 미칩니다", reasons };
+  }
+  if (x.bestAdRate == null) {
+    return {
+      grade: "판정 보류",
+      headline: "수요·경쟁 신호는 있으나 시장가·마진이 없어 광고 효율을 판정할 수 없습니다",
+      reasons,
+    };
+  }
+  const adKnown = x.adCostPerOrder != null && x.baseMargin != null;
+  const adSurvives = adKnown && (x.baseMargin as number) > (x.adCostPerOrder as number);
+  if ((adKnown && !adSurvives) || x.bestAdRate > 0.3) {
+    return {
+      grade: "비추",
+      headline: "광고 시장이 과열 — 광고를 태우면 마진이 사라집니다. 무광고 또는 다른 키워드가 유리합니다",
+      reasons,
+    };
+  }
+  if (demandOk && compLoose && x.bestAdRate <= 0.1) {
+    return {
+      grade: "숨은 꿀",
+      headline: "수요는 충분한데 광고 경쟁이 덜 붙었습니다 — 진입 적기 신호입니다",
+      reasons,
+    };
+  }
+  if (x.bestAdRate <= 0.15 && (!adKnown || adSurvives)) {
+    return { grade: "좋음", headline: "광고를 포함해도 마진이 남는 정상 시장입니다", reasons };
+  }
+  return {
+    grade: "보통",
+    headline: "진입은 가능하나 광고 의존 시 마진이 얇아집니다 — 무광고 상위노출 전략이 안전합니다",
+    reasons,
+  };
+}

@@ -1,4 +1,5 @@
-import { sourcingCandidates, dbStatus } from "@/lib/db";
+import { sourcingCandidates, dbStatus, activeSeedTree } from "@/lib/db";
+import Link from "next/link";
 import SourcingRow from "../SourcingRow";
 import SourcingChrome from "../SourcingTabs";
 import DirectPreviewCard from "./DirectPreviewCard";
@@ -95,6 +96,7 @@ export default async function SourcingKeywords({
         /* 수집 목록에 없는 키워드도 즉석 분석 — 검색한 그 순간 답한다(설계 B0) */
         <DirectPreviewCard q={q} />
       ) : (
+        <>
         <div className="flex flex-wrap gap-2">
           {PRESETS.map((p) => (
             <a
@@ -110,6 +112,28 @@ export default async function SourcingKeywords({
             </a>
           ))}
         </div>
+
+        {/* ── 카테고리 탐색(대표님 2026-08-26 IA) — 등록 카테고리 → 소주제 → 키워드로 내려간다.
+              구 "주제 탐색" 탭의 통합 지점: 소주제 클릭이 세부 키워드 전개(topics/[seed])로 간다. */}
+        {sp.seed ? (
+          <div className="flex items-center gap-2 text-sm">
+            <span className="rounded-full bg-neutral-900 px-3 py-1 text-xs font-medium text-white dark:bg-white dark:text-neutral-900">
+              소주제: {sp.seed}
+            </span>
+            <Link
+              href={`/sourcing/topics/${encodeURIComponent(sp.seed)}`}
+              className="text-xs text-neutral-500 underline-offset-2 hover:underline"
+            >
+              추이·상태까지 자세히 →
+            </Link>
+            <a href="/sourcing/keywords" className="text-xs text-neutral-400 underline-offset-2 hover:underline">
+              해제
+            </a>
+          </div>
+        ) : (
+          <CategoryExplorer />
+        )}
+        </>
       )}
 
       {!q && preset.key === "naive" && (
@@ -179,5 +203,77 @@ export default async function SourcingKeywords({
         </table>
       </div>
     </div>
+  );
+}
+
+const compactQc = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000) / 10}만` : n.toLocaleString("ko-KR"));
+
+/**
+ * 등록 카테고리 → 소주제 드릴다운(구 주제 탐색 통합).
+ * 데이터 SSOT = activeSeedTree(수집 활성 시드 = 카테고리 관리 탭의 설정 범위).
+ */
+function CategoryExplorer() {
+  const res = cachedSync("sourcing:activeSeedTree", () => activeSeedTree()).data;
+  if (!res.ok) {
+    return (
+      <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400">
+        카테고리 트리 조회 실패 — {res.reason}
+      </p>
+    );
+  }
+  const bySeed = res.data.filter((t) => t.candidates > 0);
+  if (bySeed.length === 0) {
+    return (
+      <p className="rounded-lg border border-dashed border-neutral-300 px-4 py-6 text-center text-xs text-neutral-500 dark:border-neutral-700">
+        수집된 소주제가 없습니다 — [카테고리 관리] 탭에서 수집 범위를 고르고 [최신 수집]을 실행하십시오.
+      </p>
+    );
+  }
+  const groups = new Map<string, typeof bySeed>();
+  for (const t of bySeed) {
+    const key = t.cat1 ?? "기타";
+    const arr = groups.get(key) ?? [];
+    arr.push(t);
+    groups.set(key, arr);
+  }
+  const sorted = [...groups.entries()].sort(
+    (a, b) => b[1].reduce((s, x) => s + x.totalQc, 0) - a[1].reduce((s, x) => s + x.totalQc, 0),
+  );
+
+  return (
+    <section className="rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
+      <div className="flex items-baseline justify-between border-b border-neutral-100 px-4 py-3 dark:border-neutral-800">
+        <h2 className="text-sm font-semibold">카테고리 탐색</h2>
+        <span className="text-[11px] text-neutral-400">
+          등록 카테고리 → 소주제 → 키워드 · 소주제 {bySeed.length}개
+        </span>
+      </div>
+      <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
+        {sorted.map(([cat1, seeds]) => (
+          <details key={cat1} className="group">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-2.5 text-sm transition hover:bg-neutral-50 dark:hover:bg-neutral-800/40">
+              <span className="font-medium">{cat1}</span>
+              <span className="flex items-center gap-3 text-[11px] text-neutral-400">
+                <span>소주제 {seeds.length} · 월 노출 합 {compactQc(seeds.reduce((s, x) => s + x.totalQc, 0))}</span>
+                <span className="transition group-open:rotate-180">⌄</span>
+              </span>
+            </summary>
+            <div className="flex flex-wrap gap-1.5 px-4 pb-3.5 pt-0.5">
+              {seeds.map((t) => (
+                <a
+                  key={t.seed}
+                  href={`/sourcing/keywords?seed=${encodeURIComponent(t.seed)}`}
+                  title={`${t.path || t.seed} · 키워드 ${t.candidates.toLocaleString("ko-KR")}개`}
+                  className="rounded-lg border border-neutral-200 px-2.5 py-1 text-xs text-neutral-700 transition hover:border-neutral-400 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:border-neutral-500 dark:hover:bg-neutral-800"
+                >
+                  {t.seed}
+                  <span className="ml-1.5 tabular-nums text-neutral-400">{compactQc(t.totalQc)}</span>
+                </a>
+              ))}
+            </div>
+          </details>
+        ))}
+      </div>
+    </section>
   );
 }

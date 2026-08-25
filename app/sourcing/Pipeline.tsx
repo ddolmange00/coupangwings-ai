@@ -1,4 +1,4 @@
-import { confirmedSupply, gateSummary, collectRuns, bestMatches, latestCompetition } from "@/lib/db";
+import { confirmedSupply, gateSummary, collectRuns, bestMatches, latestCompetition, activeSeedTree } from "@/lib/db";
 import { cachedSync } from "@/lib/coupangCache";
 import { calcMargin, calcAdvanced, DEFAULT_CATEGORY_FEE, PAYMENT_FEE_RATE, VAT_RATE } from "@/lib/margin";
 import { aovGrade, ordersNeeded, priceComparable, manwon } from "@/lib/goal";
@@ -54,6 +54,9 @@ export default function Pipeline() {
   // 경쟁 강도 근거(설계 C7) — "왜 이 상품인가" 한 줄의 재료. 없으면 그 줄은 말하지 않는다.
   const compRes = cachedSync("sourcing:latestCompetition", () => latestCompetition()).data;
   const comp = compRes.ok ? compRes.data : {};
+  // 등록 카테고리(집중 수집과 같은 범위) — 추천 후보는 이 안에서만 찾는다(대표님 2026-08-26).
+  const seedTreeRes = cachedSync("sourcing:activeSeedTree", () => activeSeedTree()).data;
+  const activeSeeds = new Set((seedTreeRes.ok ? seedTreeRes.data : []).map((t) => t.seed));
 
   if (!gate) {
     // 🔴 "저장소를 열지 못했습니다"라고 뭉뚱그리지 않는다 — 실제 사유를 그대로 보여준다
@@ -74,7 +77,12 @@ export default function Pipeline() {
   const rejected = gate.counts.rejected ?? 0;
   const running = runs.find((r) => !r.finished_at);
 
-  const cards = rows.map((r) => {
+  // 등록 카테고리 밖(다른 시드에서 온) 후보는 제외 — 직접 추가(시드 없음)는 항상 남긴다.
+  const inFocus = (seed: string | null) =>
+    activeSeeds.size === 0 || seed == null || activeSeeds.has(seed);
+  const outOfFocusCount = rows.filter((r) => !inFocus(r.seed)).length;
+
+  const cards = rows.filter((r) => inFocus(r.seed)).map((r) => {
     // 상품단위 매칭이 붙었으면 **그 짝의 가격·배송비**를 쓴다 — 키워드 대표값보다 정확하고,
     // 상세 페이지와 규칙이 같아야 두 화면의 마진이 어긋나지 않는다(적대 검수 B-9).
     const match = bm[r.keyword];
@@ -92,10 +100,10 @@ export default function Pipeline() {
       shippingFee: shipFee,
       shippingBearer: shipWho,
     }).breakEvenPrice;
-    // 시장가 기준 마진 — 매칭이 없으면 **같은 급의 물건일 때만** 계산한다.
-    // 키워드가 같아도 도매는 부품, 소매는 완성품인 경우가 많다(priceComparable 주석).
-    // matched 인데 market_price 가 NULL 이면 있는 데이터(배치 시장가)로 폴백한다(B-10).
-    const sell = match?.market_price || (r.market_median ?? 0);
+    // 🔴 마진은 **같은 상품으로 판정된 짝(product_match)** 에서만 계산한다(대표님 2026-08-26
+    //    "계산기 A 매입가를 계산기 B 판매가로 마진 내지 마라"). 키워드 검색결과 평균가는
+    //    다른 상품이 섞인 값이라 마진의 근거가 아니다 — 아래에서 '참고'로만 보여준다.
+    const sell = match?.market_price ?? 0;
     const cmp = priceComparable(cost, sell, { productMatched: Boolean(match?.market_price) });
     const mk =
       sell && cmp.ok
@@ -161,7 +169,10 @@ export default function Pipeline() {
         <div>
           <h2 className="text-base font-semibold">지금 볼 후보</h2>
           <p className="mt-1 text-sm text-neutral-500">
-            공급과 시장가가 확인된 후보 중 개당 순이익이 큰 순서입니다.
+            등록한 카테고리 안에서, <b>같은 상품으로 확인된 매입·판매 짝</b>의 개당 순이익 순입니다.
+            {outOfFocusCount > 0 && (
+              <span className="ml-1 text-neutral-400">카테고리 밖 {won(outOfFocusCount)}건 제외</span>
+            )}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -211,7 +222,15 @@ export default function Pipeline() {
                 className="block p-4"
               >
               <div className="flex items-baseline justify-between gap-2">
-                <span className="truncate text-sm font-semibold">{r.keyword}</span>
+                <span className="flex min-w-0 items-baseline gap-1.5">
+                  <span className="truncate text-sm font-semibold">{r.keyword}</span>
+                  {/* 상품이 속한 가장 가까운 소주제(시드) — 카테고리 탐색으로 이어진다 */}
+                  {r.seed && r.seed !== r.keyword && (
+                    <span className="shrink-0 rounded bg-neutral-100 px-1.5 py-px text-[10px] text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
+                      {r.seed}
+                    </span>
+                  )}
+                </span>
                 <span className="shrink-0 text-xs text-neutral-400">
                   월 {compact(r.base_qc)}회 검색
                 </span>
@@ -372,11 +391,15 @@ export default function Pipeline() {
                   <>
                     <div className="flex justify-between">
                       <span className="text-neutral-500">공급 {won(r.supply_count)}건</span>
-                      <span className="text-neutral-400">
-                        {sell ? "마진 계산 불가" : "시장가 미수집"}
-                      </span>
+                      <span className="text-amber-600 dark:text-amber-400">상품 매칭 필요</span>
                     </div>
-                    {/* 🔴 왜 계산을 안 했는지 반드시 말한다 — 조용히 비우지 않는다(§3.4) */}
+                    {/* 🔴 키워드 평균가는 참고일 뿐 — 다른 상품이 섞여 마진 근거로 쓰지 않는다 */}
+                    {r.market_median != null && r.market_median > 0 && (
+                      <p className="text-[11px] text-neutral-400">
+                        시장가 평균 {won(r.market_median)}원 (표본 {r.market_n ?? "?"} · 참고용 —
+                        같은 상품 보장 없음). 심사에서 [상품 대조]를 실행하면 정확한 마진이 잡힙니다.
+                      </p>
+                    )}
                     {sell > 0 && !cmp.ok && (
                       <p className="rounded bg-amber-50 px-2 py-1 text-[11px] leading-snug text-amber-800 dark:bg-amber-950/40 dark:text-amber-400">
                         {cmp.reason}
@@ -409,7 +432,7 @@ export default function Pipeline() {
           <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3.5 text-sm font-medium">
             <span>
               추가 확인이 필요한 후보
-              <span className="ml-2 font-normal text-neutral-400">{reviewCards.length}개 · 적자 또는 가격 비교 미완료</span>
+              <span className="ml-2 font-normal text-neutral-400">{reviewCards.length}개 · 적자 또는 상품 매칭 미완료</span>
             </span>
             <span className="text-neutral-400 transition group-open:rotate-180">⌄</span>
           </summary>

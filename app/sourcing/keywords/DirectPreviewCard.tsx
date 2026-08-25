@@ -28,7 +28,7 @@ interface PreviewOut {
   } | null;
   bids?: { position: number; bid: number | null }[];
   bidsReason?: string;
-  related?: { keyword: string; totalQc: number; compIdx: string; depth: number }[];
+  related?: { keyword: string; totalQc: number; compIdx: string; depth: number; direct: boolean }[];
   relatedReason?: string;
   blocked?: boolean;
   blockReason?: string;
@@ -169,14 +169,24 @@ export default function DirectPreviewCard({ q }: { q: string }) {
           {data.related && data.related.length > 0 && (
             <div className="border-t border-neutral-100 pt-3 dark:border-neutral-800">
               <p className="mb-2 text-xs font-medium text-neutral-500">
-                연관 키워드 <span className="font-normal text-neutral-400">— 네이버 검색광고 실시간 · 관련성 순</span>
+                연관 키워드{" "}
+                <span className="font-normal text-neutral-400">
+                  — 네이버 검색광고 실시간
+                  {data.related.some((r) => !r.direct) &&
+                    " · 직접 포함 연관어가 적어 카테고리 연관어(회색)를 보충했습니다"}
+                </span>
               </p>
               <ul className="grid gap-x-6 gap-y-1.5 sm:grid-cols-2">
                 {data.related.map((r) => (
                   <li key={r.keyword} className="flex items-center gap-2 text-xs">
                     <Link
                       href={`/sourcing/keywords?q=${encodeURIComponent(r.keyword)}`}
-                      className="min-w-0 flex-1 truncate font-medium text-neutral-700 underline-offset-2 hover:underline dark:text-neutral-300"
+                      title={r.direct ? undefined : "검색어를 포함하지 않는 광고 카테고리 연관어입니다"}
+                      className={`min-w-0 flex-1 truncate font-medium underline-offset-2 hover:underline ${
+                        r.direct
+                          ? "text-neutral-700 dark:text-neutral-300"
+                          : "text-neutral-400 dark:text-neutral-500"
+                      }`}
                     >
                       {r.keyword}
                     </Link>

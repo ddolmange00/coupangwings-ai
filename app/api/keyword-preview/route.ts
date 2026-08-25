@@ -39,6 +39,8 @@ interface PreviewOut {
     totalQc: number;
     compIdx: string;
     depth: number;
+    /** false = 검색어 미포함(광고 카테고리 연관어) */
+    direct: boolean;
   }[];
   relatedReason?: string;
   /** 순위별 평균 입찰가(실측, 설계 Q1/D13 해소) — 광고비 가정의 근거 */
@@ -79,12 +81,23 @@ function refineRelated(list: KeywordRow[], q: string, limit = 12) {
         nk.includes(nq) || tokens.some((t) => nk.includes(t)) || (nq.length >= 2 && nq.includes(nk));
       return { row, apiRank, containsToken };
     })
-    .filter((x) => x.row.relKeyword && norm(x.row.relKeyword) !== nq)
-    // 토큰 포함이 아니면 API 관련도 상위 15위 안에 든 것만 남긴다
-    .filter((x) => x.containsToken || x.apiRank < 15)
-    .sort((a, b) => Number(b.containsToken) - Number(a.containsToken) || a.apiRank - b.apiRank)
+    .filter((x) => x.row.relKeyword && norm(x.row.relKeyword) !== nq);
+
+  // 🔴 정확도 우선(대표님 2026-08-26 "정확도가 구리다") — 검색어를 실제로 품은 키워드가
+  //    주인공이다. 카테고리 연관어(도구가 광고그룹 문맥으로 끼워주는 것 — '클리커'에
+  //    강아지 옷이 뜨는 원인)는 직접 포함어가 4개 미만일 때만 소량 보충하고,
+  //    그때는 indirect 로 표시해 화면이 출처를 정직하게 말한다.
+  const direct = scored
+    .filter((x) => x.containsToken)
+    .sort((a, b) => a.apiRank - b.apiRank)
     .slice(0, limit);
-  return scored.map(({ row }) => {
+  const fill =
+    direct.length >= 4
+      ? []
+      : scored
+          .filter((x) => !x.containsToken && x.apiRank < 10)
+          .slice(0, limit - direct.length);
+  return [...direct, ...fill].map(({ row, containsToken }) => {
     const pc = toInt(row.monthlyPcQcCnt);
     const mo = toInt(row.monthlyMobileQcCnt);
     return {
@@ -92,6 +105,8 @@ function refineRelated(list: KeywordRow[], q: string, limit = 12) {
       totalQc: pc + mo,
       compIdx: row.compIdx ?? "",
       depth: row.plAvgDepth ?? 0,
+      /** false = 검색어 미포함(광고 카테고리 연관어) — 화면에서 구분 표시 */
+      direct: containsToken,
     };
   });
 }

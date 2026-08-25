@@ -1,7 +1,9 @@
-import { dbStatus } from "@/lib/db";
+import { dbStatus, starredPortfolio } from "@/lib/db";
 import Pipeline from "./Pipeline";
 import SourcingChrome from "./SourcingTabs";
 import WorkerPanel from "./WorkerPanel";
+import PortfolioCard from "./topics/PortfolioCard";
+import { portfolioVerdict } from "@/lib/topicStats";
 import { cachedSync } from "@/lib/coupangCache";
 import { ensureSourcingDb } from "@/lib/sourcingCollector";
 
@@ -17,6 +19,9 @@ export default async function Sourcing() {
   const db = cachedSync("sourcing:dbStatus", () => dbStatus()).data;
   // 스냅샷이 하나도 없을 수 있다 — undefined 를 그대로 찍지 않는다(적대 검수 B-16)
   const lastDay = db.exists ? db.days.at(-1)?.d : undefined;
+  // 확정(★) 포트폴리오 집중도 — 주제 탐색 탭 통합으로 여기(확정의 소비처)로 옮겨왔다.
+  const pfRes = cachedSync("sourcing:starredPortfolio", () => starredPortfolio()).data;
+  const verdict = portfolioVerdict(pfRes.ok ? pfRes.data : []);
 
   return (
     <div className="space-y-6">
@@ -29,6 +34,7 @@ export default async function Sourcing() {
         }
       />
       <WorkerPanel />
+      <PortfolioCard topics={verdict.topics} total={verdict.total} warning={verdict.warning} />
       <Pipeline />
     </div>
   );

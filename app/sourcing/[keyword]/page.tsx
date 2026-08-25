@@ -379,14 +379,17 @@ export default async function KeywordDetail({
       {/* ── 광고 단가 시뮬레이션(design-ad-cost.md) — 통설 10% 대신 실측 시세로 계산한다 */}
       {adRows.length > 0 && (
         <Panel
-          title="광고 단가 시뮬레이션"
-          note="네이버 검색광고 Estimate 실측 · 입찰가별 예상 클릭·비용에서 주당 광고비를 계산합니다"
+          title="키워드 메리트 판정"
+          note="네이버 검색광고 Estimate 실측으로 이 키워드가 진짜 좋은 키워드인지 판정합니다"
         >
           <AdSimulator
             rows={adRows}
             sellPrice={sell > 0 ? sell : null}
             baseMargin={m ? m.margin : null}
             initialCvr={readSettings().adCvr ?? 0.02}
+            totalQc={latest.total_qc}
+            plAvgDepth={latest.pl_avg_depth ?? 0}
+            compIdx={latest.comp_idx ?? ""}
           />
         </Panel>
       )}

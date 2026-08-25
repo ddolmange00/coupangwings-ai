@@ -17,6 +17,10 @@ interface TrendItem {
 export default function LiveTrendPanel() {
   const [items, setItems] = useState<TrendItem[] | null>(null);
   const [reason, setReason] = useState<string | null>(null);
+  const [filterInfo, setFilterInfo] = useState<{ filtered: boolean; hidden: number }>({
+    filtered: false,
+    hidden: 0,
+  });
 
   useEffect(() => {
     let alive = true;
@@ -24,8 +28,10 @@ export default function LiveTrendPanel() {
       .then((r) => r.json())
       .then((j) => {
         if (!alive) return;
-        if (j.ok) setItems(j.items);
-        else setReason(j.reason ?? "불러오지 못했습니다");
+        if (j.ok) {
+          setItems(j.items);
+          setFilterInfo({ filtered: Boolean(j.filtered), hidden: j.hidden ?? 0 });
+        } else setReason(j.reason ?? "불러오지 못했습니다");
       })
       .catch((e) => alive && setReason(String(e)));
     return () => {
@@ -38,7 +44,12 @@ export default function LiveTrendPanel() {
       <h2 className="border-b border-neutral-100 px-4 py-3 text-sm font-semibold dark:border-neutral-800">
         실시간 급상승 검색어{" "}
         <span className="ml-1 font-normal text-neutral-400">
-          구글 트렌드 한국 · 이슈·시즌템 조기 신호 (연예·뉴스 섞임)
+          구글 트렌드 한국 · 이슈·시즌템 조기 신호
+          {filterInfo.filtered
+            ? filterInfo.hidden > 0
+              ? ` · 상품성 없는 검색어 ${filterInfo.hidden}개 숨김`
+              : " · 상품성 검색어만"
+            : " (LLM 미가동 — 연예·뉴스 섞임)"}
         </span>
       </h2>
       {reason ? (

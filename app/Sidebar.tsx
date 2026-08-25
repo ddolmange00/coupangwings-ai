@@ -69,10 +69,11 @@ export default function Sidebar({
         className="desktop-title-spacer h-9 shrink-0"
         style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
       />
+      <div className={`mb-5 flex items-center ${collapsed ? "flex-col gap-2" : "gap-1"}`}>
       <Link
         href="/"
         title={collapsed ? "카이브라 AI" : undefined}
-        className={`mb-5 flex items-center gap-2 font-semibold tracking-tight ${
+        className={`flex min-w-0 flex-1 items-center gap-2 font-semibold tracking-tight ${
           collapsed ? "justify-center px-0" : "px-2"
         }`}
       >
@@ -97,6 +98,29 @@ export default function Sidebar({
           </span>
         )}
       </Link>
+      {/* 접기 토글 — 하단에 두면 못 찾는다(대표님 2026-08-26 "접는 게 없다"). 로고 옆 상단 고정. */}
+      <button
+        type="button"
+        onClick={toggle}
+        title={collapsed ? "사이드바 펼치기" : "사이드바 접기"}
+        aria-label={collapsed ? "사이드바 펼치기" : "사이드바 접기"}
+        aria-expanded={!collapsed}
+        className="grid size-7 shrink-0 place-items-center rounded-md border border-neutral-200 text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-600 dark:border-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-300"
+      >
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className={`size-4 transition-transform motion-reduce:transition-none ${collapsed ? "rotate-180" : ""}`}
+          aria-hidden
+        >
+          <path d="M15 6l-6 6 6 6" />
+        </svg>
+      </button>
+      </div>
 
       <nav className={`flex-1 overflow-y-auto text-sm ${collapsed ? "space-y-3" : "space-y-4"}`}>
         <NavLink
@@ -147,34 +171,11 @@ export default function Sidebar({
         </div>
       </nav>
 
-      <div className={`mt-3 flex items-center gap-2 ${collapsed ? "flex-col" : ""}`}>
-        {!collapsed && (
-          <span className="self-center rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-700 dark:border-amber-700/50 dark:bg-amber-950/40 dark:text-amber-400">
-            프로토타입
-          </span>
-        )}
-        <button
-          type="button"
-          onClick={toggle}
-          title={collapsed ? "사이드바 펼치기" : "사이드바 접기"}
-          aria-label={collapsed ? "사이드바 펼치기" : "사이드바 접기"}
-          aria-expanded={!collapsed}
-          className="ml-auto grid size-7 shrink-0 place-items-center rounded-md text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-600 dark:hover:bg-neutral-800 dark:hover:text-neutral-300"
-        >
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className={`size-4 transition-transform motion-reduce:transition-none ${collapsed ? "rotate-180" : ""}`}
-            aria-hidden
-          >
-            <path d="M15 6l-6 6 6 6" />
-          </svg>
-        </button>
-      </div>
+      {!collapsed && (
+        <span className="mt-3 self-start rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-700 dark:border-amber-700/50 dark:bg-amber-950/40 dark:text-amber-400">
+          프로토타입
+        </span>
+      )}
     </aside>
   );
 }

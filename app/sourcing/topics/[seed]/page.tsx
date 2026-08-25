@@ -49,13 +49,13 @@ export default async function TopicPage({
   return (
     <div className="space-y-6">
       <SourcingChrome
-        active="topics"
+        active="keywords"
         subtitle={`'${seed}' 안의 세부 키워드 ${rows.length}개 — 키워드를 누르면 매입가와 마진을 심사합니다`}
       />
 
       <nav aria-label="탐색 위치" className="text-xs text-neutral-400">
         <Link
-          href="/sourcing/topics"
+          href="/sourcing/keywords"
           className="underline-offset-2 hover:text-neutral-600 hover:underline dark:hover:text-neutral-300"
         >
           주제 탐색

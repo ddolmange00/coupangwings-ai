@@ -4,6 +4,7 @@ import {
   adScenarios,
   bidLadder,
   combineDevices,
+  keywordMerit,
 } from "../lib/adCost.ts";
 import type { PerformanceRow } from "../lib/naver.ts";
 
@@ -63,4 +64,52 @@ test("bidLadder — 1위 평균입찰가의 0.5/1/2배, 하한 70원", () => {
   assert.deepEqual(bidLadder(12_870), [6_440, 12_870, 25_740]);
   assert.deepEqual(bidLadder(null), [1000, 3000, 8000]);
   assert.deepEqual(bidLadder(50), [70, 70, 100]);
+});
+
+test("키워드 메리트: 수요 충분 + 경쟁 여유 + 광고비율 10% 이하 = 숨은 꿀", () => {
+  const v = keywordMerit({
+    totalQc: 12_000,
+    plAvgDepth: 5,
+    compIdx: "중간",
+    bestAdRate: 0.07,
+    adCostPerOrder: 2_000,
+    baseMargin: 8_000,
+  });
+  assert.equal(v.grade, "숨은 꿀");
+});
+
+test("키워드 메리트: 건당 광고비가 마진을 넘으면 비추", () => {
+  const v = keywordMerit({
+    totalQc: 60_000,
+    plAvgDepth: 10,
+    compIdx: "높음",
+    bestAdRate: 0.509,
+    adCostPerOrder: 50_000,
+    baseMargin: 10_000,
+  });
+  assert.equal(v.grade, "비추");
+});
+
+test("키워드 메리트: 시장가 미확정이면 지어내지 않고 판정 보류", () => {
+  const v = keywordMerit({
+    totalQc: 8_000,
+    plAvgDepth: 7,
+    compIdx: "중간",
+    bestAdRate: null,
+    adCostPerOrder: null,
+    baseMargin: null,
+  });
+  assert.equal(v.grade, "판정 보류");
+});
+
+test("키워드 메리트: 수요 미달은 비추", () => {
+  const v = keywordMerit({
+    totalQc: 900,
+    plAvgDepth: 3,
+    compIdx: "낮음",
+    bestAdRate: 0.05,
+    adCostPerOrder: 500,
+    baseMargin: 5_000,
+  });
+  assert.equal(v.grade, "비추");
 });

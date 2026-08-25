@@ -244,6 +244,8 @@ export interface SupplyRow {
   market_source: string | null;
   /** 어느 도매 시장의 행인가: supply(위탁) | dome(사입) */
   supply_market: string;
+  /** 이 키워드를 발굴한 소주제(시드) — 카테고리 필터·소주제 칩의 근거. 직접 추가 키워드는 null */
+  seed: string | null;
 }
 
 /**
@@ -451,11 +453,15 @@ export function confirmedSupply(limit = 60): DbResult<SupplyRow[]> {  return wit
          )
          SELECT ls.keyword, w.base_qc, ls.supply_count, ls.min_cost, ls.median_cost,
                 ls.ship_fee, ls.ship_bearer, ls.resale_min, w.gate_note, ls.snapshot_date,
-                ls.market AS supply_market, w.status AS watch_status,
+                ls.market AS supply_market, w.status AS watch_status, kd.seed AS seed,
                 ${marketCols}
          FROM ls
          JOIN watchlist w ON w.keyword = ls.keyword
            AND w.status IN ('confirmed','starred')
+         LEFT JOIN (
+           SELECT keyword, seed FROM keyword_daily
+           WHERE snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_daily)
+         ) kd ON kd.keyword = ls.keyword
          ${marketJoin}
          ${
            /* 비상품(KT·헬스장 류)은 공급건수가 있어도 소싱 카드에 올리지 않는다.
@@ -1768,6 +1774,44 @@ export interface KeywordTrends {
   top: { keyword: string; total_qc: number; pl_avg_depth: number; comp_idx: string | null }[];
 }
 
+// ─────────────────────────────────────────────────────────────────────────
+// 카테고리 → 소주제(시드) 트리 — 키워드 검색 탭 드릴다운과 추천 후보 필터의 SSOT
+// ─────────────────────────────────────────────────────────────────────────
+
+export interface SeedTreeRow {
+  seed: string;
+  /** 쿠팡 대분류 — 없으면 "기타" 로 묶는다(빈 그룹 라벨 금지) */
+  cat1: string | null;
+  path: string;
+  /** 최신 스냅샷에서 이 시드로 발굴된 키워드 수 */
+  candidates: number;
+  /** 그 키워드들의 월 노출수 합 */
+  totalQc: number;
+}
+
+/** 수집 활성(seed_universe.active=1) 시드만 — 집중 수집 설정과 같은 범위다. */
+export function activeSeedTree(): DbResult<SeedTreeRow[]> {
+  return withDb((db) => {
+    if (!tableExists(db, "seed_universe")) return [];
+    return db
+      .prepare(
+        `SELECT su.seed, su.cat1, su.path,
+                COALESCE(k.n, 0) AS candidates,
+                COALESCE(k.qc, 0) AS totalQc
+         FROM seed_universe su
+         LEFT JOIN (
+           SELECT seed, COUNT(*) AS n, SUM(total_qc) AS qc
+           FROM keyword_daily
+           WHERE snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_daily)
+           GROUP BY seed
+         ) k ON k.seed = su.seed
+         WHERE su.active = 1
+         ORDER BY su.cat1, COALESCE(k.qc, 0) DESC`,
+      )
+      .all() as unknown as SeedTreeRow[];
+  });
+}
+
 export function keywordTrends(limit = 20): DbResult<KeywordTrends> {
   return withDb((db) => {
     const days = db
@@ -1781,6 +1825,12 @@ export function keywordTrends(limit = 20): DbResult<KeywordTrends> {
       );
     }
     const [latestDate, prevDate] = [days[0].d, days[1].d];
+    // 비상품(말복·웹툰·계산기 류) 제외 — 소싱 화면에 뉴스·서비스 검색어를 올리지 않는다
+    //(대표님 2026-08-26 "소싱 관련된 것만"). 분류 전(NULL)은 통과 — LLM 판정이 쌓일수록 정제된다.
+    const noNonProduct = columnExists(db, "keyword_category", "is_product")
+      ? `AND NOT EXISTS (SELECT 1 FROM keyword_category c
+                         WHERE c.keyword = a.keyword AND c.is_product = 0)`
+      : "";
     const deltas = db
       .prepare(
         `SELECT a.keyword,
@@ -1791,6 +1841,7 @@ export function keywordTrends(limit = 20): DbResult<KeywordTrends> {
          FROM keyword_daily a
          JOIN keyword_daily b ON b.keyword = a.keyword AND b.snapshot_date = ?
          WHERE a.snapshot_date = ? AND a.total_qc >= 1000
+           ${noNonProduct}
          ORDER BY ABS(a.total_qc - b.total_qc) DESC
          LIMIT 400`,
       )
@@ -1806,9 +1857,10 @@ export function keywordTrends(limit = 20): DbResult<KeywordTrends> {
       .slice(0, limit);
     const top = db
       .prepare(
-        `SELECT keyword, total_qc, pl_avg_depth, comp_idx
-         FROM keyword_daily WHERE snapshot_date=?
-         ORDER BY total_qc DESC LIMIT ?`,
+        `SELECT a.keyword, a.total_qc, a.pl_avg_depth, a.comp_idx
+         FROM keyword_daily a WHERE a.snapshot_date=?
+           ${noNonProduct}
+         ORDER BY a.total_qc DESC LIMIT ?`,
       )
       .all(latestDate, limit) as KeywordTrends["top"];
     return { latestDate, prevDate, risers, fallers, top };
