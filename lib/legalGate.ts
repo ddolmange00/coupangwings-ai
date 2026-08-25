@@ -1,9 +1,9 @@
 import fs from "node:fs";
-import path from "node:path";
-import type { GateHit, GateLevel, GateVerdict } from "./legalGateView";
+import { readableDataPath } from "./paths.ts";
+import type { GateHit, GateLevel, GateVerdict } from "./legalGateView.ts";
 
 // 표시 상수·판정 헬퍼는 클라이언트도 쓰므로 legalGateView 가 SSOT — 여기서 재수출만 한다
-export * from "./legalGateView";
+export * from "./legalGateView.ts";
 
 /**
  * 합법성 게이트 — "이 상품 다뤄도 되나".
@@ -38,7 +38,7 @@ interface GateBook {
   rules: GateRule[];
 }
 
-const FILE = () => path.join(process.cwd(), "..", "data", "legal_gates.json");
+const FILE = () => readableDataPath("legal_gates.json");
 
 const KEY = Symbol.for("coupangwings.legalGates");
 const g = globalThis as unknown as Record<symbol, GateBook | null | undefined>;
@@ -78,7 +78,7 @@ export function judge(input: GateInput): GateVerdict {
     return {
       hits: [],
       worst: null,
-      reason: "합법성 규칙표를 읽지 못했습니다 — data/legal_gates.json 확인",
+      reason: "합법성 기본 규칙표를 읽지 못했습니다 — 앱 설치 파일을 다시 확인하십시오",
     };
   }
 
