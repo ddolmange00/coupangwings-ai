@@ -1,7 +1,7 @@
 ﻿import { NextRequest } from "next/server";
 import { keywordDetail } from "@/lib/db";
 import { judge } from "@/lib/legalGate";
-import { keywordTool, toInt } from "@/lib/naver";
+import { averagePositionBid, keywordTool, toInt } from "@/lib/naver";
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +30,9 @@ interface PreviewOut {
     monthlyClicks: number;
     exact: boolean;
   } | null;
+  /** 순위별 평균 입찰가(실측, 설계 Q1/D13 해소) — 광고비 가정의 근거 */
+  bids?: { position: number; bid: number | null }[];
+  bidsReason?: string;
   blocked?: boolean;
   blockReason?: string;
   reason?: string;
@@ -77,6 +80,8 @@ export async function GET(req: NextRequest) {
   const stored = keywordDetail(q);
   if (stored.ok && stored.data) {
     const { latest, watch } = stored.data;
+    // 입찰가는 별도 조회 — 실패해도 수요 분석은 살린다(사유만 남긴다).
+    const bids = await averagePositionBid([q], [1, 3]);
     out = {
       ok: true,
       q,
@@ -90,6 +95,9 @@ export async function GET(req: NextRequest) {
         seed: latest.seed ?? null,
         status: watch?.status ?? null,
       },
+      ...(bids.ok
+        ? { bids: bids.data.filter((row) => row.keyword === q).map(({ position, bid }) => ({ position, bid })) }
+        : { bidsReason: bids.reason }),
       ...blockedField,
     };
   } else {
@@ -110,6 +118,7 @@ export async function GET(req: NextRequest) {
       } else {
         const pcQc = toInt(nearest.monthlyPcQcCnt);
         const mobileQc = toInt(nearest.monthlyMobileQcCnt);
+        const bids = await averagePositionBid([q], [1, 3]);
         out = {
           ok: true,
           q,
@@ -124,6 +133,9 @@ export async function GET(req: NextRequest) {
               toInt(nearest.monthlyAvePcClkCnt) + toInt(nearest.monthlyAveMobileClkCnt),
             exact: nearest.relKeyword === q,
           },
+          ...(bids.ok
+            ? { bids: bids.data.filter((row) => row.keyword === q).map(({ position, bid }) => ({ position, bid })) }
+            : { bidsReason: bids.reason }),
           ...(nearest.relKeyword !== q
             ? {
                 reason: `'${q}'의 직접 통계가 없어 연관 키워드 '${nearest.relKeyword}' 기준으로 보여줍니다`,

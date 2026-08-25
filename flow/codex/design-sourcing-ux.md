@@ -425,11 +425,11 @@ ALTER TABLE market_price ADD COLUMN product_total INTEGER;
 
 ## Open Questions (선행조사 과제)
 
-| # | 질문 | 방법 | 차단하는 것 |
+| # | 질문 | 결과 | 후속 |
 |---|---|---|---|
-| Q1 | 네이버 검색광고 estimate API가 CPC(평균입찰가)를 주는가? 권한 요구사항은? | 같은 HMAC 서명으로 `/estimate/keyword/by-keyword` 호출 테스트 | 입찰가 컬럼 표시(D13). 미제공 시 경쟁도+클릭률 대체 표시로 확정 |
-| Q2 | 도매매 접근성·약관 | 수동 브라우저 확인 + robots.txt/이용약관 검토 | 도매매 크롤러 설계(D15) |
-| Q3 | BrightData/SerpApi 네이버쇼핑 응답의 total 필드 실재 값 검증 | 기존 응답 raw 덤프 재검사(외부호출 없이) | C2 파서 필드명 확정 |
+| Q1 | 네이버 검색광고 estimate API가 CPC(평균입찰가)를 주는가? | **✅ 해결(2026-08-25 실측)** — `POST /estimate/average-position-bid/keyword` body `{device,items:[{key,position}]}` 가 순위별 평균 입찰가를 돌려준다(텀블러: 1위 12,870원 · 3위 8,800원). `POST /estimate/performance/keyword` 도 입찰가별 예상 노출·클릭·비용 제공. 🔴 서명은 쿼리 없는 경로만 대상. 공식 스펙: naver/searchad-apidoc java-sample `rest/Estimate.java` | `lib/naver.ts averagePositionBid()` 구현 완료 — 프리뷰 카드·심사 화면 수요 패널에 표시. 마진의 광고비(통설 10%)를 실입찰가 기반으로 바꾸는 것은 별도 설계(CPC×클릭수/매출 모델 필요) |
+| Q2 | 도매매 접근성·약관 | **✅ 해결(2026-08-25)** — 도매매는 domeggook OpenAPI의 market 파라미터로 접근된다(`market=dome`=사입, `market=supply`=위탁). 같은 `DOMEGGOOK_API_KEY` 로 두 마켓 모두 조회 확인(텀블러: supply 27,382건 · dome 31,435건). 크롤러 불필요 | 신설 크롤러 계획(D15) 철회. 위탁·사입 마진은 SupplyPanel이 이미 계산 중. multi-source 비교표에 dome 행 추가만 남음 |
+| Q3 | BrightData/SerpApi 네이버쇼핑 응답의 total 필드 실재 값 검증 | SerpApi 경로는 `search_information.total_results`·`shopping_total` 파싱을 구현했으나 **실제 응답에서 값이 오는지는 표본 재검사 대기** — 안 오면 product_total은 NULL로 남는다(D6 원칙 유지) | 다음 실제 시장가 수집 스냅샷에서 product_total 채움 여부 확인 |
 
 ## Security & Privacy
 

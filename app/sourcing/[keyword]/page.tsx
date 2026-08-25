@@ -13,6 +13,8 @@ import { priceComparable, ordersNeeded, manwon } from "@/lib/goal";
 import PriceLadder from "./PriceLadder";
 import { readSettings } from "@/lib/settings";
 import { categoryFee, feeNote } from "@/lib/fees";
+import { averagePositionBid } from "@/lib/naver";
+import { cachedCall } from "@/lib/coupangCache";
 import SupplyDetailPanel from "../SupplyPanel";
 import SupplySummary from "../SupplySummary";
 import MultiSourceSourcing from "./MultiSourceSourcing";
@@ -189,6 +191,14 @@ export default async function KeywordDetail({
   const legal = judge({ keyword, categoryPath: kcPath });
   const fee = kc.ok && kc.data ? categoryFee(kc.data.cat1, kc.data.cat2) : null;
   const orders = m ? ordersNeeded(sell, target) : null;
+  // 순위별 평균 입찰가(실측, 설계 Q1) — 광고비 통설의 시세 근거. 실패해도 화면은 살아 있게.
+  const bidsCache = await cachedCall(`sourcing:bids:${keyword}`, () =>
+    averagePositionBid([keyword], [1, 3]),
+  );
+  const bidsRes = bidsCache.data;
+  const bidRows = bidsRes.ok
+    ? bidsRes.data.filter((row) => row.keyword === keyword && row.bid != null)
+    : [];
 
   return (
     <div className="space-y-6">
@@ -431,6 +441,19 @@ export default async function KeywordDetail({
             label="클릭률"
             value={`PC ${(latest.pc_ctr ?? 0).toFixed(2)}% · 모바일 ${(latest.mobile_ctr ?? 0).toFixed(2)}%`}
           />
+          {bidRows.length > 0 ? (
+            <Row
+              label="평균 입찰가"
+              value={bidRows
+                .sort((a, b) => a.position - b.position)
+                .map((row) => `${row.position}위 ${won(row.bid ?? 0)}원`)
+                .join(" · ")}
+              sub="네이버 검색광고 Estimate 실측 — 광고비 가정의 근거"
+            />
+          ) : (
+            <Row label="평균 입찰가" value="—" sub={bidsRes.ok ? "추정치 미제공" : bidsRes.reason} />
+          )
+          }
           {history.length > 1 && (
             <div className="mt-3 border-t border-neutral-100 pt-3 dark:border-neutral-800">
               <div className="mb-1.5 text-xs text-neutral-500">검색량 추이</div>

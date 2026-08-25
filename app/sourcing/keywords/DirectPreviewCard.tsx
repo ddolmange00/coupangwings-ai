@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
@@ -26,6 +26,8 @@ interface PreviewOut {
     monthlyClicks: number;
     exact: boolean;
   } | null;
+  bids?: { position: number; bid: number | null }[];
+  bidsReason?: string;
   blocked?: boolean;
   blockReason?: string;
   reason?: string;
@@ -35,8 +37,8 @@ const won = (n: number) => n.toLocaleString("ko-KR");
 
 /**
  * 직접 검색 즉석 분석(설계 B0) — 수집 목록에 없는 키워드도 검색한 순간 답한다.
- * 🔴 심사 자체는 이 카드가 하지 않는다. 수요 개관만 보여주고 "심사하러 가기"로
- *    심사 화면의 온디맨드 조회 체계(시장가+도매꾹)에 넘긴다 — 로직 이원화 금지(D9).
+ * 🔴 심사 자체는 이 카드가 하지 않는다. 수요 개관과 실측 입찰가만 보여주고
+ *    "심사하러 가기"로 심사 화면의 온디맨드 조회 체계에 넘긴다 — 로직 이원화 금지(D9).
  */
 export default function DirectPreviewCard({ q }: { q: string }) {
   const [data, setData] = useState<PreviewOut | null>(null);
@@ -80,18 +82,37 @@ export default function DirectPreviewCard({ q }: { q: string }) {
               {/* 팝업이 아니라 심사 화면 진입 + 그곳에서의 자동조회가 정답이다(설계 D9) */}
               <Link
                 href={`/sourcing/${encodeURIComponent(q)}`}
-                className="rounded-lg bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-neutral-700 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200"
+                className="rounded-lg bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-neutral-700 active:scale-[0.98] dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200"
               >
                 심사하러 가기 →
               </Link>
-              {!data.found && !data.blocked && (
-                <AddCandidateButton keyword={q} size="md" />
-              )}
+              {!data.found && !data.blocked && <AddCandidateButton keyword={q} size="md" />}
             </div>
           </div>
 
           {data.reason && (
             <p className="text-xs text-amber-700 dark:text-amber-400">{data.reason}</p>
+          )}
+
+          {/* 순위별 평균 입찰가(실측) — "광고 10% 통설"의 시세 근거(설계 Q1) */}
+          {data.bids && data.bids.length > 0 && (
+            <p className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-neutral-500">
+              {data.bids
+                .filter((b) => b.bid != null)
+                .sort((a, b) => a.position - b.position)
+                .map((b) => (
+                  <span key={b.position}>
+                    {b.position}위 평균 입찰가{" "}
+                    <strong className="font-semibold tabular-nums text-neutral-700 dark:text-neutral-300">
+                      {won(b.bid ?? 0)}원
+                    </strong>
+                  </span>
+                ))}
+              <span className="text-neutral-400">네이버 검색광고 Estimate</span>
+            </p>
+          )}
+          {!data.bids && data.bidsReason && (
+            <p className="text-[11px] text-neutral-400">입찰가 미확인 — {data.bidsReason}</p>
           )}
 
           {data.stored ? (
