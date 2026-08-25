@@ -274,6 +274,144 @@ export function latestCompetition(): DbResult<Record<string, { value: number; no
   });
 }
 
+/**
+ * 핫한 주제 TOP — 최신 스냅샷의 후보를 seed(쿠팝 공식 카테고리)로 묶은 집계(설계 D10).
+ * 주제=LLM 군집이 아니라 사람이 아는 공식 카테고리 구조라 새 인프라가 필요 없다.
+ */
+export function topicStats(): DbResult<
+  { seed: string; candidates: number; totalQc: number; trendPct: number | null }[]
+> {
+  return withDb((db) => {
+    if (!tableExists(db, "watchlist") || !tableExists(db, "keyword_daily")) return [];
+    // 스냅샷 2개 — 최신과 직전. 하나뿐이면 추세는 null(모름)로 둔다.
+    const snaps = db
+      .prepare(
+        `SELECT DISTINCT snapshot_date FROM keyword_daily ORDER BY snapshot_date DESC LIMIT 2`,
+      )
+      .all() as unknown as { snapshot_date: string }[];
+    if (snaps.length === 0) return [];
+    const latestDate = snaps[0].snapshot_date;
+    const prevDate = snaps[1]?.snapshot_date ?? null;
+    const statuses = "('candidate','confirmed','starred')";
+    const rows = db
+      .prepare(
+        `SELECT w.seed AS seed, COUNT(*) AS candidates, SUM(k.total_qc) AS total_qc
+         FROM watchlist w JOIN keyword_daily k
+           ON k.keyword=w.keyword AND k.snapshot_date=@latest
+         WHERE w.active=1 AND w.status IN ${statuses}
+         GROUP BY w.seed ORDER BY total_qc DESC`,
+      )
+      .all({ latest: latestDate }) as unknown as {
+      seed: string;
+      candidates: number;
+      total_qc: number;
+    }[];
+    const prevRows = prevDate
+      ? (db
+          .prepare(
+            `SELECT COALESCE(NULLIF(w.seed,''),'미지정') AS seed, SUM(k.total_qc) AS total_qc
+             FROM watchlist w JOIN keyword_daily k
+               ON k.keyword=w.keyword AND k.snapshot_date=@prev
+             WHERE w.active=1 AND w.status IN ${statuses}
+             GROUP BY w.seed`,
+          )
+          .all({ prev: prevDate }) as unknown as { seed: string; total_qc: number }[])
+      : [];
+    const prevMap = new Map(prevRows.map((row) => [row.seed || "미지정", row.total_qc]));
+    return rows.map((row) => {
+      const key = row.seed || "미지정";
+      const prev = prevMap.get(key);
+      return {
+        seed: key,
+        candidates: row.candidates,
+        totalQc: row.total_qc ?? 0,
+        trendPct: prev != null && prev > 0 ? ((row.total_qc - prev) / prev) * 100 : null,
+      };
+    });
+  });
+}
+
+/** 주제 안의 세부 키워드 — 2단 드릴다운 화면이 읽는다(설계 D11). */
+export interface TopicKeywordRow {
+  keyword: string;
+  status: string | null;
+  gate_note: string | null;
+  baseQc: number;
+  compIdx: string;
+  depth: number;
+  /** 최근 스냅샷들의 월 노출수 — 스파크라인 재료 */
+  series: number[];
+}
+
+export function topicKeywords(seed: string): DbResult<TopicKeywordRow[]> {
+  return withDb((db) => {
+    if (!tableExists(db, "watchlist") || !tableExists(db, "keyword_daily")) return [];
+    const latestDate = (
+      db
+        .prepare("SELECT MAX(snapshot_date) AS d FROM keyword_daily")
+        .get() as { d: string | null }
+    ).d;
+    if (!latestDate) return [];
+    const kwRows = db
+      .prepare(
+        `SELECT w.keyword, w.status, w.gate_note,
+                k.total_qc AS base_qc, k.comp_idx, k.pl_avg_depth
+         FROM watchlist w JOIN keyword_daily k
+           ON k.keyword=w.keyword AND k.snapshot_date=@latest
+         WHERE COALESCE(NULLIF(w.seed,''),'미지정') = @seed
+           AND w.active = 1 AND w.status IN ('candidate','confirmed','starred')
+         ORDER BY k.total_qc DESC LIMIT 60`,
+      )
+      .all({ seed, latest: latestDate }) as unknown as {
+      keyword: string;
+      status: string | null;
+      gate_note: string | null;
+      base_qc: number;
+      comp_idx: string;
+      pl_avg_depth: number;
+    }[];
+
+    const seriesRows = db
+      .prepare(
+        `SELECT kd.keyword, kd.snapshot_date, kd.total_qc
+         FROM keyword_daily kd
+         JOIN watchlist w ON w.keyword = kd.keyword
+         WHERE COALESCE(NULLIF(w.seed,''),'미지정') = @seed
+         ORDER BY kd.snapshot_date ASC`,
+      )
+      .all({ seed }) as unknown as { keyword: string; snapshot_date: string; total_qc: number }[];
+    const seriesMap = new Map<string, number[]>();
+    for (const row of seriesRows) {
+      const list = seriesMap.get(row.keyword) ?? [];
+      list.push(row.total_qc);
+      seriesMap.set(row.keyword, list);
+    }
+
+    return kwRows.map((row) => ({
+      keyword: row.keyword,
+      status: row.status,
+      gate_note: row.gate_note,
+      baseQc: row.base_qc,
+      compIdx: row.comp_idx,
+      depth: row.pl_avg_depth,
+      series: seriesMap.get(row.keyword) ?? [],
+    }));
+  });
+}
+
+/** 내 확정(starred) 포트폴리오 — 주제 분포와 집중도 경고(설계 E3). */
+export function starredPortfolio(): DbResult<{ topic: string; n: number }[]> {
+  return withDb((db) => {
+    if (!tableExists(db, "watchlist")) return [];
+    return db
+      .prepare(
+        `SELECT COALESCE(NULLIF(seed,''),'미지정') AS topic, COUNT(*) AS n
+         FROM watchlist WHERE status='starred' GROUP BY 1 ORDER BY n DESC`,
+      )
+      .all() as unknown as { topic: string; n: number }[];
+  });
+}
+
 export function confirmedSupply(limit = 60): DbResult<SupplyRow[]> {  return withDb((db) => {
     // market_price 는 선택 테이블 — 없다고 "공급 데이터 없음"이라는 거짓 사유를 띄우지 않는다
     const hasMarket = tableExists(db, "market_price");

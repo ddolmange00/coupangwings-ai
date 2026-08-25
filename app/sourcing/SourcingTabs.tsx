@@ -8,10 +8,11 @@ import { RefreshButton } from "@/app/RefreshControls";
  * 접어 넣지 않고 탭으로 분리한다(대표님 2026-08-17 — "접는 방식 말고 메뉴 목록으로").
  * 각 페이지가 active 를 명시한다 — 경로 추론으로 어긋나는 것보다 명시가 안전하다.
  */
-export type SourcingTab = "picks" | "keywords" | "trends" | "categories";
+export type SourcingTab = "picks" | "topics" | "keywords" | "trends" | "categories";
 
 const TABS: { key: SourcingTab; href: string; label: string }[] = [
   { key: "picks", href: "/sourcing", label: "추천 후보" },
+  { key: "topics", href: "/sourcing/topics", label: "주제 탐색" },
   { key: "keywords", href: "/sourcing/keywords", label: "키워드 검색" },
   { key: "trends", href: "/sourcing/trends", label: "변화 추세" },
   { key: "categories", href: "/sourcing/categories", label: "카테고리" },
