@@ -745,6 +745,87 @@ export function persistSignals(db: DatabaseSync, snapshotDate: string): number {
   return written;
 }
 
+/**
+ * 시장 경쟁 강도(0~100) — 출처 다양성·가격 분산·리뷰 규모로 "이 시장이 얼마나 붙어 있는가"를 요약한다.
+ *
+ * 🔴 등록 상품수(product_total)는 점수에 넣지 않는다. 플랫폼마다 집계 정의가 달라(네파 전체 vs
+ *    쇼핑몰 수) 점수보다 근거 표시가 정확하다 — note 로만 전달한다.
+ * 리뷰 중앙값이 모두 미수집(NULL)이면 그 항목을 0점 처리하지 않고 40:35 비율로 재분배한다.
+ */
+export function computeCompetitionScore(
+  items: { price: number; mallName: string; reviewCount?: number | null }[],
+): { score: number; sources: number; priceCv: number | null; reviewMedian: number | null } {
+  const prices = items.map((item) => item.price).filter((price) => price > 0);
+  const sources = new Set(items.map((item) => item.mallName).filter(Boolean)).size;
+  const reviews = items
+    .map((item) => item.reviewCount)
+    .filter((count): count is number => typeof count === "number" && Number.isFinite(count));
+  const mean = prices.length ? prices.reduce((sum, price) => sum + price, 0) / prices.length : 0;
+  // 단일 표본 CV는 정의상 0 — "격차 없음"으로 읽히면 과장이므로 null(판단 보류)로 둔다.
+  const variance =
+    prices.length > 1 ? prices.reduce((sum, price) => sum + (price - mean) ** 2, 0) / prices.length : null;
+  const priceCv = variance == null || mean <= 0 ? null : Math.sqrt(variance) / mean;
+  const reviewMedian = reviews.length ? median([...reviews].sort((a, b) => a - b)) : null;
+
+  // norm: 관측 구간 가정. 출처는 1~10개, CV는 0~0.6, 리뷰는 log 스케일 10~100,000.
+  const sourceNorm = Math.min(1, Math.max(0, (sources - 1) / 9));
+  const cvNorm = priceCv == null ? null : Math.min(1, Math.max(0, priceCv / 0.6));
+  const reviewNorm =
+    reviewMedian == null ? null : Math.min(1, Math.max(0, (Math.log10(reviewMedian) - 1) / 4));
+
+  const wSource = 40;
+  const wCv = 35;
+  const wReview = 25;
+  let score = wSource * sourceNorm;
+  if (cvNorm != null && reviewNorm != null) {
+    score += wCv * (1 - cvNorm) + wReview * reviewNorm;
+  } else if (cvNorm != null) {
+    score += (wCv + wReview) * (wCv / (wCv + wReview)) * (1 - cvNorm);
+  } else if (reviewNorm != null) {
+    score += (wCv + wReview) * (wReview / (wCv + wReview)) * reviewNorm;
+  }
+  return { score: Math.round(score), sources, priceCv, reviewMedian };
+}
+
+/** 오늘 시장가 표본이 있는 confirmed·starred 키워드의 경쟁 강도를 signal_daily에 기록한다. */
+export function persistCompetitionSignals(db: DatabaseSync, snapshotDate: string): number {
+  const keywords = db.prepare(
+    "SELECT keyword FROM watchlist WHERE active=1 AND status IN ('confirmed','starred') ORDER BY base_qc DESC",
+  ).all() as unknown as { keyword: string }[];
+  const insert = db.prepare(
+    `INSERT OR REPLACE INTO signal_daily(date,keyword,kind,value,note) VALUES(?,?,?,?,?)`,
+  );
+  let written = 0;
+  for (const { keyword } of keywords) {
+    const rows = db.prepare(
+      "SELECT price,mall_name,review_count FROM market_item WHERE snapshot_date=? AND keyword=?",
+    ).all(snapshotDate, keyword) as unknown as {
+      price: number;
+      mall_name: string;
+      review_count: number | null;
+    }[];
+    if (rows.length < 3) continue;
+    const result = computeCompetitionScore(
+      rows.map((row) => ({ price: row.price, mallName: row.mall_name, reviewCount: row.review_count })),
+    );
+    const quote = db.prepare(
+      "SELECT product_total FROM market_price WHERE snapshot_date=? AND keyword=? ORDER BY rowid LIMIT 1",
+    ).get(snapshotDate, keyword) as { product_total: number | null } | undefined;
+    const totalText =
+      quote?.product_total != null ? `등록상품 ${quote.product_total.toLocaleString("ko-KR")}건 · ` : "";
+    const gapPct = result.priceCv == null ? "미상" : `${Math.round(result.priceCv * 100)}%`;
+    insert.run(
+      snapshotDate,
+      keyword,
+      "competition",
+      result.score,
+      `${totalText}출처 ${result.sources}곳 · 가격격차 ${gapPct} · 리뷰 중앙 ${result.reviewMedian?.toLocaleString("ko-KR") ?? "미상"}`,
+    );
+    written += 1;
+  }
+  return written;
+}
+
 export async function runSourcingPipeline(
   db: DatabaseSync,
   snapshotDate: string,
@@ -772,7 +853,7 @@ export async function runSourcingPipeline(
   results.push(await collectMatchStage(db, snapshotDate, deps, emit));
 
   const signalRun = beginRun(db, "signals", snapshotDate, 1, deps.now());
-  const signalRows = persistSignals(db, snapshotDate);
+  const signalRows = persistSignals(db, snapshotDate) + persistCompetitionSignals(db, snapshotDate);
   const signalResult: StageResult = {
     phase: "signals",
     total: 1,

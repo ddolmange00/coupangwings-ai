@@ -12,6 +12,8 @@ import {
   collectMatchStage,
   collectSupplyForKeyword,
   collectSupplyStage,
+  computeCompetitionScore,
+  persistCompetitionSignals,
   persistProductMatchRow,
   persistSignals,
   refreshWatchlist,
@@ -596,5 +598,46 @@ test("단건 상품 대조는 지정한 키워드 1건만 돌린다", async () =
     "SELECT DISTINCT keyword FROM product_match",
   ).all() as unknown as { keyword: string }[];
   assert.deepEqual(rows.map((row) => row.keyword), ["star"]);
+  db.close();
+});
+
+test("경쟁 강도는 출처 다양성·가격 분산·리뷰 규모로 계산되고 근거와 함께 기록된다", async () => {
+  const db = database();
+  seedKeyword(db, "good");
+  refreshWatchlist(db, DATE);
+  const deps = fakeDeps();
+  await collectSupplyStage(db, DATE, deps);
+  await collectMarketStage(db, DATE, deps);
+
+  // 점수 공식 단독 검증 — 출처가 많고 가격이 붙으면(분산 작을수록) 높다.
+  const crowded = computeCompetitionScore([
+    { price: 10_000, mallName: "a", reviewCount: 50_000 },
+    { price: 10_100, mallName: "b", reviewCount: 60_000 },
+    { price: 9_900, mallName: "c", reviewCount: 40_000 },
+  ]);
+  const sparse = computeCompetitionScore([
+    { price: 5_000, mallName: "a", reviewCount: 20 },
+    { price: 30_000, mallName: "b", reviewCount: 30 },
+    { price: 90_000, mallName: "c", reviewCount: 40 },
+  ]);
+  assert.ok(crowded.score > sparse.score + 20);
+  // 리뷰 전부 미수집 — 0점 처리 대신 재분배되어 중간값대를 유지한다.
+  const noReviews = computeCompetitionScore([
+    { price: 10_000, mallName: "a" },
+    { price: 10_100, mallName: "b" },
+    { price: 9_900, mallName: "c" },
+  ]);
+  assert.ok(noReviews.score > crowded.score * 0.4);
+  const single = computeCompetitionScore([{ price: 10_000, mallName: "a", reviewCount: null }]);
+  assert.equal(single.priceCv, null);
+
+  persistSignals(db, DATE);
+  persistCompetitionSignals(db, DATE);
+  const row = db.prepare(
+    "SELECT value,note FROM signal_daily WHERE kind='competition' AND keyword='good'",
+  ).get() as { value: number; note: string };
+  assert.ok(row.value >= 0 && row.value <= 100);
+  assert.match(row.note, /출처 \d+곳/);
+  assert.match(row.note, /리뷰 중앙/);
   db.close();
 });
