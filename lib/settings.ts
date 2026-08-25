@@ -31,6 +31,11 @@ export interface Settings {
    * 값 자체의 재검토는 별도 과제 — 화면 노출용 조절 칸이다.
    */
   llmClassifyLimit?: number;
+  /**
+   * 광고 전환율 가정(0~1) — 주당 광고비 = 실효CPC ÷ CVR 계산에 쓴다(설계 A4/A6).
+   * 부재·무효값은 0.02 [통설 하한]. 화면 입력으로 덮어 쓸 수 있다.
+   */
+  adCvr?: number;
 }
 
 /** 목표를 아직 정하지 않았을 때의 출발점. 화면은 "설정 전"임을 함께 표시한다. */
@@ -67,10 +72,19 @@ function normalizedFocus(j: Partial<Settings>): string[] {
 /** LLM 분류 상한 기본값 — sourcingCollector 하드코딩 60을 설정화한 것(동일 동작). */
 export const DEFAULT_LLM_CLASSIFY_LIMIT = 60;
 
+/** 광고 전환율 가정 기본값 — 네이버 쇼핑광고 업종 평균 목표 2~5% 의 하한 [통설]. */
+export const DEFAULT_AD_CVR = 0.02;
+
 function normalizedClassifyLimit(j: Partial<Settings>): number {
   const value = Number(j.llmClassifyLimit);
   if (!Number.isFinite(value) || value <= 0) return DEFAULT_LLM_CLASSIFY_LIMIT;
   return Math.min(1_000, Math.round(value));
+}
+
+function normalizedAdCvr(j: Partial<Settings>): number {
+  const value = Number(j.adCvr);
+  if (!Number.isFinite(value) || value <= 0 || value > 1) return DEFAULT_AD_CVR;
+  return value;
 }
 
 export function readSettings(): Settings {
@@ -85,6 +99,7 @@ export function readSettings(): Settings {
       sourcingScopeVersion: 2,
       sourcingFocus: normalizedFocus(j),
       llmClassifyLimit: normalizedClassifyLimit(j),
+      adCvr: normalizedAdCvr(j),
     };
   } catch {
     // 파일이 없거나 깨졌다 — 기본값으로 가되 updatedAt=null 로 "미설정"임을 알린다
@@ -95,6 +110,7 @@ export function readSettings(): Settings {
       sourcingScopeVersion: 2,
       sourcingFocus: [...RECOMMENDED_FOCUS],
       llmClassifyLimit: DEFAULT_LLM_CLASSIFY_LIMIT,
+      adCvr: DEFAULT_AD_CVR,
     };
   }
 }
@@ -133,6 +149,19 @@ export function writeSourcingFocus(focus: string[]): Settings {
     ...current,
     sourcingFocus: normalized,
   };
+  const file = FILE();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, "utf-8");
+  return next;
+}
+
+/** 광고 전환율 가정 저장 — 화면에서 [가정]으로 표시되는 값이다(설계 A6). */
+export function writeAdCvr(cvr: number): Settings {
+  if (!Number.isFinite(cvr) || cvr <= 0 || cvr > 1) {
+    throw new Error("전환율은 0보다 크고 1 이하인 값이어야 합니다");
+  }
+  const current = readSettings();
+  const next: Settings = { ...current, adCvr: cvr };
   const file = FILE();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, "utf-8");

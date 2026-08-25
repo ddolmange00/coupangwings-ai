@@ -93,6 +93,61 @@ export async function averagePositionBid(
   return { ok: true, data: out };
 }
 
+export interface PerformanceRow {
+  device: "pc" | "mobile";
+  bid: number;
+  clicks: number;
+  impressions: number;
+  cost: number;
+}
+
+/**
+ * 입찰가별 예상 성과 — 검색광고 Open API Estimate(실측 2026-08-25):
+ *   POST /estimate/performance/keyword
+ *   body: { device:"pc"|"mobile", keywordplus:false, key, bids:[원 단위] }
+ *   응답: { device:"PC"|"MOBILE", keyword, estimate:[{bid, clicks, impressions, cost}] }
+ * 입찰가가 시세보다 낮으면 clicks=0 이 온다 — 실패가 아니라 "미달" 데이터다.
+ */
+export async function performanceEstimate(
+  keyword: string,
+  bids: number[],
+): Promise<Result<PerformanceRow[]>> {
+  const e = env();
+  if (!e.NAVER_AD_CUSTOMER_ID || !e.NAVER_AD_API_KEY || !e.NAVER_AD_SECRET_KEY) {
+    return { ok: false, status: null, reason: "네이버 검색광고 키가 .env 에 없습니다" };
+  }
+  const pathOnly = "/estimate/performance/keyword";
+  const out: PerformanceRow[] = [];
+  for (const device of ["pc", "mobile"] as const) {
+    const res = await signedPost(
+      pathOnly,
+      JSON.stringify({ device, keywordplus: false, key: keyword, bids }),
+    );
+    if (!res.ok) return res;
+    // 공식 자바 모델은 `estiamte`(오탈자)로 적혀 있으나 실측 응답은 `estimate`다 — 둘 다 읽는다.
+    const payload = res.data as Record<string, unknown>;
+    const list = (payload.estimate ?? payload.estiamte) as unknown;
+    if (!Array.isArray(list)) {
+      return { ok: false, status: 200, reason: "성과 추정 응답에 estimate 배열이 없습니다" };
+    }
+    for (const item of list as Record<string, unknown>[]) {
+      const bid = Number(item.bid);
+      const clicks = Number(item.clicks ?? 0);
+      const impressions = Number(item.impressions ?? 0);
+      const cost = Number(item.cost ?? 0);
+      if (!Number.isFinite(bid)) continue;
+      out.push({
+        device,
+        bid,
+        clicks: Number.isFinite(clicks) ? clicks : 0,
+        impressions: Number.isFinite(impressions) ? impressions : 0,
+        cost: Number.isFinite(cost) ? Math.round(cost) : 0,
+      });
+    }
+  }
+  return { ok: true, data: out };
+}
+
 function signedCall<T>(pathOnly: string, params: Record<string, string>): Promise<Result<T>> {
   const qs = new URLSearchParams(params);
   return signedRequest<T>("GET", pathOnly, `${AD_BASE}${pathOnly}?${qs}`, undefined);

@@ -11,6 +11,9 @@ import {
 import { calcMargin, calcAdvanced, workingCapital, DEFAULT_CATEGORY_FEE, PAYMENT_FEE_RATE, VAT_RATE } from "@/lib/margin";
 import { priceComparable, ordersNeeded, manwon } from "@/lib/goal";
 import PriceLadder from "./PriceLadder";
+import AdSimulator from "./AdSimulator";
+import { bidLadder, combineDevices } from "@/lib/adCost";
+import { performanceEstimate } from "@/lib/naver";
 import { readSettings } from "@/lib/settings";
 import { categoryFee, feeNote } from "@/lib/fees";
 import { averagePositionBid } from "@/lib/naver";
@@ -199,6 +202,18 @@ export default async function KeywordDetail({
   const bidRows = bidsRes.ok
     ? bidsRes.data.filter((row) => row.keyword === keyword && row.bid != null)
     : [];
+  // 광고 단가 시뮬레이션(design-ad-cost.md) — 1위 평균입찰가 사다리 × Estimate 성과 추정.
+  // 성공/실패 모두 캐시 규약대로: ok:false 는 저장되지 않아 다음 진입에 재시도한다.
+  const topBid =
+    bidRows.find((row) => row.position === 1)?.bid ??
+    bidRows.find((row) => row.bid != null)?.bid ??
+    null;
+  const ladder = bidLadder(topBid);
+  const adPerfCache = await cachedCall(`sourcing:adperf:${keyword}`, () =>
+    performanceEstimate(keyword, ladder),
+  );
+  const adPerfRes = adPerfCache.data;
+  const adRows = adPerfRes.ok ? combineDevices(adPerfRes.data) : [];
 
   return (
     <div className="space-y-6">
@@ -360,6 +375,27 @@ export default async function KeywordDetail({
           </p>
         )}
       </section>
+
+      {/* ── 광고 단가 시뮬레이션(design-ad-cost.md) — 통설 10% 대신 실측 시세로 계산한다 */}
+      {adRows.length > 0 && (
+        <Panel
+          title="광고 단가 시뮬레이션"
+          note="네이버 검색광고 Estimate 실측 · 입찰가별 예상 클릭·비용에서 주당 광고비를 계산합니다"
+        >
+          <AdSimulator
+            rows={adRows}
+            sellPrice={sell > 0 ? sell : null}
+            baseMargin={m ? m.margin : null}
+            initialCvr={readSettings().adCvr ?? 0.02}
+          />
+        </Panel>
+      )}
+      {!adPerfRes.ok && (
+        <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800/50 dark:bg-amber-950/30 dark:text-amber-400">
+          입찰 성과 추정치를 가져오지 못했습니다 — {adPerfRes.reason ?? "알 수 없는 사유"}.
+          위 광고 마진은 기존 통설(10%) 가정으로 표시됩니다.
+        </p>
+      )}
 
       {/* ── 다중 소스 가격 탐색 ─────────────── */}
       <MultiSourceSourcing keyword={keyword} />

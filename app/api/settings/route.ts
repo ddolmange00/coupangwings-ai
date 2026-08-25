@@ -1,5 +1,11 @@
 import { NextRequest } from "next/server";
-import { readSettings, writeSettings } from "@/lib/settings";
+import {
+  readSettings,
+  writeSettings,
+  writeSourcingSeeds,
+  writeSourcingFocus,
+  writeAdCvr,
+} from "@/lib/settings";
 
 export const dynamic = "force-dynamic";
 
@@ -20,6 +26,57 @@ export async function POST(req: NextRequest) {
   }
 
   const raw = (body as { monthlyTarget?: unknown })?.monthlyTarget;
+  const seedInput = (body as { sourcingSeeds?: unknown })?.sourcingSeeds;
+  const focusInput = (body as { sourcingFocus?: unknown })?.sourcingFocus;
+
+  // 광고 전환율 가정 — [가정]으로 표시되는 값이라 별도 분기(설계 design-ad-cost.md A6)
+  const adCvrInput = (body as { adCvr?: unknown })?.adCvr;
+  if (adCvrInput !== undefined) {
+    const cvr = Number(adCvrInput);
+    if (!Number.isFinite(cvr) || cvr <= 0 || cvr > 1) {
+      return Response.json(
+        { ok: false, reason: "전환율은 0보다 크고 100% 이하의 값이어야 합니다" },
+        { status: 400 },
+      );
+    }
+    try {
+      return Response.json({ ok: true, ...writeAdCvr(cvr) });
+    } catch (error) {
+      return Response.json(
+        { ok: false, reason: error instanceof Error ? error.message : String(error) },
+        { status: 400 },
+      );
+    }
+  }
+
+  if (Array.isArray(focusInput)) {
+    const focus = focusInput.filter((value): value is string => typeof value === "string");
+    if (focus.length > 30) {
+      return Response.json({ ok: false, reason: "집중 수집 카테고리는 최대 30개입니다" }, { status: 400 });
+    }
+    try {
+      return Response.json({ ok: true, ...writeSourcingFocus(focus) });
+    } catch (error) {
+      return Response.json(
+        { ok: false, reason: error instanceof Error ? error.message : String(error) },
+        { status: 400 },
+      );
+    }
+  }
+  if (Array.isArray(seedInput)) {
+    const seeds = seedInput.filter((value): value is string => typeof value === "string");
+    if (seeds.length > 20) {
+      return Response.json({ ok: false, reason: "사용자 추가 시드는 최대 20개입니다" }, { status: 400 });
+    }
+    try {
+      return Response.json({ ok: true, ...writeSourcingSeeds(seeds) });
+    } catch (error) {
+      return Response.json(
+        { ok: false, reason: error instanceof Error ? error.message : String(error) },
+        { status: 400 },
+      );
+    }
+  }
   const n = typeof raw === "string" ? Number(raw.replace(/[,\s원]/g, "")) : Number(raw);
 
   if (!Number.isFinite(n)) {
