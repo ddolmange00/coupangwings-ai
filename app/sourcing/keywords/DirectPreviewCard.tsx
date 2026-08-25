@@ -28,6 +28,8 @@ interface PreviewOut {
   } | null;
   bids?: { position: number; bid: number | null }[];
   bidsReason?: string;
+  related?: { keyword: string; totalQc: number; compIdx: string; depth: number }[];
+  relatedReason?: string;
   blocked?: boolean;
   blockReason?: string;
   reason?: string;
@@ -57,7 +59,14 @@ export default function DirectPreviewCard({ q }: { q: string }) {
     };
   }, [q]);
 
-  if (failed) return null;
+  // 🔴 실패를 카드 통째 숨김으로 처리하지 않는다 — "검색했는데 아무것도 안 뜸"의 원인이었다
+  if (failed) {
+    return (
+      <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400">
+        ‘{q}’ 실시간 분석 실패 — {failed}
+      </div>
+    );
+  }
 
   return (
     <div className="rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
@@ -154,6 +163,47 @@ export default function DirectPreviewCard({ q }: { q: string }) {
             <p className="text-xs text-neutral-500">
               지금은 보여줄 통계가 없습니다. 심사 화면에서 시장가·매입처를 직접 조회할 수 있습니다.
             </p>
+          )}
+
+          {/* 네이버 연관 키워드 실시간 — 수집 목록에 없어도 검색한 순간 관련 키워드가 나온다 */}
+          {data.related && data.related.length > 0 && (
+            <div className="border-t border-neutral-100 pt-3 dark:border-neutral-800">
+              <p className="mb-2 text-xs font-medium text-neutral-500">
+                연관 키워드 <span className="font-normal text-neutral-400">— 네이버 검색광고 실시간 · 관련성 순</span>
+              </p>
+              <ul className="grid gap-x-6 gap-y-1.5 sm:grid-cols-2">
+                {data.related.map((r) => (
+                  <li key={r.keyword} className="flex items-center gap-2 text-xs">
+                    <Link
+                      href={`/sourcing/keywords?q=${encodeURIComponent(r.keyword)}`}
+                      className="min-w-0 flex-1 truncate font-medium text-neutral-700 underline-offset-2 hover:underline dark:text-neutral-300"
+                    >
+                      {r.keyword}
+                    </Link>
+                    <span className="shrink-0 tabular-nums text-neutral-400">
+                      월 {won(r.totalQc)}
+                    </span>
+                    {r.compIdx && (
+                      <span
+                        className={`shrink-0 rounded px-1 py-px text-[10px] ${
+                          r.compIdx === "높음"
+                            ? "bg-rose-50 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400"
+                            : r.compIdx === "중간"
+                              ? "bg-amber-50 text-amber-600 dark:bg-amber-950/40 dark:text-amber-400"
+                              : "bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400"
+                        }`}
+                      >
+                        {r.compIdx}
+                      </span>
+                    )}
+                    <AddCandidateButton keyword={r.keyword} size="sm" />
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {!data.related && data.relatedReason && (
+            <p className="text-[11px] text-neutral-400">연관 키워드 미확인 — {data.relatedReason}</p>
           )}
         </div>
       )}

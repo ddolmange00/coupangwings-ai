@@ -1,0 +1,183 @@
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { dataPath } from "./paths.ts";
+import { ensureSourcingSchema } from "./sourcingSchema.ts";
+import { readListings, listingsFileIssue, type Listing } from "./listings.ts";
+import { supplyDetail, type Market, type Result, type SupplyDetail } from "./domeggook.ts";
+
+/**
+ * 등록 상품 감시 워처 — `watch_alert` 의 **생산자**.
+ *
+ * 🔴 여기가 없던 동안 화면(app/products/page.tsx)은 "등록 상품이 생기면 자동 감시합니다"라고
+ *    안내하면서 아무도 감시하지 않았다. 테이블에 쓰는 코드가 리포지토리에 0건이었다.
+ *    품절은 위탁 1번 사망원인이라(SOURCING-REPORT §4-1) 이 배선이 곧 경보의 실체다.
+ *
+ * 입력  = data/listings.json(lib/listings.ts, 등록 성공 시 적재)
+ * 출력  = sourcing.db 의 watch_alert (소비: lib/db.ts:watchAlerts)
+ */
+
+/** 도매꾹 상세 조회 1회 — 테스트가 주입할 수 있게 시그니처로 노출한다. */
+export type FetchDetail = (no: string, market: Market) => Promise<Result<SupplyDetail>>;
+
+export interface WatchOptions {
+  fetchDetail?: FetchDetail;
+  /** 도매꾹 연속 호출 간격. 0 이면 대기 없음(테스트용) */
+  throttleMs?: number;
+  listings?: Listing[];
+}
+
+export interface WatchRunResult {
+  /** 상세 조회까지 실제로 마친 상품 수 */
+  checked: number;
+  /** 이번 실행에서 새로 적재한 경보 수 */
+  alerts: number;
+  /** 조건이 해소돼 이번 실행에서 닫은 경보 수(재입고·가격 원복 등) */
+  resolved: number;
+  /** 조회를 건너뛴 상품 수(상품번호 없음 · 조회 실패) */
+  skipped: number;
+  /** 건너뛴 사유 요약 — 조용히 0건으로 넘기지 않는다 */
+  reason?: string;
+}
+
+/** 기준가가 붙기 전 등록분도 있으므로 옵셔널로 다룬다(lib/listings.ts 확장 예정 필드). */
+type WatchListing = Listing & { supplyPrice?: number; shipFee?: number };
+
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function openWrite(): DatabaseSync {
+  const dbPath = dataPath("sourcing.db");
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const db = new DatabaseSync(dbPath);
+  ensureSourcingSchema(db);
+  db.exec("PRAGMA busy_timeout=5000");
+  return db;
+}
+
+function toMarket(value: string): Market {
+  return value === "dome" ? "dome" : "supply";
+}
+
+/** 상세의 현재 매입가 — 위탁(supply)과 사입(dome)은 가격 필드가 다르다. */
+function currentPrice(detail: SupplyDetail, market: Market): number {
+  return market === "dome" ? detail.priceDome : detail.priceSupply;
+}
+
+export async function runListingWatch(options: WatchOptions = {}): Promise<WatchRunResult> {
+  const fetchDetail = options.fetchDetail ?? supplyDetail;
+  const throttleMs = options.throttleMs ?? 400;
+  const listings = (options.listings ?? readListings()) as WatchListing[];
+  if (listings.length === 0) {
+    // 빈 배열이 "등록 없음"인지 "장부 파일 손상"인지 구분한다 — 손상을 정상으로 위장하지 않는다
+    const issue = options.listings ? null : listingsFileIssue();
+    return {
+      checked: 0,
+      alerts: 0,
+      resolved: 0,
+      skipped: 0,
+      reason: issue ?? "등록된 상품이 없습니다 — 상품을 등록하면 감시가 시작됩니다",
+    };
+  }
+
+  const db = openWrite();
+  try {
+    // 같은 상품·같은 사유의 **미해소** 경보가 이미 있으면 다시 쌓지 않는다.
+    const openAlert = db.prepare(
+      `SELECT 1 FROM watch_alert WHERE dome_no=? AND kind=? AND COALESCE(resolved,0)=0 LIMIT 1`,
+    );
+    const insert = db.prepare(
+      `INSERT INTO watch_alert(created_at, coupang_product_id, dome_no, kind, detail, resolved)
+       VALUES(?, ?, ?, ?, ?, 0)`,
+    );
+    // 🔴 경보 해소 — 조건이 풀렸는데 닫지 않으면 한 번 뜬 경보가 영구히 빨간불로 남는다
+    //    (재입고돼도 '품절' 표시 지속 → 사용자가 경보를 무시하게 되는 것이 최악의 결말).
+    const resolveOpen = db.prepare(
+      `UPDATE watch_alert SET resolved=1 WHERE dome_no=? AND kind=? AND COALESCE(resolved,0)=0`,
+    );
+
+    let checked = 0;
+    let alerts = 0;
+    let resolved = 0;
+    let skipped = 0;
+    const skipNotes: string[] = [];
+
+    const raise = (listing: WatchListing, kind: string, detail: string) => {
+      if (openAlert.get(listing.dome_no, kind)) return;
+      insert.run(
+        new Date().toISOString(),
+        listing.coupang_product_id || null,
+        listing.dome_no,
+        kind,
+        detail,
+      );
+      alerts += 1;
+    };
+    const clear = (listing: WatchListing, kind: string) => {
+      const r = resolveOpen.run(listing.dome_no, kind);
+      resolved += Number(r.changes ?? 0);
+    };
+
+    for (let index = 0; index < listings.length; index += 1) {
+      const listing = listings[index];
+      if (!listing?.dome_no) {
+        skipped += 1;
+        if (skipNotes.length < 5) skipNotes.push(`${listing?.coupang_product_id ?? "?"}: 도매꾹 상품번호 없음`);
+        continue;
+      }
+      const market = toMarket(listing.market);
+      const detail = await fetchDetail(listing.dome_no, market);
+
+      if (!detail.ok) {
+        // ⚠️ 조회 실패는 전부 "건너뜀"이다 — '상품 사라짐(gone)' 경보로 승격하지 않는다.
+        //    도매꾹은 쿼터 초과·일시 오류도 HTTP 200 + errors 로 돌려주므로(lib/domeggook.ts:136)
+        //    실패 status 만으로는 "상품이 없다"를 확정할 수 없다(dcode 의미 미확인).
+        //    잘못 승격하면 쿼터 초과 난 날 전 상품에 사망 경보가 뜬다. 사유는 요약으로 올린다.
+        skipped += 1;
+        if (skipNotes.length < 5) {
+          skipNotes.push(
+            `${listing.dome_no}: ${detail.status === null ? "통신 실패" : `조회 실패(${detail.status})`} — ${detail.reason}`,
+          );
+        }
+      } else {
+        checked += 1;
+        const data = detail.data;
+        // 조회가 다시 되면 '상품 사라짐' 잔여 경보(과거 적재분)는 해소된 것이다
+        clear(listing, "gone");
+        if (data.inventory <= 0) {
+          raise(listing, "soldout", `공급사 재고 ${data.inventory}개 — ${data.title || listing.name}`);
+        } else {
+          // 재입고 — 열린 품절 경보를 닫는다
+          clear(listing, "soldout");
+        }
+        const base = listing.supplyPrice;
+        const now = currentPrice(data, market);
+        if (typeof base === "number" && base > 0) {
+          if (now > base) {
+            raise(
+              listing,
+              "price_up",
+              `매입가 ${base.toLocaleString("ko-KR")}원 → ${now.toLocaleString("ko-KR")}원`,
+            );
+          } else {
+            // 가격 원복 — 열린 인상 경보를 닫는다
+            clear(listing, "price_up");
+          }
+        }
+      }
+
+      if (throttleMs > 0 && index < listings.length - 1) await delay(throttleMs);
+    }
+
+    return {
+      checked,
+      alerts,
+      resolved,
+      skipped,
+      reason: skipNotes.length
+        ? `조회하지 못한 상품 ${skipped}건 — ${skipNotes.join(" · ")}`
+        : undefined,
+    };
+  } finally {
+    db.close();
+  }
+}

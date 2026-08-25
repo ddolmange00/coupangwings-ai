@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 interface Msg {
   role: "user" | "assistant";
@@ -18,7 +18,23 @@ export default function Partner() {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [engine, setEngine] = useState("연결 확인 중…");
   const boxRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    fetch("/api/llm-status")
+      .then((res) => res.json())
+      .then((status: { provider: string; model: string | null; reason: string | null }) => {
+        setEngine(
+          status.provider === "ollama"
+            ? `로컬 · ${status.model}`
+            : status.provider === "anthropic"
+              ? `Claude 폴백 · ${status.model}`
+              : status.reason ?? "LLM 연결 안 됨",
+        );
+      })
+      .catch((error) => setEngine(`연결 확인 실패 — ${String(error)}`));
+  }, []);
 
   async function send(text: string) {
     if (!text.trim() || busy) return;
@@ -33,6 +49,14 @@ export default function Partner() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ messages: next }),
       });
+      if (!res.ok) {
+        const detail = await res.text();
+        setMessages([...next, { role: "assistant", content: `[상담 실패 ${res.status}] ${detail}` }]);
+        return;
+      }
+      const provider = res.headers.get("X-Kaibra-Provider");
+      const model = res.headers.get("X-Kaibra-Model");
+      if (provider && model) setEngine(`${provider === "ollama" ? "로컬" : "Claude 폴백"} · ${model}`);
       const reader = res.body?.getReader();
       const decoder = new TextDecoder();
       let acc = "";
@@ -55,11 +79,14 @@ export default function Partner() {
 
   return (
     <div className="flex h-[calc(100vh-9rem)] flex-col">
-      <div className="mb-4">
-        <h1 className="text-2xl font-semibold tracking-tight">AI 파트너</h1>
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">AI 파트너</h1>
         <p className="mt-1 text-sm text-neutral-500">
           지금 계정에 실제로 있는 데이터를 보고 답합니다. 없는 건 없다고 말합니다.
         </p>
+        </div>
+        <span className="rounded-full bg-neutral-100 px-2.5 py-1 font-mono text-[11px] text-neutral-500 dark:bg-neutral-800">{engine}</span>
       </div>
 
       <div

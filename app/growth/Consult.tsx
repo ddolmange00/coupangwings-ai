@@ -9,7 +9,7 @@ import { useState } from "react";
  *    내려주는 JSON 을 그대로 프롬프트에 싣기 때문에, DIFY·로컬 LLM 으로 갈아끼워도
  *    같은 입력을 그대로 먹일 수 있다.
  */
-export default function Consult({ hasKey }: { hasKey: boolean }) {
+export default function Consult() {
   const [text, setText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -70,17 +70,7 @@ export default function Consult({ hasKey }: { hasKey: boolean }) {
         로드맵 체크 상태 · 내 메모 · 조사 요약을 컨텍스트로 넘겨 &ldquo;지금 뭘 할지&rdquo;를 묻습니다.
       </p>
 
-      {!hasKey ? (
-        <p className="mt-3 rounded-lg bg-neutral-100 px-3 py-2 text-xs leading-relaxed text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
-          <code className="rounded bg-white px-1 dark:bg-neutral-900">ANTHROPIC_API_KEY</code> 를{" "}
-          <code className="rounded bg-white px-1 dark:bg-neutral-900">.env</code> 에 넣으면
-          활성화됩니다 — 추후 로컬 LLM 연결 예정입니다. 상담에 쓰는 데이터(체크 상태·메모)는
-          이미 <code className="rounded bg-white px-1 dark:bg-neutral-900">data/growth.json</code> ·{" "}
-          <code className="rounded bg-white px-1 dark:bg-neutral-900">data/notes.json</code> 에
-          그대로 쌓이고 있어, 어떤 모델을 붙여도 같은 입력을 먹일 수 있습니다.
-        </p>
-      ) : (
-        <>
+      <>
           <button
             type="button"
             onClick={ask}
@@ -99,8 +89,7 @@ export default function Consult({ hasKey }: { hasKey: boolean }) {
               {text}
             </div>
           )}
-        </>
-      )}
+      </>
     </section>
   );
 }

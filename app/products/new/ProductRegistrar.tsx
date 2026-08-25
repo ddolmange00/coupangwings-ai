@@ -1,24 +1,27 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import { buildDetailHtml, type ProductSpec } from "@/lib/detailPage";
 
-interface Spec {
-  brand?: string;
-  modelNo?: string;
-  kcCert?: string;
-  material?: string;
-  color?: string;
-  power?: string;
-  size?: string;
-  weight?: string;
-  madeIn?: string;
-  maker?: string;
+type Spec = ProductSpec;
+type SpecField = Exclude<keyof Spec, "extra">;
+
+/** 카테고리 필수 구매옵션 — 쿠팡 메타가 준 힌트만 싣는다(없는 키는 지어내지 않는다) */
+interface MandatoryAttribute {
+  attributeTypeName: string;
+  exposureStandard?: string;
+  dataType?: string;
+  basicUnit?: string;
 }
 
 interface Prepared {
   no: string;
   title: string;
+  /** 이 응답의 메타가 어느 카테고리 기준인지 */
+  categoryCode: string | null;
+  predictedCategory: { id: string; name: string } | null;
+  categoryPredictionError: string | null;
   source: {
     priceSupply: number;
     resaleMinimum: number;
@@ -32,15 +35,23 @@ interface Prepared {
     imageCount: number;
   };
   vision: { spec?: Spec; summary?: string; highlights?: string[]; missing?: string[]; error?: string };
-  meta: { mandatoryAttributes: string[]; noticeGroups: string[] } | null;
+  meta: {
+    mandatoryAttributes: MandatoryAttribute[];
+    noticeGroups: string[];
+    /** 인증 유형 원본 — 키 구성이 미확인이라 서버가 손대지 않고 넘긴 객체다 */
+    certifications: unknown[];
+  } | null;
   margin: { margin: number; marginRate: number; grade: string; breakEvenPrice: number } | null;
+  detailImageUrls: string[];
+  selectedImages: string[];
   detailHtml: string;
   blockers: string[];
 }
 
-const SPEC_FIELDS: [keyof Spec, string, boolean][] = [
+const SPEC_FIELDS: [SpecField, string, boolean][] = [
   ["modelNo", "모델명/품번", true],
-  ["brand", "브랜드", true],
+  // 🔴 브랜드는 필수가 아니다 — 비면 서버가 "노브랜드"로 보낸다(create route). 별표를 붙이면 거짓말이 된다.
+  ["brand", "브랜드", false],
   ["kcCert", "KC 인증번호", false],
   ["madeIn", "제조국(원산지)", true],
   ["maker", "제조사", false],
@@ -51,17 +62,76 @@ const SPEC_FIELDS: [keyof Spec, string, boolean][] = [
   ["weight", "무게", false],
 ];
 
+/**
+ * 필수 구매옵션 자동 채움 — **라벨이 정확히 일치할 때만** 넣는다.
+ * 유사어 매칭은 추측이라 하지 않는다(빈칸으로 두고 사용자가 채운다).
+ */
+const ATTR_PREFILL: Record<string, SpecField> = {
+  "모델명": "modelNo",
+  "모델명/품번": "modelNo",
+  브랜드: "brand",
+  색상: "color",
+  재질: "material",
+  크기: "size",
+  무게: "weight",
+};
+
+const NOT_REQUIRED = "NOT_REQUIRED";
+
+/** 서버(create)가 전송 직전에 거는 것과 같은 필터 — 미리보기에만 보이고 전송에서 빠지는 이미지를 없앤다 */
+const isHttpUrl = (u: string) => /^https?:\/\//.test(u);
+
+/**
+ * 화면 표시용 프록시 경로 — 도매꾹 CDN 이 핫링크를 막아 원본 URL 직접 표시가 깨졌다(실측).
+ * 🔴 전송값(selectedImages)은 원본 URL 그대로다 — 프록시는 **보여주기에만** 쓴다.
+ */
+const proxied = (u: string) => `/api/img?u=${encodeURIComponent(u)}`;
+
+/** 메타의 certifications 를 select 선택지로 바꾼다. certificationType 이 없으면 만들지 않는다. */
+function certOptions(raw: unknown[]): { value: string; label: string }[] {
+  const out: { value: string; label: string }[] = [];
+  for (const r of raw) {
+    if (!r || typeof r !== "object") continue;
+    const o = r as Record<string, unknown>;
+    const value = typeof o.certificationType === "string" ? o.certificationType.trim() : "";
+    if (!value || value === NOT_REQUIRED) continue;
+    const name = typeof o.name === "string" ? o.name : "";
+    const required = typeof o.required === "string" ? o.required : "";
+    out.push({
+      value,
+      label: `${name || value}${required ? ` · ${required}` : ""}`,
+    });
+  }
+  return out;
+}
+
 export default function ProductRegistrar() {
-  // 소싱 탐색기의 "이 상품 등록 →" 에서 넘어온 상품번호를 받는다
+  // 소싱 탐색기의 "이 상품 등록 →" 에서 넘어온 값들을 받는다
   const params = useSearchParams();
   const fromSourcing = params.get("no");
+  const fromKeyword = params.get("keyword");
+  // 소싱이 계산한 권장 판매가 — 있으면 최소 재판매가보다 우선한다
+  const priceParam = (() => {
+    const raw = params.get("price");
+    if (!raw) return null;
+    const n = Number.parseInt(raw, 10);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  })();
+  // 도매꾹 시장 구분 — dome(사입)과 supply(위탁)는 가격·조회 결과가 다르다.
+  // 소싱 화면이 넘겨준 값을 그대로 쓰고, 없으면 위탁이 기본이다.
+  const marketParam = params.get("market") === "dome" ? "dome" : "supply";
 
-  const [no, setNo] = useState(fromSourcing ?? "10194262");
-  const [category, setCategory] = useState(params.get("category") ?? "66680");
+  const [no, setNo] = useState(fromSourcing ?? "");
+  const [category, setCategory] = useState(params.get("category") ?? "");
   const [prep, setPrep] = useState<Prepared | null>(null);
   const [spec, setSpec] = useState<Spec>({});
   const [sellPrice, setSellPrice] = useState(0);
   const [noticeGroup, setNoticeGroup] = useState("");
+  const [attrs, setAttrs] = useState<Record<string, string>>({});
+  const [certType, setCertType] = useState(NOT_REQUIRED);
+  const [summary, setSummary] = useState("");
+  const [highlightText, setHighlightText] = useState("");
+  const [selectedImages, setSelectedImages] = useState<string[]>([]);
   const [approve, setApprove] = useState(false);
   const [busy, setBusy] = useState<"prep" | "create" | null>(null);
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -73,24 +143,40 @@ export default function ProductRegistrar() {
     setMsg(null);
     setPrep(null);
     try {
-      const r = await fetch(
-        `/api/products/prepare?no=${encodeURIComponent(no)}&category=${encodeURIComponent(category)}`,
-      );
-      const j = await r.json();
+      const qs = new URLSearchParams({ no, market: marketParam });
+      // 비워두면 서버가 상품명으로 쿠팡 카테고리 추천을 받아온다
+      if (category.trim()) qs.set("category", category.trim());
+      const r = await fetch(`/api/products/prepare?${qs}`);
+      const j = (await r.json()) as Prepared & { error?: string };
       if (!r.ok) {
         setMsg({ kind: "err", text: j.error ?? "실패" });
       } else {
         setPrep(j);
-        setSpec(j.vision?.spec ?? {});
-        setSellPrice(j.source?.resaleMinimum ?? 0);
+        const s = j.vision?.spec ?? {};
+        setSpec(s);
+        setSellPrice(priceParam ?? j.source?.resaleMinimum ?? 0);
         setNoticeGroup(j.meta?.noticeGroups?.[0] ?? "");
+        setSummary(j.vision?.summary ?? "");
+        setHighlightText((j.vision?.highlights ?? []).join("\n"));
+        setSelectedImages((j.selectedImages ?? []).filter(isHttpUrl));
+        setCertType(NOT_REQUIRED);
+        // 라벨이 정확히 일치하는 것만 채운다 — 나머지는 사용자가 직접 넣는다
+        const prefill: Record<string, string> = {};
+        for (const a of j.meta?.mandatoryAttributes ?? []) {
+          const key = ATTR_PREFILL[a.attributeTypeName];
+          const v = key ? s[key] : undefined;
+          if (typeof v === "string" && v.trim()) prefill[a.attributeTypeName] = v.trim();
+        }
+        setAttrs(prefill);
+        // 🔴 사용자가 직접 넣은 카테고리는 덮지 않는다. 비었을 때만 추천값을 채운다.
+        if (!category.trim() && j.categoryCode) setCategory(j.categoryCode);
       }
     } catch (e) {
       setMsg({ kind: "err", text: String(e) });
     } finally {
       setBusy(null);
     }
-  }, [no, category]);
+  }, [no, category, priceParam, marketParam]);
 
   // 소싱 탐색기에서 넘어왔으면 손 안 대고 바로 분석한다
   useEffect(() => {
@@ -99,6 +185,60 @@ export default function ProductRegistrar() {
       void prepare();
     }
   }, [fromSourcing, prepare]);
+
+  // 편집값 → 전송값. 아래 세 값이 미리보기와 실전송의 **유일한** 입력이다.
+  const summaryOut = summary.trim() || undefined;
+  const highlightsOut = highlightText
+    .split("\n")
+    .map((h) => h.trim())
+    .filter(Boolean);
+
+  /**
+   * 🔴 미리보기 = 실전송 보장.
+   * 서버(create)와 **같은 순수함수**(buildDetailHtml)에 **같은 입력**을 넣는다.
+   * 화면이 따로 조립하지 않으므로 여기서 본 HTML 이 그대로 올라간다.
+   */
+  const previewHtml = useMemo(() => {
+    if (!prep) return "";
+    return buildDetailHtml({
+      title: prep.title,
+      heroImage: prep.source.heroImage,
+      detailImages: selectedImages,
+      spec,
+      summary: summary.trim() || undefined,
+      highlights: highlightText
+        .split("\n")
+        .map((h) => h.trim())
+        .filter(Boolean),
+    });
+  }, [prep, spec, summary, highlightText, selectedImages]);
+
+  /**
+   * 표시용 HTML — 전송본(previewHtml)과 내용은 같고 <img> src 만 프록시로 바꾼다.
+   * 도매꾹 CDN 핫링크 차단 때문에 원본 URL 은 앱 안에서 안 보인다(실측).
+   * 🔴 전송은 previewHtml(원본 URL) 그대로다 — 쿠팡 쪽에서는 원본이 정상 로드된다.
+   */
+  const displayHtml = useMemo(
+    () => previewHtml.replace(/src="(https?:\/\/[^"]+)"/g, (_, u: string) => `src="${proxied(u)}"`),
+    [previewHtml],
+  );
+
+  // 서버 필터와 동일 조건으로 좁힌 사용 가능 이미지 목록 — 목록에 없는 것은 애초에 고를 수 없다
+  const usableImages = useMemo(
+    () => (prep?.detailImageUrls ?? []).filter(isHttpUrl),
+    [prep],
+  );
+  const mandatory = prep?.meta?.mandatoryAttributes ?? [];
+  const missingAttrs = mandatory.filter((a) => !(attrs[a.attributeTypeName] ?? "").trim());
+  const certChoices = certOptions(prep?.meta?.certifications ?? []);
+  // 🔴 재료수집 후 카테고리를 바꾸면 고시그룹·필수옵션·인증유형이 전부 이전 카테고리 기준이 된다.
+  //    그 상태로 등록하면 다른 카테고리의 메타가 실려 나가므로 재수집을 강제한다.
+  const categoryChanged = Boolean(
+    prep?.categoryCode && category.trim() && category.trim() !== prep.categoryCode,
+  );
+  // 메타가 인증 항목을 가진 카테고리인데 인증번호가 비어 있다 — 차단은 아니지만(required 의미 미확인)
+  // "인증 표기 정상"이라고 초록불을 켜면 거짓말이 되므로 확인을 요구한다.
+  const certUnverified = certChoices.length > 0 && !spec.kcCert?.trim();
 
   async function create() {
     if (!prep) return;
@@ -110,18 +250,32 @@ export default function ProductRegistrar() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           no: prep.no,
+          market: marketParam,
           categoryCode: Number(category),
           sellPrice,
           spec,
-          summary: prep.vision?.summary,
-          highlights: prep.vision?.highlights,
+          summary: summaryOut,
+          highlights: highlightsOut,
+          images: selectedImages,
+          attributes: mandatory.map((a) => ({
+            attributeTypeName: a.attributeTypeName,
+            attributeValueName: attrs[a.attributeTypeName] ?? "",
+          })),
+          certificationType: certType,
           noticeGroup,
           requestApproval: approve,
         }),
       });
       const j = await r.json();
       if (!r.ok) setMsg({ kind: "err", text: j.error ?? "등록 실패" });
-      else setMsg({ kind: "ok", text: `등록 완료 · 상품ID ${j.sellerProductId} — ${j.note}` });
+      else {
+        // 🔴 장부 기록 실패·고시 폴백은 조용히 넘기지 않는다
+        const warn = [j.listingWarning, j.costWarning].filter(Boolean).join(" · ");
+        setMsg({
+          kind: "ok",
+          text: `등록 완료 · 상품ID ${j.sellerProductId ?? "미확인"} — ${j.note}${warn ? ` ⚠️ ${warn}` : ""}`,
+        });
+      }
     } catch (e) {
       setMsg({ kind: "err", text: String(e) });
     } finally {
@@ -132,9 +286,21 @@ export default function ProductRegistrar() {
   // 🔴 등록 법무 게이트(SOURCING-REPORT §7 P2-6) — 서버가 최종 검증하지만 여기서 먼저 막는다
   const PLACEHOLDER = /상세\s*페이지\s*참조|상세정보\s*별도\s*표시|별도\s*표기|해당\s*없음/;
   const certBad = Boolean(spec.kcCert && PLACEHOLDER.test(spec.kcCert));
+  // 인증번호를 넣었으면 유형을 골라야 한다 — 안 고르면 "인증대상 아님"으로 허위 신고된다
+  const certTypeMissing = Boolean(spec.kcCert?.trim()) && certType === NOT_REQUIRED;
   const originMissing = !spec.madeIn?.trim() || PLACEHOLDER.test(spec.madeIn ?? "");
+  const soldOut = Boolean(prep && prep.source.inventory <= 0);
   const canCreate = Boolean(
-    spec.modelNo && sellPrice > 0 && noticeGroup && !certBad && !originMissing,
+    spec.modelNo &&
+      sellPrice > 0 &&
+      noticeGroup &&
+      Number(category) > 0 &&
+      !categoryChanged &&
+      missingAttrs.length === 0 &&
+      !certBad &&
+      !certTypeMissing &&
+      !originMissing &&
+      !soldOut,
   );
 
   return (
@@ -146,28 +312,36 @@ export default function ProductRegistrar() {
             <input
               value={no}
               onChange={(e) => setNo(e.target.value)}
+              placeholder="예: 12345678"
               className="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
             />
           </label>
-          <label className="w-36">
+          <label className="w-44">
             <span className="mb-1 block text-xs font-medium text-neutral-500">쿠팡 카테고리</span>
             <input
               value={category}
               onChange={(e) => setCategory(e.target.value)}
+              placeholder="비우면 AI 추천"
               className="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
             />
           </label>
           <button
             onClick={prepare}
-            disabled={busy !== null}
+            disabled={busy !== null || !no.trim()}
             className="rounded-lg bg-neutral-900 px-5 py-2 text-sm font-medium text-white disabled:opacity-40 dark:bg-white dark:text-neutral-900"
           >
             {busy === "prep" ? "분석 중…" : "재료 수집"}
           </button>
         </div>
         <p className="mt-2 text-xs text-neutral-500">
-          도매꾹 상세 조회 → 상세 이미지에서 사양 추출 → 카테고리 필수항목 확인 → 상세페이지 생성
+          도매꾹 상세 조회 → 상세 이미지에서 사양 추출 → 카테고리 추천·필수항목 확인 → 상세페이지 생성
         </p>
+        {fromKeyword && (
+          <p className="mt-1 text-xs text-neutral-500">
+            소싱 출처: <b>{fromKeyword}</b>
+            {priceParam ? ` · 권장 판매가 ${priceParam.toLocaleString()}원` : ""}
+          </p>
+        )}
       </section>
 
       {msg && (
@@ -199,7 +373,24 @@ export default function ProductRegistrar() {
 
           <section className="rounded-xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
             <h2 className="text-sm font-semibold">원본 · 마진</h2>
-            <p className="mt-1 text-sm font-medium">{prep.title}</p>
+            <div className="mt-2 flex items-start gap-4">
+              {prep.source.heroImage && isHttpUrl(prep.source.heroImage) && (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  src={proxied(prep.source.heroImage)}
+                  alt="대표이미지"
+                  className="size-24 shrink-0 rounded-lg border border-neutral-200 object-cover dark:border-neutral-700"
+                />
+              )}
+              <div className="min-w-0">
+                <p className="text-sm font-medium">{prep.title}</p>
+                {prep.source.heroImage && (
+                  <p className="mt-1 text-[11px] text-neutral-400">
+                    대표이미지 — thumb.original(600px+) · 쿠팡 대표이미지로 그대로 전송됩니다
+                  </p>
+                )}
+              </div>
+            </div>
             <div className="mt-3 grid gap-x-6 gap-y-1 text-xs sm:grid-cols-3">
               <span>매입 <b className="tabular-nums">{prep.source.priceSupply.toLocaleString()}</b>원</span>
               <span>최소판매 <b className="tabular-nums">{prep.source.resaleMinimum.toLocaleString()}</b>원</span>
@@ -211,7 +402,12 @@ export default function ProductRegistrar() {
                   <b>착불</b>
                 )}
               </span>
-              <span>재고 <b className="tabular-nums">{prep.source.inventory.toLocaleString()}</b></span>
+              <span>
+                재고{" "}
+                <b className={`tabular-nums ${soldOut ? "text-red-600 dark:text-red-400" : ""}`}>
+                  {prep.source.inventory.toLocaleString()}
+                </b>
+              </span>
               <span>상세이미지 <b>{prep.source.imageCount}</b>장</span>
               <span>이미지 사용 {prep.source.imageReusable ? "✅ 허용" : "⚠️ 미확인"}</span>
               {prep.margin && (
@@ -230,6 +426,16 @@ export default function ProductRegistrar() {
               도매꾹 model 필드 = {JSON.stringify(prep.source.apiModel)} · 카테고리{" "}
               {prep.source.categoryPath.join(" > ")}
             </p>
+            {prep.predictedCategory ? (
+              <p className="mt-1 text-xs text-emerald-700 dark:text-emerald-400">
+                AI 추천: {prep.predictedCategory.name}{" "}
+                <span className="font-mono text-neutral-400">({prep.predictedCategory.id})</span>
+              </p>
+            ) : prep.categoryPredictionError ? (
+              <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
+                카테고리 자동 추천 실패 — {prep.categoryPredictionError}
+              </p>
+            ) : null}
           </section>
 
           <section className="rounded-xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
@@ -263,6 +469,59 @@ export default function ProductRegistrar() {
             </div>
           </section>
 
+          {/* ── 🔴 필수 구매옵션 (MOTA_V2 노출제한 방지) ─────────────── */}
+          <section className="rounded-xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
+            <div className="flex items-baseline justify-between">
+              <h2 className="text-sm font-semibold">필수 구매옵션</h2>
+              <span className="text-xs text-neutral-400">
+                {mandatory.length === 0 ? "이 카테고리는 없음" : `${mandatory.length}개`}
+              </span>
+            </div>
+            {mandatory.length === 0 ? (
+              <p className="mt-2 text-xs text-neutral-500">
+                {prep.meta
+                  ? "쿠팡 메타에 필수 구매옵션이 없습니다."
+                  : "카테고리 메타를 받지 못해 필수 구매옵션을 확인할 수 없습니다."}
+              </p>
+            ) : (
+              <>
+                <p className="mt-1 text-xs text-neutral-500">
+                  비워두면 쿠팡이 <b>MOTA_V2(필수 구매옵션 미입력)</b>로 노출을 제한합니다 — 검색에
+                  안 뜨는데 셀러는 모르는 상태가 됩니다.
+                </p>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  {mandatory.map((a) => (
+                    <label key={a.attributeTypeName}>
+                      <span className="mb-1 block text-xs font-medium text-neutral-500">
+                        {a.attributeTypeName}
+                        <span className="ml-1 text-red-500">*</span>
+                        {a.basicUnit && <span className="ml-1 text-neutral-400">({a.basicUnit})</span>}
+                      </span>
+                      <input
+                        value={attrs[a.attributeTypeName] ?? ""}
+                        onChange={(e) =>
+                          setAttrs({ ...attrs, [a.attributeTypeName]: e.target.value })
+                        }
+                        placeholder={a.exposureStandard ?? a.dataType ?? "필수"}
+                        className={`w-full rounded-lg border px-3 py-1.5 text-sm dark:bg-neutral-900 ${
+                          (attrs[a.attributeTypeName] ?? "").trim()
+                            ? "border-neutral-300 dark:border-neutral-700"
+                            : "border-red-400 dark:border-red-700"
+                        }`}
+                      />
+                    </label>
+                  ))}
+                </div>
+                {missingAttrs.length > 0 && (
+                  <p className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-800 dark:bg-red-950/40 dark:text-red-300">
+                    미입력 {missingAttrs.length}개:{" "}
+                    {missingAttrs.map((a) => a.attributeTypeName).join(", ")}
+                  </p>
+                )}
+              </>
+            )}
+          </section>
+
           {/* ── 🔴 등록 법무 (P2-6) ─────────────────────────── */}
           <section className="rounded-xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
             <h2 className="text-sm font-semibold">등록 법무 — 빠지면 등록할 수 없습니다</h2>
@@ -289,7 +548,42 @@ export default function ProductRegistrar() {
               </div>
             </div>
 
-            {/* ② 인증/허가 placeholder 차단 */}
+            {/* ② 인증 유형 — 하드코딩하지 않고 카테고리 메타에서 고른다 */}
+            <label className="mt-3 block">
+              <span className="mb-1 block text-xs font-medium text-neutral-500">
+                인증 유형 (KC 인증번호를 입력했다면 반드시 선택)
+              </span>
+              <select
+                value={certType}
+                onChange={(e) => setCertType(e.target.value)}
+                className={`w-full rounded-lg border px-3 py-1.5 text-sm dark:bg-neutral-900 ${
+                  certTypeMissing
+                    ? "border-red-400 dark:border-red-700"
+                    : "border-neutral-300 dark:border-neutral-700"
+                }`}
+              >
+                <option value={NOT_REQUIRED}>인증대상 아님</option>
+                {certChoices.map((c) => (
+                  <option key={c.value} value={c.value}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {prep.meta && prep.meta.certifications.length > 0 && certChoices.length === 0 && (
+              <p className="mt-1 break-all font-mono text-[10px] text-neutral-400">
+                메타 certifications 원본(선택지로 변환 실패):{" "}
+                {JSON.stringify(prep.meta.certifications).slice(0, 400)}
+              </p>
+            )}
+            {certTypeMissing && (
+              <p className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-800 dark:bg-red-950/40 dark:text-red-300">
+                인증번호를 입력했는데 유형이 &ldquo;인증대상 아님&rdquo;입니다 — 그대로 보내면 입력한
+                번호가 버려지고 허위 신고가 됩니다.
+              </p>
+            )}
+
+            {/* ③ 인증/허가 placeholder 차단 */}
             {certBad && (
               <p className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-800 dark:bg-red-950/40 dark:text-red-300">
                 인증/허가 사항에 &ldquo;상세페이지 참조&rdquo;류를 넣을 수 없습니다 —
@@ -297,7 +591,7 @@ export default function ProductRegistrar() {
               </p>
             )}
 
-            {/* ③ 원산지 필수 */}
+            {/* ④ 원산지 필수 */}
             {originMissing && (
               <p className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-800 dark:bg-red-950/40 dark:text-red-300">
                 제조국(원산지)을 입력해야 등록할 수 있습니다 — 도매처 표기를 그대로 옮겨도
@@ -305,18 +599,123 @@ export default function ProductRegistrar() {
                 과징금 3억).
               </p>
             )}
-            {!certBad && !originMissing && (
+            {certUnverified && (
+              <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                이 카테고리 메타에 인증 항목({certChoices.map((c) => c.label).join(", ")})이
+                있는데 인증번호가 비어 있습니다. 인증 대상 상품이면 공급사에서 번호를 받아
+                입력하십시오 — 비운 채 등록하면 &ldquo;인증대상 아님&rdquo;으로 전송됩니다.
+              </p>
+            )}
+            {!certBad && !certTypeMissing && !originMissing && !certUnverified && (
               <p className="mt-2 text-[11px] text-emerald-700 dark:text-emerald-400">
                 법무 필드 확인 완료 — 고지문 자동 삽입 · 인증 표기 정상 · 원산지 입력됨
               </p>
             )}
           </section>
 
+          {/* ── 상세페이지 편집 (미리보기 = 실전송) ─────────────── */}
+          <section className="rounded-xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
+            <div className="flex items-baseline justify-between">
+              <h2 className="text-sm font-semibold">상세페이지</h2>
+              <span className="text-xs text-neutral-400">
+                여기서 본 그대로 전송됩니다 (같은 생성기 · 같은 입력)
+              </span>
+            </div>
+            <div className="mt-3 grid gap-3">
+              <label>
+                <span className="mb-1 block text-xs font-medium text-neutral-500">한 줄 소개</span>
+                <input
+                  value={summary}
+                  onChange={(e) => setSummary(e.target.value)}
+                  placeholder="비우면 표시하지 않습니다"
+                  className="w-full rounded-lg border border-neutral-300 px-3 py-1.5 text-sm dark:border-neutral-700 dark:bg-neutral-900"
+                />
+              </label>
+              <label>
+                <span className="mb-1 block text-xs font-medium text-neutral-500">
+                  핵심 포인트 <span className="text-neutral-400">(한 줄에 하나)</span>
+                </span>
+                <textarea
+                  value={highlightText}
+                  onChange={(e) => setHighlightText(e.target.value)}
+                  rows={4}
+                  className="w-full rounded-lg border border-neutral-300 px-3 py-1.5 text-sm dark:border-neutral-700 dark:bg-neutral-900"
+                />
+              </label>
+            </div>
+
+            <div className="mt-4">
+              <p className="text-xs font-medium text-neutral-500">
+                상세 이미지 — 선택 {selectedImages.length} / 전체 {usableImages.length}장
+              </p>
+              <p className="mt-1 text-[11px] text-neutral-400">
+                도매꾹 상세에는 공급사 추천상품 배너가 섞여 있습니다. 기본값은 앞 8장이며 남의 상품
+                배너는 체크를 해제하십시오.
+              </p>
+              <div className="mt-2 max-h-96 overflow-y-auto rounded-lg border border-neutral-200 p-2 dark:border-neutral-700">
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-2">
+                  {usableImages.map((u, i) => {
+                    const on = selectedImages.includes(u);
+                    return (
+                      <label
+                        key={u}
+                        title={u}
+                        className={`group relative block cursor-pointer overflow-hidden rounded-lg border-2 transition ${
+                          on
+                            ? "border-blue-500 dark:border-blue-400"
+                            : "border-transparent opacity-55 hover:opacity-90"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={on}
+                          onChange={(e) =>
+                            setSelectedImages(
+                              e.target.checked
+                                ? // 원래 순서를 유지한다 — 상세페이지 이미지 순서가 곧 설명 순서다
+                                  usableImages.filter(
+                                    (x) => x === u || selectedImages.includes(x),
+                                  )
+                                : selectedImages.filter((x) => x !== u),
+                            )
+                          }
+                          className="sr-only"
+                        />
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={proxied(u)}
+                          alt={`상세 이미지 ${i + 1}`}
+                          loading="lazy"
+                          className="aspect-square w-full bg-neutral-100 object-cover dark:bg-neutral-800"
+                        />
+                        <span
+                          className={`absolute left-1 top-1 grid size-5 place-items-center rounded-full text-[10px] font-bold ${
+                            on
+                              ? "bg-blue-500 text-white"
+                              : "bg-black/40 text-white/80 group-hover:bg-black/60"
+                          }`}
+                          aria-hidden
+                        >
+                          {on ? selectedImages.indexOf(u) + 1 : i + 1}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+                {usableImages.length === 0 && (
+                  <p className="p-2 text-xs text-neutral-500">상세 이미지를 찾지 못했습니다.</p>
+                )}
+              </div>
+            </div>
+          </section>
+
           <section className="rounded-xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
             <h2 className="text-sm font-semibold">등록 설정</h2>
             <div className="mt-3 flex flex-wrap items-end gap-3">
               <label className="w-40">
-                <span className="mb-1 block text-xs font-medium text-neutral-500">판매가</span>
+                <span className="mb-1 block text-xs font-medium text-neutral-500">
+                  판매가{priceParam ? " (소싱 권장가)" : ""}
+                </span>
                 <input
                   type="number"
                   value={sellPrice}
@@ -339,11 +738,6 @@ export default function ProductRegistrar() {
                 </select>
               </label>
             </div>
-            {prep.meta && (
-              <p className="mt-2 text-xs text-neutral-500">
-                이 카테고리 필수 구매옵션: <b>{prep.meta.mandatoryAttributes.join(", ") || "없음"}</b>
-              </p>
-            )}
 
             <label className="mt-4 flex items-start gap-2 rounded-lg border border-red-300 bg-red-50 p-3 text-sm dark:border-red-800/50 dark:bg-red-950/30">
               <input
@@ -374,20 +768,34 @@ export default function ProductRegistrar() {
               </button>
             </div>
             {!canCreate && (
-              <p className="mt-2 text-xs text-red-600 dark:text-red-400">
-                모델명 · 판매가 · 고시그룹이 있어야 등록할 수 있습니다.
-              </p>
+              <ul className="mt-2 space-y-0.5 text-xs text-red-600 dark:text-red-400">
+                {!spec.modelNo && <li>· 모델명이 필요합니다</li>}
+                {!(sellPrice > 0) && <li>· 판매가가 필요합니다</li>}
+                {!(Number(category) > 0) && <li>· 쿠팡 카테고리 코드가 필요합니다</li>}
+                {categoryChanged && (
+                  <li>
+                    · 카테고리가 재료수집 시점({prep.categoryCode})과 다릅니다 — [재료 수집]을
+                    다시 눌러 새 카테고리의 고시그룹·필수옵션을 받아오십시오
+                  </li>
+                )}
+                {!noticeGroup && <li>· 상품정보고시 그룹이 필요합니다</li>}
+                {missingAttrs.length > 0 && (
+                  <li>· 필수 구매옵션 미입력: {missingAttrs.map((a) => a.attributeTypeName).join(", ")}</li>
+                )}
+                {soldOut && <li>· 품절 상품은 등록할 수 없습니다</li>}
+                {(certBad || certTypeMissing || originMissing) && <li>· 등록 법무 항목을 확인하십시오</li>}
+              </ul>
             )}
           </section>
 
           {showHtml && (
             <section className="overflow-hidden rounded-xl border border-neutral-200 bg-white dark:border-neutral-800">
               <div className="border-b border-neutral-200 px-4 py-2 text-xs font-medium text-neutral-500 dark:border-neutral-800">
-                상세페이지 미리보기
+                상세페이지 미리보기 — 이 HTML 이 그대로 전송됩니다
               </div>
               <div
                 className="max-h-[600px] overflow-y-auto bg-white"
-                dangerouslySetInnerHTML={{ __html: prep.detailHtml }}
+                dangerouslySetInnerHTML={{ __html: displayHtml }}
               />
             </section>
           )}

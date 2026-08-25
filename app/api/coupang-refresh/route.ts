@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
  * 여기서는 **지우기만** 한다. 실제 재조회는 버튼이 이어서 부르는 `router.refresh()`로
  * 서버 컴포넌트가 다시 렌더될 때 일어난다(캐시가 비었으니 실호출).
  *
- * 🔴 소싱 파이프라인(/api/refresh)과는 별개다 — 저쪽은 파이썬 수집, 이쪽은 쿠팡 조회 캐시.
+ * 🔴 소싱 파이프라인(/api/refresh)과는 별개다 — 저쪽은 시장 데이터 수집, 이쪽은 쿠팡 조회 캐시.
  */
 const SCOPES = ["home", "diag", "orders", "cs", "products", "profit", "tax"] as const;
 

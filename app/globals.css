@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+html[data-platform="win32"] .desktop-title-spacer,
+html[data-platform="linux"] .desktop-title-spacer {
+  display: none;
+}
+
 :root {
   --background: #ffffff;
   --foreground: #171717;
@@ -22,5 +27,24 @@
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  /* 한국어 UI 스택 — Arial 은 한글이 굴림 폴백으로 떨어져 낡아 보였다.
+     Windows=Segoe UI Variable+맑은 고딕, macOS=SF+Apple SD Gothic Neo 로 시스템과 한 몸이 된다. */
+  font-family:
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    "Apple SD Gothic Neo",
+    "Malgun Gothic",
+    "Noto Sans KR",
+    sans-serif;
+  /* 한국어 조판 — 단어 중간 개행을 막는다(제목·라벨이 한 글자씩 꺾이는 것 방지) */
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
+/* 키보드 포커스 — 마우스 클릭에는 안 보이고 키보드 이동에만 일관된 링 */
+:focus-visible {
+  outline: 2px solid #3b82f6;
+  outline-offset: 2px;
+  border-radius: 4px;
 }

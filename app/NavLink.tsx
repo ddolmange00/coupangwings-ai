@@ -12,35 +12,59 @@ import { ICONS } from "./Icons";
  * 해결 2단: ①현재 위치를 굵게(active) ②이동 중이면 스피너(useLinkStatus.pending).
  *    route 단 `loading.tsx` 와 함께 "눌렀다 → 바로 뭔가 바뀐다"를 보장한다.
  */
-function Pending() {
+function Pending({ collapsed }: { collapsed?: boolean }) {
   const { pending } = useLinkStatus();
   if (!pending) return null;
   return (
     <span
       aria-label="이동 중"
-      className="ml-auto size-3 shrink-0 animate-spin rounded-full border-[1.5px] border-neutral-300 border-t-neutral-600 dark:border-neutral-600 dark:border-t-neutral-200"
+      className={`size-3 shrink-0 animate-spin rounded-full border-[1.5px] border-neutral-300 border-t-neutral-600 dark:border-neutral-600 dark:border-t-neutral-200 ${
+        collapsed ? "absolute right-0.5 top-0.5" : "ml-auto"
+      }`}
     />
   );
+}
+
+/**
+ * 활성 판정 — 최장 접두 일치.
+ * 🔴 `pathname.startsWith(href)` 만 쓰면 /products/new 에서 "내 상품"(/products)과
+ *    "상품 등록기"(/products/new)가 **동시에** 켜졌다(대표님 실측 스크린샷).
+ *    형제 href 목록을 받아, 일치하는 것 중 **가장 긴 경로 하나만** 활성으로 켠다.
+ */
+function isActive(pathname: string, href: string, siblings: string[]): boolean {
+  const matches = (h: string) =>
+    h === "/" ? pathname === "/" : pathname === h || pathname.startsWith(`${h}/`);
+  if (!matches(href)) return false;
+  return !siblings.some((s) => s !== href && s.length > href.length && matches(s));
 }
 
 export default function NavLink({
   href,
   label,
   dim,
+  collapsed,
+  siblings = [],
 }: {
   href: string;
   label: string;
   dim?: boolean;
+  /** 접힌 사이드바 — 아이콘만 보이고 라벨은 툴팁으로 */
+  collapsed?: boolean;
+  /** 사이드바 전체 href 목록 — 최장 접두 일치 판정용 */
+  siblings?: string[];
 }) {
   const pathname = usePathname();
   const Icon = ICONS[href];
-  // 하위 경로(/sourcing/키워드)도 그 섹션이 활성으로 보여야 한다
-  const active = href === "/" ? pathname === "/" : pathname.startsWith(href);
+  const active = isActive(pathname, href, siblings);
 
   return (
     <Link
       href={href}
-      className={`flex items-center gap-2 rounded-md px-2 py-1.5 transition ${
+      title={collapsed ? label : undefined}
+      aria-current={active ? "page" : undefined}
+      className={`relative flex items-center gap-2 rounded-md px-2 py-1.5 transition ${
+        collapsed ? "justify-center" : ""
+      } ${
         active
           ? "bg-neutral-100 font-medium text-neutral-900 dark:bg-neutral-800 dark:text-white"
           : dim
@@ -53,8 +77,8 @@ export default function NavLink({
       ) : (
         <span aria-hidden className="size-[18px] shrink-0" />
       )}
-      {label}
-      <Pending />
+      {!collapsed && label}
+      <Pending collapsed={collapsed} />
     </Link>
   );
 }

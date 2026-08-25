@@ -1,36 +1,71 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# 카이브라 AI
 
-## Getting Started
+쿠팡 판매 데이터, 소싱 후보, 원가와 성장 메모를 한곳에서 보고 로컬 LLM에 운영 우선순위를 묻는 Windows 데스크톱 앱입니다.
 
-First, run the development server:
+## Windows 실행 환경
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+- Windows 10/11 x64
+- 개발·빌드: Node.js 24 이상
+- 로컬 AI: [Ollama](https://ollama.com/)와 대화 모델 1개
+  - 자동 선택 순서: `qwen3.5:9b` → `qwen2.5:14b` → `qwen2.5:7b` → 설치된 첫 모델
+  - 모델명과 Ollama 주소는 앱의 **설정 → 로컬 AI**에서 변경할 수 있습니다.
+
+Ollama 모델이 없을 때의 예시:
+
+```powershell
+ollama pull qwen3.5:9b
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## 개발 실행
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```powershell
+npm install
+npm run dev
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+브라우저 개발 서버는 `http://localhost:3000`에서 열립니다. Electron 창으로 확인하려면:
 
-## Learn More
+```powershell
+npm run app
+```
 
-To learn more about Next.js, take a look at the following resources:
+## Windows EXE 빌드
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```powershell
+npm run check
+npm run dist:win
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+설치 파일은 `dist/Kaibra-AI-Setup-0.1.0.exe`에 생성됩니다. 설치하지 않는 unpacked 검증본은 `npm run dist:win:dir`로 만들 수 있습니다.
 
-## Deploy on Vercel
+Next.js는 `output: "standalone"`으로 패키징되며, 설치 PC에 Node.js가 없어도 Electron 내장 Node 런타임으로 실행됩니다.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## 최초 설정
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+앱의 **설정** 화면에서 다음 값을 입력합니다.
+
+- 쿠팡 Open API 키와 vendorId
+- 네이버 검색광고 API 키: 키워드 검색량 수집
+- 도매꾹 API 키: 도매꾹 공식 API 사입 후보·MOQ·배송비
+- Exa API 키(선택): 직접 접근이 막힌 해외 소싱의 보조 검색 채널
+- Claude API 키(선택): Ollama 장애 시 폴백
+- 소싱 추가 시드(선택): 전체 쿠팡 중·소분류 외에 별도로 추적할 상품군
+
+설치 앱의 설정과 데이터는 설치 폴더가 아닌 Windows 사용자 데이터 폴더에 저장됩니다.
+
+- 설정: `%APPDATA%\카이브라 AI\.env`
+- 데이터: `%APPDATA%\카이브라 AI\data\`
+- 로그: Electron이 지정한 사용자 로그 폴더의 `카이브라-AI.log`
+
+API 키는 화면에 마스킹되며 `.env` 파일에는 평문으로 저장됩니다. 해당 Windows 사용자 계정을 신뢰 경계로 사용합니다.
+
+## 로컬 AI가 하는 일
+
+- AI 파트너: 최근 30일 매출, 목표, 원가 입력 현황, 성장 메모, 소싱 후보를 컨텍스트로 조언
+- 소싱 수집: 쿠팡 전체 카테고리 트리의 중·소분류를 시드 유니버스로 만들고 네이버의 실측 키워드 수치를 적재합니다. 수요 게이트를 통과한 후보는 도매꾹 공급건수로 검증하며, 통과 상품은 네이버 쇼핑 시장가·상품명 유사도·마진·변화 신호까지 SQLite에 단계별로 저장합니다. 카테고리 계보를 우선 사용하고 상위 후보의 상품 여부만 로컬 LLM으로 보조 판정합니다.
+- 가격 탐색: 키워드 상세의 빠른 조회는 네이버+도매꾹만 호출하고, 전체 조회를 눌렀을 때만 쿠팡·1688·Temu·AliExpress를 순차 실행합니다. Chrome은 동시에 하나만 실행하며 성공 결과는 6시간/24시간 캐시합니다.
+- 가격 정확성: 국내 판매가와 공급가를 분리하고 원문 통화·배송비·MOQ를 보존합니다. 해외 환산가는 일일 환율 참고값일 뿐 통계에는 섞지 않습니다. 액세서리처럼 검색어와 다른 상품은 원본을 지우지 않고 통계에서만 제외합니다.
+- 해외 소싱: 한국어 상품명을 로컬 AI로 해외 쇼핑 검색어에 맞게 번역합니다. 사이트가 로그인·CAPTCHA·Access Denied를 요구하면 0원으로 저장하지 않고 소스별 실패 사유를 표시합니다.
+- 상품 등록: 지원되는 비전 모델로 상세페이지 이미지의 모델명·브랜드·인증 정보 추출
+
+LLM은 매출이나 전환율을 만들어내지 않으며, 상품 수정·주문 승인 같은 쓰기 동작을 직접 실행하지 않습니다.

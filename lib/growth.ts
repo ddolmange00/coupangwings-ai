@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { dataDir, readableDataPath } from "./paths";
 
 /**
  * 성장 로드맵 상태 + 메모 + 플레이북 — **AI 상담 컨텍스트의 원본**.
@@ -10,7 +11,7 @@ import path from "node:path";
  * settings.json·costs.json 과 같은 파일 기록 패턴(sourcing.db 읽기전용 계약과 무관).
  */
 
-const dataFile = (name: string) => path.join(process.cwd(), "..", "data", name);
+const dataFile = (name: string) => path.join(dataDir(), name);
 
 // ── 체크리스트 ────────────────────────────────────────────────────────────
 export interface GrowthState {
@@ -103,7 +104,7 @@ export interface PlaybookCard {
 
 export function readPlaybook(): { cards: PlaybookCard[]; source: string; reason: string | null } {
   try {
-    const j = JSON.parse(fs.readFileSync(dataFile("playbook.json"), "utf-8"));
+    const j = JSON.parse(fs.readFileSync(readableDataPath("playbook.json"), "utf-8"));
     return {
       cards: Array.isArray(j?.cards) ? j.cards : [],
       source: j?.source ?? "",

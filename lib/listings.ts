@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { dataPath } from "./paths";
 
 /**
  * 등록 상품 장부 — `data/listings.json`.
@@ -10,7 +11,7 @@ import path from "node:path";
  *
  * costs.json 과 같은 파일 기록 패턴 — sourcing.db 읽기전용 계약과 무관하다.
  */
-const FILE = () => path.join(process.cwd(), "..", "data", "listings.json");
+const FILE = () => dataPath("listings.json");
 
 export interface Listing {
   /** 쿠팡 등록 후 받은 상품 ID */
@@ -19,6 +20,10 @@ export interface Listing {
   dome_no: string;
   market: string;
   name: string;
+  /** 등록 시점 도매꾹 단가 — 감시의 가격 인상(price_up) 판정 기준가 */
+  supplyPrice?: number;
+  /** 등록 시점 배송비 — 기준가 맥락 보존용 */
+  shipFee?: number;
   registered_at: string;
 }
 
@@ -28,6 +33,22 @@ export function readListings(): Listing[] {
     return Array.isArray(j) ? (j as Listing[]) : [];
   } catch {
     return [];
+  }
+}
+
+/**
+ * 장부 파일이 **깨진** 것인지 진단한다 — readListings 의 빈 배열이
+ * "등록 이력 없음"인지 "파일 손상"인지 구분해 사유로 올리기 위한 것.
+ * 파일이 아예 없으면 정상(null)이다.
+ */
+export function listingsFileIssue(): string | null {
+  const file = FILE();
+  if (!fs.existsSync(file)) return null;
+  try {
+    const j = JSON.parse(fs.readFileSync(file, "utf-8"));
+    return Array.isArray(j) ? null : "listings.json 이 배열 형식이 아닙니다 — 장부가 손상됐습니다";
+  } catch (e) {
+    return `listings.json 을 읽지 못했습니다 — ${e instanceof Error ? e.message : String(e)}`;
   }
 }
 

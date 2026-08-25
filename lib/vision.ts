@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { env } from "./env";
+import { listOllamaModels, matchModelName, type OllamaModelInfo } from "./llm";
 import type { ProductSpec } from "./detailPage";
 
 /**
@@ -9,15 +10,68 @@ import type { ProductSpec } from "./detailPage";
  * 실측(RESEARCH §2.0.4): 도매매 API 는 모델명을 `상세페이지 참조` 로만 주고
  * 브랜드·KC인증·규격을 아예 주지 않는다. 그 값들은 **이미지 안에** 있다.
  *
- * 실측 결과(2026-08-03) — 같은 이미지, 같은 정답지 기준:
- *   llava:7b        4.7GB  → 0/5  (표의 '라벨'을 값으로 착각. 한국어 OCR 없음)
- *   qwen2.5vl:3b    3.2GB  → 9/9  ✅ 클라우드와 동일
- * 크기가 아니라 **종류**가 갈랐다. Qwen VL 이 CJK OCR 에 특화돼 있다.
- * → 기본은 로컬(무료), 없거나 실패하면 Claude 로 폴백한다.
+ * 비전 모델은 설정 화면의 OLLAMA_VISION_MODEL을 우선 사용하고, 없으면 Ollama 설치
+ * 목록에서 vision capability 를 가진 로컬 모델을 자동으로 고른다(resolveVisionModel).
+ * 로컬 경로가 실패하면 Claude 키가 있을 때만 폴백한다.
  */
 
-const OLLAMA = process.env.OLLAMA_HOST ?? "http://localhost:11434";
-const LOCAL_MODEL = "qwen2.5vl:3b";
+const ollamaBase = () =>
+  (env().OLLAMA_BASE_URL || process.env.OLLAMA_HOST || "http://127.0.0.1:11434").replace(/\/+$/, "");
+
+/** 이름만으로 비전 계열임을 아는 관용 패턴 — capabilities 를 안 주는 구버전 Ollama 폴백 */
+const VISION_NAME_HINT = /vl|vision|llava|minicpm|moondream|bakllava|gemma3(?![\w-]*text)/i;
+
+/**
+ * 🔴 비전 모델 자동 감지 — 이름 하드코딩 금지.
+ * 실사고(2026-08-26): 기본값 'qwen3.5:9b' 가 설치 목록에 없어 비전 추출이 전면 실패했는데,
+ * 실제로는 qwen3-vl:8b(vision capability)가 깔려 있었다. 설정값이 있으면 그것만 믿고,
+ * 없으면 /api/tags 의 capabilities 로 비전 가능한 **로컬** 모델을 우선 고른다.
+ */
+export async function resolveVisionModel(): Promise<
+  { ok: true; model: string } | { ok: false; reason: string }
+> {
+  let infos: OllamaModelInfo[];
+  try {
+    infos = await listOllamaModels();
+  } catch (e) {
+    return {
+      ok: false,
+      reason: `Ollama 연결 실패(${ollamaBase()}) — ${e instanceof Error ? e.message : String(e)}`,
+    };
+  }
+  const configured = (env().OLLAMA_VISION_MODEL || "").trim();
+  if (configured) {
+    const hit = infos.find((m) => matchModelName(m.name, configured));
+    if (hit) return { ok: true, model: hit.name };
+    return {
+      ok: false,
+      reason: `설정한 비전 모델 '${configured}'이 Ollama에 없습니다 (설치됨: ${
+        infos.map((m) => m.name).join(", ") || "없음"
+      })`,
+    };
+  }
+  const visionCapable = infos.filter(
+    (m) =>
+      m.capabilities.includes("vision") ||
+      (m.capabilities.length === 0 && VISION_NAME_HINT.test(m.name)),
+  );
+  // 로컬 가중치 우선, 그중에서도 이름이 비전 전용(vl/llava…)인 것을 먼저
+  const ranked = [...visionCapable].sort(
+    (a, b) =>
+      Number(a.remote) - Number(b.remote) ||
+      Number(VISION_NAME_HINT.test(b.name)) - Number(VISION_NAME_HINT.test(a.name)),
+  );
+  const picked = ranked[0];
+  if (!picked) {
+    return {
+      ok: false,
+      reason: `비전 가능한 Ollama 모델이 없습니다 (설치됨: ${
+        infos.map((m) => m.name).join(", ") || "없음"
+      }) — 설정에서 OLLAMA_VISION_MODEL 을 지정하거나 'ollama pull qwen3-vl:8b' 로 받으십시오`,
+    };
+  }
+  return { ok: true, model: picked.name };
+}
 
 const TABLE_PROMPT =
   "이 이미지는 한국 제품 상세페이지입니다. '제품 사양' 표가 있으면 그 표 오른쪽 칸에 " +
@@ -189,18 +243,26 @@ function mapKorean(raw: Record<string, string>): ProductSpec {
 
 // --- 로컬 (ollama) ----------------------------------------------------------
 
+/**
+ * 🔴 num_predict 는 thinking 토큰까지 포함한 총량이다.
+ * 실측(2026-08-26, qwen3-vl:8b): think:false 를 줘도 사고가 꺼지지 않는 모델이 있고,
+ * 상한 120·60 으로는 생각만 하다 잘려 **답이 빈 문자열**로 온다(500에서도 빈 답,
+ * 3000에서 정답 4/4). 그래서 상한을 사고 몫까지 넉넉히 준다 — 로컬이라 비용은 시간뿐이다.
+ */
 async function ollamaAsk(
+  model: string,
   prompt: string,
   imageB64: string,
-  numPredict = 1500,
+  numPredict = 3000,
 ): Promise<string | null> {
   try {
-    const res = await fetch(`${OLLAMA}/api/chat`, {
+    const res = await fetch(`${ollamaBase()}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: LOCAL_MODEL,
+        model,
         stream: false,
+        think: false,
         options: { temperature: 0, num_predict: numPredict, num_ctx: 8192 },
         messages: [{ role: "user", content: prompt, images: [imageB64] }],
       }),
@@ -213,25 +275,12 @@ async function ollamaAsk(
   }
 }
 
-async function localAvailable(): Promise<boolean> {
-  try {
-    const res = await fetch(`${OLLAMA}/api/tags`, { cache: "no-store" });
-    if (!res.ok) return false;
-    const j = (await res.json()) as { models?: { name: string }[] };
-    return (j.models ?? []).some((m) => m.name.startsWith(LOCAL_MODEL.split(":")[0]));
-  } catch {
-    return false;
-  }
-}
-
 /**
  * 🔴 한 번에 다 묻지 않고 **나눠 묻는다.**
  * 실측: 표 전체를 한 번에 물으면 표 밖의 KC·브랜드를 놓쳤다(7/9).
  *       따로 물으니 각각 1초·18초에 정확히 잡았다(9/9).
  */
-async function extractLocal(imageUrls: string[]): Promise<VisionResult | null> {
-  if (!(await localAvailable())) return null;
-
+async function extractLocal(model: string, imageUrls: string[]): Promise<VisionResult | null> {
   const candidates = await pickImages(imageUrls);
   // 긴 이미지는 조각으로 펼친다 — 사양표가 하단에 있으므로 아래 조각부터 온다
   const b64s = (await Promise.all(candidates.map((u) => toTiles(u)))).flat();
@@ -240,7 +289,7 @@ async function extractLocal(imageUrls: string[]): Promise<VisionResult | null> {
   let spec: ProductSpec = {};
   // 1차 — 사양표 일괄
   for (const b of b64s) {
-    const txt = await ollamaAsk(TABLE_PROMPT, b);
+    const txt = await ollamaAsk(model, TABLE_PROMPT, b);
     if (!txt) continue;
     const got = mapKorean(parseLoose(txt));
     spec = { ...got, ...spec }; // 먼저 찾은 값을 유지
@@ -250,7 +299,7 @@ async function extractLocal(imageUrls: string[]): Promise<VisionResult | null> {
   // 2차 — KC 인증번호만 콕 집어
   if (!spec.kcCert) {
     for (const b of b64s) {
-      const t = clean((await ollamaAsk(KC_PROMPT, b, 120)) ?? "");
+      const t = clean((await ollamaAsk(model, KC_PROMPT, b, 1500)) ?? "");
       if (t && /[A-Z0-9]{4,}/i.test(t)) {
         spec.kcCert = t.split(/\s/)[0];
         break;
@@ -261,7 +310,7 @@ async function extractLocal(imageUrls: string[]): Promise<VisionResult | null> {
   // 3차 — 브랜드만 콕 집어 (상단 이미지 우선)
   if (!spec.brand) {
     for (const b of b64s.slice(0, 2)) {
-      const t = clean((await ollamaAsk(BRAND_PROMPT, b, 60)) ?? "");
+      const t = clean((await ollamaAsk(model, BRAND_PROMPT, b, 1500)) ?? "");
       if (t && t.length <= 30) {
         spec.brand = t.split(/\s/)[0];
         break;
@@ -275,7 +324,7 @@ async function extractLocal(imageUrls: string[]): Promise<VisionResult | null> {
     spec,
     missing: REQUIRED.filter((k) => !spec[k]),
     engine: "local",
-    model: LOCAL_MODEL,
+    model,
   };
 }
 
@@ -311,12 +360,12 @@ const SCHEMA = {
   required: [] as string[],
 };
 
-async function extractClaude(imageUrls: string[]): Promise<VisionOutcome> {
+async function extractClaude(imageUrls: string[], localReason: string): Promise<VisionOutcome> {
   const apiKey = env().ANTHROPIC_API_KEY ?? process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
     return {
       ok: false,
-      reason: `로컬 모델(${LOCAL_MODEL})을 쓸 수 없고 ANTHROPIC_API_KEY 도 없습니다`,
+      reason: `${localReason} · ANTHROPIC_API_KEY 도 없습니다`,
     };
   }
   const client = new Anthropic({ apiKey });
@@ -373,8 +422,15 @@ export async function extractSpec(imageUrls: string[]): Promise<VisionOutcome> {
   if (!imageUrls.length) return { ok: false, reason: "분석할 이미지가 없습니다" };
 
   // 로컬 우선 — 무료이고 실측 정확도가 클라우드와 같았다
-  const local = await extractLocal(imageUrls);
-  if (local) return { ok: true, data: local };
+  const resolved = await resolveVisionModel();
+  let localReason: string;
+  if (resolved.ok) {
+    const local = await extractLocal(resolved.model, imageUrls);
+    if (local) return { ok: true, data: local };
+    localReason = `로컬 비전 모델(${resolved.model})이 이미지에서 사양을 읽지 못했습니다`;
+  } else {
+    localReason = resolved.reason;
+  }
 
-  return extractClaude(imageUrls);
+  return extractClaude(imageUrls, localReason);
 }

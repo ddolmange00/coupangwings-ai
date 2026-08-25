@@ -1,4 +1,4 @@
-import { env } from "./env";
+import { env } from "./env.ts";
 
 const URL_BASE = "https://domeggook.com/ssl/api/";
 
@@ -66,7 +66,9 @@ export interface SupplyDetail {
 }
 
 function num(v: unknown): number {
-  const n = parseInt(String(v ?? "").replace(/[^\d-]/g, ""), 10);
+  // 여러 숫자가 든 설명 문자열을 하나의 거대 숫자로 이어 붙이지 않는다.
+  const token = /-?[\d,]+/.exec(String(v ?? ""))?.[0] ?? "";
+  const n = parseInt(token.replace(/,/g, ""), 10);
   return Number.isFinite(n) ? n : 0;
 }
 
@@ -169,6 +171,16 @@ export async function searchSupply(
   });
   if (!r.ok) return r;
 
+  const rawTotal = r.data.domeggook?.header?.numberOfItems;
+  const parsedTotal = Number(String(rawTotal ?? "").replace(/,/g, ""));
+  if (rawTotal == null || !Number.isFinite(parsedTotal) || parsedTotal < 0) {
+    return {
+      ok: false,
+      status: 200,
+      reason: `도매꾹 응답의 header.numberOfItems가 없거나 비수치입니다: ${String(rawTotal)}`,
+    };
+  }
+
   const raw = r.data.domeggook?.list?.item;
   const arr = Array.isArray(raw) ? raw : raw ? [raw] : [];
   const items: SupplyItem[] = arr.map((x) => {
@@ -190,7 +202,7 @@ export async function searchSupply(
 
   return {
     ok: true,
-    data: { totalCount: num(r.data.domeggook?.header?.numberOfItems), items },
+    data: { totalCount: Math.round(parsedTotal), items },
   };
 }
 

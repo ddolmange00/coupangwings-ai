@@ -1,7 +1,8 @@
-import { supplyDetail, searchSupply, detailImages } from "@/lib/domeggook";
+import { supplyDetail, detailImages } from "@/lib/domeggook";
 import { buildDetailHtml, pickDetailImages, type ProductSpec } from "@/lib/detailPage";
 import { coupangGet, coupangWrite } from "@/lib/coupang";
 import { addListing } from "@/lib/listings";
+import { writeCost } from "@/lib/costs";
 import { env } from "@/lib/env";
 
 export const dynamic = "force-dynamic";
@@ -9,11 +10,22 @@ export const maxDuration = 300;
 
 interface Body {
   no: string;
+  /** 도매꾹 시장 구분 — dome(사입)/supply(위탁). 조회 결과·가격 필드가 다르다 */
+  market?: string;
   categoryCode: number;
   sellPrice: number;
   spec: ProductSpec;
   summary?: string;
   highlights?: string[];
+  /**
+   * 🔴 미리보기 = 실전송 보장. 화면이 미리보기를 만들 때 쓴 이미지 목록을 그대로 받는다.
+   *    서버가 다시 조회하면 사용자가 본 것과 다른 상세페이지가 올라간다.
+   */
+  images?: string[];
+  /** 카테고리 필수 구매옵션 입력값 (attributeTypeName ↔ 사용자 입력) */
+  attributes?: { attributeTypeName: string; attributeValueName: string }[];
+  /** 인증 유형 — 카테고리 메타 certifications 에서 고른 값. 없으면 인증대상 아님 */
+  certificationType?: string;
   /** 상품정보고시 그룹명 (카테고리 메타의 noticeCategories 중 하나) */
   noticeGroup: string;
   /** 🔴 true 면 승인요청까지 간다 = 실제 판매 노출. 기본 false(임시저장) */
@@ -31,6 +43,37 @@ interface Place {
     returnAddressDetail?: string;
   }[];
 }
+
+interface PlaceBody {
+  content?: Place[];
+}
+
+interface MetaBody {
+  attributes?: { attributeTypeName?: string; required?: string }[];
+  noticeCategories?: {
+    noticeCategoryName: string;
+    noticeCategoryDetailNames?: { noticeCategoryDetailName: string }[];
+  }[];
+}
+
+/**
+ * 🔴 쿠팡 응답 언랩.
+ *
+ * `coupangGet` 은 응답 body **전체**를 `data` 에 담는다(lib/coupang.ts:59). 그래서 값이
+ * `res.data.data.*` 에 있는 응답과 `res.data.*` 에 바로 있는 응답이 섞인다. 어느 쪽이
+ * 실응답인지 런타임으로 확정되지 않았으므로 **양쪽을 모두 받아준다.**
+ */
+function unwrapBody<T extends object>(raw: (T & { data?: T }) | undefined): T | undefined {
+  if (!raw) return undefined;
+  return (raw.data ?? raw) as T;
+}
+
+/** 원인 진단용 — 무엇을 받았는지 최상위 키를 그대로 보여준다(추측 메시지 금지) */
+function topKeys(v: unknown): string[] {
+  return v && typeof v === "object" ? Object.keys(v as object) : [];
+}
+
+const HTTP_URL = /^https?:\/\//i;
 
 export async function POST(req: Request) {
   const b = (await req.json()) as Body;
@@ -50,56 +93,118 @@ export async function POST(req: Request) {
     );
   }
 
+  /** 조용히 넘어가면 안 되는 사실들 — 응답 note 로 승격한다 */
+  const notes: string[] = [];
+
   // --- 재료 수집 -------------------------------------------------------------
-  const [detail, list, imgs] = await Promise.all([
-    supplyDetail(b.no, "supply"),
-    searchSupply(b.no, "supply", 5),
-    detailImages(b.no, "supply"),
-  ]);
+  // ⚠️ 자기 상품번호로 다시 검색(searchSupply)하지 않는다 — 제목·배송비는 상세가 이미 준다
+  //    (lib/domeggook.ts:264-265). 불필요한 단일 실패점이었다.
+  const market = b.market === "dome" ? ("dome" as const) : ("supply" as const);
+  const detail = await supplyDetail(b.no, market);
   if (!detail.ok) return Response.json({ error: detail.reason }, { status: 502 });
-  const item = list.ok ? list.data.items.find((i) => i.no === b.no) : undefined;
-  if (!item) return Response.json({ error: "도매꾹 상품 정보를 찾지 못했습니다" }, { status: 502 });
+  const title = detail.data.title;
+  const shippingFee = detail.data.shippingFee;
+  // 매입가는 시장 구분을 따른다 — 위탁=priceSupply, 사입=priceDome (원가 장부·감시 기준가에 쓴다)
+  const costPrice = market === "dome" ? detail.data.priceDome : detail.data.priceSupply;
+
+  // 🔴 품절 상품은 등록하지 않는다. 재고 0 을 1 로 올려 구매 가능 상태로 만들면
+  //    주문을 받고도 보낼 물건이 없다(위탁 1번 사망원인, 레포트 §4-1).
+  if (!(detail.data.inventory > 0)) {
+    return Response.json(
+      {
+        error: `품절 상품입니다 — 도매꾹 재고 ${detail.data.inventory}개. 구매 가능 상태로 등록할 수 없습니다.`,
+        field: "inventory",
+      },
+      { status: 400 },
+    );
+  }
 
   // 출고지 / 반품지
   const [ob, rc] = await Promise.all([
-    coupangGet<{ content: Place[] }>(
+    coupangGet<PlaceBody & { data?: PlaceBody }>(
       "/v2/providers/marketplace_openapi/apis/api/v1/vendor/shipping-place/outbound",
       "pageNum=1&pageSize=10",
     ),
-    coupangGet<{ content: Place[] }>(
+    coupangGet<PlaceBody & { data?: PlaceBody }>(
       `/v2/providers/openapi/apis/api/v4/vendors/${vendorId}/returnShippingCenters`,
       "pageNum=1&pageSize=10",
     ),
   ]);
-  const outbound = ob.ok ? ob.data.content?.[0] : undefined;
-  const ret = rc.ok ? rc.data.content?.[0] : undefined;
+  if (!ob.ok || !rc.ok) {
+    return Response.json(
+      {
+        error:
+          `출고지·반품지 조회 실패 — 출고지: ${ob.ok ? "정상" : ob.reason} · ` +
+          `반품지: ${rc.ok ? "정상" : rc.reason}`,
+      },
+      { status: 502 },
+    );
+  }
+  const outbound = unwrapBody(ob.data)?.content?.[0];
+  const ret = unwrapBody(rc.data)?.content?.[0];
   if (!outbound?.outboundShippingPlaceCode || !ret?.returnCenterCode) {
     return Response.json(
-      { error: "출고지 또는 반품지가 없습니다. Wing에서 먼저 등록해 주십시오." },
+      {
+        error:
+          "출고지 또는 반품지를 응답에서 찾지 못했습니다. Wing 에 등록돼 있는지 확인해 주십시오.",
+        // 조회는 성공했는데 값이 없는 것인지, 응답 모양이 다른 것인지 구분되게 한다
+        responseKeys: { outbound: topKeys(ob.data), returnCenter: topKeys(rc.data) },
+      },
       { status: 400 },
     );
   }
   const addr = ret.placeAddresses?.[0] ?? {};
 
   // 상품정보고시 — 🔴 메타 API 문자열을 그대로 써야 한다 (RESEARCH §2.0.4)
-  const meta = await coupangGet<{
-    noticeCategories?: {
-      noticeCategoryName: string;
-      noticeCategoryDetailNames?: { noticeCategoryDetailName: string }[];
-    }[];
-  }>(
+  const meta = await coupangGet<MetaBody & { data?: MetaBody }>(
     "/v2/providers/seller_api/apis/api/v1/marketplace/meta/" +
       `category-related-metas/display-category-codes/${b.categoryCode}`,
   );
-  if (!meta.ok) return Response.json({ error: `카테고리 메타 조회 실패: ${meta.reason}` }, { status: 502 });
-  const group = (meta.data.noticeCategories ?? []).find(
-    (g) => g.noticeCategoryName === b.noticeGroup,
-  );
+  if (!meta.ok) {
+    return Response.json({ error: `카테고리 메타 조회 실패: ${meta.reason}` }, { status: 502 });
+  }
+  const metaBody = unwrapBody(meta.data);
+  const noticeCategories = metaBody?.noticeCategories ?? [];
+  if (noticeCategories.length === 0) {
+    return Response.json(
+      {
+        error: `카테고리 ${b.categoryCode} 메타에 상품정보고시(noticeCategories)가 없습니다`,
+        responseKeys: topKeys(meta.data),
+      },
+      { status: 502 },
+    );
+  }
+  const group = noticeCategories.find((g) => g.noticeCategoryName === b.noticeGroup);
   if (!group) {
     return Response.json(
       {
         error: `상품정보고시 그룹 '${b.noticeGroup}' 없음`,
-        available: (meta.data.noticeCategories ?? []).map((g) => g.noticeCategoryName),
+        available: noticeCategories.map((g) => g.noticeCategoryName),
+      },
+      { status: 400 },
+    );
+  }
+
+  // 🔴 필수 구매옵션 서버 게이트 — 화면 게이트는 우회 가능하므로 여기서 최종 차단한다.
+  //    비운 채 등록되면 MOTA_V2(노출제한) 상태가 되는데 셀러는 그 사실을 모른다.
+  const mandatoryNames = (metaBody?.attributes ?? [])
+    .filter((a) => a.required === "MANDATORY" && a.attributeTypeName)
+    .map((a) => String(a.attributeTypeName));
+  const givenAttrs = new Map(
+    (b.attributes ?? [])
+      .filter((a) => a?.attributeTypeName)
+      .map((a) => [a.attributeTypeName, String(a.attributeValueName ?? "").trim()]),
+  );
+  const missingMandatory = mandatoryNames.filter(
+    (name) =>
+      !(name === "모델명/품번" ? b.spec.modelNo?.trim() : givenAttrs.get(name)),
+  );
+  if (missingMandatory.length > 0) {
+    return Response.json(
+      {
+        error: `필수 구매옵션 미입력: ${missingMandatory.join(", ")} — 비운 채 등록하면 MOTA_V2(노출제한)가 됩니다.`,
+        field: "attributes",
+        missing: missingMandatory,
       },
       { status: 400 },
     );
@@ -135,50 +240,131 @@ export async function POST(req: Request) {
     );
   }
 
+  // ③ 🔴 KC 인증 유형 — 인증번호를 입력했는데 유형이 없으면 "인증대상 아님"으로 나간다.
+  //    그건 사용자의 입력을 버리는 동시에 허위 신고가 된다. 유형을 고르게 막는다.
+  const certType = (b.certificationType ?? "").trim();
+  const certCode = (b.spec.kcCert ?? "").trim();
+  if (certCode && (!certType || certType === "NOT_REQUIRED")) {
+    return Response.json(
+      {
+        error:
+          "인증번호를 입력했으면 인증 유형을 선택해야 합니다 — 유형 없이 보내면 '인증대상 아님(NOT_REQUIRED)'으로 허위 신고됩니다.",
+        field: "certificationType",
+      },
+      { status: 400 },
+    );
+  }
+  // 유형을 골랐는데 번호가 없으면 빈 코드가 전송돼 반려 사유가 된다 — 미리 막는다
+  if (certType && certType !== "NOT_REQUIRED" && !certCode) {
+    return Response.json(
+      {
+        error: `인증 유형(${certType})을 선택했으면 인증번호(KC 인증번호 칸)를 입력해야 합니다.`,
+        field: "kcCert",
+      },
+      { status: 400 },
+    );
+  }
+  const certifications =
+    certType && certType !== "NOT_REQUIRED"
+      ? [{ certificationType: certType, certificationCode: certCode }]
+      : [{ certificationType: "NOT_REQUIRED", certificationCode: "" }];
+
+  // ⚠️ `??` 가 아니라 `||` 다 — 화면에서 지운 필드는 ""(빈 문자열)로 오므로
+  //    `??` 로는 폴백이 걸리지 않고 빈 고시가 그대로 전송된다.
   const noticeValue: Record<string, string> = {
-    "품명 및 모델명": `${item.title.slice(0, 40)} (모델명 ${b.spec.modelNo})`,
-    "인증/허가 사항": b.spec.kcCert ?? "인증대상 아님",
-    "KC 인증정보": b.spec.kcCert ?? "인증대상 아님",
+    "품명 및 모델명": `${title.slice(0, 40)} (모델명 ${b.spec.modelNo})`,
+    "인증/허가 사항": certCode || "인증대상 아님",
+    "KC 인증정보": certCode || "인증대상 아님",
     "제조국(원산지)": madeIn,
     제조국: madeIn,
-    "제조자(수입자)": b.spec.maker ?? "상세페이지 참조",
+    "제조자(수입자)": b.spec.maker?.trim() || "상세페이지 참조",
     "소비자상담 관련 전화번호": addr.companyContactNumber ?? "",
     "A/S 책임자와 전화번호": addr.companyContactNumber ?? "",
-    "정격전압, 소비전력": b.spec.power ?? "상세페이지 참조",
-    "크기,용량,형태": b.spec.size ?? "상세페이지 참조",
-    크기: b.spec.size ?? "상세페이지 참조",
-    무게: b.spec.weight ?? "상세페이지 참조",
+    "정격전압, 소비전력": b.spec.power?.trim() || "상세페이지 참조",
+    "크기,용량,형태": b.spec.size?.trim() || "상세페이지 참조",
+    크기: b.spec.size?.trim() || "상세페이지 참조",
+    무게: b.spec.weight?.trim() || "상세페이지 참조",
   };
   const notices = (group.noticeCategoryDetailNames ?? []).map((d) => ({
     noticeCategoryName: b.noticeGroup,
     noticeCategoryDetailName: d.noticeCategoryDetailName,
     content: noticeValue[d.noticeCategoryDetailName] ?? "상세페이지 참조",
   }));
+  // 폴백으로 나간 항목 수를 센다 — 몇 개가 빈 채로 올라갔는지 침묵하지 않는다
+  const fallbackNotices = notices.filter((n) => n.content === "상세페이지 참조").length;
+  if (fallbackNotices > 0) {
+    notes.push(
+      `고시 ${fallbackNotices}개 항목이 '상세페이지 참조'로 전송됨 — Wing에서 보완 권장`,
+    );
+  }
+  const emptyNotices = notices.filter((n) => !n.content.trim());
+  if (emptyNotices.length > 0) {
+    notes.push(
+      `고시 ${emptyNotices.length}개 항목이 빈 값으로 전송됨(${emptyNotices
+        .map((n) => n.noticeCategoryDetailName)
+        .join(", ")}) — 반품지 연락처 등 원본이 비어 있습니다`,
+    );
+  }
+
+  // 🔴 미리보기 = 실전송. 화면이 쓴 이미지 목록을 그대로 쓴다(같은 입력 → 같은 순수함수).
+  let gallery: string[];
+  if (Array.isArray(b.images)) {
+    // ⚠️ 문자열을 다듬지 않는다 — 다듬으면 화면이 만든 HTML 과 한 글자라도 달라질 수 있다.
+    //    http(s) 로 시작하지 않는 것은 통과시키지 않고 제외 건수를 note 로 올린다.
+    gallery = b.images.filter((u): u is string => typeof u === "string" && HTTP_URL.test(u));
+    const dropped = b.images.length - gallery.length;
+    if (dropped > 0) notes.push(`상세 이미지 ${dropped}건이 http(s) URL 이 아니라 제외됨`);
+  } else {
+    // 화면이 목록을 보내지 않은 경우에만 서버가 다시 조회한다 — 그 사실을 숨기지 않는다
+    const imgs = await detailImages(b.no, market);
+    gallery = pickDetailImages(imgs.ok ? imgs.data : []);
+    notes.push(
+      "이미지 목록을 받지 못해 서버가 다시 조회했습니다 — 미리보기와 다를 수 있습니다" +
+        (imgs.ok ? "" : ` (재조회도 실패: ${imgs.reason})`),
+    );
+  }
 
   const html = buildDetailHtml({
-    title: item.title,
+    title,
     heroImage: detail.data.thumbOriginal,
-    detailImages: pickDetailImages(imgs.ok ? imgs.data : []),
+    detailImages: gallery,
     spec: b.spec,
     summary: b.summary,
     highlights: b.highlights,
   });
 
+  // 필수 구매옵션 — 화면에서 받은 값을 전부 싣는다. 비면 MOTA_V2(노출제한)가 된다.
+  const attributes = [
+    { attributeTypeName: "모델명/품번", attributeValueName: b.spec.modelNo },
+    ...(b.attributes ?? [])
+      .filter(
+        (a) =>
+          a?.attributeTypeName &&
+          a.attributeTypeName !== "모델명/품번" &&
+          String(a.attributeValueName ?? "").trim(),
+      )
+      .map((a) => ({
+        attributeTypeName: a.attributeTypeName,
+        attributeValueName: String(a.attributeValueName).trim(),
+      })),
+  ];
+
   // --- 페이로드 --------------------------------------------------------------
   const payload = {
     displayCategoryCode: b.categoryCode,
-    sellerProductName: item.title.slice(0, 100),
+    sellerProductName: title.slice(0, 100),
     vendorId,
     saleStartedAt: new Date().toISOString().slice(0, 19),
     saleEndedAt: "2099-12-31T23:59:59",
-    displayProductName: item.title.slice(0, 100),
-    brand: b.spec.brand ?? "노브랜드",
+    displayProductName: title.slice(0, 100),
+    // 브랜드는 화면에서 필수가 아니다 — 비어 오면 여기서 "노브랜드"로 채운다(`??` 는 ""를 못 잡는다)
+    brand: b.spec.brand?.trim() || "노브랜드",
     deliveryMethod: "SEQUENCIAL",
     deliveryCompanyCode: "CJGLS",
     deliveryChargeType: "NOT_FREE",
-    deliveryCharge: item.shippingFee,
+    deliveryCharge: shippingFee,
     freeShipOverAmount: 0,
-    deliveryChargeOnReturn: item.shippingFee,
+    deliveryChargeOnReturn: shippingFee,
     remoteAreaDeliverable: "N",
     unionDeliveryType: "NOT_UNION_DELIVERY",
     returnCenterCode: ret.returnCenterCode,
@@ -187,16 +373,16 @@ export async function POST(req: Request) {
     returnZipCode: addr.returnZipCode ?? "",
     returnAddress: addr.returnAddress ?? "",
     returnAddressDetail: addr.returnAddressDetail ?? "",
-    returnCharge: item.shippingFee,
+    returnCharge: shippingFee,
     outboundShippingPlaceCode: outbound.outboundShippingPlaceCode,
     vendorUserId,
     requested: Boolean(b.requestApproval),
     items: [
       {
-        itemName: b.spec.color ?? "1개",
+        itemName: b.spec.color?.trim() || "1개",
         originalPrice: b.sellPrice,
         salePrice: b.sellPrice,
-        maximumBuyCount: Math.max(1, Math.min(detail.data.inventory, 999)),
+        maximumBuyCount: Math.min(detail.data.inventory, 999),
         maximumBuyForPerson: 0,
         maximumBuyForPersonPeriod: 1,
         outboundShippingTimeDay: 2,
@@ -210,7 +396,7 @@ export async function POST(req: Request) {
         emptyBarcode: true,
         emptyBarcodeReason: "바코드 없음",
         modelNo: b.spec.modelNo,
-        certifications: [{ certificationType: "NOT_REQUIRED", certificationCode: "" }],
+        certifications,
         // 🔴 반드시 thumb.original — 리스트 썸네일(150px)은 최소요건 미달로 반려된다
         images: [
           { imageOrder: 0, imageType: "REPRESENTATION", vendorPath: detail.data.thumbOriginal },
@@ -218,15 +404,13 @@ export async function POST(req: Request) {
         contents: [
           { contentsType: "HTML", contentDetails: [{ content: html, detailType: "TEXT" }] },
         ],
-        attributes: [
-          { attributeTypeName: "모델명/품번", attributeValueName: b.spec.modelNo },
-        ],
+        attributes,
         notices,
       },
     ],
   };
 
-  const res = await coupangWrite<{ data: number }>(
+  const res = await coupangWrite<{ data?: number | string }>(
     "POST",
     "/v2/providers/seller_api/apis/api/v1/marketplace/seller-products",
     payload,
@@ -234,28 +418,56 @@ export async function POST(req: Request) {
   if (!res.ok) {
     return Response.json({ error: res.reason, status: res.status, payload }, { status: 502 });
   }
+  const sellerProductId = res.data?.data != null ? String(res.data.data) : null;
+
   // 🔴 품절 감시 워처가 읽을 장부에 기록한다 — 내 상품 ↔ 도매꾹 원상품 연결.
   //    이게 없으면 원상품이 품절돼도 앱이 알 수 없다(위탁 1번 사망원인, 레포트 §4-1).
   let listingSaved: string | null = null;
-  try {
-    addListing({
-      coupang_product_id: String(res.data.data),
-      dome_no: String(b.no),
-      market: "supply",
-      name: item.title,
-    });
-  } catch (e) {
-    // 등록은 성공했는데 장부만 실패한 경우 — 조용히 넘기지 않는다
-    listingSaved = `감시 장부 기록 실패 — ${e instanceof Error ? e.message : String(e)}`;
+  // 🔴 원가 장부(costs.json) — 가격 하한 경보·주문 실마진이 이 값으로 판정된다.
+  //    등록만 하고 원가를 안 쓰면 그 체인이 통째로 "판정 불가"가 된다.
+  let costSaved: string | null = null;
+  if (!sellerProductId) {
+    const reason = `등록 응답에서 상품ID를 찾지 못해 장부에 기록하지 못했습니다(응답 키: ${topKeys(res.data).join(", ") || "없음"})`;
+    listingSaved = reason;
+    costSaved = reason;
+  } else {
+    try {
+      addListing({
+        coupang_product_id: sellerProductId,
+        dome_no: String(b.no),
+        market,
+        name: title,
+        // 감시(lib/watch.ts)의 price_up 판정 기준가 — 등록 시점 원가를 함께 남긴다
+        supplyPrice: costPrice,
+        shipFee: shippingFee,
+      });
+    } catch (e) {
+      // 등록은 성공했는데 장부만 실패한 경우 — 조용히 넘기지 않는다
+      listingSaved = `감시 장부 기록 실패 — ${e instanceof Error ? e.message : String(e)}`;
+    }
+    try {
+      // 마진 계산에 쓴 것과 같은 원가: 도매꾹 단가 + 셀러가 부담하는 배송비만
+      // (착불이면 구매자 부담이라 0 — lib/margin.ts:68 과 같은 규칙)
+      writeCost(sellerProductId, {
+        cost: costPrice,
+        shipping: detail.data.shippingBearer === "P" ? shippingFee : 0,
+        name: title,
+      });
+    } catch (e) {
+      costSaved = `원가 장부 기록 실패 — ${e instanceof Error ? e.message : String(e)}`;
+    }
   }
+  const baseNote = b.requestApproval
+    ? "승인요청까지 전송됐습니다. 승인되면 실제 판매에 노출됩니다."
+    : "임시저장됐습니다. 승인요청은 가지 않았습니다.";
 
   return Response.json({
     ok: true,
-    sellerProductId: res.data.data,
+    sellerProductId,
     listingWarning: listingSaved,
+    costWarning: costSaved,
     requested: Boolean(b.requestApproval),
-    note: b.requestApproval
-      ? "승인요청까지 전송됐습니다. 승인되면 실제 판매에 노출됩니다."
-      : "임시저장됐습니다. 승인요청은 가지 않았습니다.",
+    notes,
+    note: [baseNote, ...notes].join(" · "),
   });
 }

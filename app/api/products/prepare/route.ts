@@ -3,19 +3,45 @@ import { supplyDetail, detailImages, isUsableModel } from "@/lib/domeggook";
 import { extractSpec } from "@/lib/vision";
 import { buildDetailHtml, pickDetailImages } from "@/lib/detailPage";
 import { coupangGet } from "@/lib/coupang";
+import { predictCategory } from "@/lib/coupangOps";
 import { calcMargin, grade } from "@/lib/margin";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
-interface MetaResponse {
-  data: {
-    attributes?: { attributeTypeName: string; required: string }[];
-    noticeCategories?: {
-      noticeCategoryName: string;
-      noticeCategoryDetailNames?: { noticeCategoryDetailName: string }[];
-    }[];
-  };
+/**
+ * 카테고리 메타 응답 body.
+ *
+ * 🔴 언랩 주의: `coupangGet` 은 응답 body **전체**를 `data` 에 담는다(lib/coupang.ts:59).
+ *    그래서 실제 값이 `res.data.data.*` 에 있는 응답과 `res.data.*` 에 바로 있는 응답이
+ *    섞인다. 어느 쪽인지 런타임으로 확정되지 않았으므로 **양쪽을 모두 받아준다.**
+ */
+interface MetaBody {
+  attributes?: {
+    attributeTypeName?: string;
+    required?: string;
+    exposureStandard?: string;
+    dataType?: string;
+    basicUnit?: string;
+  }[];
+  noticeCategories?: {
+    noticeCategoryName: string;
+    noticeCategoryDetailNames?: { noticeCategoryDetailName: string }[];
+  }[];
+  /**
+   * 인증 유형 목록. 항목의 정확한 키 구성은 실응답으로 미확인이라
+   * **원본 객체를 그대로** 화면에 넘긴다(없는 키를 지어내지 않는다).
+   */
+  certifications?: unknown[];
+}
+type MetaEnvelope = MetaBody & { data?: MetaBody };
+
+/** 필수 구매옵션 — 라벨과 함께 쿠팡이 준 입력 힌트를 같이 넘긴다(없으면 넘기지 않는다) */
+interface MandatoryAttribute {
+  attributeTypeName: string;
+  exposureStandard?: string;
+  dataType?: string;
+  basicUnit?: string;
 }
 
 /**
@@ -24,67 +50,97 @@ interface MetaResponse {
  */
 export async function GET(req: NextRequest) {
   const no = req.nextUrl.searchParams.get("no")?.trim();
-  const categoryCode = req.nextUrl.searchParams.get("category")?.trim();
+  const requestedCategory = req.nextUrl.searchParams.get("category")?.trim() ?? "";
+  // dome(사입)과 supply(위탁)는 조회 결과·가격 필드가 다르다 — 소싱 화면이 알려준 대로 조회한다
+  const market = req.nextUrl.searchParams.get("market") === "dome" ? ("dome" as const) : ("supply" as const);
   if (!no) return Response.json({ error: "도매꾹 상품번호(no)가 필요합니다" }, { status: 400 });
 
   // 1. 도매꾹 상세
-  const detail = await supplyDetail(no, "supply");
+  const detail = await supplyDetail(no, market);
   if (!detail.ok) {
     return Response.json({ error: `도매꾹 조회 실패: ${detail.reason}` }, { status: 502 });
   }
   // 2. 상세 이미지
-  const imgs = await detailImages(no, "supply");
+  const imgs = await detailImages(no, market);
   const images = imgs.ok ? imgs.data : [];
 
   // 3. 비전 추출 — 도매꾹이 안 주는 모델명·브랜드·KC 를 이미지에서 읽는다
   const vision = await extractSpec(images);
+  const spec = vision.ok ? vision.data.spec : {};
+  const title = detail.data.title;
 
-  // 4. 카테고리 메타 (선택)
+  // 4. 카테고리 확정 — 사용자가 지정하지 않았으면 상품명으로 쿠팡에 추천을 받는다.
+  //    카테고리가 정해져야 고시그룹·필수속성·인증유형까지 자동으로 따라온다(최대 병목).
+  let categoryCode = requestedCategory;
+  let predictedCategory: { id: string; name: string } | null = null;
+  let categoryPredictionError: string | null = null;
+  if (!categoryCode) {
+    const p = await predictCategory(title, spec.brand);
+    if (p.ok) {
+      predictedCategory = { id: p.data.id, name: p.data.name };
+      categoryCode = p.data.id;
+    } else {
+      categoryPredictionError = p.reason;
+    }
+  }
+
+  // 5. 카테고리 메타 (카테고리가 확정됐을 때만)
   let meta: {
-    mandatoryAttributes: string[];
+    mandatoryAttributes: MandatoryAttribute[];
     noticeGroups: string[];
     noticeDetails: string[];
+    certifications: unknown[];
   } | null = null;
+  let metaError: string | null = null;
   if (categoryCode) {
-    const m = await coupangGet<MetaResponse>(
+    const m = await coupangGet<MetaEnvelope>(
       "/v2/providers/seller_api/apis/api/v1/marketplace/meta/" +
         `category-related-metas/display-category-codes/${categoryCode}`,
     );
     if (m.ok) {
-      const groups = m.data.data?.noticeCategories ?? [];
+      const body: MetaBody = m.data?.data ?? m.data ?? {};
+      const groups = body.noticeCategories ?? [];
       meta = {
-        mandatoryAttributes: (m.data.data?.attributes ?? [])
-          .filter((a) => a.required === "MANDATORY")
-          .map((a) => a.attributeTypeName),
+        mandatoryAttributes: (body.attributes ?? [])
+          .filter((a) => a.required === "MANDATORY" && a.attributeTypeName)
+          .map((a) => ({
+            attributeTypeName: String(a.attributeTypeName),
+            ...(a.exposureStandard ? { exposureStandard: a.exposureStandard } : {}),
+            ...(a.dataType ? { dataType: a.dataType } : {}),
+            ...(a.basicUnit ? { basicUnit: a.basicUnit } : {}),
+          })),
         noticeGroups: groups.map((g) => g.noticeCategoryName),
         noticeDetails: (groups[0]?.noticeCategoryDetailNames ?? []).map(
           (d) => d.noticeCategoryDetailName,
         ),
+        certifications: Array.isArray(body.certifications) ? body.certifications : [],
       };
+    } else {
+      metaError = `카테고리 메타 조회 실패: ${m.reason}`;
     }
   }
 
-  const spec = vision.ok ? vision.data.spec : {};
-  const title = detail.data.title;
-
-  // 5. 상세페이지 HTML
+  // 6. 상세페이지 HTML — 편집 없이 그대로 등록했을 때의 기준값.
+  //    화면은 사용자가 고른 이미지·요약으로 같은 순수함수를 다시 돌려 미리보기를 만든다.
+  const selectedImages = pickDetailImages(images);
   const html = buildDetailHtml({
     title,
     heroImage: detail.data.thumbOriginal,
-    detailImages: pickDetailImages(images),
+    detailImages: selectedImages,
     spec,
     summary: vision.ok ? vision.data.summary : undefined,
     highlights: vision.ok ? vision.data.highlights : undefined,
   });
 
-  // 6. 마진
+  // 7. 마진 — 매입가는 시장 구분에 따라 다르다(위탁=priceSupply, 사입=priceDome)
+  const costPrice = market === "dome" ? detail.data.priceDome : detail.data.priceSupply;
   const sell = detail.data.resaleMinimum;
   const margin =
     sell
       ? (() => {
           const m = calcMargin({
             sellPrice: sell,
-            costPrice: detail.data.priceSupply,
+            costPrice,
             shippingFee: detail.data.shippingFee,
             shippingBearer: detail.data.shippingBearer,
             returnFee: detail.data.returnShippingFee,
@@ -102,10 +158,22 @@ export async function GET(req: NextRequest) {
   if (!sell) blockers.push("최소 재판매가 없음 — 판매가를 직접 정해야 합니다");
   if (!isUsableModel(detail.data.model) && !spec.modelNo)
     blockers.push("모델명 확보 실패 — 쿠팡 필수 항목입니다");
+  if (detail.data.inventory <= 0)
+    blockers.push(`도매꾹 재고 ${detail.data.inventory} — 품절 상품은 등록할 수 없습니다`);
+  if (!categoryCode)
+    blockers.push(
+      `쿠팡 카테고리 미확정 — ${categoryPredictionError ?? "카테고리 코드를 직접 입력해 주십시오"}`,
+    );
+  if (metaError) blockers.push(metaError);
 
   return Response.json({
     no,
+    market,
     title,
+    /** 이 응답의 메타가 어느 카테고리 기준인지 — 화면이 그대로 등록에 쓴다 */
+    categoryCode: categoryCode || null,
+    predictedCategory,
+    categoryPredictionError,
     source: {
       priceSupply: detail.data.priceSupply,
       priceDome: detail.data.priceDome,
@@ -131,6 +199,10 @@ export async function GET(req: NextRequest) {
       : { error: vision.reason },
     meta,
     margin,
+    /** 상세페이지에 넣을 수 있는 이미지 전체 후보 */
+    detailImageUrls: images,
+    /** 기본 선택(앞 8장) — 화면 체크박스의 초기값 */
+    selectedImages,
     detailHtml: html,
     blockers,
   });

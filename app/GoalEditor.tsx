@@ -116,13 +116,11 @@ export default function GoalEditor({
  * 🔴 키가 없으면 사유를 그대로 말한다. 조용히 버튼만 죽여두지 않는다.
  */
 export function StrategyButton({
-  hasKey,
   target,
   sales,
   gap,
   daysLeft,
 }: {
-  hasKey: boolean;
   target: number;
   sales: number | null;
   gap: number;
@@ -131,17 +129,6 @@ export function StrategyButton({
   const [text, setText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-
-  if (!hasKey) {
-    return (
-      <p className="text-xs text-neutral-500">
-        <strong className="text-neutral-600 dark:text-neutral-400">AI 전략 피드백</strong> —{" "}
-        <code className="rounded bg-neutral-100 px-1 dark:bg-neutral-800">ANTHROPIC_API_KEY</code>{" "}
-        가 <code className="rounded bg-neutral-100 px-1 dark:bg-neutral-800">.env</code> 에 없어
-        사용할 수 없습니다.
-      </p>
-    );
-  }
 
   const ask = async () => {
     setBusy(true);

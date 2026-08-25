@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import path from "node:path";
+import { readableDataPath } from "./paths";
 
 /**
  * 쿠팡 카테고리별 판매수수료율 — 공식 표(2019-11-25) 125행.
@@ -15,7 +15,7 @@ import path from "node:path";
  *      이 값은 "참고" 한 줄로만 띄운다(RESEARCH §3.6 불일치 2건).
  */
 
-const FILE = () => path.join(process.cwd(), "..", "data", "coupang_fees.json");
+const FILE = () => readableDataPath("coupang_fees.json");
 
 interface FeeRow {
   major: string;
@@ -69,7 +69,7 @@ export function categoryFee(
 ): { ok: true; data: FeeLookup } | { ok: false; reason: string } {
   const b = book();
   if (!b) {
-    return { ok: false, reason: "수수료표를 읽지 못했습니다 — data/coupang_fees.json 확인" };
+    return { ok: false, reason: "기본 수수료표를 읽지 못했습니다 — 앱 설치 파일을 다시 확인하십시오" };
   }
   const major = (cat1 ?? "").trim();
   if (!major) return { ok: false, reason: "카테고리 미분류 — 요율을 특정할 수 없습니다" };

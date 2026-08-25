@@ -1,7 +1,7 @@
 ﻿import { NextRequest } from "next/server";
 import { keywordDetail } from "@/lib/db";
 import { judge } from "@/lib/legalGate";
-import { averagePositionBid, keywordTool, toInt } from "@/lib/naver";
+import { averagePositionBid, keywordTool, toInt, type KeywordRow } from "@/lib/naver";
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +30,17 @@ interface PreviewOut {
     monthlyClicks: number;
     exact: boolean;
   } | null;
+  /**
+   * 네이버 연관 키워드 실시간(대표님 2026-08-26) — 수집 목록에 없어도 검색어 기반
+   * 관련 키워드를 검색광고 도구에서 직접 받아 보여준다. 관련성 순(토큰 포함 우선).
+   */
+  related?: {
+    keyword: string;
+    totalQc: number;
+    compIdx: string;
+    depth: number;
+  }[];
+  relatedReason?: string;
   /** 순위별 평균 입찰가(실측, 설계 Q1/D13 해소) — 광고비 가정의 근거 */
   bids?: { position: number; bid: number | null }[];
   bidsReason?: string;
@@ -50,6 +61,39 @@ function cached(q: string): PreviewOut | undefined {
     return undefined;
   }
   return hit.value;
+}
+
+/**
+ * 연관 키워드 정제 — 검색광고 도구 응답에서 "관련 있는 것"만 남긴다.
+ * 🔴 도구는 검색어와 무관한 인기 키워드도 섞어 준다(대표님 실측 "관련없는 것도 뜬다").
+ *    검색어 토큰을 포함하는 것을 우선하고, 그 외에는 API 관련도 순 상위만 소량 남긴다.
+ */
+function refineRelated(list: KeywordRow[], q: string, limit = 12) {
+  const norm = (s: string) => s.replace(/\s+/g, "").toLowerCase();
+  const nq = norm(q);
+  const tokens = q.split(/\s+/).map(norm).filter((t) => t.length >= 2);
+  const scored = list
+    .map((row, apiRank) => {
+      const nk = norm(row.relKeyword ?? "");
+      const containsToken =
+        nk.includes(nq) || tokens.some((t) => nk.includes(t)) || (nq.length >= 2 && nq.includes(nk));
+      return { row, apiRank, containsToken };
+    })
+    .filter((x) => x.row.relKeyword && norm(x.row.relKeyword) !== nq)
+    // 토큰 포함이 아니면 API 관련도 상위 15위 안에 든 것만 남긴다
+    .filter((x) => x.containsToken || x.apiRank < 15)
+    .sort((a, b) => Number(b.containsToken) - Number(a.containsToken) || a.apiRank - b.apiRank)
+    .slice(0, limit);
+  return scored.map(({ row }) => {
+    const pc = toInt(row.monthlyPcQcCnt);
+    const mo = toInt(row.monthlyMobileQcCnt);
+    return {
+      keyword: row.relKeyword,
+      totalQc: pc + mo,
+      compIdx: row.compIdx ?? "",
+      depth: row.plAvgDepth ?? 0,
+    };
+  });
 }
 
 /**
@@ -80,8 +124,8 @@ export async function GET(req: NextRequest) {
   const stored = keywordDetail(q);
   if (stored.ok && stored.data) {
     const { latest, watch } = stored.data;
-    // 입찰가는 별도 조회 — 실패해도 수요 분석은 살린다(사유만 남긴다).
-    const bids = await averagePositionBid([q], [1, 3]);
+    // 입찰가·연관 키워드는 별도 조회 — 실패해도 수요 분석은 살린다(사유만 남긴다).
+    const [bids, lookup] = await Promise.all([averagePositionBid([q], [1, 3]), keywordTool([q])]);
     out = {
       ok: true,
       q,
@@ -98,6 +142,9 @@ export async function GET(req: NextRequest) {
       ...(bids.ok
         ? { bids: bids.data.filter((row) => row.keyword === q).map(({ position, bid }) => ({ position, bid })) }
         : { bidsReason: bids.reason }),
+      ...(lookup.ok
+        ? { related: refineRelated(lookup.data, q) }
+        : { relatedReason: lookup.reason }),
       ...blockedField,
     };
   } else {
@@ -136,6 +183,7 @@ export async function GET(req: NextRequest) {
           ...(bids.ok
             ? { bids: bids.data.filter((row) => row.keyword === q).map(({ position, bid }) => ({ position, bid })) }
             : { bidsReason: bids.reason }),
+          related: refineRelated(lookup.data, q),
           ...(nearest.relKeyword !== q
             ? {
                 reason: `'${q}'의 직접 통계가 없어 연관 키워드 '${nearest.relKeyword}' 기준으로 보여줍니다`,

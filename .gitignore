@@ -19,6 +19,8 @@
 
 # production
 /build
+/dist/
+/data/
 
 # misc
 .DS_Store
@@ -41,3 +43,12 @@ yarn-error.log*
 next-env.d.ts
 
 .next-tmp/
+/.crawler-venv/
+/.crawler-build/
+/crawler-dist/
+
+# 로컬 전용 — 커밋 금지
+/tmp/
+zipfile.zip
+__pycache__/
+.claude/agent-memory-local/

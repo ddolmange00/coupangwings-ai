@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import fs from "node:fs";
 import path from "node:path";
+import { dataPath } from "@/lib/paths";
 import { invalidate } from "@/lib/coupangCache";
 
 export const dynamic = "force-dynamic";
@@ -22,7 +23,7 @@ const RESUME_PATH: string | null = null;
 const METHOD: "PUT" | "POST" = "PUT";
 
 /** 변경 전 스냅샷 — 롤백 판단 근거 (주문 승인과 같은 패턴) */
-const LOG_FILE = () => path.join(process.cwd(), "..", "data", "approvals.log");
+const LOG_FILE = () => dataPath("approvals.log");
 
 function appendLog(record: unknown) {
   const file = LOG_FILE();

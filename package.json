@@ -2,31 +2,40 @@
   "name": "coupangwings-ai",
   "productName": "카이브라 AI",
   "version": "0.1.0",
+  "description": "로컬 AI 기반 쿠팡 셀러 운영·소싱 데스크톱 앱",
   "private": true,
   "main": "electron/main.js",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "build:crawler:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-crawler.ps1",
+    "build:app": "next build && node scripts/prepare-standalone.mjs",
     "start": "next start",
-    "app": "npm run build && electron .",
-    "dist": "npm run build && electron-builder --mac --dir",
-    "dist:dmg": "npm run build && electron-builder --mac"
+    "check": "tsc --noEmit",
+    "test:sourcing": "node --test --experimental-strip-types tests/sourcingSeeds.test.ts tests/sourcingPipeline.test.ts tests/marketSearch.test.ts tests/priceCompare.test.ts tests/multiSource.test.ts tests/multiSourceCache.test.ts tests/domeggook.test.ts tests/watch.test.ts tests/csDraft.test.ts tests/adCost.test.ts tests/naverBid.test.ts tests/topicStats.test.ts tests/watchCandidates.test.ts",
+    "app": "npm run build:app && electron .",
+    "dist": "npm run dist:win",
+    "dist:win": "npm run build:crawler:win && npm run build:app && electron-builder --win nsis --x64",
+    "dist:win:dir": "npm run build:crawler:win && npm run build:app && electron-builder --win dir --x64",
+    "dist:mac": "npm run build:app && electron-builder --mac --dir",
+    "dist:dmg": "npm run build:app && electron-builder --mac"
+  },
+  "engines": {
+    "node": ">=24"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.115.0",
-    "better-sqlite3": "^13.0.2",
-    "next": "16.2.12",
-    "react": "19.2.4",
-    "react-dom": "19.2.4",
+    "@anthropic-ai/sdk": "^0.120.0",
+    "next": "^16.3.0",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
     "sharp": "^0.35.3"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
-    "@types/better-sqlite3": "^9.6.0",
-    "@types/node": "^20",
+    "@types/node": "^24",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "electron": "^43.2.0",
+    "electron": "^44.0.0",
     "electron-builder": "^26.15.3",
     "tailwindcss": "^4",
     "typescript": "^5"
@@ -35,48 +44,49 @@
     "appId": "kr.coupangwings.ai",
     "productName": "카이브라 AI",
     "directories": {
-      "output": "../dist"
+      "output": "dist"
     },
-    "asar": false,
+    "asar": true,
     "files": [
       "electron/**/*",
       "package.json"
     ],
     "extraResources": [
       {
-        "from": ".next",
-        "to": "app/.next"
+        "from": ".next/standalone",
+        "to": "app"
       },
       {
-        "from": "public",
-        "to": "app/public"
-      },
-      {
-        "from": "package.json",
-        "to": "app/package.json"
-      },
-      {
-        "from": "next.config.ts",
-        "to": "app/next.config.ts"
-      },
-      {
-        "from": "node_modules",
+        "from": ".next/standalone/node_modules",
         "to": "app/node_modules",
         "filter": [
-          "**/*",
-          "!electron/**",
-          "!electron-builder/**",
-          "!app-builder-*/**",
-          "!dmg-builder/**",
-          "!@types/**",
-          "!typescript/**",
-          "!**/*.map",
-          "!**/test/**",
-          "!**/tests/**",
-          "!**/*.md"
+          "**/*"
         ]
+      },
+      {
+        "from": "crawler-dist/kaibra-crawler.exe",
+        "to": "crawler/kaibra-crawler.exe"
       }
     ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "electron/icon.png",
+      "artifactName": "Kaibra-AI-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "카이브라 AI"
+    },
     "mac": {
       "target": [
         {

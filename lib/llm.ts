@@ -1,0 +1,344 @@
+import Anthropic from "@anthropic-ai/sdk";
+import { env } from "./env";
+
+const DEFAULT_BASE_URL = "http://127.0.0.1:11434";
+/**
+ * 분류·번역 전용 클라우드 모델.
+ * 🔴 상담·비전이 쓰는 상위 모델(claude-opus-5)을 여기 쓰지 않는다 — 키워드 60개를
+ *    20개씩 나눠 매 수집마다 태우는 경로라 비용이 그대로 반복 비용이 된다.
+ */
+const CLOUD_UTILITY_MODEL = "claude-haiku-4-5-20251001";
+const MODEL_PREFERENCE = [
+  "qwen3.5:9b",
+  "qwen2.5:14b",
+  "qwen2.5:7b",
+] as const;
+
+/** Ollama /api/tags 한 항목 — capabilities 는 최신 Ollama 가 준다(구버전은 없을 수 있음) */
+export interface OllamaModelInfo {
+  name: string;
+  /** ollama.com 원격 위임 모델(로컬 가중치 없음) — 로컬 우선 선택에서 후순위 */
+  remote: boolean;
+  capabilities: string[];
+}
+
+/**
+ * 설치된 Ollama 모델 목록(capability 포함).
+ * 🔴 어떤 모델이 깔려 있는지는 기계마다 다르다 — 이름을 하드코딩해 고르면
+ *    "설정한 모델이 없어서 전부 실패" 사고가 난다(실사고 2026-08-26: 기본값
+ *    qwen3.5:9b 부재 → 비전 추출 전면 불능. 실제로는 qwen3-vl:8b 가 설치돼 있었다).
+ */
+export async function listOllamaModels(timeoutMs = 2_000): Promise<OllamaModelInfo[]> {
+  const res = await fetch(`${baseUrl()}/api/tags`, {
+    signal: AbortSignal.timeout(timeoutMs),
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(`Ollama ${res.status}`);
+  const json = (await res.json()) as {
+    models?: { name?: string; model?: string; remote_host?: string; capabilities?: string[] }[];
+  };
+  return (json.models ?? [])
+    .map((x) => ({
+      name: x.name ?? x.model ?? "",
+      remote: Boolean(x.remote_host),
+      capabilities: Array.isArray(x.capabilities) ? x.capabilities : [],
+    }))
+    .filter((x) => x.name);
+}
+
+/** 이름 관용 일치 — "qwen3-vl:8b" 설정이 "qwen3-vl:8b"든 "qwen3-vl:8b" 대신 ":latest" 꼬리가 붙든 잡는다 */
+export function matchModelName(installed: string, wanted: string): boolean {
+  if (installed === wanted) return true;
+  const strip = (s: string) => (s.endsWith(":latest") ? s.slice(0, -":latest".length) : s);
+  return strip(installed) === strip(wanted);
+}
+
+/**
+ * 채팅용 모델 선택 — 설정값 → 선호 목록 → completion 가능한 로컬 모델 순.
+ * embedding 전용 모델과 원격 위임 모델은 마지막까지 미룬다.
+ */
+export function pickChatModel(models: OllamaModelInfo[], configured?: string): string | null {
+  if (configured) {
+    const hit = models.find((m) => matchModelName(m.name, configured));
+    if (hit) return hit.name;
+    return null; // 설정한 모델이 없으면 임의 대체하지 않는다 — 호출부가 사유를 말한다
+  }
+  const usable = models.filter(
+    (m) => m.capabilities.length === 0 || m.capabilities.includes("completion"),
+  );
+  for (const pref of MODEL_PREFERENCE) {
+    const hit = usable.find((m) => matchModelName(m.name, pref));
+    if (hit) return hit.name;
+  }
+  const local = usable.find((m) => !m.remote);
+  return (local ?? usable[0])?.name ?? null;
+}
+
+export interface ChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface LlmStatus {
+  available: boolean;
+  provider: "ollama" | "anthropic" | "none";
+  model: string | null;
+  baseUrl: string;
+  models: string[];
+  reason: string | null;
+}
+
+function baseUrl(): string {
+  return (env().OLLAMA_BASE_URL || DEFAULT_BASE_URL).replace(/\/+$/, "");
+}
+
+export async function llmStatus(timeoutMs = 2_000): Promise<LlmStatus> {
+  const base = baseUrl();
+  try {
+    const infos = await listOllamaModels(timeoutMs);
+    const models = infos.map((m) => m.name);
+    const configured = env().OLLAMA_MODEL?.trim();
+    if (configured && !infos.some((m) => matchModelName(m.name, configured))) {
+      const cloudAvailable = Boolean(env().ANTHROPIC_API_KEY);
+      return {
+        available: cloudAvailable,
+        provider: cloudAvailable ? "anthropic" : "none",
+        model: cloudAvailable ? env().ANTHROPIC_MODEL || "claude-opus-5" : null,
+        baseUrl: base,
+        models,
+        reason: `설정한 로컬 모델 '${configured}'이 Ollama에 없습니다`,
+      };
+    }
+    const selected = pickChatModel(infos, configured || undefined);
+    if (!selected) throw new Error("설치된 Ollama 모델이 없습니다");
+    return {
+      available: true,
+      provider: "ollama",
+      model: selected,
+      baseUrl: base,
+      models,
+      reason: null,
+    };
+  } catch (error) {
+    if (env().ANTHROPIC_API_KEY) {
+      return {
+        available: true,
+        provider: "anthropic",
+        model: env().ANTHROPIC_MODEL || "claude-opus-5",
+        baseUrl: base,
+        models: [],
+        reason: `Ollama 연결 실패로 Claude를 사용합니다 — ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+    return {
+      available: false,
+      provider: "none",
+      model: null,
+      baseUrl: base,
+      models: [],
+      reason: `Ollama 연결 실패 — ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
+export async function ollamaChat(
+  system: string,
+  messages: ChatMessage[],
+  options?: {
+    model?: string;
+    stream?: boolean;
+    format?: object;
+    timeoutMs?: number;
+    numPredict?: number;
+  },
+): Promise<Response> {
+  const status = await llmStatus();
+  if (status.provider !== "ollama" || !status.available || !status.model) {
+    throw new Error(status.reason ?? "Ollama를 사용할 수 없습니다");
+  }
+  const res = await fetch(`${status.baseUrl}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: options?.model ?? status.model,
+      messages: [{ role: "system", content: system }, ...messages],
+      stream: options?.stream ?? false,
+      think: false,
+      format: options?.format,
+      options: { temperature: 0.15, num_predict: options?.numPredict ?? 700, num_ctx: 32_768 },
+    }),
+    signal: AbortSignal.timeout(options?.timeoutMs ?? 180_000),
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    const detail = (await res.text()).slice(0, 500);
+    throw new Error(`Ollama 호출 실패 (${res.status}) — ${detail}`);
+  }
+  return res;
+}
+
+export interface LlmChatResult {
+  text: string;
+  provider: "ollama" | "anthropic";
+  /** 실제로 답한 모델 — 기록·표시가 llmStatus 의 이름과 어긋나지 않게 그대로 돌려준다 */
+  model: string;
+}
+
+/**
+ * provider 무관 1회 채팅.
+ *
+ * 🔴 `ollamaChat` 은 provider!=="ollama" 이면 던진다. 그래서 Claude 키만 있는 사용자는
+ *    소싱 키워드 분류(lib/sourcingCollector.ts)와 해외 검색어 번역(lib/exa.ts)이 통째로
+ *    죽어 있었다 — 상담·비전만 폴백을 갖고 있던 비대칭을 여기서 없앤다.
+ *
+ * @param schema 구조화 출력 JSON 스키마. Ollama 는 `format`, Anthropic 은
+ *               `output_config.format`(json_schema)으로 같은 스키마를 쓴다(lib/vision.ts 패턴).
+ */
+export async function llmChat(
+  system: string,
+  messages: ChatMessage[],
+  options?: {
+    model?: string;
+    schema?: Record<string, unknown>;
+    timeoutMs?: number;
+    /** Ollama 쪽 출력 상한 */
+    numPredict?: number;
+    /** Anthropic 쪽 출력 상한 — 비용 가드라 보수적으로 둔다 */
+    maxTokens?: number;
+  },
+): Promise<LlmChatResult> {
+  const status = await llmStatus();
+  if (!status.available || !status.model) {
+    throw new Error(status.reason ?? "사용할 수 있는 LLM이 없습니다");
+  }
+
+  if (status.provider === "ollama") {
+    const res = await ollamaChat(system, messages, {
+      model: options?.model,
+      format: options?.schema,
+      timeoutMs: options?.timeoutMs,
+      numPredict: options?.numPredict,
+    });
+    const json = (await res.json()) as { message?: { content?: string } };
+    return { text: json.message?.content ?? "", provider: "ollama", model: status.model };
+  }
+
+  const apiKey = env().ANTHROPIC_API_KEY;
+  if (!apiKey) throw new Error("ANTHROPIC_API_KEY 가 없습니다");
+  const model = options?.model ?? CLOUD_UTILITY_MODEL;
+  const client = new Anthropic({ apiKey });
+  const res = await client.messages.create(
+    {
+      model,
+      max_tokens: options?.maxTokens ?? 1_500,
+      system,
+      ...(options?.schema
+        ? { output_config: { format: { type: "json_schema" as const, schema: options.schema } } }
+        : {}),
+      messages: messages.map((m) => ({ role: m.role, content: m.content })),
+    },
+    { timeout: options?.timeoutMs ?? 120_000 },
+  );
+  const block = res.content.find((b) => b.type === "text");
+  if (!block || block.type !== "text") throw new Error("Claude가 텍스트를 반환하지 않았습니다");
+  return { text: block.text, provider: "anthropic", model };
+}
+
+/** Ollama NDJSON 스트림에서 실제 답변 텍스트만 꺼내 브라우저로 전달한다. */
+export function ollamaTextStream(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  return new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const reader = body.getReader();
+      let buffer = "";
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            const event = JSON.parse(line) as { message?: { content?: string }; error?: string };
+            if (event.error) throw new Error(event.error);
+            if (event.message?.content) controller.enqueue(encoder.encode(event.message.content));
+          }
+        }
+        if (buffer.trim()) {
+          const event = JSON.parse(buffer) as { message?: { content?: string }; error?: string };
+          if (event.error) throw new Error(event.error);
+          if (event.message?.content) controller.enqueue(encoder.encode(event.message.content));
+        }
+      } catch (error) {
+        controller.enqueue(
+          encoder.encode(`\n\n[로컬 LLM 오류] ${error instanceof Error ? error.message : String(error)}`),
+        );
+      } finally {
+        reader.releaseLock();
+        controller.close();
+      }
+    },
+  });
+}
+
+export interface KeywordClassification {
+  keyword: string;
+  isProduct: boolean;
+  category: string;
+  subcategory: string;
+  confidence: number;
+}
+
+/** Anthropic 구조화 출력도 같은 스키마를 쓰므로 additionalProperties 를 닫아둔다. */
+const CLASSIFICATION_FORMAT = {
+  type: "object",
+  properties: {
+    items: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          keyword: { type: "string" },
+          isProduct: { type: "boolean" },
+          category: { type: "string" },
+          subcategory: { type: "string" },
+          confidence: { type: "number" },
+        },
+        additionalProperties: false,
+        required: ["keyword", "isProduct", "category", "subcategory", "confidence"],
+      },
+    },
+  },
+  additionalProperties: false,
+  required: ["items"],
+};
+
+export interface KeywordClassificationResult {
+  items: KeywordClassification[];
+  provider: string;
+  /** 판정에 실제로 쓴 모델 — 호출부가 출처를 그대로 기록한다 */
+  model: string;
+}
+
+/** 수집 키워드의 상품 여부·대분류를 보조 판정한다(로컬 우선·Claude 폴백). 수치 생성에는 쓰지 않는다. */
+export async function classifyKeywords(keywords: string[]): Promise<KeywordClassificationResult> {
+  if (keywords.length === 0) return { items: [], provider: "none", model: "" };
+  const allowed = new Set(keywords);
+  const res = await llmChat(
+    "쿠팡 상품 소싱 키워드 분류기입니다. 검색량이나 가격을 만들지 말고, 입력 키워드만 분류합니다. 서비스·장소·인물·뉴스·금융·도박 검색어는 상품이 아닙니다. category와 subcategory는 짧은 한국어 명사로 답합니다.",
+    [{ role: "user", content: `다음 키워드를 입력 순서대로 분류하십시오:\n${keywords.join("\n")}` }],
+    { schema: CLASSIFICATION_FORMAT, timeoutMs: 240_000, numPredict: 1200, maxTokens: 2_000 },
+  );
+  const parsed = JSON.parse(res.text || "{}") as { items?: KeywordClassification[] };
+  const items = (parsed.items ?? [])
+    .filter((x) => allowed.has(x.keyword) && typeof x.isProduct === "boolean")
+    .map((x) => ({
+      ...x,
+      category: String(x.category ?? "").trim(),
+      subcategory: String(x.subcategory ?? "").trim(),
+      confidence: Math.max(0, Math.min(1, Number(x.confidence) || 0)),
+    }));
+  return { items, provider: res.provider, model: res.model };
+}

@@ -2,7 +2,6 @@ import { fetchRevenue, unwrap } from "@/lib/coupangOps";
 import { cachedCall } from "@/lib/coupangCache";
 import { EFFECTIVE_FEE, ordersNeeded, manwon } from "@/lib/goal";
 import { readSettings } from "@/lib/settings";
-import { has } from "@/lib/env";
 import GoalEditor, { StrategyButton } from "./GoalEditor";
 
 const won = (n: number) => n.toLocaleString("ko-KR");
@@ -86,7 +85,6 @@ export default async function GoalPanel() {
 
       <div className="mt-4 border-t border-neutral-100 pt-3 dark:border-neutral-800">
         <StrategyButton
-          hasKey={has("ANTHROPIC_API_KEY")}
           target={target}
           sales={sales}
           gap={gap}

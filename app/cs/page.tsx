@@ -8,6 +8,7 @@ import {
 import { cachedCall } from "@/lib/coupangCache";
 import { PageHead, Stat, Card, Table, LoadState, Note } from "@/app/Panels";
 import CacheStamp from "@/app/CacheStamp";
+import CsDraftRow from "./CsDraftRow";
 
 export const dynamic = "force-dynamic";
 
@@ -67,9 +68,10 @@ export default async function CS() {
                 </td>
                 <td className="px-4 py-2.5">{q.content}</td>
                 <td className="px-4 py-2.5 text-right">
-                  <span className="rounded bg-neutral-100 px-2 py-1 text-xs text-neutral-500 dark:bg-neutral-800">
-                    AI 초안 (예정)
-                  </span>
+                  <CsDraftRow
+                    productName={q.sellerProductName ?? ""}
+                    inquiryText={q.content ?? ""}
+                  />
                 </td>
               </tr>
             ))}
@@ -106,7 +108,7 @@ export default async function CS() {
       <section className="rounded-xl border border-dashed border-neutral-300 p-4 text-sm dark:border-neutral-700">
         <h2 className="font-semibold">자동화 예정</h2>
         <ul className="mt-2 space-y-1 text-neutral-600 dark:text-neutral-400">
-          <li>· 문의 도착 즉시 AI 답변 초안 생성 → 원클릭 전송</li>
+          <li>· AI 초안 검토 후 쿠팡 답변 전송 연결</li>
           <li>· 반복 유형은 학습해 완전 자동으로 승격</li>
           <li>· 반품 규칙 엔진 — &ldquo;단순변심 + 금액 X 이하 → 자동 승인&rdquo;</li>
         </ul>

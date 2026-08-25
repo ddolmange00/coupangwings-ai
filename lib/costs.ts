@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { dataPath } from "./paths";
 
 /**
  * 상품별 매입원가 장부 — `data/costs.json`.
@@ -10,7 +11,7 @@ import path from "node:path";
  *
  * 키는 쿠팡 `vendorItemId`(옵션 단위 식별자)를 문자열로 쓴다 — 상품명은 바뀔 수 있다.
  */
-const FILE = () => path.join(process.cwd(), "..", "data", "costs.json");
+const FILE = () => dataPath("costs.json");
 
 export interface CostEntry {
   /** 매입가(원) */

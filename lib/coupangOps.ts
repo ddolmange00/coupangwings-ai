@@ -1,4 +1,4 @@
-import { coupangGet, type CoupangResult } from "./coupang";
+import { coupangGet, coupangWrite, type CoupangResult } from "./coupang";
 import { env } from "./env";
 
 /**
@@ -113,13 +113,99 @@ export interface SellerProduct {
   createdAt?: string;
 }
 
+/**
+ * 내 상품 목록.
+ *
+ * ⚠️ 절단 고지: 이 코드에는 페이지네이션 토큰(nextToken 계열)을 파싱한 적이 없고
+ *    실응답의 토큰 필드명도 [미확인]이다. 그래서 **토큰 루프를 지어내지 않는다.**
+ *    대신 한 페이지 상한에 닿았다는 사실을 `truncated` 로 정직하게 알린다 —
+ *    "전체 상품 50건"이 실제로는 "50건까지만 봤다"인 상태를 침묵으로 넘기지 않기 위해서다.
+ */
 export async function fetchProducts(
   max = 50,
-): Promise<CoupangResult<{ data: SellerProduct[] }>> {
-  return coupangGet(
+): Promise<CoupangResult<{ data: SellerProduct[]; truncated: boolean }>> {
+  const r = await coupangGet<{ data?: SellerProduct[] }>(
     "/v2/providers/seller_api/apis/api/v1/marketplace/seller-products",
     `vendorId=${vendorId()}&maxPerPage=${max}`,
   );
+  if (!r.ok) return r;
+  const rows = r.data.data ?? [];
+  return { ok: true, data: { data: rows, truncated: rows.length >= max } };
+}
+
+// --- 카테고리 자동추천 ------------------------------------------------------
+
+export interface CategoryPrediction {
+  /** 전시카테고리 코드 — 응답이 문자열이라 문자열로 유지한다 */
+  id: string;
+  name: string;
+  comment?: string;
+}
+
+interface PredictEnvelope {
+  code?: string | number;
+  message?: string;
+  data?: {
+    autoCategorizationPredictionResultType?: string;
+    predictedCategoryId?: string | number;
+    predictedCategoryName?: string;
+    comment?: string;
+  };
+}
+
+/**
+ * 상품명으로 쿠팡 전시카테고리를 추천받는다 — 등록의 최대 병목을 없애는 자리다.
+ *
+ * 명세(developers.coupang.com/ko/api/categories/category-recommendation):
+ *   POST /v2/providers/openapi/apis/api/v1/categorization/predict
+ *   요청 productName(필수) · productDescription · brand · attributes · sellerSkuCode
+ *   응답 data.autoCategorizationPredictionResultType 이 "SUCCESS" 일 때만 유효하다.
+ *
+ * ⚠️ POST 지만 **상태를 바꾸지 않는 예측 조회**다. 서명 규칙 때문에 coupangWrite 를 쓴다.
+ * 🔴 실패를 빈 값으로 삼키지 않는다 — 사유 문자열을 그대로 돌려준다(기존 Result 계약).
+ */
+export async function predictCategory(
+  productName: string,
+  brand?: string,
+): Promise<CoupangResult<CategoryPrediction>> {
+  const name = (productName ?? "").trim();
+  if (!name) {
+    return { ok: false, status: null, reason: "상품명이 비어 있어 카테고리를 추천받을 수 없습니다" };
+  }
+  const body: Record<string, string> = { productName: name };
+  const brandName = (brand ?? "").trim();
+  if (brandName) body.brand = brandName;
+
+  const r = await coupangWrite<PredictEnvelope>(
+    "POST",
+    "/v2/providers/openapi/apis/api/v1/categorization/predict",
+    body,
+  );
+  if (!r.ok) return r;
+
+  const d = r.data?.data;
+  const resultType = d?.autoCategorizationPredictionResultType;
+  if (resultType !== "SUCCESS") {
+    return {
+      ok: false,
+      status: 200,
+      reason:
+        `쿠팡이 카테고리를 추천하지 못했습니다(${resultType ?? "결과 없음"})` +
+        (d?.comment ? ` — ${d.comment}` : ""),
+    };
+  }
+  const id = String(d?.predictedCategoryId ?? "").trim();
+  if (!id) {
+    return { ok: false, status: 200, reason: "추천 응답에 predictedCategoryId 가 없습니다" };
+  }
+  return {
+    ok: true,
+    data: {
+      id,
+      name: String(d?.predictedCategoryName ?? ""),
+      ...(d?.comment ? { comment: d.comment } : {}),
+    },
+  };
 }
 
 export const VIOLATION_TYPES = [
@@ -167,27 +253,62 @@ export async function fetchRevenue(
   );
 }
 
+/** 필드는 공식 문서 응답 명세 기준(360034152213). paymentDate·saleAmount 는 문서에 없어 옵션으로만 남긴다. */
 export interface PayoutItem {
   settlementDate?: string;
   paymentDate?: string;
   settlementType?: string;
+  /** 매출 인식 월 (YYYY-MM) */
+  revenueRecognitionYearMonth?: string;
+  /** 매출 총액 */
+  totalSale?: number;
   saleAmount?: number;
   serviceFee?: number;
   settlementAmount?: number;
   finalAmount?: number;
+  /** DONE(지급 완료) | SUBJECT(지급 예정) */
+  status?: string;
 }
 
+/**
+ * 지급내역 조회.
+ * 🔴 경로·파라미터는 공식 문서 확정값이다(developers.coupang.com 360034152213, 2026-08-26 재검증):
+ *    GET /v2/providers/marketplace_openapi/apis/api/v1/settlement-histories
+ *    파라미터는 revenueRecognitionYearMonth(YYYY-MM) **단월 하나뿐**이다.
+ *    이전 코드는 provider 를 openapi 로, 파라미터를 From/To 로 잘못 보내
+ *    게이트웨이가 "404 No exactly matching API specification" 을 돌려줬다(실측).
+ *    당월 이후 미래 월은 조회 불가 — 이번 달부터 과거로 월별 1회씩 호출해 합친다.
+ */
 export async function fetchPayouts(
   months = 3,
-): Promise<CoupangResult<{ data: PayoutItem[] }>> {
-  const v = vendorId();
-  const from = new Date();
-  from.setMonth(from.getMonth() - months);
+): Promise<CoupangResult<{ data: PayoutItem[]; partialError?: string }>> {
+  const now = new Date();
   const ym = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-  return coupangGet(
-    "/v2/providers/openapi/apis/api/v1/settlement-histories",
-    `vendorId=${v}&revenueRecognitionDateFrom=${ym(from)}&revenueRecognitionDateTo=${ym(new Date())}`,
-  );
+  const rows: PayoutItem[] = [];
+  const failures: string[] = [];
+  for (let i = 0; i < months; i++) {
+    const month = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const r = await coupangGet<PayoutItem[] | { data?: PayoutItem[] }>(
+      "/v2/providers/marketplace_openapi/apis/api/v1/settlement-histories",
+      `revenueRecognitionYearMonth=${ym(month)}`,
+    );
+    if (!r.ok) {
+      failures.push(`${ym(month)}: ${r.status ?? "-"} ${r.reason}`);
+      continue;
+    }
+    // 응답 봉투가 배열 직접/data 래핑 어느 쪽인지 미확인 — 양쪽 다 받는다(prepare 언랩 규약).
+    const list = Array.isArray(r.data) ? r.data : (r.data.data ?? []);
+    rows.push(...list);
+  }
+  // 전 월 실패면 실패로. 일부만 실패면 성공분을 살리되 못 본 월의 사유를 함께 돌려준다
+  // — 조용한 폴백으로 "정상적 빈 화면"을 만들지 않는다(CLAUDE.md §2.6).
+  if (rows.length === 0 && failures.length > 0) {
+    return { ok: false, status: null, reason: failures.join(" · ") };
+  }
+  return {
+    ok: true,
+    data: { data: rows, ...(failures.length > 0 ? { partialError: `일부 월 조회 실패 — ${failures.join(" · ")}` } : {}) },
+  };
 }
 
 // --- 공통 유틸 ------------------------------------------------------------

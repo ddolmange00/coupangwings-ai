@@ -97,6 +97,14 @@ export const IconSpark = ({ className }: P) => (
   </svg>
 );
 
+/** 성장 로드맵 — 단계별 계단 + 깃발 */
+export const IconSteps = ({ className }: P) => (
+  <svg {...base(className)}>
+    <path d="M3 20h4v-5H3Zm7 0h4V10h-4Zm7 0h4V5h-4Z" />
+    <path d="M3 20h18" />
+  </svg>
+);
+
 /** 설정 — 슬라이더 */
 export const IconGear = ({ className }: P) => (
   <svg {...base(className)}>
@@ -114,6 +122,7 @@ export const ICONS: Record<string, (p: P) => React.ReactElement> = {
   "/products": IconTag,
   "/products/new": IconPlus,
   "/sourcing": IconSearch,
+  "/growth": IconSteps,
   "/profit": IconChart,
   "/tax": IconDoc,
   "/partner": IconSpark,

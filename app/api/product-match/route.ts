@@ -1,100 +1,55 @@
-import { NextRequest } from "next/server";
+import fs from "node:fs";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
+import { NextRequest } from "next/server";
 import { invalidate } from "@/lib/coupangCache";
+import { shopItemsForProduct } from "@/lib/marketSearch";
+import type { MarketSource } from "@/lib/marketSources";
+import { dataPath } from "@/lib/paths";
+import { evaluateProductMatch } from "@/lib/productMatch";
+import { ensureSourcingSchema } from "@/lib/sourcingSchema";
+import { persistProductMatchRow, todaySnapshotDate } from "@/lib/sourcingPipeline";
 
 export const dynamic = "force-dynamic";
 
-/**
- * 상품 1건 시장가 대조 — "지금 실행" 버튼.
- *
- * `python3 scripts/match_products.py --match-item <no> --market <m>` 를 돌리고
- * stdout 의 **JSON 한 줄**을 그대로 받는다(--live 라우트와 같은 계약).
- *
- * 🔴 `--match-item` 은 데이터 쪽에서 만드는 중이다(2026-08-03 실측: argparse 에
- *    --limit/--keywords/--market/--llm/--rejudge 만 존재). 없으면 argparse 가 2번으로 죽고,
- *    아래에서 그 사실을 **사유로 그대로 올린다** — 조용히 "실패"로만 두지 않는다.
- * 🔴 이 라우트는 DB 를 쓰지 않는다. 적재는 파이썬이 하고 앱은 읽기전용 계약을 지킨다.
- */
-
-const TIMEOUT_MS = 60_000;
-const projectRoot = () => path.join(process.cwd(), "..");
-
-/** 가격비교 사이트에 병렬로 붙지 않게 직렬화 */
-let chain: Promise<unknown> = Promise.resolve();
-
 interface MatchOut {
   ok: boolean;
-  verdict?: string;
+  verdict?: "matched" | "ambiguous" | "no_match";
   market_name?: string | null;
   market_price?: number | null;
   similarity?: number | null;
   margin?: number | null;
   margin_rate?: number | null;
   breakeven?: number | null;
+  verdict_note?: string | null;
+  market_source?: MarketSource;
+  /** 대조 결과를 저장했는가 — 화면이 "다음 방문에도 유지"를 말할 근거 */
+  persisted?: boolean;
+  /** 저장 실패 사유. 🔴 저장 실패를 침묵으로 넘기지 않는다 */
+  persistWarning?: string;
   reason?: string;
 }
 
-function lastJsonLine(stdout: string): MatchOut | null {
-  const lines = stdout.split("\n").map((l) => l.trim()).filter(Boolean);
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (!lines[i].startsWith("{")) continue;
-    try {
-      return JSON.parse(lines[i]) as MatchOut;
-    } catch {
-      /* 이 줄은 JSON 이 아니다 */
-    }
-  }
-  return null;
-}
-
-function runMatch(
-  no: string,
-  market: string,
-  name?: string,
-  keyword?: string,
-): Promise<MatchOut> {
-  return new Promise((resolve) => {
-    const root = projectRoot();
-    execFile(
-      "python3",
-      [
-        path.join(root, "scripts", "match_products.py"),
-        "--match-item",
-        no,
-        "--market",
-        market,
-        // 상품명을 직접 넘기면 키워드 기록이 없어도 대조가 된다(자족성)
-        ...(name ? ["--name", name] : []),
-        ...(keyword ? ["--keyword", keyword] : []),
-      ],
-      { cwd: root, timeout: TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024 },
-      (err, stdout, stderr) => {
-        const parsed = lastJsonLine(stdout);
-        if (parsed) return resolve(parsed);
-
-        if (err && "killed" in err && err.killed) {
-          return resolve({
-            ok: false,
-            reason: `대조가 ${TIMEOUT_MS / 1000}초 안에 끝나지 않았습니다`,
-          });
-        }
-        const detail = (stderr || (err ? err.message : "") || stdout).trim();
-        // argparse 미지원이면 "unrecognized arguments: --match-item" 이 그대로 올라온다
-        const pending = /unrecognized arguments|invalid choice/.test(detail);
-        resolve({
-          ok: false,
-          reason: pending
-            ? "대조 스크립트 대기 — scripts/match_products.py 에 --match-item 이 아직 없습니다"
-            : `대조 실패: ${detail.slice(-300) || "스크립트가 아무것도 출력하지 않았습니다"}`,
-        });
-      },
-    );
-  });
+/** 쓰기 커넥션 — 화면용 커넥션은 readOnly 라 별도로 연다(lib/multiSourceCache.ts 와 같은 패턴) */
+function openWritable(): DatabaseSync {
+  const dbPath = dataPath("sourcing.db");
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const db = new DatabaseSync(dbPath);
+  ensureSourcingSchema(db);
+  db.exec("PRAGMA busy_timeout=5000");
+  return db;
 }
 
 export async function POST(req: NextRequest) {
-  let body: { no?: string; market?: string; name?: string; keyword?: string };
+  let body: {
+    no?: string;
+    name?: string;
+    keyword?: string;
+    market?: string;
+    cost?: number;
+    shippingFee?: number;
+    shippingBearer?: string;
+  };
   try {
     body = await req.json();
   } catch {
@@ -102,16 +57,82 @@ export async function POST(req: NextRequest) {
   }
 
   const no = body.no?.trim();
-  const market = body.market === "dome" ? "dome" : "supply";
+  const name = body.name?.trim() || body.keyword?.trim();
   if (!no) return Response.json({ ok: false, reason: "no(상품번호)가 필요합니다" }, { status: 400 });
+  if (!name) return Response.json({ ok: false, reason: "대조할 상품명이 없습니다" }, { status: 400 });
 
-  const run = chain.then(() => runMatch(no, market, body.name, body.keyword));
-  chain = run.catch(() => undefined);
-  const result = await run;
+  // 제목 원문이 아니라 검색어 사다리(정제 전체 → 핵심 토큰)로 찾는다 — 실측상 원문은 0건이 잦다.
+  // 유사도 판정(evaluateProductMatch)은 계속 원제목으로 한다.
+  const result = await shopItemsForProduct(name, 30);
+  if (!result.ok) {
+    return Response.json({
+      ok: false,
+      reason: `시장가 상품 대조 실패${result.status ? ` (${result.status})` : ""} — ${result.reason}`,
+    } satisfies MatchOut);
+  }
+  const cost = Number(body.cost);
+  const shippingFee = Number(body.shippingFee) || 0;
+  const shippingBearer = body.shippingBearer === "P" ? "P" : "C";
+  const match = evaluateProductMatch(name, result.data.items, {
+    cost,
+    shippingFee,
+    shippingBearer,
+  });
 
-  // 새 대조 결과가 저장됐으면 소싱 화면 캐시는 낡았다
-  if (result.ok) invalidate("sourcing");
+  // 🔴 대조 결과를 남긴다 — 저장이 없으면 새로고침 한 번에 사라지고, 키워드 상세의
+  //    상품단위 비교표는 영원히 "매칭 대기"로 남는다(대표님 실사용 지적).
+  //    배치 파이프라인과 **같은 함수**로 쓴다(SQL 이원화 금지).
+  let persisted = false;
+  let persistWarning: string | undefined;
+  if (Number.isFinite(cost) && cost > 0) {
+    let db: DatabaseSync | null = null;
+    try {
+      db = openWritable();
+      persistProductMatchRow(db, {
+        matchedDate: todaySnapshotDate(),
+        // 키워드 문맥이 없으면 상품명이 곧 대조 기준어다 — 없는 키워드를 지어내지 않는다
+        keyword: body.keyword?.trim() || name,
+        domeNo: no,
+        domeMarket: body.market === "dome" ? "dome" : "supply",
+        domeName: name,
+        domePrice: Math.round(cost),
+        deliFee: shippingFee,
+        deliWho: shippingBearer,
+        marketSource: result.data.source,
+        marketName: match.marketName,
+        marketPrice: match.marketPrice,
+        similarity: match.similarity,
+        verdict: match.verdict,
+        verdictNote: match.note,
+        breakeven: match.breakeven,
+        margin: match.margin,
+        marginRate: match.marginRate,
+      });
+      persisted = true;
+      // 🔴 /sourcing 요약은 프로세스 수명 캐시라 무효화하지 않으면 방금 쓴 행을 영영 못 본다
+      //    (lib/coupangCache.ts — TTL 없음, invalidate 와 프로세스 종료뿐).
+      invalidate("sourcing");
+    } catch (error) {
+      persistWarning = `대조는 했지만 저장하지 못했습니다 — ${String(error)}`;
+    } finally {
+      db?.close();
+    }
+  } else {
+    persistWarning = "매입가를 모르는 대조라 저장하지 않았습니다 — 원가 없이는 마진·손익분기가 빈 행이 됩니다";
+  }
 
-  // 실패도 200 + 사유 — 화면이 왜 안 됐는지 그대로 읽게 한다
-  return Response.json(result);
+  return Response.json({
+    ok: true,
+    verdict: match.verdict,
+    market_name: match.marketName,
+    market_price: match.marketPrice,
+    similarity: match.similarity,
+    margin: match.margin,
+    margin_rate: match.marginRate,
+    breakeven: match.breakeven,
+    verdict_note: match.note,
+    market_source: result.data.source,
+    persisted,
+    persistWarning,
+  } satisfies MatchOut);
 }

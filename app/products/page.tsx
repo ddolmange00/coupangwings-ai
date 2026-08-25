@@ -11,14 +11,15 @@ import { PageHead, Stat, Card, Table, LoadState, Note } from "@/app/Panels";
 import CacheStamp from "@/app/CacheStamp";
 import { watchAlerts, WATCH_PENDING_NOTE } from "@/lib/db";
 import { checkFloor, FLOOR_ALERT_BASIS } from "@/lib/priceFloor";
+import WatchButton from "./WatchButton";
 
 export const dynamic = "force-dynamic";
 
+// lib/watch.ts 가 실제로 생산하는 종류만 둔다 — 감시하지 않는 라벨을 두면 "감시 중"으로 오해된다
+// (gone 은 현재 생산하지 않지만 과거 적재분 표시용으로 유지)
 const ALERT_KIND: Record<string, string> = {
   soldout: "품절",
   price_up: "가격 인상",
-  price_down: "가격 인하",
-  ship_change: "배송비 변경",
   gone: "상품 사라짐",
 };
 
@@ -42,6 +43,9 @@ export default async function Products() {
   ]);
 
   const list = unwrap<SellerProduct>(listRes);
+  // fetchProducts 의 절단 고지 — 50건 상한에 닿았으면 아래 집계 전부가 부분 표본이다.
+  // ⚠️ truncated 는 envelope 이 아니라 성공 payload(listRes.data) 안에 있다.
+  const listTruncated = Boolean(listRes?.ok && listRes.data.truncated);
   const violations = VIOLATION_TYPES.map((v, i) => ({
     ...v,
     ...unwrap<SellerProduct>(vioRes[i]),
@@ -85,6 +89,13 @@ export default async function Products() {
         }
       />
 
+      {listTruncated && (
+        <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-700/50 dark:bg-amber-950/30 dark:text-amber-300">
+          ⚠️ 상품 조회가 상한(50건)에 닿았습니다 — 이 화면의 집계·경보는 처음 50건
+          기준입니다. 그 이후 상품은 Wing에서 직접 확인하십시오.
+        </p>
+      )}
+
       {/* ── 🔴 가격 하한 경보 ─────────────────────────── */}
       {belowFloor.length > 0 && (
         <section className="rounded-xl border border-red-300 bg-red-50 p-4 dark:border-red-800/50 dark:bg-red-950/30">
@@ -104,10 +115,19 @@ export default async function Products() {
 
       {/* ── 공급사 감시 경보 ─────────────────────────── */}
       <section className="rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
-        <h2 className="text-sm font-semibold">
-          공급사 감시{" "}
-          <span className="font-normal text-neutral-500">품절은 위탁 1번 사망원인입니다</span>
-        </h2>
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-sm font-semibold">
+            공급사 감시{" "}
+            {openAlerts.length > 0 ? (
+              <span className="font-normal text-red-600 dark:text-red-400">
+                미해소 {openAlerts.length}건
+              </span>
+            ) : (
+              <span className="font-normal text-neutral-500">품절은 위탁 1번 사망원인입니다</span>
+            )}
+          </h2>
+          <WatchButton />
+        </div>
         {!alertsRes.ok ? (
           <p className="mt-2 text-xs text-amber-700 dark:text-amber-400">{alertsRes.reason}</p>
         ) : alerts.length === 0 ? (
@@ -142,7 +162,8 @@ export default async function Products() {
         )}
         {unknownFloor.length > 0 && (
           <p className="mt-2 text-[11px] text-neutral-400">
-            하한 판정 불가 {unknownFloor.length}건 — 원가를 입력하면 자동 감시합니다
+            하한 판정 불가 {unknownFloor.length}건 — 쿠팡 상품 목록 응답에 판매가가 없어
+            판정할 수 없습니다(원가 입력과 무관). 판매가는 Wing에서 확인하십시오.
           </p>
         )}
       </section>

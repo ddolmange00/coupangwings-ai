@@ -1,6 +1,5 @@
 import { readGrowth, readNotes, readPlaybook } from "@/lib/growth";
 import { ROADMAP, currentStage } from "@/lib/roadmap";
-import { has } from "@/lib/env";
 import { PageHead } from "@/app/Panels";
 import Roadmap from "./Roadmap";
 import Playbook from "./Playbook";
@@ -53,7 +52,7 @@ export default async function Growth() {
         <Notes initial={notes} />
       </section>
 
-      <Consult hasKey={has("ANTHROPIC_API_KEY")} />
+      <Consult />
     </div>
   );
 }

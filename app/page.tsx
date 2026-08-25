@@ -1,14 +1,17 @@
 import Link from "next/link";
 import { coupangGet, PATHS } from "@/lib/coupang";
-import { keywordTool, shopSupply } from "@/lib/naver";
+import { keywordTool } from "@/lib/naver";
+import { shopSupply } from "@/lib/marketSearch";
 import { dbStatus, marketCoverage } from "@/lib/db";
 import { readSettings } from "@/lib/settings";
 import { manwon } from "@/lib/goal";
 import { cachedCall, cachedSync } from "@/lib/coupangCache";
 import CacheStamp from "./CacheStamp";
 import { masked, has } from "@/lib/env";
+import { llmStatus } from "@/lib/llm";
 import GoalPanel from "./GoalPanel";
 import TodayCards from "./TodayCards";
+import { marketSourceLabel } from "@/lib/marketSources";
 
 export const dynamic = "force-dynamic";
 
@@ -17,17 +20,18 @@ type Health = {
   detail: string;
   ok: boolean;
   reason?: string;
-  keyRef: string;
+  keyRef?: string;
 };
 
 async function checkAll(): Promise<Health[]> {
   // 연결 진단도 캐시 경유(scope='diag') — 대시보드를 열 때마다 3사를 다시 부르지 않는다
-  const [brands, ad, shop] = await Promise.all([
+  const [brands, ad, shop, ai] = await Promise.all([
     cachedCall("diag:coupang:brands", () => coupangGet<{ data: unknown[] }>(PATHS.brands)).then(
       (r) => r.data,
     ),
     cachedCall("diag:naver:keywordTool", () => keywordTool(["무선청소기"])).then((r) => r.data),
-    cachedCall("diag:naver:shopSupply", () => shopSupply("무선청소기")).then((r) => r.data),
+    cachedCall("diag:market:shopSupply", () => shopSupply("무선청소기")).then((r) => r.data),
+    llmStatus(),
   ]);
 
   return [
@@ -48,13 +52,22 @@ async function checkAll(): Promise<Health[]> {
       keyRef: "NAVER_AD_API_KEY",
     },
     {
-      name: "네이버 검색 (공급 지표)",
+      name: "시장가 공급자 체인",
       detail: shop.ok
-        ? `연결됨 · 예시 상품수 ${shop.data.total.toLocaleString()}건`
+        ? `연결됨 · ${marketSourceLabel(shop.data.source)} · 예시 가격 ${shop.data.total.toLocaleString()}건`
         : "연결 실패",
       ok: shop.ok,
       reason: shop.ok ? undefined : `${shop.status ?? "-"} ${shop.reason}`,
-      keyRef: "NAVER_CLIENT_ID",
+      keyRef: undefined,
+    },
+    {
+      name: "AI 매출 비서",
+      detail: ai.available
+        ? `${ai.provider === "ollama" ? "로컬 연결됨" : "Claude 폴백"} · ${ai.model}`
+        : "연결 실패",
+      ok: ai.available,
+      reason: ai.reason ?? undefined,
+      keyRef: ai.provider === "ollama" ? "OLLAMA_MODEL" : "ANTHROPIC_API_KEY",
     },
   ];
 }
@@ -95,8 +108,9 @@ export default async function Dashboard() {
       why: "쿠팡 vendorId(업체코드)가 있어야 호출됩니다. Wing의 API Key 화면에서 확인 가능합니다.",
     });
   }
-  if (!has("ANTHROPIC_API_KEY")) {
-    gaps.push({ what: "AI 파트너", why: "ANTHROPIC_API_KEY 가 필요합니다." });
+  const aiHealth = health.find((item) => item.name === "AI 매출 비서");
+  if (!aiHealth?.ok) {
+    gaps.push({ what: "AI 파트너", why: aiHealth?.reason ?? "Ollama 또는 Claude 연결이 필요합니다." });
   }
   // ⚠️ 하드코딩 금지 규약(위 주석)은 이 항목에도 적용된다. 다나와 시장가와 라이브 조회가
   //    붙은 뒤에도 "못 가져온다"가 계속 떠서 같은 앱 안에서 모순이 났다(적대 검수 B-7).
@@ -169,9 +183,11 @@ export default async function Dashboard() {
                     {h.reason}
                   </p>
                 )}
-                <p className="mt-1 font-mono text-[11px] text-neutral-400">
-                  {h.keyRef} = {masked(h.keyRef) ?? "(미설정)"}
-                </p>
+                {h.keyRef && (
+                  <p className="mt-1 font-mono text-[11px] text-neutral-400">
+                    {h.keyRef} = {masked(h.keyRef) ?? "(미설정)"}
+                  </p>
+                )}
               </div>
             </div>
           ))}

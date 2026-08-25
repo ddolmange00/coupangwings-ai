@@ -232,14 +232,13 @@ export const TAIL: PageSpec[] = [
     href: "/partner",
     label: "AI 파트너",
     tagline: "비서가 아니라 동업자",
-    status: "ready",
+    status: "live",
     group: "조언 · 방향성",
     features: [
       "실제 계정 데이터를 컨텍스트로 조언",
       "없는 데이터는 없다고 말함",
       "방향성 · 우선순위 상담",
     ],
-    requires: ["ANTHROPIC_API_KEY"],
   },
   {
     href: "/settings",

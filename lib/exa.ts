@@ -1,4 +1,5 @@
 import { env } from "./env";
+import { llmChat } from "./llm";
 
 /**
  * Exa 검색 — 해외 소싱(알리·테무·1688) **참고** 채널.
@@ -20,7 +21,6 @@ import { env } from "./env";
  */
 
 const ENDPOINT = "https://api.exa.ai/search";
-const OLLAMA = "http://localhost:11434/api/generate";
 
 export const SOURCING_DOMAINS = [
   "aliexpress.com",
@@ -111,27 +111,19 @@ const gt = globalThis as unknown as Record<symbol, Map<string, string> | undefin
 const translateCache: Map<string, string> = (gt[TKEY] ??= new Map());
 
 /**
- * 한국어 키워드 → 영어 상품명. 로컬 qwen2.5 1회 호출.
+ * 한국어 키워드 → 영어 상품명. LLM 1회 호출(로컬 qwen2.5 우선 · 없으면 Claude 폴백).
  * 🔴 실패하면 **원문 그대로 쓰고 그 사실을 기록**한다 — 조용히 한국어로 검색하면
  *    결과가 왜 빈약한지 아무도 모른다.
  */
-/** 로컬 qwen 호출 한 번 */
-async function ollama(prompt: string, timeoutMs: number): Promise<string> {
-  const res = await fetch(OLLAMA, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: "qwen2.5:14b",
-      prompt,
-      stream: false,
-      options: { temperature: 0 },
-    }),
-    signal: AbortSignal.timeout(timeoutMs),
-    cache: "no-store",
-  });
-  if (!res.ok) throw new Error(`ollama ${res.status}`);
-  const j = (await res.json()) as { response?: string };
-  return j.response ?? "";
+/** 번역 1회 — 로컬 Ollama 우선, 없으면 Claude 폴백(lib/llm.ts:llmChat) */
+async function translateOnce(prompt: string, timeoutMs: number): Promise<string> {
+  const res = await llmChat(
+    "해외 쇼핑몰 검색어 번역기입니다. 설명 없이 상품명만 답합니다.",
+    [{ role: "user", content: prompt }],
+    // 상품명 한 줄이면 충분하다 — 클라우드 폴백 비용을 여기서 막는다
+    { timeoutMs, maxTokens: 64 },
+  );
+  return res.text;
 }
 
 export async function toEnglish(
@@ -143,7 +135,7 @@ export async function toEnglish(
   if (hit) return { query: hit, translated: true, note: null };
 
   try {
-    const raw = await ollama(TRANSLATE_PROMPT(keyword), 30_000);
+    const raw = await translateOnce(TRANSLATE_PROMPT(keyword), 30_000);
     const out = raw.trim().split("\n")[0].replace(/^["']|["'.]$/g, "").trim();
     if (!out || /[가-힣]/.test(out) || out.length > 60) {
       throw new Error("번역 결과가 영어 상품명이 아님");

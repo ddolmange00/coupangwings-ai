@@ -12,10 +12,37 @@ function quarterOf(iso?: string): string {
   return `${d.getFullYear()} ${Math.floor(d.getMonth() / 3) + 1}분기`;
 }
 
+/**
+ * 🔴 쿠팡 정산 조회는 **최대 31일 구간**이고 To 는 어제 이하여야 한다(lib/coupangOps.ts:159 실측).
+ *    그래서 분기 시작일이 30일보다 이전이면 분기 전체를 한 번에 못 부른다 —
+ *    30일로 자르고 **잘렸다는 사실을 화면에 적는다**(예전에는 30일 조회를 "분기별 집계"로 표기했다).
+ */
+const REVENUE_MAX_DAYS = 30;
+
+const ymdLocal = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+/** lib/coupangOps.ts:16-17 과 **같은 계산** — 화면에 적는 구간이 실제 요청 구간과 어긋나지 않게 한다. */
+const requestedDate = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
+
 export default async function Tax() {
+  const today = new Date();
+  const quarter = Math.floor(today.getMonth() / 3) + 1;
+  const quarterStart = new Date(today.getFullYear(), (quarter - 1) * 3, 1);
+  // 조회 가능한 마지막 날은 **어제**다. 분기 시작일~어제가 몇 일인지 센다.
+  const daysInQuarter = Math.floor((today.getTime() - quarterStart.getTime()) / 86_400_000);
+  const days = Math.min(Math.max(daysInQuarter, 1), REVENUE_MAX_DAYS);
+  const truncated = daysInQuarter > REVENUE_MAX_DAYS;
+  const from = requestedDate(days);
+  const to = requestedDate(1);
+  const rangeLabel =
+    daysInQuarter >= 1
+      ? `이번 분기(${quarter}분기) 집계 — ${from} ~ ${to}`
+      : `이번 분기(${quarter}분기)는 아직 조회할 날이 없습니다 — 표시 구간 ${from} ~ ${to}는 지난 분기입니다`;
+
   // 캐시 경유(scope='tax')
   const rev = unwrap<RevenueItem>(
-    (await cachedCall("tax:revenue:30", () => fetchRevenue(30))).data,
+    (await cachedCall(`tax:revenue:${days}`, () => fetchRevenue(days))).data,
   );
 
   // 분기별 집계
@@ -45,6 +72,17 @@ export default async function Tax() {
         right={<CacheStamp scope="tax" />}
       />
 
+      <p className="text-xs text-neutral-500">
+        {rangeLabel}
+        {truncated && (
+          <>
+            {" "}· ⚠️ 쿠팡 정산 조회 상한(31일) 때문에 분기 시작일({ymdLocal(quarterStart)})부터가 아니라{" "}
+            <b>최근 {REVENUE_MAX_DAYS}일만</b> 포함돼 있습니다. 조회 종료일은 <b>어제</b>입니다(오늘을
+            넣으면 400).
+          </>
+        )}
+      </p>
+
       <section className="grid gap-3 sm:grid-cols-4">
         <Stat label="과세 매출" value={rev.error ? "—" : `${won(totalSales)}원`} />
         <Stat label="매출 부가세" value={rev.error ? "—" : `${won(salesVat)}원`} sub="매출액 ÷ 11" />
@@ -68,7 +106,7 @@ export default async function Tax() {
       />
 
       {quarters.length > 0 && (
-        <Card title="분기별 집계">
+        <Card title={rangeLabel}>
           <Table head={["분기", "건수", "과세 매출", "판매수수료", "수수료 부가세"]}>
             {quarters.map(([q, v]) => (
               <tr key={q}>

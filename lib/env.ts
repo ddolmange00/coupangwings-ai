@@ -1,12 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
+import { configFilePath } from "./paths.ts";
 
-/** 프로젝트 루트(app/의 상위)의 .env 를 읽는다. 값은 절대 로그로 출력하지 않는다. */
+/** 개발 저장소 또는 설치 앱의 사용자 설정 폴더에서 .env를 읽는다. 값은 로그로 출력하지 않는다. */
 let cache: Record<string, string> | null = null;
 let cachedMtime = 0;
 
 export function env(): Record<string, string> {
-  const file = path.join(process.cwd(), "..", ".env");
+  const file = configFilePath();
 
   // ⚠️ 무조건 캐시하면 .env 를 고쳐도 앱을 껐다 켜야 반영된다(실측 버그).
   //    파일 수정시각이 바뀌면 다시 읽는다.
@@ -57,11 +58,84 @@ const KNOWN_KEYS = [
   "NAVER_AD_API_KEY",
   "NAVER_AD_SECRET_KEY",
   "NAVER_AD_CUSTOMER_ID",
-  "NAVER_CLIENT_ID",
-  "NAVER_CLIENT_SECRET",
+  // 네이버 클라우드 API HUB (데이터랩 검색어트렌드 — 유행 신호)
+  "NCP_APIGW_API_KEY_ID",
+  "NCP_APIGW_API_KEY",
+  "BRIGHTDATA_API_KEY",
+  "BRIGHTDATA_SERP_ZONE",
+  "SERPAPI_API_KEY",
   "ANTHROPIC_API_KEY",
+  "ANTHROPIC_MODEL",
   "DOMEGGOOK_API_KEY",
+  "EXA_API_KEY",
+  "OLLAMA_BASE_URL",
+  "OLLAMA_MODEL",
+  "OLLAMA_VISION_MODEL",
 ] as const;
+
+export const EDITABLE_ENV_KEYS = [
+  "COUPANG_ACCESS_KEY",
+  "COUPANG_SECRET_KEY",
+  "COUPANG_VENDOR_ID",
+  "COUPANG_VENDOR_USER_ID",
+  "NAVER_AD_CUSTOMER_ID",
+  "NAVER_AD_API_KEY",
+  "NAVER_AD_SECRET_KEY",
+  "NCP_APIGW_API_KEY_ID",
+  "NCP_APIGW_API_KEY",
+  "BRIGHTDATA_API_KEY",
+  "BRIGHTDATA_SERP_ZONE",
+  "SERPAPI_API_KEY",
+  "DOMEGGOOK_API_KEY",
+  "EXA_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_MODEL",
+  "OLLAMA_BASE_URL",
+  "OLLAMA_MODEL",
+  "OLLAMA_VISION_MODEL",
+] as const;
+
+export type EditableEnvKey = (typeof EDITABLE_ENV_KEYS)[number];
+
+/**
+ * 설정 화면 전용 .env 갱신. 허용 키만 받고 기존 주석/알 수 없는 키는 보존한다.
+ * 임시 파일에 쓴 뒤 교체해 중간 상태의 파일을 읽는 일을 막는다.
+ */
+export function writeEnvValues(values: Partial<Record<EditableEnvKey, string>>): void {
+  const file = configFilePath();
+  const allowed = new Set<string>(EDITABLE_ENV_KEYS);
+  const clean = Object.fromEntries(
+    Object.entries(values)
+      .filter(([key]) => allowed.has(key))
+      .map(([key, value]) => [key, String(value ?? "").replace(/[\r\n]/g, "").trim()]),
+  );
+  if (Object.keys(clean).length === 0) return;
+
+  const existing = fs.existsSync(file) ? fs.readFileSync(file, "utf-8").split(/\r?\n/) : [];
+  const seen = new Set<string>();
+  const next = existing.map((line) => {
+    const match = /^\s*([A-Z][A-Z0-9_]*)\s*=/.exec(line);
+    const key = match?.[1];
+    if (!key || !(key in clean)) return line;
+    seen.add(key);
+    return `${key}=${clean[key]}`;
+  });
+  for (const [key, value] of Object.entries(clean)) {
+    if (!seen.has(key)) next.push(`${key}=${value}`);
+  }
+
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temp = `${file}.tmp`;
+  fs.writeFileSync(temp, `${next.join("\n").replace(/\n+$/g, "")}\n`, "utf-8");
+  try {
+    fs.chmodSync(temp, 0o600);
+  } catch {
+    // Windows ACL은 chmod 의미가 제한적이다. 사용자 데이터 폴더 경계에 의존한다.
+  }
+  fs.renameSync(temp, file);
+  cache = null;
+  cachedMtime = 0;
+}
 
 export function has(key: string): boolean {
   return Boolean(env()[key]);

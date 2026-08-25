@@ -1,14 +1,36 @@
-import { fetchRevenue, unwrap, won, type RevenueItem } from "@/lib/coupangOps";
+import {
+  fetchPayouts,
+  fetchRevenue,
+  unwrap,
+  won,
+  type PayoutItem,
+  type RevenueItem,
+} from "@/lib/coupangOps";
 import { cachedCall } from "@/lib/coupangCache";
 import { PageHead, Stat, Card, Table, LoadState, Note } from "@/app/Panels";
 import CacheStamp from "@/app/CacheStamp";
 
 export const dynamic = "force-dynamic";
 
+const PAYOUT_MONTHS = 3;
+
 export default async function Profit() {
   // 캐시 경유(scope='profit')
-  const rev = unwrap<RevenueItem>(
-    (await cachedCall("profit:revenue:30", () => fetchRevenue(30))).data,
+  const [revRaw, payoutRaw] = await Promise.all([
+    cachedCall("profit:revenue:30", () => fetchRevenue(30)).then((r) => r.data),
+    cachedCall(`profit:payouts:${PAYOUT_MONTHS}`, () => fetchPayouts(PAYOUT_MONTHS)).then(
+      (r) => r.data,
+    ),
+  ]);
+  const rev = unwrap<RevenueItem>(revRaw);
+  // 지급 예정 — 지급일 내림차순(최근 지급 예정이 위)
+  const payouts = unwrap<PayoutItem>(payoutRaw);
+  // 일부 월만 실패한 경우 — 성공분은 보여주되 못 본 월을 침묵하지 않는다
+  const payoutPartial = payoutRaw.ok ? payoutRaw.data.partialError : undefined;
+  const payoutRows = [...payouts.rows].sort((a, b) =>
+    String(b.paymentDate ?? b.settlementDate ?? "").localeCompare(
+      String(a.paymentDate ?? a.settlementDate ?? ""),
+    ),
   );
 
   const sum = (f: (r: RevenueItem) => number | undefined) =>
@@ -89,12 +111,60 @@ export default async function Profit() {
         </Card>
       )}
 
+      <Card
+        title={`지급 예정 (최근 ${PAYOUT_MONTHS}개월)`}
+        right={<span className="text-xs text-neutral-500">정산 지급내역 API</span>}
+      >
+        <LoadState
+          error={payouts.error}
+          empty={payoutRows.length === 0}
+          emptyHint="지급 내역이 없습니다. 첫 정산이 잡히면 지급일과 금액이 여기에 표시됩니다."
+        />
+        {payoutPartial && (
+          <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+            {payoutPartial}
+          </p>
+        )}
+        {payoutRows.length > 0 && (
+          <Table head={["지급 예정일", "매출 인식 월", "정산 유형", "상태", "매출", "수수료", "지급액"]}>
+            {payoutRows.map((p, i) => (
+              <tr key={`${p.settlementDate ?? "-"}-${p.settlementType ?? "-"}-${i}`}>
+                <td className="px-4 py-2.5 font-medium tabular-nums">
+                  {p.settlementDate ?? p.paymentDate ?? "—"}
+                </td>
+                <td className="px-4 py-2.5 tabular-nums text-neutral-500">
+                  {p.revenueRecognitionYearMonth ?? "—"}
+                </td>
+                <td className="px-4 py-2.5 text-xs text-neutral-500">{p.settlementType ?? "—"}</td>
+                <td className="px-4 py-2.5 text-xs">
+                  {p.status === "DONE" ? (
+                    <span className="text-neutral-500">지급 완료</span>
+                  ) : p.status === "SUBJECT" ? (
+                    <span className="font-medium text-emerald-600 dark:text-emerald-400">지급 예정</span>
+                  ) : (
+                    <span className="text-neutral-400">{p.status ?? "—"}</span>
+                  )}
+                </td>
+                <td className="px-4 py-2.5 text-right tabular-nums">
+                  {won(p.totalSale ?? p.saleAmount)}
+                </td>
+                <td className="px-4 py-2.5 text-right tabular-nums text-amber-600 dark:text-amber-400">
+                  {won(p.serviceFee)}
+                </td>
+                <td className="px-4 py-2.5 text-right font-semibold tabular-nums">
+                  {won(p.finalAmount ?? p.settlementAmount)}
+                </td>
+              </tr>
+            ))}
+          </Table>
+        )}
+      </Card>
+
       <section className="rounded-xl border border-dashed border-neutral-300 p-4 text-sm dark:border-neutral-700">
         <h2 className="font-semibold">다음에 붙일 것</h2>
         <ul className="mt-2 space-y-1 text-neutral-600 dark:text-neutral-400">
           <li>· 원가 1회 입력 → 상품별 <b>실마진</b> 상시 표시</li>
           <li>· 적자 상품 자동 감지 (반품비 반영)</li>
-          <li>· 입금 예정 캘린더 (월정산 / 주정산 / 빠른정산)</li>
         </ul>
         <p className="mt-2 text-xs text-neutral-500">
           여기서 나오는 <b>실제 수수료율</b>이 소싱 탐색기의 가정값(10.9% 상한)을 대체합니다 — 실측이

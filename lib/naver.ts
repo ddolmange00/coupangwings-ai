@@ -34,10 +34,15 @@ export async function keywordTool(
     return { ok: false, status: null, reason: "네이버 검색광고 키가 .env 에 없습니다" };
   }
   const uri = "/keywordstool";
-  return signedCall(uri, {
+  // 🔴 응답 봉투는 { keywordList: [...] } 다 — 여기서 벗겨 배열로 돌려준다.
+  //    d0f540d 리팩터에서 이 언랩이 유실돼 수집기·직접검색·감시후보가 전부
+  //    "lookup.data.find is not a function" 으로 죽었다(실측 2026-08-26 회귀).
+  const r = await signedCall<{ keywordList?: KeywordRow[] }>(uri, {
     hintKeywords: hintKeywords.join(","),
     showDetail: "1",
   });
+  if (!r.ok) return r;
+  return { ok: true, data: r.data.keywordList ?? [] };
 }
 
 /**
