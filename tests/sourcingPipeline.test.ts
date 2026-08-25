@@ -1,0 +1,589 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { closeInterruptedRuns, ensureSourcingSchema } from "../lib/sourcingSchema.ts";
+import {
+  collectMarketForKeyword,
+  collectMarketStage,
+  collectMatchForKeyword,
+  collectMatchStage,
+  collectSupplyForKeyword,
+  collectSupplyStage,
+  persistProductMatchRow,
+  persistSignals,
+  refreshWatchlist,
+  runSourcingPipeline,
+  todaySnapshotDate,
+  type ProductMatchRow,
+  type SourcingPipelineDeps,
+} from "../lib/sourcingPipeline.ts";
+
+const DATE = "2026-08-09";
+
+function database(filename = ":memory:"): DatabaseSync {
+  const db = new DatabaseSync(filename);
+  db.exec(`
+    CREATE TABLE keyword_daily (
+      snapshot_date TEXT NOT NULL,
+      keyword TEXT NOT NULL,
+      pc_qc INTEGER NOT NULL DEFAULT 0,
+      mobile_qc INTEGER NOT NULL DEFAULT 0,
+      total_qc INTEGER NOT NULL DEFAULT 0,
+      comp_idx TEXT NOT NULL DEFAULT '',
+      pl_avg_depth REAL NOT NULL DEFAULT 0,
+      mobile_clk REAL NOT NULL DEFAULT 0,
+      pc_clk REAL NOT NULL DEFAULT 0,
+      mobile_ctr REAL NOT NULL DEFAULT 0,
+      pc_ctr REAL NOT NULL DEFAULT 0,
+      seed TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (snapshot_date, keyword)
+    );
+    CREATE TABLE collect_run (
+      run_id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tier TEXT NOT NULL,
+      snapshot_date TEXT NOT NULL,
+      seeds_total INTEGER NOT NULL DEFAULT 0,
+      seeds_ok INTEGER NOT NULL DEFAULT 0,
+      seeds_failed INTEGER NOT NULL DEFAULT 0,
+      rows_written INTEGER NOT NULL DEFAULT 0,
+      started_at TEXT NOT NULL,
+      finished_at TEXT,
+      error_text TEXT
+    );
+    CREATE TABLE collect_error (
+      run_id INTEGER NOT NULL,
+      target TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      at TEXT NOT NULL
+    );
+  `);
+  ensureSourcingSchema(db);
+  return db;
+}
+
+function seedKeyword(
+  db: DatabaseSync,
+  keyword: string,
+  options: { qc?: number; depth?: number; clicks?: number; date?: string } = {},
+) {
+  const qc = options.qc ?? 10_000;
+  const clicks = options.clicks ?? 1;
+  db.prepare(
+    `INSERT INTO keyword_daily(
+       snapshot_date,keyword,pc_qc,mobile_qc,total_qc,comp_idx,pl_avg_depth,
+       mobile_clk,pc_clk,mobile_ctr,pc_ctr,seed
+     ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+  ).run(
+    options.date ?? DATE,
+    keyword,
+    0,
+    qc,
+    qc,
+    "높음",
+    options.depth ?? 6,
+    clicks,
+    0,
+    0,
+    0,
+    "생활용품",
+  );
+}
+
+function fakeDeps(): SourcingPipelineDeps {
+  const supplyCounts: Record<string, number> = { good: 250, bad: 12, noprice: 250 };
+  return {
+    now: () => new Date("2026-08-09T01:00:00.000Z"),
+    delay: async () => undefined,
+    searchSupply: async (keyword) => {
+      if (keyword === "error") return { ok: false, status: null, reason: "timeout" };
+      const totalCount = supplyCounts[keyword] ?? 300;
+      if (keyword === "noprice") return { ok: true, data: { totalCount, items: [] } };
+      return {
+        ok: true,
+        data: {
+          totalCount,
+          items: [
+            {
+              no: `${keyword}-1`,
+              title: `${keyword} 프리미엄`,
+              thumb: "",
+              seller: "seller",
+              price: 10_000,
+              unitQty: 1,
+              shippingFee: 3_000,
+              shippingBearer: "P",
+              fromOversea: false,
+              url: "https://example.com/supply",
+            },
+            {
+              no: `${keyword}-2`,
+              title: `${keyword} 기본형`,
+              thumb: "",
+              seller: "seller",
+              price: 12_000,
+              unitQty: 1,
+              shippingFee: 0,
+              shippingBearer: "C",
+              fromOversea: false,
+              url: "https://example.com/supply2",
+            },
+          ],
+        },
+      };
+    },
+    shopItems: async (query) => ({
+      ok: true,
+      data: {
+        total: 4,
+        source: "serpapi_naver",
+        attempts: [],
+        items: [10_000, 15_000, 20_000, 25_000].map((price, index) => ({
+          title: `${query} ${index + 1}`,
+          link: `https://example.com/${index}`,
+          image: "",
+          lowestPrice: price,
+          mallName: "market",
+          productId: String(index),
+        })),
+      },
+    }),
+  };
+}
+
+test("소싱 화면이 소비하는 모든 테이블을 만들고 재실행해도 안전하다", () => {
+  const db = database();
+  ensureSourcingSchema(db);
+  const rows = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as {
+    name: string;
+  }[];
+  const names = new Set(rows.map((row) => row.name));
+  for (const name of [
+    "watchlist",
+    "supply_daily",
+    "market_price",
+    "market_item",
+    "market_segment",
+    "product_match",
+    "signal_daily",
+  ]) {
+    assert.equal(names.has(name), true, name);
+  }
+  db.close();
+});
+
+test("수요 게이트 통과분만 candidate가 된다", () => {
+  const db = database();
+  seedKeyword(db, "good");
+  seedKeyword(db, "depth-zero", { depth: 0 });
+  seedKeyword(db, "no-click", { clicks: 0 });
+  seedKeyword(db, "low-volume", { qc: 2_999 });
+  assert.equal(refreshWatchlist(db, DATE), 1);
+  const rows = (db.prepare("SELECT keyword,status FROM watchlist").all() as unknown as {
+    keyword: string;
+    status: string;
+  }[]).map((row) => ({ ...row }));
+  assert.deepEqual(rows, [{ keyword: "good", status: "candidate" }]);
+  db.close();
+});
+
+test("이전 스냅샷에서만 통과한 미판정 후보는 다음 공급 수집에서 제외한다", async () => {
+  const db = database();
+  seedKeyword(db, "stale", { date: "2026-08-08" });
+  refreshWatchlist(db, "2026-08-08");
+  seedKeyword(db, "stale", { date: DATE, qc: 100 });
+  seedKeyword(db, "fresh", { date: DATE });
+  refreshWatchlist(db, DATE);
+
+  await collectSupplyStage(db, DATE, fakeDeps());
+  const rows = db.prepare(
+    "SELECT keyword FROM supply_daily WHERE snapshot_date=? ORDER BY keyword",
+  ).all(DATE) as unknown as { keyword: string }[];
+  assert.deepEqual(rows.map((row) => row.keyword), ["fresh"]);
+  assert.equal(
+    (db.prepare("SELECT active FROM watchlist WHERE keyword='stale'").get() as { active: number }).active,
+    0,
+  );
+  db.close();
+});
+
+test("공급 게이트는 통과·탈락·실패를 구분하고 실패를 0건으로 만들지 않는다", async () => {
+  const db = database();
+  for (const keyword of ["good", "bad", "error", "noprice"]) seedKeyword(db, keyword);
+  refreshWatchlist(db, DATE);
+  const result = await collectSupplyStage(db, DATE, fakeDeps());
+  const rows = (db.prepare("SELECT keyword,status FROM watchlist ORDER BY keyword").all() as unknown as {
+    keyword: string;
+    status: string;
+  }[]).map((row) => ({ ...row }));
+  assert.deepEqual(rows, [
+    { keyword: "bad", status: "rejected" },
+    { keyword: "error", status: "candidate" },
+    { keyword: "good", status: "confirmed" },
+    { keyword: "noprice", status: "candidate" },
+  ]);
+  assert.equal(result.failed, 2);
+  assert.equal(
+    (db.prepare("SELECT COUNT(*) AS n FROM supply_daily").get() as { n: number }).n,
+    3,
+  );
+  db.close();
+});
+
+test("시장가·상품매칭·신호를 같은 데이터 흐름에 영속한다", async () => {
+  const db = database();
+  seedKeyword(db, "good");
+  refreshWatchlist(db, DATE);
+  const deps = fakeDeps();
+  await collectSupplyStage(db, DATE, deps);
+  const market = await collectMarketStage(db, DATE, deps);
+  const match = await collectMatchStage(db, DATE, deps);
+  const signals = persistSignals(db, DATE);
+  assert.equal(market.failed, 0);
+  assert.equal(match.failed, 0);
+  assert.equal(
+    (db.prepare("SELECT COUNT(*) AS n FROM market_price").get() as { n: number }).n,
+    1,
+  );
+  assert.equal(
+    (db.prepare("SELECT source FROM market_price LIMIT 1").get() as { source: string }).source,
+    "serpapi_naver",
+  );
+  assert.ok(
+    (db.prepare("SELECT COUNT(*) AS n FROM market_segment").get() as { n: number }).n >= 1,
+  );
+  assert.equal(
+    (db.prepare("SELECT verdict FROM product_match ORDER BY id LIMIT 1").get() as {
+      verdict: string;
+    }).verdict,
+    "matched",
+  );
+  assert.equal(
+    (db.prepare("SELECT market_source FROM product_match ORDER BY id LIMIT 1").get() as {
+      market_source: string;
+    }).market_source,
+    "serpapi_naver",
+  );
+  assert.ok(signals >= 1);
+  db.close();
+});
+
+test("단건 상품 대조 결과를 저장하고 그대로 되읽는다", () => {
+  const db = database();
+  const full: ProductMatchRow = {
+    matchedDate: DATE,
+    keyword: "good",
+    domeNo: "good-1",
+    domeMarket: "supply",
+    domeName: "good 프리미엄",
+    domePrice: 10_000,
+    deliFee: 3_000,
+    deliWho: "P",
+    marketSource: "serpapi_naver",
+    marketName: "good 1",
+    marketPrice: 15_000,
+    similarity: 0.8,
+    verdict: "matched",
+    verdictNote: "표제어 일치",
+    breakeven: 12_000,
+    margin: 2_500,
+    marginRate: 0.16,
+  };
+  persistProductMatchRow(db, full);
+
+  const saved = db.prepare("SELECT * FROM product_match WHERE dome_no=?").get("good-1") as unknown as {
+    matched_date: string;
+    keyword: string;
+    dome_market: string;
+    dome_name: string;
+    dome_price: number;
+    deli_fee: number;
+    deli_who: string;
+    market_source: string;
+    market_name: string;
+    market_price: number;
+    similarity: number;
+    verdict: string;
+    verdict_note: string;
+    breakeven: number;
+    margin: number;
+    margin_rate: number;
+  };
+  assert.equal(saved.matched_date, DATE);
+  assert.equal(saved.keyword, "good");
+  assert.equal(saved.dome_market, "supply");
+  assert.equal(saved.dome_name, "good 프리미엄");
+  assert.equal(saved.dome_price, 10_000);
+  assert.equal(saved.deli_fee, 3_000);
+  assert.equal(saved.deli_who, "P");
+  assert.equal(saved.market_source, "serpapi_naver");
+  assert.equal(saved.market_name, "good 1");
+  assert.equal(saved.market_price, 15_000);
+  assert.equal(saved.similarity, 0.8);
+  assert.equal(saved.verdict, "matched");
+  assert.equal(saved.verdict_note, "표제어 일치");
+  assert.equal(saved.breakeven, 12_000);
+  assert.equal(saved.margin, 2_500);
+  assert.equal(saved.margin_rate, 0.16);
+
+  // 같은 날 다시 대조하면 행이 늘지 않고 덮어써진다(UNIQUE 계약)
+  persistProductMatchRow(db, { ...full, marketPrice: 16_000 });
+  assert.equal(
+    (db.prepare("SELECT COUNT(*) AS n FROM product_match").get() as { n: number }).n,
+    1,
+  );
+  assert.equal(
+    (db.prepare("SELECT market_price AS p FROM product_match").get() as { p: number }).p,
+    16_000,
+  );
+  db.close();
+});
+
+test("키워드 단건 시장가 수집이 배치와 같은 행을 남긴다", async () => {
+  const deps = fakeDeps();
+
+  const direct = database();
+  const single = await collectMarketForKeyword(direct, DATE, "good", deps);
+  assert.equal(single.ok, true);
+  assert.equal(single.reason, null);
+  assert.equal(single.source, "serpapi_naver");
+  assert.equal(single.sampleN, 4);
+  assert.equal(single.low, 10_000);
+  assert.equal(single.high, 25_000);
+  assert.ok(single.segments >= 1);
+
+  const batch = database();
+  batch
+    .prepare("INSERT INTO watchlist(keyword,added_date,base_qc,active,status) VALUES(?,?,?,?,?)")
+    .run("good", DATE, 10_000, 1, "confirmed");
+  const stage = await collectMarketStage(batch, DATE, deps);
+  assert.equal(stage.failed, 0);
+  assert.equal(stage.done, 1);
+
+  // 🔴 단건 경로와 배치 경로가 **같은 함수**를 쓰는지 행 자체로 확인한다 —
+  //    SQL 이 갈라지면 화면은 어느 쪽 행을 보는지 모르는 채로 판정하게 된다.
+  const dump = (db: DatabaseSync, table: string) =>
+    JSON.stringify(db.prepare(`SELECT * FROM ${table} ORDER BY 1,2,3,4`).all());
+  for (const table of ["market_price", "market_item", "market_segment"]) {
+    assert.ok(JSON.parse(dump(direct, table)).length > 0, `${table} should have rows`);
+    assert.equal(dump(direct, table), dump(batch, table), table);
+  }
+
+  direct.close();
+  batch.close();
+});
+
+test("표본이 모자란 키워드는 사유를 돌려주고 아무 행도 남기지 않는다", async () => {
+  const db = database();
+  const base = fakeDeps();
+  const deps: SourcingPipelineDeps = {
+    ...base,
+    shopItems: async (query) => ({
+      ok: true,
+      data: {
+        total: 1,
+        source: "serpapi_naver",
+        attempts: [],
+        items: [
+          {
+            title: `${query} 1`,
+            link: "https://example.com/0",
+            image: "",
+            lowestPrice: 10_000,
+            mallName: "market",
+            productId: "0",
+          },
+        ],
+      },
+    }),
+  };
+  const result = await collectMarketForKeyword(db, DATE, "thin", deps);
+  assert.equal(result.ok, false);
+  assert.match(result.reason ?? "", /표본 부족/);
+  assert.equal(
+    (db.prepare("SELECT COUNT(*) AS n FROM market_price").get() as { n: number }).n,
+    0,
+  );
+  db.close();
+});
+
+test("스냅샷 날짜는 로컬 달력일 규칙을 따른다", () => {
+  assert.equal(todaySnapshotDate(new Date(2026, 7, 9, 23, 30)), "2026-08-09");
+  assert.equal(todaySnapshotDate(new Date(2026, 0, 1, 0, 5)), "2026-01-01");
+});
+
+test("새 프로세스는 중단된 실행만 닫고 완료 이력은 보존한다", () => {
+  const db = database();
+  db.prepare(
+    "INSERT INTO collect_run(tier,snapshot_date,started_at,finished_at) VALUES(?,?,?,?)",
+  ).run("keywords", DATE, "2026-08-09T00:00:00Z", null);
+  db.prepare(
+    "INSERT INTO collect_run(tier,snapshot_date,started_at,finished_at) VALUES(?,?,?,?)",
+  ).run("signals", DATE, "2026-08-09T00:10:00Z", "2026-08-09T00:11:00Z");
+  assert.equal(closeInterruptedRuns(db, "2026-08-09T01:00:00Z"), 1);
+  const open = db.prepare("SELECT COUNT(*) AS n FROM collect_run WHERE finished_at IS NULL").get() as {
+    n: number;
+  };
+  assert.equal(open.n, 0);
+  db.close();
+});
+
+test("시장가 단계가 실패해도 신호 단계까지 닫고 실패 근거를 남긴다", async () => {
+  const db = database();
+  seedKeyword(db, "good");
+  const base = fakeDeps();
+  const deps: SourcingPipelineDeps = {
+    ...base,
+    shopItems: async () => ({ ok: false, status: 503, reason: "temporary market outage" }),
+  };
+  const results = await runSourcingPipeline(db, DATE, deps);
+  assert.deepEqual(results.map((result) => result.phase), [
+    "watchlist",
+    "supply",
+    "market",
+    "match",
+    "signals",
+  ]);
+  assert.ok(results.find((result) => result.phase === "market")!.failed > 0);
+  assert.equal(
+    (db.prepare("SELECT COUNT(*) AS n FROM collect_run WHERE finished_at IS NULL").get() as {
+      n: number;
+    }).n,
+    0,
+  );
+  assert.ok(
+    (db.prepare("SELECT COUNT(*) AS n FROM collect_error").get() as { n: number }).n > 0,
+  );
+  assert.ok(
+    (db.prepare("SELECT COUNT(*) AS n FROM signal_daily").get() as { n: number }).n > 0,
+  );
+  db.close();
+});
+
+test("임시 파일 DB에서도 전체 파이프라인 결과가 재접속 뒤 보존된다", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "kaibra-sourcing-"));
+  const filename = join(directory, "sourcing.db");
+  try {
+    const db = database(filename);
+    seedKeyword(db, "good");
+    const results = await runSourcingPipeline(db, DATE, fakeDeps());
+    assert.deepEqual(results.map((result) => result.failed), [0, 0, 0, 0, 0]);
+    db.close();
+
+    const reopened = new DatabaseSync(filename, { readOnly: true });
+    for (const table of [
+      "watchlist",
+      "supply_daily",
+      "market_price",
+      "market_item",
+      "market_segment",
+      "product_match",
+      "signal_daily",
+    ]) {
+      const row = reopened.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number };
+      assert.ok(row.n > 0, `${table} should have persisted rows`);
+    }
+    reopened.close();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+function insertWatch(
+  db: DatabaseSync,
+  keyword: string,
+  status: string,
+  active = 1,
+) {
+  db.prepare(
+    `INSERT INTO watchlist(keyword,added_date,reason,seed,base_qc,base_depth,active,status)
+     VALUES(?,?,?,?,?,?,?,?)`,
+  ).run(keyword, DATE, "", "생활용품", 10_000, 6, active, status);
+}
+
+test("starred는 수집·대조 타깃에 포함되고 excluded는 배제된다", async () => {
+  const db = database();
+  insertWatch(db, "star", "starred");
+  insertWatch(db, "hidden", "excluded", 0);
+  insertWatch(db, "good", "confirmed");
+  // 신호 계산은 수요 스냅샷을 읽으므로 타깃 키워드의 수요 데이터를 준비한다.
+  seedKeyword(db, "star");
+  seedKeyword(db, "good");
+
+  await collectSupplyStage(db, DATE, fakeDeps());
+
+  const supplied = db.prepare(
+    "SELECT keyword FROM supply_daily WHERE snapshot_date=? ORDER BY keyword",
+  ).all(DATE) as unknown as { keyword: string }[];
+  assert.deepEqual(supplied.map((row) => row.keyword), ["good", "star"]);
+
+  const statuses = new Map(
+    (db.prepare("SELECT keyword,status FROM watchlist").all() as unknown as {
+      keyword: string;
+      status: string;
+    }[]).map((row) => [row.keyword, row.status]),
+  );
+  // 사용자 별표 판단은 자동 게이트가 덮어쓰지 않는다(게이트 근거만 갱신).
+  assert.equal(statuses.get("star"), "starred");
+  assert.equal(statuses.get("hidden"), "excluded");
+  assert.equal(statuses.get("good"), "confirmed");
+
+  const matched = await collectMatchStage(db, DATE, fakeDeps());
+  assert.equal(matched.failed, 0);
+  const matchKeywords = db.prepare(
+    "SELECT DISTINCT keyword FROM product_match ORDER BY keyword",
+  ).all() as unknown as { keyword: string }[];
+  assert.deepEqual(matchKeywords.map((row) => row.keyword), ["good", "star"]);
+
+  persistSignals(db, DATE);
+  const signalKeywords = db.prepare(
+    "SELECT DISTINCT keyword FROM signal_daily ORDER BY keyword",
+  ).all() as unknown as { keyword: string }[];
+  assert.ok(signalKeywords.some((row) => row.keyword === "star"));
+  assert.ok(!signalKeywords.some((row) => row.keyword === "hidden"));
+  db.close();
+});
+
+test("refreshWatchlist는 starred 판단을 리셋하지 않는다", () => {
+  const db = database();
+  insertWatch(db, "star", "starred");
+  seedKeyword(db, "star", { date: "2026-08-08", qc: 100 });
+  refreshWatchlist(db, DATE);
+  const row = db.prepare(
+    "SELECT active,status FROM watchlist WHERE keyword='star'",
+  ).get() as { active: number; status: string };
+  assert.equal(row.active, 1);
+  assert.equal(row.status, "starred");
+  db.close();
+});
+
+test("단건 공급 수집은 지정한 키워드 1건만 돌린다", async () => {
+  const db = database();
+  insertWatch(db, "star", "starred");
+  insertWatch(db, "other", "candidate");
+
+  const result = await collectSupplyForKeyword(db, "star", DATE, fakeDeps());
+  assert.equal(result.total, 1);
+  assert.equal(result.done, 1);
+  const rows = db.prepare(
+    "SELECT keyword FROM supply_daily WHERE snapshot_date=?",
+  ).all(DATE) as unknown as { keyword: string }[];
+  assert.deepEqual(rows.map((row) => row.keyword), ["star"]);
+  db.close();
+});
+
+test("단건 상품 대조는 지정한 키워드 1건만 돌린다", async () => {
+  const db = database();
+  insertWatch(db, "star", "starred");
+  insertWatch(db, "other", "confirmed");
+
+  const result = await collectMatchForKeyword(db, "star", DATE, fakeDeps());
+  assert.equal(result.total, 1);
+  const rows = db.prepare(
+    "SELECT DISTINCT keyword FROM product_match",
+  ).all() as unknown as { keyword: string }[];
+  assert.deepEqual(rows.map((row) => row.keyword), ["star"]);
+  db.close();
+});

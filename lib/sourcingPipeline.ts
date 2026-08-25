@@ -1,0 +1,782 @@
+import type { DatabaseSync } from "node:sqlite";
+import { searchSupply, type Result as DomeResult, type SupplyItem } from "./domeggook.ts";
+import { shopItems, shopItemsForProduct, type MarketResult, type ShopItem, type ShopSearchData } from "./marketSearch.ts";
+import { classifyShopChannel } from "./priceCompare.ts";
+import { evaluateProductMatch } from "./productMatch.ts";
+
+const SUPPLY_MIN = 200;
+const SUPPLY_THROTTLE_MS = 400;
+const MARKET_BETWEEN_REQUESTS_MS = 120;
+const MATCH_KEYWORD_LIMIT = 40;
+const MATCH_ITEM_LIMIT = 6;
+
+export type DownstreamPhase = "watchlist" | "supply" | "market" | "match" | "signals";
+
+/**
+ * 스냅샷 날짜(로컬 달력일).
+ *
+ * 🔴 lib/sourcingCollector.ts 의 `ymd()` 와 **같은 규칙**이어야 한다 — 배치가 쓴 날짜와
+ *    화면·단건 경로가 판정하는 날짜가 어긋나면 "오늘 수집했는데 오늘 것이 없다"가 된다.
+ */
+export function todaySnapshotDate(date = new Date()): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+export interface StageProgress {
+  phase: DownstreamPhase;
+  total: number;
+  done: number;
+  failed: number;
+  /** 지금 처리 중인 대상(키워드) — 작업 현황 시각화가 "얘가 뭐 하는지"를 보여줄 근거 */
+  currentItem?: string;
+  rowsWritten: number;
+}
+
+export interface StageResult {
+  phase: DownstreamPhase;
+  total: number;
+  done: number;
+  failed: number;
+  rowsWritten: number;
+  notes: string[];
+}
+
+export interface SourcingPipelineDeps {
+  searchSupply: (
+    keyword: string,
+    market?: "dome" | "supply",
+    size?: number,
+  ) => Promise<DomeResult<{ totalCount: number; items: SupplyItem[] }>>;
+  shopItems: (
+    query: string,
+    display?: number,
+  ) => Promise<MarketResult<ShopSearchData>>;
+  delay: (milliseconds: number) => Promise<void>;
+  now: () => Date;
+}
+
+export const defaultSourcingPipelineDeps: SourcingPipelineDeps = {
+  searchSupply,
+  shopItems,
+  delay: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+  now: () => new Date(),
+};
+
+type Emit = (progress: StageProgress) => void;
+
+function beginRun(db: DatabaseSync, tier: DownstreamPhase, date: string, total: number, now: Date) {
+  return Number(
+    db.prepare(
+      `INSERT INTO collect_run(tier,snapshot_date,seeds_total,started_at)
+       VALUES(?,?,?,?)`,
+    ).run(tier, date, total, now.toISOString()).lastInsertRowid,
+  );
+}
+
+function finishRun(
+  db: DatabaseSync,
+  runId: number,
+  result: Omit<StageResult, "phase" | "total">,
+  now: Date,
+) {
+  db.prepare(
+    `UPDATE collect_run SET seeds_ok=?,seeds_failed=?,rows_written=?,finished_at=?,error_text=?
+     WHERE run_id=?`,
+  ).run(
+    result.done,
+    result.failed,
+    result.rowsWritten,
+    now.toISOString(),
+    result.notes.length ? result.notes.join(" | ") : null,
+    runId,
+  );
+}
+
+function recordError(db: DatabaseSync, runId: number, target: string, reason: string, now: Date) {
+  db.prepare("INSERT INTO collect_error(run_id,target,reason,at) VALUES(?,?,?,?)").run(
+    runId,
+    target,
+    reason.slice(0, 500),
+    now.toISOString(),
+  );
+}
+
+function median(sorted: number[]): number {
+  if (sorted.length === 0) return 0;
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : Math.round((sorted[middle - 1] + sorted[middle]) / 2);
+}
+
+function percentile(sorted: number[], ratio: number): number {
+  if (sorted.length === 0) return 0;
+  const index = (sorted.length - 1) * ratio;
+  const lower = Math.floor(index);
+  const upper = Math.ceil(index);
+  if (lower === upper) return sorted[lower];
+  return Math.round(sorted[lower] + (sorted[upper] - sorted[lower]) * (index - lower));
+}
+
+/** 최신 수요 스냅샷의 1단 게이트 통과분을 후보로 올린다. 기존 판정은 되돌리지 않는다. */
+export function refreshWatchlist(db: DatabaseSync, snapshotDate: string): number {
+  // 이전 스냅샷에서만 통과했던 미판정 후보는 이번 공급 수집 대상에서 제외한다.
+  // confirmed/rejected 같은 판정 결과와 사용자가 비활성화한 행은 그대로 보존한다.
+  db.prepare("UPDATE watchlist SET active=0 WHERE status='candidate'").run();
+  const result = db.prepare(
+    `INSERT INTO watchlist(keyword,added_date,reason,seed,base_qc,base_depth,active,status)
+     SELECT keyword,@date,
+            '검색량 ' || printf('%,d',total_qc) || ' · 광고깊이 ' || pl_avg_depth,
+            seed,total_qc,pl_avg_depth,1,'candidate'
+     FROM keyword_daily
+     WHERE snapshot_date=@date
+       AND total_qc>=3000
+       AND pl_avg_depth BETWEEN 5 AND 10
+       AND (mobile_clk>0 OR pc_clk>0)
+      ON CONFLICT(keyword) DO UPDATE SET
+        reason=excluded.reason,seed=excluded.seed,base_qc=excluded.base_qc,
+        base_depth=excluded.base_depth,
+        active=CASE WHEN watchlist.status IN ('candidate','starred') THEN 1 ELSE watchlist.active END`,
+  ).run({ date: snapshotDate });
+  return Number(result.changes);
+}
+
+function supplyTargets(db: DatabaseSync): { keyword: string; base_qc: number }[] {
+  return db.prepare(
+    `SELECT keyword,base_qc FROM watchlist
+     WHERE active=1 AND status IN ('candidate','confirmed','starred')
+     ORDER BY CASE status WHEN 'candidate' THEN 0 ELSE 1 END,base_qc DESC`,
+  ).all() as unknown as { keyword: string; base_qc: number }[];
+}
+
+export async function collectSupplyStage(
+  db: DatabaseSync,
+  snapshotDate: string,
+  deps: SourcingPipelineDeps = defaultSourcingPipelineDeps,
+  emit?: Emit,
+): Promise<StageResult> {
+  return runSupplyStage(db, supplyTargets(db), snapshotDate, deps, emit);
+}
+
+/**
+ * 키워드 1건의 공급 수집 — /api/watch-add 가 트렌드·직접검색 키워드를 즉시 심사 가능하게
+ * 만들 때 쓴다. 배치와 같은 runSupplyStage 를 공유한다(로직 이원화 금지).
+ */
+export async function collectSupplyForKeyword(
+  db: DatabaseSync,
+  keyword: string,
+  snapshotDate: string,
+  deps: SourcingPipelineDeps = defaultSourcingPipelineDeps,
+  emit?: Emit,
+): Promise<StageResult> {
+  return runSupplyStage(db, [{ keyword, base_qc: 0 }], snapshotDate, deps, emit);
+}
+
+async function runSupplyStage(
+  db: DatabaseSync,
+  targets: { keyword: string; base_qc: number }[],
+  snapshotDate: string,
+  deps: SourcingPipelineDeps,
+  emit?: Emit,
+): Promise<StageResult> {
+  const runId = beginRun(db, "supply", snapshotDate, targets.length, deps.now());
+  let done = 0;
+  let failed = 0;
+  let rowsWritten = 0;
+  const notes: string[] = [];
+  let current: string | undefined;
+  const progress = () =>
+    emit?.({ phase: "supply", total: targets.length, done, failed, rowsWritten, currentItem: current });
+  progress();
+  try {
+    for (const target of targets) {
+      current = target.keyword;
+      progress();
+      const result = await deps.searchSupply(target.keyword, "supply", 20);
+      if (!result.ok) {
+        failed += 1;
+        recordError(db, runId, target.keyword, result.reason, deps.now());
+        if (notes.length < 10) notes.push(`${target.keyword}: ${result.reason}`);
+        progress();
+        const fatal = result.status === 401 || result.status === 403 || result.reason.includes(".env 에 없습니다");
+        if (fatal) {
+          notes.push("도매꾹 연결 설정 오류로 남은 공급 후보를 건너뜁니다");
+          break;
+        }
+        await deps.delay(SUPPLY_THROTTLE_MS);
+        continue;
+      }
+
+      const items = result.data.items.filter((item) => Number.isFinite(item.price) && item.price > 0);
+      const prices = items.map((item) => item.price).sort((a, b) => a - b);
+      const cheapest = items.reduce<SupplyItem | null>(
+        (best, item) => (!best || item.price < best.price ? item : best),
+        null,
+      );
+      db.prepare(
+        `INSERT INTO supply_daily(
+           snapshot_date,keyword,market,supply_count,min_cost,median_cost,top_item_no,
+           resale_min,ship_fee,ship_bearer
+         ) VALUES(?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(snapshot_date,keyword,market) DO UPDATE SET
+           supply_count=excluded.supply_count,min_cost=excluded.min_cost,
+           median_cost=excluded.median_cost,top_item_no=excluded.top_item_no,
+           resale_min=excluded.resale_min,ship_fee=excluded.ship_fee,
+           ship_bearer=excluded.ship_bearer`,
+      ).run(
+        snapshotDate,
+        target.keyword,
+        "supply",
+        result.data.totalCount,
+        prices[0] ?? null,
+        prices.length ? median(prices) : null,
+        cheapest?.no ?? null,
+        null,
+        cheapest?.shippingFee ?? null,
+        cheapest?.shippingBearer ?? null,
+      );
+
+      if (result.data.totalCount > 0 && prices.length === 0) {
+        const reason = `공급 ${result.data.totalCount.toLocaleString("ko-KR")}건이지만 유효한 매입가 표본이 없습니다`;
+        failed += 1;
+        rowsWritten += 1;
+        recordError(db, runId, target.keyword, reason, deps.now());
+        db.prepare(
+          "UPDATE watchlist SET status='candidate',gate_note=?,gated_at=? WHERE keyword=?",
+        ).run(`판정 보류: ${reason}`, snapshotDate, target.keyword);
+        if (notes.length < 10) notes.push(`${target.keyword}: ${reason}`);
+        progress();
+        await deps.delay(SUPPLY_THROTTLE_MS);
+        continue;
+      }
+
+      const status = result.data.totalCount >= SUPPLY_MIN ? "confirmed" : "rejected";
+      const gateNote =
+        status === "confirmed"
+          ? `자동확정: 공급 ${result.data.totalCount.toLocaleString("ko-KR")}건 (${snapshotDate} supply 측정)`
+          : `공급 ${result.data.totalCount.toLocaleString("ko-KR")}건 < ${SUPPLY_MIN} — 소싱 가능한 물건 부족 (${snapshotDate} supply 측정)`;
+      db.prepare(
+        `UPDATE watchlist SET
+           status=CASE WHEN status='starred' THEN 'starred' ELSE ? END,
+           gate_note=?,gated_at=?,
+           active=CASE WHEN status='starred' THEN 1 ELSE ? END
+         WHERE keyword=?`,
+      ).run(status, gateNote, snapshotDate, status === "confirmed" ? 1 : 0, target.keyword);
+      done += 1;
+      rowsWritten += 1;
+      progress();
+      await deps.delay(SUPPLY_THROTTLE_MS);
+    }
+  } finally {
+    finishRun(db, runId, { done, failed, rowsWritten, notes }, deps.now());
+  }
+  return { phase: "supply", total: targets.length, done, failed, rowsWritten, notes };
+}
+
+export interface MarketSegmentDraft {
+  low: number;
+  high: number;
+  median: number;
+  n: number;
+}
+
+/** 큰 가격 단절만 분리한다. 단절이 없으면 한 구간으로 남겨 UI의 퇴화 판정이 과장을 막는다. */
+export function segmentMarketItems(items: ShopItem[]): MarketSegmentDraft[] {
+  const prices = items.map((item) => item.lowestPrice).filter((price) => price > 0).sort((a, b) => a - b);
+  if (prices.length === 0) return [];
+  const cuts: number[] = [];
+  for (let index = 2; index < prices.length - 3; index += 1) {
+    if (prices[index] / Math.max(1, prices[index - 1]) >= 1.8) cuts.push(index);
+  }
+  const groups: number[][] = [];
+  let start = 0;
+  for (const cut of cuts.slice(0, 2)) {
+    if (cut - start < 3) continue;
+    groups.push(prices.slice(start, cut));
+    start = cut;
+  }
+  groups.push(prices.slice(start));
+  return groups.filter((group) => group.length > 0).map((group) => ({
+    low: group[0],
+    high: group.at(-1) ?? group[0],
+    median: median(group),
+    n: group.length,
+  }));
+}
+
+function confirmedTargets(db: DatabaseSync): { keyword: string; base_qc: number }[] {
+  return db.prepare(
+    `SELECT keyword,base_qc FROM watchlist
+     WHERE active=1 AND status IN ('confirmed','starred') ORDER BY base_qc DESC`,
+  ).all() as unknown as { keyword: string; base_qc: number }[];
+}
+
+/** 키워드 1개의 시장가 수집 결과. 실패는 사유와 함께 돌려준다(조용한 실패 금지). */
+export interface MarketKeywordResult {
+  ok: boolean;
+  keyword: string;
+  /** 성공이면 null */
+  reason: string | null;
+  /** 최종 공급자까지 차단된 실패 — 배치는 여기서 남은 후보를 건너뛴다 */
+  terminal: boolean;
+  source: string | null;
+  sampleN: number;
+  median: number | null;
+  low: number | null;
+  high: number | null;
+  segments: number;
+}
+
+/**
+ * 키워드 1개의 시장가를 수집해 market_item·market_price·market_segment 에 영속한다.
+ *
+ * 🔴 배치(collectMarketStage)와 화면 진입 자동 수집(/api/market-refresh)이 **이 함수 하나**를
+ *    공유한다. SQL 을 두 벌 두면 두 경로가 만드는 행 모양이 갈라지고, 화면은 어느 쪽을 보는지
+ *    모르는 채로 판정하게 된다.
+ */
+export async function collectMarketForKeyword(
+  db: DatabaseSync,
+  snapshotDate: string,
+  keyword: string,
+  deps: SourcingPipelineDeps = defaultSourcingPipelineDeps,
+): Promise<MarketKeywordResult> {
+  const blank = {
+    keyword,
+    source: null,
+    sampleN: 0,
+    median: null,
+    low: null,
+    high: null,
+    segments: 0,
+  } satisfies Omit<MarketKeywordResult, "ok" | "reason" | "terminal">;
+
+  const result = await deps.shopItems(keyword, 40);
+  if (!result.ok) {
+    return { ...blank, ok: false, reason: result.reason, terminal: Boolean(result.terminal) };
+  }
+  const items = result.data.items.filter((item) => item.lowestPrice > 0);
+  const prices = items.map((item) => item.lowestPrice).sort((a, b) => a - b);
+  if (prices.length < 3) {
+    return {
+      ...blank,
+      ok: false,
+      reason: `시장가 가격 표본 부족 — ${prices.length}건 (최소 3건 필요)`,
+      terminal: false,
+    };
+  }
+  const marketSource = result.data.source;
+  db.prepare(
+    `DELETE FROM market_item WHERE snapshot_date=? AND keyword=?
+     AND source IN ('brightdata_naver','serpapi_naver','danawa_live')`,
+  ).run(snapshotDate, keyword);
+  const insertItem = db.prepare(
+    `INSERT OR REPLACE INTO market_item(
+       snapshot_date,keyword,source,name,price,mall_name,link,product_id,channel
+     ) VALUES(?,?,?,?,?,?,?,?,?)`,
+  );
+  const tagged = items.map((item) => {
+    const inferred = item.channel ?? classifyShopChannel(item);
+    return {
+      ...item,
+      // 네이버 공급자가 돌려준 출처 미상 몰은 임의의 외부몰이 아니라 네이버 결과다.
+      channel: inferred === "other" && marketSource.includes("naver") ? "naver" : inferred,
+    };
+  });
+  for (const item of tagged) {
+    insertItem.run(
+      snapshotDate,
+      keyword,
+      marketSource,
+      item.title,
+      item.lowestPrice,
+      item.mallName,
+      item.link,
+      item.productId,
+      item.channel,
+    );
+  }
+  const writeQuote = (source: string, quotePrices: number[]) => {
+    db.prepare(
+      `INSERT OR REPLACE INTO market_price(
+         snapshot_date,keyword,source,sample_n,median,p25,p75,low,high
+       ) VALUES(?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      snapshotDate,
+      keyword,
+      source,
+      quotePrices.length,
+      percentile(quotePrices, 0.5),
+      percentile(quotePrices, 0.25),
+      percentile(quotePrices, 0.75),
+      quotePrices[0],
+      quotePrices.at(-1) ?? quotePrices[0],
+    );
+  };
+  writeQuote(marketSource, prices);
+  const smartstorePrices = tagged
+    .filter((item) => item.channel === "smartstore")
+    .map((item) => item.lowestPrice)
+    .sort((a, b) => a - b);
+  if (smartstorePrices.length >= 3) writeQuote("smartstore", smartstorePrices);
+  else {
+    db.prepare(
+      `DELETE FROM market_price WHERE snapshot_date=? AND keyword=? AND source='smartstore'`,
+    ).run(snapshotDate, keyword);
+  }
+  db.prepare(
+    `DELETE FROM market_segment WHERE snapshot_date=? AND keyword=?
+     AND source IN ('brightdata_naver','serpapi_naver','danawa_live')`,
+  ).run(snapshotDate, keyword);
+  const insertSegment = db.prepare(
+    `INSERT INTO market_segment(snapshot_date,keyword,source,seg,label,low,high,median,n)
+     VALUES(?,?,?,?,?,?,?,?,?)`,
+  );
+  const segments = segmentMarketItems(items);
+  segments.forEach((segment, index) => {
+    insertSegment.run(
+      snapshotDate,
+      keyword,
+      marketSource,
+      index,
+      `${segment.low.toLocaleString("ko-KR")}~${segment.high.toLocaleString("ko-KR")}원`,
+      segment.low,
+      segment.high,
+      segment.median,
+      segment.n,
+    );
+  });
+
+  return {
+    keyword,
+    ok: true,
+    reason: null,
+    terminal: false,
+    source: marketSource,
+    sampleN: prices.length,
+    median: percentile(prices, 0.5),
+    low: prices[0],
+    high: prices.at(-1) ?? prices[0],
+    segments: segments.length,
+  };
+}
+
+export async function collectMarketStage(
+  db: DatabaseSync,
+  snapshotDate: string,
+  deps: SourcingPipelineDeps = defaultSourcingPipelineDeps,
+  emit?: Emit,
+): Promise<StageResult> {
+  const targets = confirmedTargets(db);
+  const runId = beginRun(db, "market", snapshotDate, targets.length, deps.now());
+  let done = 0;
+  let failed = 0;
+  let rowsWritten = 0;
+  const notes: string[] = [];
+  let current: string | undefined;
+  const progress = () =>
+    emit?.({ phase: "market", total: targets.length, done, failed, rowsWritten, currentItem: current });
+  progress();
+  try {
+    for (const target of targets) {
+      current = target.keyword;
+      progress();
+      const outcome = await collectMarketForKeyword(db, snapshotDate, target.keyword, deps);
+      if (!outcome.ok) {
+        const reason = outcome.reason ?? "시장가 수집 실패";
+        failed += 1;
+        recordError(db, runId, target.keyword, reason, deps.now());
+        if (notes.length < 10) notes.push(`${target.keyword}: ${reason}`);
+        progress();
+        if (outcome.terminal) {
+          notes.push("시장가 최종 공급자가 차단되어 남은 후보를 건너뜁니다");
+          break;
+        }
+        await deps.delay(MARKET_BETWEEN_REQUESTS_MS);
+        continue;
+      }
+      done += 1;
+      rowsWritten += 1;
+      progress();
+      await deps.delay(MARKET_BETWEEN_REQUESTS_MS);
+    }
+  } finally {
+    finishRun(db, runId, { done, failed, rowsWritten, notes }, deps.now());
+  }
+  return { phase: "market", total: targets.length, done, failed, rowsWritten, notes };
+}
+
+/** product_match 한 행. 컬럼과 1:1 이라 호출부가 열 순서를 알 필요가 없다. */
+export interface ProductMatchRow {
+  matchedDate: string;
+  /** 스키마상 NOT NULL — 키워드 문맥이 없는 단건 대조는 상품명을 그대로 쓴다 */
+  keyword: string;
+  domeNo: string;
+  domeMarket: string;
+  domeName: string;
+  domePrice: number;
+  deliFee: number | null;
+  deliWho: string | null;
+  marketSource: string;
+  marketName: string | null;
+  marketPrice: number | null;
+  similarity: number | null;
+  verdict: string;
+  verdictNote: string | null;
+  breakeven: number | null;
+  margin: number | null;
+  marginRate: number | null;
+}
+
+/**
+ * 상품단위 대조 결과 1건을 영속한다.
+ *
+ * 🔴 배치(collectMatchStage)와 단건 대조(/api/product-match)가 **이 함수 하나**를 공유한다.
+ *    단건 경로가 저장을 안 하던 탓에 [시장가 대조 지금 실행] 결과가 새로고침에 사라졌고,
+ *    키워드 상세의 비교표는 영원히 "매칭 대기"였다.
+ */
+export function persistProductMatchRow(db: DatabaseSync, row: ProductMatchRow): void {
+  db.prepare(
+    `INSERT OR REPLACE INTO product_match(
+       matched_date,keyword,dome_no,dome_market,dome_name,dome_price,deli_fee,deli_who,
+       market_source,market_name,market_price,similarity,verdict,verdict_note,
+       breakeven,margin,margin_rate
+     ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+  ).run(
+    row.matchedDate,
+    row.keyword,
+    row.domeNo,
+    row.domeMarket,
+    row.domeName,
+    row.domePrice,
+    row.deliFee,
+    row.deliWho,
+    row.marketSource,
+    row.marketName,
+    row.marketPrice,
+    row.similarity,
+    row.verdict,
+    row.verdictNote,
+    row.breakeven,
+    row.margin,
+    row.marginRate,
+  );
+}
+
+function matchTargets(db: DatabaseSync, snapshotDate: string): { keyword: string }[] {
+  return db.prepare(
+    `SELECT w.keyword FROM watchlist w
+     WHERE w.active=1 AND w.status IN ('confirmed','starred')
+     ORDER BY CASE WHEN EXISTS(
+       SELECT 1 FROM product_match pm WHERE pm.keyword=w.keyword AND pm.matched_date=@date
+     ) THEN 1 ELSE 0 END,w.base_qc DESC
+     LIMIT @limit`,
+  ).all({ date: snapshotDate, limit: MATCH_KEYWORD_LIMIT }) as unknown as { keyword: string }[];
+}
+
+export async function collectMatchStage(
+  db: DatabaseSync,
+  snapshotDate: string,
+  deps: SourcingPipelineDeps = defaultSourcingPipelineDeps,
+  emit?: Emit,
+): Promise<StageResult> {
+  return runMatchStage(db, matchTargets(db, snapshotDate), snapshotDate, deps, emit);
+}
+
+/**
+ * 키워드 1건의 상품단위 대조 — 심사 화면의 "대조 실행" 버튼(/api/keyword-match-run)이 쓴다.
+ * 배치 LIMIT(40)과 무관하게 사용자가 보고 있는 키워드를 즉시 대조한다.
+ */
+export async function collectMatchForKeyword(
+  db: DatabaseSync,
+  keyword: string,
+  snapshotDate: string,
+  deps: SourcingPipelineDeps = defaultSourcingPipelineDeps,
+  emit?: Emit,
+): Promise<StageResult> {
+  return runMatchStage(db, [{ keyword }], snapshotDate, deps, emit);
+}
+
+async function runMatchStage(
+  db: DatabaseSync,
+  targets: { keyword: string }[],
+  snapshotDate: string,
+  deps: SourcingPipelineDeps,
+  emit?: Emit,
+): Promise<StageResult> {
+  const runId = beginRun(db, "match", snapshotDate, targets.length, deps.now());
+  let done = 0;
+  let failed = 0;
+  let rowsWritten = 0;
+  const notes: string[] = [];
+  let current: string | undefined;
+  const progress = () =>
+    emit?.({ phase: "match", total: targets.length, done, failed, rowsWritten, currentItem: current });
+  progress();
+  try {
+    for (const target of targets) {
+      current = target.keyword;
+      progress();
+      const supply = await deps.searchSupply(target.keyword, "supply", 20);
+      if (!supply.ok) {
+        failed += 1;
+        recordError(db, runId, target.keyword, supply.reason, deps.now());
+        if (notes.length < 10) notes.push(`${target.keyword}: ${supply.reason}`);
+        progress();
+        const fatal = supply.status === 401 || supply.status === 403 || supply.reason.includes(".env 에 없습니다");
+        if (fatal) {
+          notes.push("도매꾹 연결 설정 오류로 남은 상품 대조 후보를 건너뜁니다");
+          break;
+        }
+        continue;
+      }
+      let keywordFailed = false;
+      let stopForConfiguration = false;
+      const candidates = supply.data.items
+        .filter((candidate) => candidate.price > 0)
+        .slice(0, MATCH_ITEM_LIMIT);
+      if (candidates.length === 0) {
+        const reason = "상품 대조에 쓸 유효한 공급 상품 가격이 없습니다";
+        failed += 1;
+        recordError(db, runId, target.keyword, reason, deps.now());
+        if (notes.length < 10) notes.push(`${target.keyword}: ${reason}`);
+        progress();
+        continue;
+      }
+      for (const item of candidates) {
+        // 🔴 제목 원문 검색은 다나와에서 0건이 나기 쉽다(홍보 문구·괄호 — 실측 2026-08-17).
+        //    검색어 사다리를 태우되 유사도 판정은 아래에서 원제목(item.title)으로 한다.
+        const market = await shopItemsForProduct(item.title, 30, deps.shopItems);
+        if (!market.ok) {
+          keywordFailed = true;
+          recordError(db, runId, `${target.keyword}/${item.no}`, market.reason, deps.now());
+          if (notes.length < 10) notes.push(`${target.keyword}/${item.no}: ${market.reason}`);
+          const fatal = Boolean(market.terminal);
+          if (fatal) {
+            notes.push("시장가 최종 공급자가 차단됐습니다");
+            stopForConfiguration = true;
+          }
+          await deps.delay(MARKET_BETWEEN_REQUESTS_MS);
+          if (fatal) break;
+          continue;
+        }
+        const evaluation = evaluateProductMatch(item.title, market.data.items, {
+          cost: item.price,
+          shippingFee: item.shippingFee,
+          shippingBearer: item.shippingBearer,
+        });
+        persistProductMatchRow(db, {
+          matchedDate: snapshotDate,
+          keyword: target.keyword,
+          domeNo: item.no,
+          domeMarket: "supply",
+          domeName: item.title,
+          domePrice: item.price,
+          deliFee: item.shippingFee,
+          deliWho: item.shippingBearer,
+          marketSource: market.data.source,
+          marketName: evaluation.marketName,
+          marketPrice: evaluation.marketPrice,
+          similarity: evaluation.similarity,
+          verdict: evaluation.verdict,
+          verdictNote: evaluation.note,
+          breakeven: evaluation.breakeven,
+          margin: evaluation.margin,
+          marginRate: evaluation.marginRate,
+        });
+        rowsWritten += 1;
+        await deps.delay(MARKET_BETWEEN_REQUESTS_MS);
+      }
+      done += 1;
+      if (keywordFailed) failed += 1;
+      progress();
+      if (stopForConfiguration) break;
+      await deps.delay(SUPPLY_THROTTLE_MS);
+    }
+  } finally {
+    finishRun(db, runId, { done, failed, rowsWritten, notes }, deps.now());
+  }
+  return { phase: "match", total: targets.length, done, failed, rowsWritten, notes };
+}
+
+/** 현재 격차와, 실제 이전 스냅샷이 있을 때만 수요·공급 변화율을 기록한다. */
+export function persistSignals(db: DatabaseSync, snapshotDate: string): number {
+  const keywords = db.prepare(
+    "SELECT keyword FROM watchlist WHERE active=1 AND status IN ('confirmed','starred') ORDER BY base_qc DESC",
+  ).all() as unknown as { keyword: string }[];
+  const insert = db.prepare(
+    `INSERT OR REPLACE INTO signal_daily(date,keyword,kind,value,note) VALUES(?,?,?,?,?)`,
+  );
+  let written = 0;
+  for (const { keyword } of keywords) {
+    const demand = db.prepare(
+      `SELECT snapshot_date,total_qc FROM keyword_daily WHERE keyword=?
+       ORDER BY snapshot_date DESC LIMIT 2`,
+    ).all(keyword) as unknown as { snapshot_date: string; total_qc: number }[];
+    const supply = db.prepare(
+      `SELECT snapshot_date,supply_count FROM supply_daily
+       WHERE keyword=? AND market='supply' ORDER BY snapshot_date DESC LIMIT 2`,
+    ).all(keyword) as unknown as { snapshot_date: string; supply_count: number }[];
+    if (demand[0] && supply[0] && supply[0].supply_count > 0) {
+      const value = demand[0].total_qc / supply[0].supply_count;
+      insert.run(
+        snapshotDate,
+        keyword,
+        "gap",
+        value,
+        `월 검색 ${demand[0].total_qc.toLocaleString("ko-KR")}회 ÷ 공급 ${supply[0].supply_count.toLocaleString("ko-KR")}건 = ${value.toFixed(1)}`,
+      );
+      written += 1;
+    }
+    if (demand.length >= 2 && demand[1].total_qc > 0) {
+      const value = (demand[0].total_qc - demand[1].total_qc) / demand[1].total_qc;
+      insert.run(snapshotDate, keyword, "demand_change", value, `수요 ${(value * 100).toFixed(1)}% 변화 (${demand[1].snapshot_date} → ${demand[0].snapshot_date})`);
+      written += 1;
+    }
+    if (supply.length >= 2 && supply[1].supply_count > 0) {
+      const value = (supply[0].supply_count - supply[1].supply_count) / supply[1].supply_count;
+      insert.run(snapshotDate, keyword, "supply_change", value, `공급 ${(value * 100).toFixed(1)}% 변화 (${supply[1].snapshot_date} → ${supply[0].snapshot_date})`);
+      written += 1;
+    }
+  }
+  return written;
+}
+
+export async function runSourcingPipeline(
+  db: DatabaseSync,
+  snapshotDate: string,
+  deps: SourcingPipelineDeps = defaultSourcingPipelineDeps,
+  emit?: Emit,
+): Promise<StageResult[]> {
+  const results: StageResult[] = [];
+  const watchStarted = deps.now();
+  const watchRun = beginRun(db, "watchlist", snapshotDate, 1, watchStarted);
+  const watchRows = refreshWatchlist(db, snapshotDate);
+  const watchResult: StageResult = {
+    phase: "watchlist",
+    total: 1,
+    done: 1,
+    failed: 0,
+    rowsWritten: watchRows,
+    notes: [],
+  };
+  emit?.({ phase: "watchlist", total: 1, done: 1, failed: 0, rowsWritten: watchRows });
+  finishRun(db, watchRun, watchResult, deps.now());
+  results.push(watchResult);
+
+  results.push(await collectSupplyStage(db, snapshotDate, deps, emit));
+  results.push(await collectMarketStage(db, snapshotDate, deps, emit));
+  results.push(await collectMatchStage(db, snapshotDate, deps, emit));
+
+  const signalRun = beginRun(db, "signals", snapshotDate, 1, deps.now());
+  const signalRows = persistSignals(db, snapshotDate);
+  const signalResult: StageResult = {
+    phase: "signals",
+    total: 1,
+    done: 1,
+    failed: 0,
+    rowsWritten: signalRows,
+    notes: [],
+  };
+  emit?.({ phase: "signals", total: 1, done: 1, failed: 0, rowsWritten: signalRows });
+  finishRun(db, signalRun, signalResult, deps.now());
+  results.push(signalResult);
+  return results;
+}
