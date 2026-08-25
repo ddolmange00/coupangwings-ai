@@ -397,6 +397,7 @@ test("표본이 모자란 키워드는 사유를 돌려주고 아무 행도 남�
       ok: true,
       data: {
         total: 1,
+        platformTotal: null,
         source: "serpapi_naver",
         attempts: [],
         items: [

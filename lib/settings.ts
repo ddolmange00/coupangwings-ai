@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { dataPath } from "./paths";
+import { RECOMMENDED_FOCUS } from "./sourcingSeeds";
 
 /**
  * 사용자 설정 저장소 — `data/settings.json`.
@@ -8,16 +10,68 @@ import path from "node:path";
  *    목표 매출처럼 사람이 정하는 값은 별도 JSON 파일에 둔다 — 수집 파이프라인과
  *    소유권이 겹치지 않아 서로를 깨뜨리지 않는다.
  */
-const FILE = () => path.join(process.cwd(), "..", "data", "settings.json");
+const FILE = () => dataPath("settings.json");
 
 export interface Settings {
   /** 이번달 목표 매출(원). 대표님이 직접 정한다 — 기본값을 사실로 취급하지 않는다. */
   monthlyTarget: number;
   updatedAt: string | null;
+  /** 전체 쿠팡 카테고리 외에 추가할 사용자 지정 상품군. */
+  sourcingSeeds: string[];
+  /** 2부터 sourcingSeeds는 전체 범위가 아니라 사용자 추가분을 뜻한다. */
+  sourcingScopeVersion: 2;
+  /**
+   * 집중 수집 카테고리(최대 30). 수집이 이 카테고리에 걸리는 시드만 돈다 —
+   * 전 카테고리 수천 시드(60~90분) 대신 고른 시장만 몇 분 안에.
+   * 빈 배열 = 전체 수집. 파일에 필드가 없으면(구버전) 추천 30개가 기본이다.
+   */
+  sourcingFocus: string[];
+  /**
+   * LLM 상품성 분류 대상 상한(최신 스냅샷 검색량 순). 부재·무효값은 기본 60.
+   * 값 자체의 재검토는 별도 과제 — 화면 노출용 조절 칸이다.
+   */
+  llmClassifyLimit?: number;
 }
 
 /** 목표를 아직 정하지 않았을 때의 출발점. 화면은 "설정 전"임을 함께 표시한다. */
 export const DEFAULT_TARGET = 10_000_000;
+export const DEFAULT_SOURCING_SEEDS: string[] = [];
+const LEGACY_LIMITED_DEFAULT_SEEDS = ["생활용품", "주방용품", "반려동물용품"];
+
+function normalizedAdditionalSeeds(settings: Partial<Settings>): string[] {
+  if (!Array.isArray(settings.sourcingSeeds)) return DEFAULT_SOURCING_SEEDS;
+  const normalized = [...new Set(
+    settings.sourcingSeeds
+      .filter((value): value is string => typeof value === "string")
+      .map((value) => value.trim())
+      .filter(Boolean),
+  )].slice(0, 20);
+  const isLegacyDefault =
+    settings.sourcingScopeVersion !== 2 &&
+    normalized.length === LEGACY_LIMITED_DEFAULT_SEEDS.length &&
+    normalized.every((seed, index) => seed === LEGACY_LIMITED_DEFAULT_SEEDS[index]);
+  return isLegacyDefault ? [] : normalized;
+}
+
+function normalizedFocus(j: Partial<Settings>): string[] {
+  // 필드 부재(구버전 파일·신규 설치) = 추천 30개. 빈 배열 = 사용자가 전체 수집을 택한 것.
+  if (!Array.isArray(j.sourcingFocus)) return [...RECOMMENDED_FOCUS];
+  return [...new Set(
+    j.sourcingFocus
+      .filter((v): v is string => typeof v === "string")
+      .map((v) => v.trim())
+      .filter(Boolean),
+  )].slice(0, 30);
+}
+
+/** LLM 분류 상한 기본값 — sourcingCollector 하드코딩 60을 설정화한 것(동일 동작). */
+export const DEFAULT_LLM_CLASSIFY_LIMIT = 60;
+
+function normalizedClassifyLimit(j: Partial<Settings>): number {
+  const value = Number(j.llmClassifyLimit);
+  if (!Number.isFinite(value) || value <= 0) return DEFAULT_LLM_CLASSIFY_LIMIT;
+  return Math.min(1_000, Math.round(value));
+}
 
 export function readSettings(): Settings {
   try {
@@ -27,17 +81,57 @@ export function readSettings(): Settings {
     return {
       monthlyTarget: Number.isFinite(t) && t > 0 ? Math.round(t) : DEFAULT_TARGET,
       updatedAt: typeof j.updatedAt === "string" ? j.updatedAt : null,
+      sourcingSeeds: normalizedAdditionalSeeds(j),
+      sourcingScopeVersion: 2,
+      sourcingFocus: normalizedFocus(j),
+      llmClassifyLimit: normalizedClassifyLimit(j),
     };
   } catch {
     // 파일이 없거나 깨졌다 — 기본값으로 가되 updatedAt=null 로 "미설정"임을 알린다
-    return { monthlyTarget: DEFAULT_TARGET, updatedAt: null };
+    return {
+      monthlyTarget: DEFAULT_TARGET,
+      updatedAt: null,
+      sourcingSeeds: DEFAULT_SOURCING_SEEDS,
+      sourcingScopeVersion: 2,
+      sourcingFocus: [...RECOMMENDED_FOCUS],
+      llmClassifyLimit: DEFAULT_LLM_CLASSIFY_LIMIT,
+    };
   }
 }
 
 export function writeSettings(monthlyTarget: number): Settings {
+  const current = readSettings();
   const next: Settings = {
+    ...current,
     monthlyTarget: Math.round(monthlyTarget),
     updatedAt: new Date().toISOString(),
+  };
+  const file = FILE();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, "utf-8");
+  return next;
+}
+
+export function writeSourcingSeeds(seeds: string[]): Settings {
+  const normalized = [...new Set(seeds.map((x) => x.trim()).filter(Boolean))].slice(0, 20);
+  const current = readSettings();
+  const next: Settings = {
+    ...current,
+    sourcingSeeds: normalized,
+  };
+  const file = FILE();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, "utf-8");
+  return next;
+}
+
+/** 집중 수집 카테고리 저장 — 빈 배열은 "전체 수집"이라는 명시적 선택이다. */
+export function writeSourcingFocus(focus: string[]): Settings {
+  const normalized = [...new Set(focus.map((x) => x.trim()).filter(Boolean))].slice(0, 30);
+  const current = readSettings();
+  const next: Settings = {
+    ...current,
+    sourcingFocus: normalized,
   };
   const file = FILE();
   fs.mkdirSync(path.dirname(file), { recursive: true });

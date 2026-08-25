@@ -216,7 +216,7 @@ test("shopItemsForProduct: 첫 검색어가 0건이면 짧은 검색어로 내�
     }
     return {
       ok: true as const,
-      data: { total: 5, items: products(5), source: "danawa_live" as const, attempts: [] },
+      data: { total: 5, platformTotal: null, items: products(5), source: "danawa_live" as const, attempts: [] },
     };
   });
   assert.equal(ladder.ok, true);
