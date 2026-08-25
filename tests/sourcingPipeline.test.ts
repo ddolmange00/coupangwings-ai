@@ -138,6 +138,7 @@ function fakeDeps(): SourcingPipelineDeps {
       ok: true,
       data: {
         total: 4,
+        platformTotal: 8_432,
         source: "serpapi_naver",
         attempts: [],
         items: [10_000, 15_000, 20_000, 25_000].map((price, index) => ({
@@ -147,6 +148,7 @@ function fakeDeps(): SourcingPipelineDeps {
           lowestPrice: price,
           mallName: "market",
           productId: String(index),
+          reviewCount: index === 0 ? 320 : null,
         })),
       },
     }),
@@ -251,6 +253,15 @@ test("시장가·상품매칭·신호를 같은 데이터 흐름에 영속한다
     (db.prepare("SELECT source FROM market_price LIMIT 1").get() as { source: string }).source,
     "serpapi_naver",
   );
+  // 공급자가 보고한 등록 상품수·리뷰 수가 표본 수와 별개로 영속된다.
+  const quote = db.prepare("SELECT product_total FROM market_price WHERE source='serpapi_naver'").get() as {
+    product_total: number | null;
+  };
+  assert.equal(quote.product_total, 8_432);
+  const firstReview = db.prepare(
+    "SELECT review_count FROM market_item ORDER BY price LIMIT 1",
+  ).get() as { review_count: number | null };
+  assert.equal(firstReview.review_count, 320);
   assert.ok(
     (db.prepare("SELECT COUNT(*) AS n FROM market_segment").get() as { n: number }).n >= 1,
   );

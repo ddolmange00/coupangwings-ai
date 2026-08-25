@@ -1,0 +1,701 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { env } from "./env.ts";
+import { dataPath } from "./paths.ts";
+import type { MarketSource } from "./marketSources.ts";
+import { classifyShopChannel, type ShopChannel } from "./priceCompare.ts";
+
+const BRIGHTDATA_ENDPOINT = "https://api.brightdata.com/request";
+const SERPAPI_ENDPOINT = "https://serpapi.com/search.json";
+const DANAWA_SEARCH_ENDPOINT = "https://search.danawa.com/dsearch.php";
+const DANAWA_ROBOTS_URL = "https://search.danawa.com/robots.txt";
+const BRIGHTDATA_PILOT_LIMIT = 5_000;
+const MIN_MARKET_SAMPLES = 3;
+const DANAWA_MIN_CRAWL_DELAY_MS = 10_000;
+const REQUEST_TIMEOUT_MS = 25_000;
+const HONEST_USER_AGENT = "KaibraAI/0.1 (+local-market-research)";
+
+export type MarketResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; status: number | null; reason: string; terminal?: boolean };
+
+export interface ShopItem {
+  title: string;
+  link: string;
+  image: string;
+  lowestPrice: number;
+  mallName: string;
+  productId: string;
+  channel?: ShopChannel;
+  /** 공급자가 줄 때만 채운다. 미수집은 0이 아니라 NULL(모름) — 신규 상품(리뷰 0)과 다른 정보다. */
+  reviewCount?: number | null;
+}
+
+export interface ProviderAttempt {
+  source: MarketSource;
+  outcome: "success" | "failed" | "skipped";
+  sampleN: number;
+  status: number | null;
+  reason?: string;
+}
+
+export interface ShopSearchData {
+  total: number;
+  /** 플랫폼이 보고한 검색결과 총수(등록 상품수). 표본 수(total)와 다르다. 미제공이면 null. */
+  platformTotal: number | null;
+  items: ShopItem[];
+  source: MarketSource;
+  attempts: ProviderAttempt[];
+}
+
+interface ProviderData {
+  total: number;
+  platformTotal?: number | null;
+  items: ShopItem[];
+}
+
+export interface MarketProvider {
+  source: MarketSource;
+  configured: boolean;
+  skipReason?: string;
+  run: () => Promise<MarketResult<ProviderData>>;
+}
+
+function reasonOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function parsePrice(value: unknown): number {
+  if (typeof value === "number") return Number.isFinite(value) ? Math.round(value) : 0;
+  // 범위("12,900원 ~ 18,900원")의 숫자를 전부 이어 붙이지 않고 첫 표시가만 읽는다.
+  const token = /-?[\d,]+(?:\.\d+)?/.exec(String(value ?? ""))?.[0];
+  const parsed = Number((token ?? "").replace(/,/g, ""));
+  return Number.isFinite(parsed) ? Math.round(parsed) : 0;
+}
+
+function decodeHtml(value: string): string {
+  return value
+    .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, code: string) => String.fromCodePoint(parseInt(code, 16)))
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&amp;/gi, "&");
+}
+
+function cleanText(value: unknown): string {
+  return decodeHtml(String(value ?? ""))
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function nestedString(value: unknown, ...keys: string[]): string {
+  let current: unknown = value;
+  for (const key of keys) current = record(current)?.[key];
+  return typeof current === "string" ? current : "";
+}
+
+function stableProductId(item: Pick<ShopItem, "title" | "link" | "lowestPrice">): string {
+  const fromLink = /(?:nv_mid|pcode|productId)=([0-9A-Za-z_-]+)/i.exec(item.link)?.[1];
+  if (fromLink) return fromLink;
+  return crypto
+    .createHash("sha256")
+    .update(`${item.title}\n${item.link}\n${item.lowestPrice}`)
+    .digest("hex")
+    .slice(0, 20);
+}
+
+function uniqueItems(items: ShopItem[], limit: number): ShopItem[] {
+  const seen = new Set<string>();
+  const out: ShopItem[] = [];
+  for (const raw of items) {
+    const item = {
+      ...raw,
+      title: cleanText(raw.title),
+      lowestPrice: parsePrice(raw.lowestPrice),
+      channel: raw.channel ?? classifyShopChannel(raw),
+    };
+    if (!item.title || item.lowestPrice <= 0) continue;
+    item.productId ||= stableProductId(item);
+    const key = item.productId || `${item.title}\u0000${item.lowestPrice}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function sanitizeJavascriptJson(raw: string): string {
+  let out = "";
+  let index = 0;
+  let quote = "";
+  let escaped = false;
+  while (index < raw.length) {
+    const char = raw[index];
+    if (quote) {
+      out += char;
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === quote) quote = "";
+      index += 1;
+      continue;
+    }
+    if (char === '"') {
+      quote = char;
+      out += char;
+      index += 1;
+      continue;
+    }
+    if (
+      raw.startsWith("undefined", index) &&
+      !/[A-Za-z0-9_$]/.test(raw[index - 1] ?? "") &&
+      !/[A-Za-z0-9_$]/.test(raw[index + 9] ?? "")
+    ) {
+      out += "null";
+      index += 9;
+      continue;
+    }
+    out += char;
+    index += 1;
+  }
+  return out;
+}
+
+function assignedObject(html: string, marker: string): unknown | null {
+  const markerAt = html.indexOf(marker);
+  if (markerAt < 0) return null;
+  const start = html.indexOf("{", markerAt + marker.length);
+  if (start < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < html.length; index += 1) {
+    const char = html[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === "{") depth += 1;
+    else if (char === "}" && --depth === 0) {
+      try {
+        return JSON.parse(sanitizeJavascriptJson(html.slice(start, index + 1)));
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function normalizeNaverProduct(value: Record<string, unknown>): ShopItem | null {
+  const title = cleanText(value.productName ?? value.title);
+  const lowestPrice = [
+    value.discountedSalePrice,
+    value.couponDiscountedPrice,
+    value.discountedKRWSalePrice,
+    value.salePrice,
+    value.price,
+  ]
+    .map(parsePrice)
+    .find((price) => price > 0) ?? 0;
+  if (!title || lowestPrice <= 0) return null;
+  const link =
+    nestedString(value.productClickUrl, "pcUrl") ||
+    nestedString(value.productUrl, "pcUrl") ||
+    String(value.mallProductUrl ?? value.link ?? value.url ?? "");
+  const images = Array.isArray(value.images) ? value.images : [];
+  const image =
+    nestedString(images[0], "imageUrl") ||
+    String(value.thumbnail ?? value.image ?? value.imageUrl ?? "");
+  const productId = String(value.nvMid ?? value.productId ?? value.product_id ?? "");
+  const mallName = cleanText(
+    value.mallName ??
+      nestedString(value.channel, "channelName") ??
+      value.stores ??
+      value.seller ??
+      value.source,
+  );
+  const channelHint = [link, String(value.mallProductUrl ?? ""), mallName].filter(Boolean).join("\n");
+  const inferredChannel = classifyShopChannel({ mallName, link: channelHint });
+  const reviewCount = [value.reviewCount, value.reviewTotal, value.ratingReviewCount]
+    .map((candidate) => (typeof candidate === "number" && Number.isFinite(candidate) ? candidate : null))
+    .find((candidate) => candidate != null) ?? null;
+  return {
+    title,
+    link,
+    image,
+    lowestPrice,
+    mallName,
+    productId,
+    // 이 파서는 네이버 공급자 응답만 받는다. 링크 근거가 없을 때도 출처는 네이버다.
+    channel: inferredChannel === "other" ? "naver" : inferredChannel,
+    reviewCount,
+  };
+}
+
+function collectNaverProducts(root: unknown): ShopItem[] {
+  const out: ShopItem[] = [];
+  const visit = (value: unknown) => {
+    if (Array.isArray(value)) {
+      value.forEach(visit);
+      return;
+    }
+    const object = record(value);
+    if (!object) return;
+    if (typeof object.productName === "string") {
+      const item = normalizeNaverProduct(object);
+      if (item) out.push(item);
+    }
+    const shopping = object.shopping_results;
+    if (Array.isArray(shopping)) {
+      for (const entry of shopping) {
+        const item = record(entry) ? normalizeNaverProduct(record(entry)!) : null;
+        if (item) out.push(item);
+      }
+    }
+    Object.values(object).forEach(visit);
+  };
+  visit(root);
+  return out;
+}
+
+/** Bright Data의 raw 네이버 SERP 또는 JSON 응답을 같은 상품 계약으로 정규화한다. */
+export function parseBrightDataResponse(raw: string, limit = 40): ShopItem[] {
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    /* raw HTML */
+  }
+  if (typeof parsed === "string") return parseBrightDataResponse(parsed, limit);
+  if (parsed) {
+    const parsedItems = uniqueItems(collectNaverProducts(parsed), limit);
+    if (parsedItems.length) return parsedItems;
+    const body = record(parsed)?.body;
+    if (typeof body === "string") return parseBrightDataResponse(body, limit);
+  }
+  const initial = assignedObject(raw, "._INITIAL_STATE=");
+  return uniqueItems(collectNaverProducts(initial), limit);
+}
+
+/** SerpApi Naver API의 shopping_results만 받아 광고·일반 상품을 같은 형태로 만든다. */
+export function parseSerpApiResponse(payload: unknown, limit = 40): ShopItem[] {
+  const shopping = record(payload)?.shopping_results;
+  if (!Array.isArray(shopping)) return [];
+  return uniqueItems(
+    shopping.map((entry) => normalizeNaverProduct(record(entry) ?? {})).filter(Boolean) as ShopItem[],
+    limit,
+  );
+}
+
+/** CSS 클래스 문자열 전체가 바뀌어도 productItem 경계·상품번호·최저가 필드로 읽는다. */
+export function parseDanawaHtml(html: string, limit = 40): ShopItem[] {
+  const starts = [...html.matchAll(/<li\b[^>]*\bid=["']productItem(\d+)["'][^>]*>/gi)];
+  const items: ShopItem[] = [];
+  for (let index = 0; index < starts.length; index += 1) {
+    const match = starts[index];
+    const block = html.slice(match.index, starts[index + 1]?.index ?? html.length);
+    const productId = match[1];
+    const nameBlock = /<p\b[^>]*class=["'][^"']*\bprod_name\b[^"']*["'][^>]*>([\s\S]*?)<\/p>/i.exec(block)?.[1] ?? "";
+    const anchor = /<a\b([^>]*)>([\s\S]*?)<\/a>/i.exec(nameBlock);
+    const title = cleanText(anchor?.[2]);
+    const href = /\bhref=["']([^"']+)["']/i.exec(anchor?.[1] ?? "")?.[1] ?? "";
+    const hiddenPrice = new RegExp(`id=["']min_price_${productId}["'][^>]*value=["']([0-9,]+)["']`, "i").exec(block)?.[1];
+    const visiblePrice = /<p\b[^>]*class=["'][^"']*\bprice_sect\b[^"']*["'][^>]*>[\s\S]*?<strong[^>]*>([0-9,]+)<\/strong>/i.exec(block)?.[1];
+    const image = /<img\b[^>]*(?:data-original|src)=["']([^"']+)["']/i.exec(block)?.[1] ?? "";
+    items.push({
+      title,
+      link: decodeHtml(href),
+      image: decodeHtml(image),
+      lowestPrice: parsePrice(hiddenPrice ?? visiblePrice),
+      mallName: "다나와 가격비교",
+      productId,
+    });
+  }
+  return uniqueItems(items, limit);
+}
+
+export interface RobotsPolicy {
+  allowed: boolean;
+  crawlDelayMs: number;
+}
+
+export function parseRobotsPolicy(text: string, pathname: string): RobotsPolicy {
+  const lines = text.split(/\r?\n/).map((line) => line.replace(/#.*$/, "").trim());
+  let inWildcard = false;
+  const rules: { allow: boolean; path: string }[] = [];
+  let crawlDelayMs = DANAWA_MIN_CRAWL_DELAY_MS;
+  for (const line of lines) {
+    if (!line) continue;
+    const colon = line.indexOf(":");
+    if (colon < 0) continue;
+    const key = line.slice(0, colon).trim().toLowerCase();
+    const value = line.slice(colon + 1).trim();
+    if (key === "user-agent") {
+      inWildcard = value === "*";
+      continue;
+    }
+    if (!inWildcard) continue;
+    if ((key === "allow" || key === "disallow") && value) {
+      rules.push({ allow: key === "allow", path: value });
+    } else if (key === "crawl-delay") {
+      const seconds = Number(value);
+      if (Number.isFinite(seconds) && seconds >= 0) {
+        crawlDelayMs = Math.max(crawlDelayMs, Math.ceil(seconds * 1_000));
+      }
+    }
+  }
+  const matched = rules
+    .filter((rule) => pathname.startsWith(rule.path))
+    .sort((a, b) => b.path.length - a.path.length || Number(b.allow) - Number(a.allow))[0];
+  return { allowed: matched?.allow ?? !matched, crawlDelayMs };
+}
+
+export class CrawlThrottle {
+  private nextAt = 0;
+  private queue: Promise<void> = Promise.resolve();
+  private intervalMs: number;
+  private readonly now: () => number;
+  private readonly delay: (milliseconds: number) => Promise<void>;
+
+  constructor(
+    intervalMs: number,
+    now: () => number = Date.now,
+    delay: (milliseconds: number) => Promise<void> =
+      (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+  ) {
+    this.intervalMs = intervalMs;
+    this.now = now;
+    this.delay = delay;
+  }
+
+  setMinimumInterval(intervalMs: number) {
+    this.intervalMs = Math.max(this.intervalMs, intervalMs);
+  }
+
+  schedule<T>(run: () => Promise<T>): Promise<T> {
+    const scheduled = this.queue.then(async () => {
+      const wait = Math.max(0, this.nextAt - this.now());
+      if (wait > 0) await this.delay(wait);
+      this.nextAt = this.now() + this.intervalMs;
+      return run();
+    });
+    this.queue = scheduled.then(() => undefined, () => undefined);
+    return scheduled;
+  }
+}
+
+interface PilotUsageFile {
+  brightDataRequests: Record<string, number>;
+}
+
+export class BrightDataPilotBudget {
+  private readonly filename: string;
+  private readonly limit: number;
+  private readonly now: () => Date;
+
+  constructor(
+    filename = dataPath("market-provider-usage.json"),
+    limit = BRIGHTDATA_PILOT_LIMIT,
+    now: () => Date = () => new Date(),
+  ) {
+    this.filename = filename;
+    this.limit = limit;
+    this.now = now;
+  }
+
+  reserve(): { ok: boolean; used: number; remaining: number; reason?: string } {
+    const month = this.now().toISOString().slice(0, 7);
+    let usage: PilotUsageFile = { brightDataRequests: {} };
+    try {
+      if (fs.existsSync(this.filename)) {
+        const parsed = JSON.parse(fs.readFileSync(this.filename, "utf-8")) as Partial<PilotUsageFile>;
+        if (!parsed.brightDataRequests || typeof parsed.brightDataRequests !== "object") {
+          throw new Error("brightDataRequests 필드가 없습니다");
+        }
+        usage = { brightDataRequests: { ...parsed.brightDataRequests } };
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        used: this.limit,
+        remaining: 0,
+        reason: `파일럿 사용량 파일 손상 — ${reasonOf(error)}`,
+      };
+    }
+    const used = Number(usage.brightDataRequests[month]) || 0;
+    if (used >= this.limit) {
+      return { ok: false, used, remaining: 0, reason: `월 ${this.limit.toLocaleString()} credits 로컬 상한 도달` };
+    }
+    usage.brightDataRequests[month] = used + 1;
+    try {
+      fs.mkdirSync(path.dirname(this.filename), { recursive: true });
+      const temp = `${this.filename}.${process.pid}.tmp`;
+      fs.writeFileSync(temp, `${JSON.stringify(usage, null, 2)}\n`, "utf-8");
+      fs.renameSync(temp, this.filename);
+    } catch (error) {
+      return { ok: false, used, remaining: this.limit - used, reason: `파일럿 사용량 저장 실패 — ${reasonOf(error)}` };
+    }
+    return { ok: true, used: used + 1, remaining: this.limit - used - 1 };
+  }
+}
+
+export async function runMarketProviderWaterfall(
+  providers: MarketProvider[],
+  minimumSamples = MIN_MARKET_SAMPLES,
+): Promise<MarketResult<ShopSearchData>> {
+  const attempts: ProviderAttempt[] = [];
+  let lastStatus: number | null = null;
+  let terminal = false;
+  for (const provider of providers) {
+    if (!provider.configured) {
+      attempts.push({ source: provider.source, outcome: "skipped", sampleN: 0, status: null, reason: provider.skipReason ?? "설정 미입력" });
+      continue;
+    }
+    const result = await provider.run();
+    if (!result.ok) {
+      lastStatus = result.status ?? lastStatus;
+      terminal = Boolean(result.terminal);
+      attempts.push({ source: provider.source, outcome: "failed", sampleN: 0, status: result.status, reason: result.reason });
+      continue;
+    }
+    const items = result.data.items.filter((item) => item.lowestPrice > 0);
+    if (items.length < minimumSamples) {
+      attempts.push({ source: provider.source, outcome: "failed", sampleN: items.length, status: null, reason: `가격 표본 ${items.length}건 (최소 ${minimumSamples}건)` });
+      terminal = false;
+      continue;
+    }
+    attempts.push({ source: provider.source, outcome: "success", sampleN: items.length, status: null });
+    return {
+      ok: true,
+      data: {
+        total: result.data.total || items.length,
+        platformTotal: result.data.platformTotal ?? null,
+        items,
+        source: provider.source,
+        attempts,
+      },
+    };
+  }
+  const summary = attempts.map((attempt) => `${attempt.source}: ${attempt.reason ?? attempt.outcome}`).join(" | ");
+  return { ok: false, status: lastStatus, terminal, reason: `모든 시장가 공급자 실패 — ${summary}` };
+}
+
+const danawaThrottle = new CrawlThrottle(DANAWA_MIN_CRAWL_DELAY_MS);
+let danawaRobots: Promise<MarketResult<RobotsPolicy>> | null = null;
+
+async function fetchDanawaRobots(fetchImpl: typeof fetch): Promise<MarketResult<RobotsPolicy>> {
+  if (!danawaRobots) {
+    danawaRobots = (async () => {
+      try {
+        const response = await fetchImpl(DANAWA_ROBOTS_URL, {
+          headers: { "User-Agent": HONEST_USER_AGENT },
+          cache: "no-store",
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+        const text = await response.text();
+        if (!response.ok) return { ok: false, status: response.status, reason: `robots.txt 조회 실패 (${response.status})`, terminal: true };
+        const policy = parseRobotsPolicy(text, "/dsearch.php");
+        if (!policy.allowed) return { ok: false, status: null, reason: "robots.txt가 /dsearch.php 수집을 허용하지 않습니다", terminal: true };
+        danawaThrottle.setMinimumInterval(policy.crawlDelayMs);
+        return { ok: true, data: policy };
+      } catch (error) {
+        danawaRobots = null;
+        return { ok: false, status: null, reason: `robots.txt 확인 실패 — ${reasonOf(error)}`, terminal: true };
+      }
+    })();
+  }
+  return danawaRobots;
+}
+
+async function brightDataSearch(query: string, limit: number, fetchImpl: typeof fetch): Promise<MarketResult<ProviderData>> {
+  const settings = env();
+  const budget = new BrightDataPilotBudget().reserve();
+  if (!budget.ok) return { ok: false, status: null, reason: budget.reason ?? "Bright Data 파일럿 상한 도달" };
+  const target = new URL("https://search.naver.com/search.naver");
+  target.searchParams.set("where", "nexearch");
+  target.searchParams.set("query", query);
+  try {
+    const response = await fetchImpl(BRIGHTDATA_ENDPOINT, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${settings.BRIGHTDATA_API_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ zone: settings.BRIGHTDATA_SERP_ZONE, url: target.toString(), format: "raw" }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      const detail = response.headers.get("x-brd-error") || text.slice(0, 240);
+      return { ok: false, status: response.status, reason: `Bright Data ${response.status} — ${cleanText(detail)}` };
+    }
+    const items = parseBrightDataResponse(text, limit);
+    return { ok: true, data: { total: items.length, platformTotal: null, items } };
+  } catch (error) {
+    return { ok: false, status: null, reason: `Bright Data 요청 실패 — ${reasonOf(error)}` };
+  }
+}
+
+async function serpApiSearch(query: string, limit: number, fetchImpl: typeof fetch): Promise<MarketResult<ProviderData>> {
+  const url = new URL(SERPAPI_ENDPOINT);
+  url.searchParams.set("engine", "naver");
+  url.searchParams.set("query", query);
+  url.searchParams.set("api_key", env().SERPAPI_API_KEY);
+  try {
+    const response = await fetchImpl(url, { cache: "no-store", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    const text = await response.text();
+    let payload: unknown;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = null;
+    }
+    if (!response.ok) {
+      const detail = cleanText(record(payload)?.error ?? text.slice(0, 240));
+      return { ok: false, status: response.status, reason: `SerpApi ${response.status} — ${detail}` };
+    }
+    const apiError = cleanText(record(payload)?.error);
+    if (apiError) return { ok: false, status: null, reason: `SerpApi — ${apiError}` };
+    const items = parseSerpApiResponse(payload, limit);
+    // SerpApi가 보고하는 플랫폼 총결과수 — 표본 수와 다른 '등록 상품수' 근거다.
+    const searchInformation = record(record(payload)?.search_information);
+    const rawTotal = searchInformation?.total_results ?? record(payload)?.shopping_total;
+    const platformTotal =
+      typeof rawTotal === "number" && Number.isFinite(rawTotal) && rawTotal > 0 ? Math.round(rawTotal) : null;
+    return { ok: true, data: { total: items.length, platformTotal, items } };
+  } catch (error) {
+    return { ok: false, status: null, reason: `SerpApi 요청 실패 — ${reasonOf(error)}` };
+  }
+}
+
+async function danawaSearch(query: string, limit: number, fetchImpl: typeof fetch): Promise<MarketResult<ProviderData>> {
+  const robots = await fetchDanawaRobots(fetchImpl);
+  if (!robots.ok) return robots;
+  const url = new URL(DANAWA_SEARCH_ENDPOINT);
+  url.searchParams.set("query", query);
+  return danawaThrottle.schedule(async () => {
+    try {
+      const response = await fetchImpl(url, {
+        headers: {
+          "User-Agent": HONEST_USER_AGENT,
+          "Accept-Language": "ko-KR,ko;q=0.9",
+          Accept: "text/html,application/xhtml+xml",
+        },
+        cache: "no-store",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      const html = await response.text();
+      if (!response.ok) return { ok: false, status: response.status, reason: `다나와 조회 실패 (${response.status})`, terminal: response.status === 403 };
+      const items = parseDanawaHtml(html, limit);
+      return { ok: true, data: { total: items.length, platformTotal: null, items } };
+    } catch (error) {
+      return { ok: false, status: null, reason: `다나와 요청 실패 — ${reasonOf(error)}` };
+    }
+  });
+}
+
+/** 시장가 단일 진입점: Bright Data 파일럿 → SerpApi → robots 준수 다나와 조회. */
+export async function shopItems(query: string, display = 20): Promise<MarketResult<ShopSearchData>> {
+  const settings = env();
+  const limit = Math.min(40, Math.max(MIN_MARKET_SAMPLES, Math.round(display)));
+  const brightConfigured = Boolean(settings.BRIGHTDATA_API_KEY && settings.BRIGHTDATA_SERP_ZONE);
+  const serpConfigured = Boolean(settings.SERPAPI_API_KEY);
+  return runMarketProviderWaterfall([
+    {
+      source: "brightdata_naver",
+      configured: brightConfigured,
+      skipReason: "BRIGHTDATA_API_KEY 또는 BRIGHTDATA_SERP_ZONE 미설정",
+      run: () => brightDataSearch(query, limit, fetch),
+    },
+    {
+      source: "serpapi_naver",
+      configured: serpConfigured,
+      skipReason: "SERPAPI_API_KEY 미설정",
+      run: () => serpApiSearch(query, limit, fetch),
+    },
+    {
+      source: "danawa_live",
+      configured: true,
+      run: () => danawaSearch(query, limit, fetch),
+    },
+  ]);
+}
+
+/**
+ * 도매꾹 상품 **제목** → 시장 검색어 사다리.
+ *
+ * 🔴 실측(2026-08-17): 다나와가 진단 키워드로는 표본이 나오는데, "[무료배송] 1+1 특가 …" 식
+ *    홍보 문구가 붙은 실제 상품 제목으로는 0건이었다(단건 대조 전건 실패의 원인).
+ *    괄호·홍보 토큰을 걷어낸 검색어(최대 6토큰) → 숫자 없는 핵심 토큰(최대 3개) 순서로
+ *    시도할 목록을 만든다. **유사도 판정은 원제목으로** 하고 이 목록은 검색어로만 쓴다.
+ */
+const PROMO_TOKEN =
+  /^(특가|초특가|최저가|무료배송|무배|당일발송|당일출고|국내발송|사은품|증정|이벤트|세일|할인|정품|신상|신상품|신제품|묶음|도매|대박|인기|추천|핫딜|본사|공식|한정|리뉴얼|업그레이드)$/;
+export function productSearchQueries(title: string): string[] {
+  const tokens = title
+    .replace(/[\[\](){}【】〈〉<>「」『』]/g, " ")
+    .replace(/\d+\s*\+\s*\d+/g, " ") // 1+1, 2+1 …
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .filter((t) => !PROMO_TOKEN.test(t));
+  // 🔴 사다리를 1토큰까지 내린다 — 실측(2026-08-17): "모서리보호대 코너가드"는 10건인데
+  //    "모서리보호대 코너가드 캡"은 0건. 도매꾹 제목은 동의어를 나열하는 관행이라
+  //    3토큰 AND 조차 과제약이 잦다. 첫 성공에서 멈추므로 보통은 1~2회로 끝난다.
+  const core = tokens.filter((t) => !/\d/.test(t));
+  const ladder = [
+    tokens.slice(0, 6).join(" "),
+    core.slice(0, 3).join(" "),
+    core.slice(0, 2).join(" "),
+    core.slice(0, 1).join(" "),
+  ].map((q) => q.trim());
+  return [...new Set(ladder.filter((q) => q.length >= 2))];
+}
+
+/**
+ * 상품 제목으로 시장가를 찾는다 — 검색어 사다리를 첫 성공까지 순서대로 시도한다.
+ * 단건 대조(/api/product-match)와 배치(collectMatchStage)가 **같이 쓰는** 단일 경로다.
+ */
+export async function shopItemsForProduct(
+  title: string,
+  display = 20,
+  search: (query: string, display?: number) => Promise<MarketResult<ShopSearchData>> = shopItems,
+): Promise<MarketResult<ShopSearchData>> {
+  const queries = productSearchQueries(title);
+  if (queries.length === 0) {
+    return { ok: false, status: null, reason: `제목에서 검색어를 만들지 못했습니다 — "${title}"` };
+  }
+  const reasons: string[] = [];
+  let lastStatus: number | null = null;
+  for (const query of queries) {
+    const result = await search(query, display);
+    if (result.ok) return result;
+    lastStatus = result.status ?? lastStatus;
+    reasons.push(`"${query}": ${result.reason}`);
+    // 공급자 전체가 설정 문제로 죽은 것이면(terminal) 짧은 검색어로 재시도해도 같다
+    if (result.terminal) break;
+  }
+  return { ok: false, status: lastStatus, reason: reasons.join(" | ") };
+}
+
+export async function shopSupply(query: string): Promise<MarketResult<{ total: number; lowestPrice: number; source: MarketSource }>> {
+  const result = await shopItems(query, 5);
+  if (!result.ok) return result;
+  const prices = result.data.items.map((item) => item.lowestPrice);
+  return { ok: true, data: { total: result.data.total, lowestPrice: Math.min(...prices), source: result.data.source } };
+}

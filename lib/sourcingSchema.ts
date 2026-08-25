@@ -1,0 +1,221 @@
+import type { DatabaseSync } from "node:sqlite";
+
+function columnNames(db: DatabaseSync, table: string): Set<string> {
+  return new Set(
+    (db.prepare(`PRAGMA table_info(${JSON.stringify(table)})`).all() as unknown as {
+      name: string;
+    }[]).map((column) => column.name),
+  );
+}
+
+function addColumn(db: DatabaseSync, table: string, name: string, declaration: string): void {
+  if (!columnNames(db, table).has(name)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${declaration}`);
+  }
+}
+
+/** 소싱 화면이 소비하는 T2~T5 영속 스키마. 기존 Python DB와 새 설치 DB를 모두 마이그레이션한다. */
+export function ensureSourcingSchema(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS watchlist (
+      keyword TEXT PRIMARY KEY,
+      added_date TEXT NOT NULL,
+      reason TEXT,
+      seed TEXT,
+      base_qc INTEGER,
+      base_depth REAL,
+      active INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'candidate',
+      gate_note TEXT,
+      gated_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS supply_daily (
+      snapshot_date TEXT NOT NULL,
+      keyword TEXT NOT NULL,
+      market TEXT NOT NULL,
+      supply_count INTEGER NOT NULL,
+      min_cost INTEGER,
+      median_cost INTEGER,
+      top_item_no TEXT,
+      resale_min INTEGER,
+      ship_fee INTEGER,
+      ship_bearer TEXT,
+      PRIMARY KEY (snapshot_date, keyword, market)
+    );
+
+    CREATE TABLE IF NOT EXISTS market_price (
+      snapshot_date TEXT NOT NULL,
+      keyword TEXT NOT NULL,
+      source TEXT NOT NULL,
+      sample_n INTEGER NOT NULL,
+      median INTEGER NOT NULL,
+      p25 INTEGER NOT NULL,
+      p75 INTEGER NOT NULL,
+      low INTEGER NOT NULL,
+      high INTEGER NOT NULL,
+      PRIMARY KEY (snapshot_date, keyword, source)
+    );
+
+    CREATE TABLE IF NOT EXISTS market_item (
+      snapshot_date TEXT NOT NULL,
+      keyword TEXT NOT NULL,
+      source TEXT NOT NULL,
+      name TEXT NOT NULL,
+      price INTEGER NOT NULL,
+      mall_name TEXT NOT NULL DEFAULT '',
+      link TEXT NOT NULL DEFAULT '',
+      product_id TEXT NOT NULL DEFAULT '',
+      channel TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (snapshot_date, keyword, source, name)
+    );
+
+    CREATE TABLE IF NOT EXISTS market_segment (
+      snapshot_date TEXT NOT NULL,
+      keyword TEXT NOT NULL,
+      source TEXT NOT NULL,
+      seg INTEGER NOT NULL,
+      label TEXT,
+      low INTEGER NOT NULL,
+      high INTEGER NOT NULL,
+      median INTEGER NOT NULL,
+      n INTEGER NOT NULL,
+      PRIMARY KEY (snapshot_date, keyword, source, seg)
+    );
+
+    CREATE TABLE IF NOT EXISTS product_match (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      matched_date TEXT NOT NULL,
+      keyword TEXT NOT NULL,
+      dome_no TEXT NOT NULL,
+      dome_market TEXT NOT NULL,
+      dome_name TEXT NOT NULL,
+      dome_price INTEGER NOT NULL,
+      deli_fee INTEGER,
+      deli_who TEXT,
+      market_source TEXT NOT NULL,
+      market_name TEXT,
+      market_price INTEGER,
+      similarity REAL,
+      verdict TEXT NOT NULL,
+      verdict_note TEXT,
+      breakeven INTEGER,
+      margin INTEGER,
+      margin_rate REAL,
+      UNIQUE(matched_date, keyword, dome_no, market_source)
+    );
+
+    CREATE TABLE IF NOT EXISTS signal_daily (
+      date TEXT NOT NULL,
+      keyword TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      value REAL,
+      note TEXT,
+      PRIMARY KEY (date, keyword, kind)
+    );
+
+    CREATE TABLE IF NOT EXISTS source_crawl_cache (
+      cache_key TEXT PRIMARY KEY,
+      keyword TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      collected_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL
+    );
+
+    /**
+     * 공급사 감시 경보 — 적재는 lib/watch.ts, 소비는 lib/db.ts:watchAlerts().
+     * 🔴 컬럼은 watchAlerts() 의 SELECT(created_at·coupang_product_id·dome_no·kind·detail·resolved)와
+     *    정확히 같아야 한다. 이름이 어긋나면 화면이 'schema drift' 사유로 죽는다.
+     */
+    CREATE TABLE IF NOT EXISTS watch_alert (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      created_at TEXT NOT NULL,
+      coupang_product_id TEXT,
+      dome_no TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      detail TEXT,
+      resolved INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS datalab_rank (
+      snapshot_date TEXT NOT NULL,
+      cid TEXT NOT NULL,
+      category TEXT NOT NULL,
+      rank INTEGER NOT NULL,
+      keyword TEXT NOT NULL,
+      PRIMARY KEY (snapshot_date, cid, rank)
+    );
+
+    CREATE TABLE IF NOT EXISTS source_product_seen (
+      keyword TEXT NOT NULL,
+      platform TEXT NOT NULL,
+      item_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      first_seen TEXT NOT NULL,
+      last_seen TEXT NOT NULL,
+      PRIMARY KEY (keyword, platform, item_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_supply_keyword ON supply_daily(keyword, snapshot_date);
+    CREATE INDEX IF NOT EXISTS idx_market_price_keyword ON market_price(keyword, snapshot_date);
+    CREATE INDEX IF NOT EXISTS idx_market_item_keyword ON market_item(keyword, snapshot_date, source);
+    CREATE INDEX IF NOT EXISTS idx_product_match_keyword ON product_match(keyword, matched_date);
+    CREATE INDEX IF NOT EXISTS idx_signal_date ON signal_daily(date, kind);
+    CREATE INDEX IF NOT EXISTS idx_source_cache_expiry ON source_crawl_cache(expires_at);
+    CREATE INDEX IF NOT EXISTS idx_source_seen_keyword ON source_product_seen(keyword, first_seen);
+    CREATE INDEX IF NOT EXISTS idx_watch_alert_open ON watch_alert(resolved, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_watch_alert_item ON watch_alert(dome_no, kind, resolved);
+  `);
+
+  // 구 Python 스키마와 중간 개발본은 일부 열만 있을 수 있다. 화면 계약에 필요한 열만 가산한다.
+  addColumn(db, "watchlist", "status", "TEXT NOT NULL DEFAULT 'candidate'");
+  addColumn(db, "watchlist", "gate_note", "TEXT");
+  addColumn(db, "watchlist", "gated_at", "TEXT");
+  addColumn(db, "watchlist", "active", "INTEGER NOT NULL DEFAULT 1");
+  addColumn(db, "market_item", "mall_name", "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, "market_item", "link", "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, "market_item", "product_id", "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, "market_item", "channel", "TEXT NOT NULL DEFAULT ''");
+  // 리뷰 수·등록 상품수는 공급자가 줄 때만 채워진다 — 미수집은 0이 아니라 NULL(모름)로 둔다.
+  addColumn(db, "market_item", "review_count", "INTEGER");
+  addColumn(db, "market_price", "product_total", "INTEGER");
+  // 구 파이썬 워처가 만든 watch_alert 가 이미 있으면 열이 모자랄 수 있다.
+  // 화면 SELECT 가 읽는 열만 가산한다(기존 행이 있으므로 NOT NULL 은 붙이지 않는다).
+  addColumn(db, "watch_alert", "created_at", "TEXT");
+  addColumn(db, "watch_alert", "coupang_product_id", "TEXT");
+  addColumn(db, "watch_alert", "dome_no", "TEXT");
+  addColumn(db, "watch_alert", "kind", "TEXT");
+  addColumn(db, "watch_alert", "detail", "TEXT");
+  addColumn(db, "watch_alert", "resolved", "INTEGER DEFAULT 0");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_watch_status ON watchlist(status, base_qc DESC)");
+
+  // 🔴 구 DB 의 product_match 는 CREATE TABLE IF NOT EXISTS 를 그냥 지나쳐
+  //    UNIQUE(matched_date,keyword,dome_no,market_source) 제약이 없을 수 있다.
+  //    제약이 없으면 INSERT OR REPLACE 가 REPLACE 로 동작하지 않아 재대조마다 행이 쌓인다.
+  //    유니크 인덱스는 제약과 같은 충돌 판정을 만든다. 기존 중복 행 때문에 실패하면
+  //    조용히 넘기지 않고 다음 기동에서 다시 시도한다(읽기 경로는 영향 없음).
+  try {
+    db.exec(
+      "CREATE UNIQUE INDEX IF NOT EXISTS idx_product_match_unique " +
+        "ON product_match(matched_date, keyword, dome_no, market_source)",
+    );
+  } catch {
+    // 기존 중복 행이 있는 구 DB — 인덱스 생성 실패는 치명이 아니며(REPLACE 만 무력),
+    // 조회 계층에 ROW_NUMBER 파티션으로 1건만 고르는 경로가 있어 화면이 곧장 깨지지는 않는다.
+  }
+}
+
+/** 새 서버 프로세스에는 in-memory 수집 Promise가 없으므로 미종료 행은 이전 실행의 잔여물이다. */
+export function closeInterruptedRuns(db: DatabaseSync, finishedAt: string): number {
+  const result = db.prepare(
+    `UPDATE collect_run
+     SET finished_at=?,
+         error_text=CASE
+           WHEN error_text IS NULL OR error_text='' THEN '앱 종료로 중단된 수집을 재시작 전에 정리했습니다'
+           ELSE error_text || ' | 앱 종료로 중단된 수집을 재시작 전에 정리했습니다'
+         END
+     WHERE finished_at IS NULL`,
+  ).run(finishedAt);
+  return Number(result.changes);
+}

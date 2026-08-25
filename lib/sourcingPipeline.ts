@@ -369,8 +369,8 @@ export async function collectMarketForKeyword(
   ).run(snapshotDate, keyword);
   const insertItem = db.prepare(
     `INSERT OR REPLACE INTO market_item(
-       snapshot_date,keyword,source,name,price,mall_name,link,product_id,channel
-     ) VALUES(?,?,?,?,?,?,?,?,?)`,
+       snapshot_date,keyword,source,name,price,mall_name,link,product_id,channel,review_count
+     ) VALUES(?,?,?,?,?,?,?,?,?,?)`,
   );
   const tagged = items.map((item) => {
     const inferred = item.channel ?? classifyShopChannel(item);
@@ -391,13 +391,18 @@ export async function collectMarketForKeyword(
       item.link,
       item.productId,
       item.channel,
+      item.reviewCount ?? null,
     );
   }
-  const writeQuote = (source: string, quotePrices: number[]) => {
+  const platformTotal =
+    typeof result.data.platformTotal === "number" && Number.isFinite(result.data.platformTotal)
+      ? Math.round(result.data.platformTotal)
+      : null;
+  const writeQuote = (source: string, quotePrices: number[], productTotal?: number | null) => {
     db.prepare(
       `INSERT OR REPLACE INTO market_price(
-         snapshot_date,keyword,source,sample_n,median,p25,p75,low,high
-       ) VALUES(?,?,?,?,?,?,?,?,?)`,
+         snapshot_date,keyword,source,sample_n,median,p25,p75,low,high,product_total
+       ) VALUES(?,?,?,?,?,?,?,?,?,?)`,
     ).run(
       snapshotDate,
       keyword,
@@ -408,9 +413,10 @@ export async function collectMarketForKeyword(
       percentile(quotePrices, 0.75),
       quotePrices[0],
       quotePrices.at(-1) ?? quotePrices[0],
+      productTotal === undefined ? null : productTotal,
     );
   };
-  writeQuote(marketSource, prices);
+  writeQuote(marketSource, prices, platformTotal);
   const smartstorePrices = tagged
     .filter((item) => item.channel === "smartstore")
     .map((item) => item.lowestPrice)
