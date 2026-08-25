@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { productByNo } from "@/lib/db";
 import ItemPanel from "./ItemPanel";
+import { ensureSourcingDb } from "@/lib/sourcingCollector";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +16,7 @@ export default async function ItemDetail({
 }: {
   params: Promise<{ market: string; no: string }>;
 }) {
+  ensureSourcingDb();
   // ⚠️ params 는 퍼센트 인코딩된 채로 온다(실측) — 안전 디코드
   const p = await params;
   const market = safeDecode(p.market) === "dome" ? "dome" : "supply";
@@ -65,6 +67,7 @@ export default async function ItemDetail({
             ? {
                 name: latest.name,
                 cost: latest.cost,
+                market_source: latest.market_source,
                 market_name: latest.market_name,
                 market_price: latest.market_price,
                 similarity: latest.similarity,

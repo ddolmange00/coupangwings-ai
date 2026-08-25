@@ -220,6 +220,13 @@ export default function SupplyDetailPanel({ keyword }: { keyword: string }) {
         {data.results.map((r) => {
           const cM = r.consign?.margin ?? -Infinity;
           const pM = r.purchase?.margin ?? -Infinity;
+          // 등록기로 넘길 판매가 = **소싱이 실제로 마진 계산에 쓴 값**(도매꾹 최소 재판매가).
+          // 없으면 파라미터를 빼고 넘긴다 — 없는 판매가를 지어내지 않는다(data.notes 참조).
+          const assumedSell = r.consign?.sellPrice ?? r.purchase?.sellPrice ?? 0;
+          const newProductHref =
+            `/products/new?no=${encodeURIComponent(r.item.no)}` +
+            (assumedSell > 0 ? `&price=${encodeURIComponent(String(assumedSell))}` : "") +
+            `&keyword=${encodeURIComponent(keyword)}`;
           return (
             <div
               key={r.item.no}
@@ -256,9 +263,9 @@ export default function SupplyDetailPanel({ keyword }: { keyword: string }) {
                       위 시장가와 다른 급
                     </span>
                   )}
-                  {/* 상품번호를 손으로 옮겨적지 않게 등록기로 바로 넘긴다 */}
+                  {/* 상품번호·판매가 가정값·키워드를 손으로 옮겨적지 않게 등록기로 바로 넘긴다 */}
                   <Link
-                    href={`/products/new?no=${encodeURIComponent(r.item.no)}`}
+                    href={newProductHref}
                     className="rounded-md bg-neutral-900 px-2 py-1 text-[11px] font-medium text-white transition hover:opacity-80 dark:bg-white dark:text-neutral-900"
                   >
                     이 상품 등록 →

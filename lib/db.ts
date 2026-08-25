@@ -1,11 +1,12 @@
 import path from "node:path";
 import fs from "node:fs";
-import Database from "better-sqlite3";
+import { DatabaseSync } from "node:sqlite";
+import { dataPath } from "./paths";
 
 // ⚠️ 파이프라인(scripts/pipeline.py)이 쓰는 저장소와 **반드시 같아야 한다.**
 //    2026-08-03 까지 이 화면은 구 `keywords.db`(5,664개·1일치)를 읽고 있었고
 //    파이프라인은 `sourcing.db`(101,777개)에 쓰고 있었다 — 화면이 죽은 소스를 보고 있었다.
-const DB_PATH = path.join(process.cwd(), "..", "data", "sourcing.db");
+export const DB_PATH = dataPath("sourcing.db");
 
 export interface KeywordDaily {
   snapshot_date: string;
@@ -22,7 +23,7 @@ export interface KeywordDaily {
 
 function open() {
   if (!fs.existsSync(DB_PATH)) return null;
-  return new Database(DB_PATH, { readonly: true, fileMustExist: true });
+  return new DatabaseSync(DB_PATH, { readOnly: true });
 }
 
 type DB = NonNullable<ReturnType<typeof open>>;
@@ -30,7 +31,7 @@ type DB = NonNullable<ReturnType<typeof open>>;
 // ── 읽기 결과 계약 ────────────────────────────────────────────────────────
 //
 // 🔴 실패를 빈 배열로 삼키지 않는다(CLAUDE.md §3.4).
-//    수집 스크립트가 아직 한 번도 안 돌았으면 테이블 자체가 없고, better-sqlite3 는
+//    수집기가 아직 한 번도 안 돌았으면 테이블 자체가 없고, SQLite 는
 //    `no such table: X` 를 던진다. 그것을 잡아 **사유 문자열**로 바꿔 화면까지 올린다.
 //    화면은 "데이터 없음" 대신 "무엇을 실행해야 채워지는지"를 읽게 된다.
 
@@ -43,7 +44,7 @@ const MISSING_TABLE_HINT: Record<string, string> = {
   product_match:
     "상품 대조 준비 중 — 앱이 자동으로 대조합니다 (소싱 화면의 '최신 수집'으로 지금 실행 가능)",
   signal_daily: "일별 신호 준비 중 — 수집이 며칠 쌓이면 자동으로 계산됩니다",
-  market_price: "시장가 준비 중 — 키워드 상세를 열면 자동 조회하고, '최신 수집'으로도 채워집니다",
+  market_price: "시장가 준비 중 — 소싱 화면의 '최신 수집' 시장가 단계에서 채워집니다",
   keyword_daily: "키워드 수집 준비 중 — 앱을 열면 하루 1회 자동 수집합니다",
   supply_daily: "공급 수집 준비 중 — 앱이 자동으로 수집합니다 ('최신 수집'으로 지금 실행 가능)",
   watchlist: "후보 선별 준비 중 — 수집이 끝나면 자동으로 만들어집니다",
@@ -162,6 +163,8 @@ export interface SourcingFilter {
   depthMax: number;
   commercialOnly: boolean;
   seed?: string;
+  /** 키워드 부분일치 검색어 — 있으면 프리셋 조건보다 우선해 넓게 찾는다 */
+  q?: string;
   limit: number;
 }
 
@@ -174,33 +177,41 @@ export function sourcingCandidates(
   f: SourcingFilter,
 ): DbResult<(KeywordDaily & { gap_score: number })[]> {
   return withDb((db) => {
-    const where = [
-      "snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_daily)",
-      "total_qc >= @minVolume",
-      "pl_avg_depth BETWEEN @depthMin AND @depthMax",
-    ];
+    // 🔴 직접 검색(q)일 때는 프리셋의 깊이·검색량 조건을 걸지 않는다 —
+    //    사용자가 이름으로 찾는 키워드가 필터에 걸려 "없음"으로 보이면 검색이 아니다.
+    const searching = Boolean(f.q?.trim());
+    const where = searching
+      ? ["snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_daily)", "keyword LIKE @q"]
+      : [
+          "snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_daily)",
+          "total_qc >= @minVolume",
+          "pl_avg_depth BETWEEN @depthMin AND @depthMax",
+        ];
     // ⚠️ SQL 에 없는 named 파라미터·boolean 을 넘기지 않는다 — 명시적으로만 바인딩한다
-    const params: Record<string, string | number> = {
-      minVolume: f.minVolume,
-      depthMin: f.depthMin,
-      depthMax: f.depthMax,
-      limit: f.limit,
-    };
-    if (f.commercialOnly) where.push("(mobile_clk > 0 OR pc_clk > 0)");
-    if (f.seed) {
+    const params: Record<string, string | number> = searching
+      ? { q: `%${f.q!.trim().replace(/\s+/g, "%")}%`, limit: f.limit }
+      : {
+          minVolume: f.minVolume,
+          depthMin: f.depthMin,
+          depthMax: f.depthMax,
+          limit: f.limit,
+        };
+    if (!searching && f.commercialOnly) where.push("(mobile_clk > 0 OR pc_clk > 0)");
+    if (!searching && f.seed) {
       where.push("seed = @seed");
       params.seed = f.seed;
     }
     return db
       .prepare(
         `SELECT keyword, total_qc, pc_qc, mobile_qc, comp_idx, pl_avg_depth, seed,
+                mobile_clk, pc_clk,
                 CAST(total_qc AS REAL) / NULLIF(pl_avg_depth, 0) AS gap_score
          FROM keyword_daily
          WHERE ${where.join(" AND ")}
          ORDER BY gap_score DESC
          LIMIT @limit`,
       )
-      .all(params) as (KeywordDaily & { gap_score: number })[];
+      .all(params) as unknown as (KeywordDaily & { gap_score: number })[];
   });
 }
 
@@ -220,6 +231,8 @@ export interface SupplyRow {
   ship_fee: number | null;
   ship_bearer: string | null;
   resale_min: number | null;
+  /** watchlist 판정 — starred(사용자 확정)는 confirmed처럼 카드에 오른다 */
+  watch_status?: string;
   gate_note: string;
   snapshot_date: string;
   /** 가격비교 사이트에서 잰 대표 시장가(절사 중앙값). 미수집이면 null */
@@ -228,33 +241,61 @@ export interface SupplyRow {
   market_n: number | null;
   /** 이 시장가를 어느 스냅샷에서 가져왔는지 — "언제 값인가"를 화면이 말할 수 있게 */
   market_date: string | null;
+  market_source: string | null;
   /** 어느 도매 시장의 행인가: supply(위탁) | dome(사입) */
   supply_market: string;
 }
 
 /**
- * 워치리스트 confirmed × 최신 공급 × **키워드별 최신** 다나와 배치 시장가.
+ * 워치리스트 confirmed × 최신 공급 × **키워드별 최신** 쇼핑 검색 시장가.
  *
  * 🔴 시장가 조인은 반드시 **키워드별 최신**이어야 한다. 전역 MAX(snapshot_date) 로 걸면
  *    라이브 조회 1건이 새 날짜를 만드는 순간 나머지 39건의 시장가가 전부 NULL 이 된다
- *    (적대 검수 B-1). source='danawa' 로 배치분만 본다 — 라이브는 'danawa_live' 로 분리된다.
+ *    (적대 검수 B-1). 키워드별 최신 스냅샷과 출처 우선순위를 함께 적용한다.
  * 🔴 supply_daily 는 market('supply'|'dome') 별로 행이 있어 키워드당 2행이 나올 수 있다.
  *    그대로 두면 React key 중복 + 매입가가 실행마다 달라진다(적대 검수 B-8).
  *    위탁(supply)을 우선하고 없으면 사입(dome)을 쓰되 어느 쪽인지 라벨로 남긴다.
  */
-export function confirmedSupply(limit = 60): DbResult<SupplyRow[]> {
+/** 키워드별 최신 경쟁 강도 — 추천 카드의 "왜 이 상품인가" 근거 줄(설계 C7)이 읽는다. */
+export function latestCompetition(): DbResult<Record<string, { value: number; note: string }>> {
   return withDb((db) => {
+    if (!tableExists(db, "signal_daily")) return {};
+    const rows = db
+      .prepare(
+        `SELECT keyword, value, note FROM (
+           SELECT s.*, ROW_NUMBER() OVER (PARTITION BY keyword ORDER BY date DESC) AS rn
+           FROM signal_daily s WHERE kind='competition'
+         ) WHERE rn = 1`,
+      )
+      .all() as unknown as { keyword: string; value: number; note: string }[];
+    const out: Record<string, { value: number; note: string }> = {};
+    for (const row of rows) out[row.keyword] = { value: row.value, note: row.note };
+    return out;
+  });
+}
+
+export function confirmedSupply(limit = 60): DbResult<SupplyRow[]> {  return withDb((db) => {
     // market_price 는 선택 테이블 — 없다고 "공급 데이터 없음"이라는 거짓 사유를 띄우지 않는다
     const hasMarket = tableExists(db, "market_price");
     const marketCols = hasMarket
       ? `m.median AS market_median, m.p25 AS market_p25, m.sample_n AS market_n,
-         m.snapshot_date AS market_date`
-      : `NULL AS market_median, NULL AS market_p25, NULL AS market_n, NULL AS market_date`;
+         m.snapshot_date AS market_date, m.source AS market_source`
+      : `NULL AS market_median, NULL AS market_p25, NULL AS market_n, NULL AS market_date,
+         NULL AS market_source`;
     const marketJoin = hasMarket
-      ? `LEFT JOIN market_price m
-                ON m.keyword = ls.keyword AND m.source = 'danawa'
-               AND m.snapshot_date = (SELECT MAX(m2.snapshot_date) FROM market_price m2
-                                       WHERE m2.keyword = ls.keyword AND m2.source = 'danawa')`
+      ? `LEFT JOIN (
+           SELECT * FROM (
+             SELECT mp.*, ROW_NUMBER() OVER (
+               PARTITION BY keyword
+               ORDER BY snapshot_date DESC,
+                        CASE source WHEN 'brightdata_naver' THEN 0 WHEN 'serpapi_naver' THEN 1
+                                    WHEN 'danawa_live' THEN 2 WHEN 'naver_shopping' THEN 3
+                                    WHEN 'danawa' THEN 4 ELSE 5 END
+             ) AS rn
+             FROM market_price mp
+             WHERE source IN ('brightdata_naver','serpapi_naver','danawa_live','naver_shopping','danawa','enuri')
+           ) WHERE rn=1
+         ) m ON m.keyword=ls.keyword`
       : "";
 
     return db
@@ -272,10 +313,11 @@ export function confirmedSupply(limit = 60): DbResult<SupplyRow[]> {
          )
          SELECT ls.keyword, w.base_qc, ls.supply_count, ls.min_cost, ls.median_cost,
                 ls.ship_fee, ls.ship_bearer, ls.resale_min, w.gate_note, ls.snapshot_date,
-                ls.market AS supply_market,
+                ls.market AS supply_market, w.status AS watch_status,
                 ${marketCols}
          FROM ls
-         JOIN watchlist w ON w.keyword = ls.keyword AND w.status = 'confirmed'
+         JOIN watchlist w ON w.keyword = ls.keyword
+           AND w.status IN ('confirmed','starred')
          ${marketJoin}
          ${
            /* 비상품(KT·헬스장 류)은 공급건수가 있어도 소싱 카드에 올리지 않는다.
@@ -288,7 +330,7 @@ export function confirmedSupply(limit = 60): DbResult<SupplyRow[]> {
          ORDER BY w.base_qc DESC
          LIMIT @limit`,
       )
-      .all({ limit }) as SupplyRow[];
+      .all({ limit }) as unknown as SupplyRow[];
   });
 }
 
@@ -568,6 +610,9 @@ const SCOPE_SQL = "k.total_qc >= 3000 AND (k.pc_clk > 0 OR k.mobile_clk > 0)";
 export function categoryReport(): DbResult<CategoryReport> {
   return withDb((db) => {
     const snap = latestSnapshot(db);
+    const hasWatch = tableExists(db, "watchlist");
+    const watchJoin = hasWatch ? "LEFT JOIN watchlist w ON w.keyword = k.keyword" : "";
+    const confirmedExpr = hasWatch ? "w.status='confirmed'" : "0";
 
     // ⚠️ 반드시 keyword_daily 를 주 테이블로 둔다 — idx_date_qc(snapshot_date,total_qc)
     //    범위 스캔 후 keyword_category PK 를 찍는 순서라야 빠르다(실측: 반대 순서 24초).
@@ -577,14 +622,14 @@ export function categoryReport(): DbResult<CategoryReport> {
                 COALESCE(NULLIF(TRIM(c.cat2),''), @nocat2) AS c2,
                 COUNT(*) AS n,
                 SUM(COALESCE(k.total_qc,0)) AS qc,
-                SUM(CASE WHEN w.status='confirmed' THEN 1 ELSE 0 END) AS confirmed,
-                SUM(CASE WHEN w.status='confirmed' AND COALESCE(c.is_product,1) <> 0
+                SUM(CASE WHEN ${confirmedExpr} THEN 1 ELSE 0 END) AS confirmed,
+                SUM(CASE WHEN ${confirmedExpr} AND COALESCE(c.is_product,1) <> 0
                          THEN 1 ELSE 0 END) AS strong,
                 SUM(CASE WHEN k.pl_avg_depth BETWEEN 5 AND 7 THEN 1 ELSE 0 END) AS room,
                 AVG(COALESCE(k.pl_avg_depth,0)) AS depth
          FROM keyword_daily k
          JOIN keyword_category c ON c.keyword = k.keyword
-         LEFT JOIN watchlist w ON w.keyword = k.keyword
+         ${watchJoin}
          WHERE k.snapshot_date = @snap AND ${SCOPE_SQL}
            AND TRIM(COALESCE(c.cat1,'')) <> ''${productFilter(db, "c")}
          GROUP BY 1, 2`,
@@ -751,6 +796,7 @@ export function categoryKeywords(
   return withDb((db) => {
     const snap = latestSnapshot(db);
     const hasMatch = tableExists(db, "product_match");
+    const hasWatch = tableExists(db, "watchlist");
     const matchCols = hasMatch
       ? `(SELECT COUNT(*) FROM product_match pm WHERE pm.keyword = c.keyword) AS match_n,
          (SELECT MAX(pm.margin) FROM product_match pm
@@ -765,8 +811,7 @@ export function categoryKeywords(
       // 카드 집계와 동일한 비상품 제외 — 빠지면 카드 수와 목록 수가 어긋난다(적대 검수 B-4)
       `1=1${productFilter(db, "c")}`,
     ];
-    // ⚠️ better-sqlite3 는 SQL 에 없는 named 파라미터를 넘기면 던진다 —
-    //    조건이 붙을 때만 바인딩한다.
+    // SQL 조건과 바인딩을 같은 분기에서 추가해 파라미터 계약을 일치시킨다.
     const params: Record<string, string | number | null> = { cat1, snap, limit };
     if (cat2 !== undefined) {
       if (cat2 === NO_CAT2) {
@@ -783,16 +828,16 @@ export function categoryKeywords(
                 COALESCE(k.total_qc,0) AS total_qc,
                 COALESCE(k.pl_avg_depth,0) AS pl_avg_depth,
                 COALESCE(k.comp_idx,'—') AS comp_idx,
-                w.status, w.gate_note,
+                ${hasWatch ? "w.status, w.gate_note" : "NULL AS status, NULL AS gate_note"},
                 ${matchCols}
          FROM keyword_daily k
          JOIN keyword_category c ON c.keyword = k.keyword
-         LEFT JOIN watchlist w ON w.keyword = k.keyword
+         ${hasWatch ? "LEFT JOIN watchlist w ON w.keyword = k.keyword" : ""}
          WHERE ${where.join(" AND ")}
          ORDER BY total_qc DESC
          LIMIT @limit`,
       )
-      .all(params) as CategoryKeywordRow[];
+      .all(params) as unknown as CategoryKeywordRow[];
 
     const cat2s = (
       db
@@ -858,7 +903,7 @@ export function productMatches(
          ORDER BY CASE verdict WHEN 'matched' THEN 0 WHEN 'ambiguous' THEN 1 ELSE 2 END,
                   COALESCE(margin, -999999999) DESC`,
       )
-      .all({ k: keyword, d: d.d }) as ProductMatch[];
+      .all({ k: keyword, d: d.d }) as unknown as ProductMatch[];
     return { rows, matchedDate: d.d };
   });
 }
@@ -934,7 +979,7 @@ export function bestMatches(): DbResult<Record<string, BestMatch>> {
            WHERE verdict='matched'
          ) WHERE rn = 1`,
       )
-      .all() as BestMatch[];
+      .all() as unknown as BestMatch[];
     return Object.fromEntries(rows.map((r) => [r.keyword, r]));
   });
 }
@@ -1117,7 +1162,7 @@ export interface MarketBand {
  * 🔴 왜 필요한가(실측 2026-08-03): "제습기" 상세에서 시장가는 41만원(진짜 제습기)인데
  *    매입처 후보 1위는 4,363원짜리 **제습제**였다. 급이 다른 물건이 한 화면에 아무 표시 없이
  *    섞이면 셀러는 "제습기를 4천원에 떼올 수 있다"고 오독한다.
- *    배치(danawa)와 라이브 저장분(danawa_live) 중 최신을 쓴다.
+ *    현재 공급자 체인과 기존 가격비교 저장분 중 최신을 쓴다.
  */
 export function marketBand(keyword: string): DbResult<MarketBand | null> {
   return withDb((db) => {
@@ -1126,11 +1171,107 @@ export function marketBand(keyword: string): DbResult<MarketBand | null> {
       .prepare(
         `SELECT source, snapshot_date, median, p25, p75, low, high, sample_n
          FROM market_price
-         WHERE keyword = ? AND source IN ('danawa','danawa_live')
-         ORDER BY snapshot_date DESC LIMIT 1`,
+         WHERE keyword = ? AND source IN ('brightdata_naver','serpapi_naver','danawa_live','naver_shopping','danawa','enuri')
+         ORDER BY snapshot_date DESC,
+                  CASE source WHEN 'brightdata_naver' THEN 0 WHEN 'serpapi_naver' THEN 1
+                              WHEN 'danawa_live' THEN 2 WHEN 'naver_shopping' THEN 3
+                              WHEN 'danawa' THEN 4 ELSE 5 END
+         LIMIT 1`,
       )
       .get(keyword) as MarketBand | undefined;
     return r ?? null;
+  });
+}
+
+export interface StoredMarketItem {
+  snapshot_date: string;
+  source: string;
+  name: string;
+  price: number;
+  mall_name: string;
+  link: string;
+  product_id: string;
+  channel: string;
+}
+
+/** 키워드의 최신 시장가 상품 목록. 컬럼이 없는 구 DB는 빈 문자열로 채운다. */
+export function latestMarketItems(keyword: string): DbResult<StoredMarketItem[]> {
+  return withDb((db) => {
+    if (!tableExists(db, "market_item")) return [];
+    const extra = columnExists(db, "market_item", "channel");
+    const rows = extra
+      ? (db
+          .prepare(
+            `SELECT snapshot_date, source, name, price, mall_name, link, product_id, channel
+             FROM market_item
+             WHERE keyword=? AND snapshot_date=(
+               SELECT MAX(snapshot_date) FROM market_item WHERE keyword=?
+             )
+             ORDER BY price`,
+          )
+          .all(keyword, keyword) as unknown as StoredMarketItem[])
+      : (db
+          .prepare(
+            `SELECT snapshot_date, source, name, price
+             FROM market_item
+             WHERE keyword=? AND snapshot_date=(
+               SELECT MAX(snapshot_date) FROM market_item WHERE keyword=?
+             )
+             ORDER BY price`,
+          )
+          .all(keyword, keyword) as unknown as Array<
+            Pick<StoredMarketItem, "snapshot_date" | "source" | "name" | "price">
+          >).map((row) => ({
+          ...row,
+          mall_name: "",
+          link: "",
+          product_id: "",
+          channel: "",
+        }));
+    return rows;
+  });
+}
+
+/** 가장 최근 스냅샷의 전체 시장가 상품. 엑셀 일괄 내보내기용. */
+export function latestSnapshotMarketItems(limit = 5_000): DbResult<{
+  snapshot_date: string | null;
+  items: Array<StoredMarketItem & { keyword: string }>;
+}> {
+  return withDb((db) => {
+    if (!tableExists(db, "market_item")) return { snapshot_date: null, items: [] };
+    const latest = db.prepare("SELECT MAX(snapshot_date) AS d FROM market_item").get() as {
+      d: string | null;
+    };
+    if (!latest.d) return { snapshot_date: null, items: [] };
+    const extra = columnExists(db, "market_item", "channel");
+    const items = extra
+      ? (db
+          .prepare(
+            `SELECT snapshot_date, keyword, source, name, price, mall_name, link, product_id, channel
+             FROM market_item WHERE snapshot_date=?
+             ORDER BY keyword, price
+             LIMIT ?`,
+          )
+          .all(latest.d, limit) as unknown as Array<StoredMarketItem & { keyword: string }>)
+      : (
+          db
+            .prepare(
+              `SELECT snapshot_date, keyword, source, name, price
+               FROM market_item WHERE snapshot_date=?
+               ORDER BY keyword, price
+               LIMIT ?`,
+            )
+            .all(latest.d, limit) as unknown as Array<
+            Pick<StoredMarketItem, "snapshot_date" | "source" | "name" | "price"> & { keyword: string }
+          >
+        ).map((row) => ({
+          ...row,
+          mall_name: "",
+          link: "",
+          product_id: "",
+          channel: "",
+        }));
+    return { snapshot_date: latest.d, items };
   });
 }
 
@@ -1175,7 +1316,7 @@ export function watchAlerts(limit = 20): DbResult<WatchAlert[]> {
          ORDER BY COALESCE(resolved,0) ASC, created_at DESC
          LIMIT ?`,
       )
-      .all(limit) as WatchAlert[];
+      .all(limit) as unknown as WatchAlert[];
   });
 }
 
@@ -1192,6 +1333,7 @@ export interface KeywordProduct {
   deli_fee: number | null;
   deli_who: string | null;
   /** 매칭된 시장 상품 */
+  market_source: string | null;
   market_name: string | null;
   market_price: number | null;
   similarity: number | null;
@@ -1216,7 +1358,7 @@ export function keywordProducts(keyword: string): DbResult<KeywordProduct[]> {
     return db
       .prepare(
         `SELECT dome_no, dome_market AS market, dome_name AS name, dome_price AS cost,
-                deli_fee, deli_who, market_name, market_price, similarity,
+                deli_fee, deli_who, market_source, market_name, market_price, similarity,
                 verdict, verdict_note, margin, margin_rate, matched_date
          FROM (
            SELECT *, ROW_NUMBER() OVER (
@@ -1227,7 +1369,7 @@ export function keywordProducts(keyword: string): DbResult<KeywordProduct[]> {
          ORDER BY CASE verdict WHEN 'matched' THEN 0 WHEN 'ambiguous' THEN 1 ELSE 2 END,
                   COALESCE(margin, -999999999) DESC`,
       )
-      .all(keyword) as KeywordProduct[];
+      .all(keyword) as unknown as KeywordProduct[];
   });
 }
 
@@ -1238,12 +1380,12 @@ export function productByNo(no: string): DbResult<KeywordProduct[]> {
     return db
       .prepare(
         `SELECT dome_no, dome_market AS market, dome_name AS name, dome_price AS cost,
-                deli_fee, deli_who, market_name, market_price, similarity,
+                deli_fee, deli_who, market_source, market_name, market_price, similarity,
                 verdict, verdict_note, margin, margin_rate, matched_date, keyword
          FROM product_match WHERE dome_no = ?
          ORDER BY matched_date DESC`,
       )
-      .all(no) as (KeywordProduct & { keyword: string })[];
+      .all(no) as unknown as (KeywordProduct & { keyword: string })[];
   });
 }
 
@@ -1295,7 +1437,7 @@ export function marketSegments(keyword: string): DbResult<MarketSegment[]> {
          WHERE keyword = @k AND snapshot_date = @d AND source = @s
          ORDER BY seg`,
       )
-      .all({ k: keyword, d: head.snapshot_date, s: head.source }) as MarketSegment[];
+      .all({ k: keyword, d: head.snapshot_date, s: head.source }) as unknown as MarketSegment[];
   });
 }
 
@@ -1366,7 +1508,7 @@ export function matchesByDomeNo(keyword: string): DbResult<Record<string, DomeMa
            FROM product_match WHERE keyword = ?
          ) WHERE rn = 1`,
       )
-      .all(keyword) as DomeMatch[];
+      .all(keyword) as unknown as DomeMatch[];
     return Object.fromEntries(rows.map((r) => [String(r.dome_no), r]));
   });
 }
@@ -1407,25 +1549,130 @@ export function lastCollectRun(): DbResult<{
   startedAt: string | null;
   running: boolean;
   tier: string | null;
+  seedsTotal: number;
+  seedsOk: number;
+  seedsFailed: number;
+  rowsWritten: number;
+  errorText: string | null;
 }> {
   return withDb((db) => {
     const r = db
       .prepare(
-        `SELECT started_at, finished_at, tier FROM collect_run
-         ORDER BY run_id DESC LIMIT 1`,
+        `SELECT started_at, finished_at, tier, seeds_total, seeds_ok, seeds_failed,
+                rows_written, error_text FROM collect_run
+         ORDER BY (finished_at IS NULL) DESC, run_id DESC LIMIT 1`,
       )
       .get() as
-      | { started_at: string; finished_at: string | null; tier: string }
+      | {
+          started_at: string;
+          finished_at: string | null;
+          tier: string;
+          seeds_total: number;
+          seeds_ok: number;
+          seeds_failed: number;
+          rows_written: number;
+          error_text: string | null;
+        }
       | undefined;
     return {
       finishedAt: r?.finished_at ?? null,
       startedAt: r?.started_at ?? null,
       running: Boolean(r && !r.finished_at),
       tier: r?.tier ?? null,
+      seedsTotal: r?.seeds_total ?? 0,
+      seedsOk: r?.seeds_ok ?? 0,
+      seedsFailed: r?.seeds_failed ?? 0,
+      rowsWritten: r?.rows_written ?? 0,
+      errorText: r?.error_text ?? null,
     };
+  });
+}
+
+/** 자동 갱신 완료 기준. 키워드만 끝난 실행을 전체 파이프라인 완료로 오인하지 않는다. */
+export function lastCompletedCollectTier(tier: string): DbResult<{ finishedAt: string | null }> {
+  return withDb((db) => {
+    const row = db
+      .prepare(
+        `SELECT finished_at FROM collect_run
+         WHERE tier=? AND finished_at IS NOT NULL
+         ORDER BY run_id DESC LIMIT 1`,
+      )
+      .get(tier) as { finished_at: string | null } | undefined;
+    return { finishedAt: row?.finished_at ?? null };
   });
 }
 
 // depthDistribution 은 참조 0건이라 제거했다(2026-08-03 grep 확인).
 // 광고 깊이 분포는 셀러가 그것으로 할 행동이 없는 진단 지표이고 근거는
 // docs/SOURCING.md 에 남아 있다 — 화면에는 판단에 쓰이는 것만 둔다(CLAUDE.md §5).
+
+// ─────────────────────────────────────────────────────────────────────────
+// 변화 추세 — /sourcing/trends 전용. 최근 두 스냅샷의 검색량 차이로
+// 뜨는/식는 키워드를 본다. 스냅샷이 2일 미만이면 계산하지 않고 사유를 올린다.
+// ─────────────────────────────────────────────────────────────────────────
+
+export interface KeywordTrendRow {
+  keyword: string;
+  qc_now: number;
+  qc_prev: number;
+  delta: number;
+  /** qc_prev 가 0이면 비율을 만들 수 없다 — null 로 두고 화면이 "신규"로 표시한다 */
+  delta_pct: number | null;
+  pl_avg_depth: number;
+}
+
+export interface KeywordTrends {
+  latestDate: string;
+  prevDate: string;
+  risers: KeywordTrendRow[];
+  fallers: KeywordTrendRow[];
+  /** 최신 스냅샷 검색량 상위 — "지금 큰 키워드"의 순위표 */
+  top: { keyword: string; total_qc: number; pl_avg_depth: number; comp_idx: string | null }[];
+}
+
+export function keywordTrends(limit = 20): DbResult<KeywordTrends> {
+  return withDb((db) => {
+    const days = db
+      .prepare(
+        "SELECT DISTINCT snapshot_date AS d FROM keyword_daily ORDER BY snapshot_date DESC LIMIT 2",
+      )
+      .all() as { d: string }[];
+    if (days.length < 2) {
+      throw new Error(
+        `변화를 계산하려면 스냅샷이 2일 이상 필요합니다 — 현재 ${days.length}일. 내일 수집이 쌓이면 자동으로 나타납니다.`,
+      );
+    }
+    const [latestDate, prevDate] = [days[0].d, days[1].d];
+    const deltas = db
+      .prepare(
+        `SELECT a.keyword,
+                a.total_qc AS qc_now,
+                b.total_qc AS qc_prev,
+                a.total_qc - b.total_qc AS delta,
+                a.pl_avg_depth
+         FROM keyword_daily a
+         JOIN keyword_daily b ON b.keyword = a.keyword AND b.snapshot_date = ?
+         WHERE a.snapshot_date = ? AND a.total_qc >= 1000
+         ORDER BY ABS(a.total_qc - b.total_qc) DESC
+         LIMIT 400`,
+      )
+      .all(prevDate, latestDate) as Omit<KeywordTrendRow, "delta_pct">[];
+    const rows: KeywordTrendRow[] = deltas.map((r) => ({
+      ...r,
+      delta_pct: r.qc_prev > 0 ? r.delta / r.qc_prev : null,
+    }));
+    const risers = rows.filter((r) => r.delta > 0).slice(0, limit);
+    const fallers = rows
+      .filter((r) => r.delta < 0)
+      .sort((a, b) => a.delta - b.delta)
+      .slice(0, limit);
+    const top = db
+      .prepare(
+        `SELECT keyword, total_qc, pl_avg_depth, comp_idx
+         FROM keyword_daily WHERE snapshot_date=?
+         ORDER BY total_qc DESC LIMIT ?`,
+      )
+      .all(latestDate, limit) as KeywordTrends["top"];
+    return { latestDate, prevDate, risers, fallers, top };
+  });
+}

@@ -1,24 +1,30 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
+  keywordCategory,
   keywordDetail,
   usableSegments,
   productMatches,
   type DbResult,
   type ProductMatch,
 } from "@/lib/db";
-import { calcMargin, DEFAULT_CATEGORY_FEE, PAYMENT_FEE_RATE, VAT_RATE } from "@/lib/margin";
+import { calcMargin, calcAdvanced, workingCapital, DEFAULT_CATEGORY_FEE, PAYMENT_FEE_RATE, VAT_RATE } from "@/lib/margin";
 import { priceComparable, ordersNeeded, manwon } from "@/lib/goal";
+import PriceLadder from "./PriceLadder";
 import { readSettings } from "@/lib/settings";
 import { categoryFee, feeNote } from "@/lib/fees";
-import { keywordCategory } from "@/lib/db";
 import SupplyDetailPanel from "../SupplyPanel";
 import SupplySummary from "../SupplySummary";
-import LiveMarket from "./LiveMarket";
-import GlobalSourcing from "./GlobalSourcing";
-import CoupangPrices from "./CoupangPrices";
+import MultiSourceSourcing from "./MultiSourceSourcing";
+import MarketRefresh from "./MarketRefresh";
+import SupplyAutoQuick from "./SupplyAutoQuick";
+import MatchRunButton from "./MatchRunButton";
+import WatchToggle from "../WatchToggle";
 import LegalBadges from "../LegalBadges";
 import { judge } from "@/lib/legalGate";
+import { ensureSourcingDb } from "@/lib/sourcingCollector";
+import { marketSourceLabel } from "@/lib/marketSources";
+import { todaySnapshotDate } from "@/lib/sourcingPipeline";
 
 export const dynamic = "force-dynamic";
 
@@ -41,13 +47,6 @@ function safeDecode(s: string): string {
 const SUPPLY_MARKET_LABEL: Record<string, string> = {
   supply: "위탁 (도매매)",
   dome: "사입 (도매꾹)",
-};
-
-/** market_price.source — 배치 수집과 라이브 저장분을 구분해 말한다 */
-const MARKET_SOURCE_LABEL: Record<string, string> = {
-  danawa: "다나와 배치",
-  danawa_live: "다나와 라이브 저장분",
-  enuri: "에누리",
 };
 
 function Row({ label, value, sub }: { label: string; value: string; sub?: string }) {
@@ -85,6 +84,7 @@ export default async function KeywordDetail({
 }: {
   params: Promise<{ keyword: string }>;
 }) {
+  ensureSourcingDb();
   // ⚠️ 실측(2026-08-03): 이 라우트의 params 는 **퍼센트 인코딩된 채로** 들어온다.
   //    디코드를 빼면 한글 키워드가 전부 404 가 된다(검수 B-11 지적대로 제거했다가 회귀 확인).
   //    다만 원 지적의 위험(잘못된 '%' → URIError → 500)은 실재하므로 **안전 디코드**를 쓴다.
@@ -117,7 +117,7 @@ export default async function KeywordDetail({
   const { latest, history, supply, supplyHistory, market, siblings, watch } = detail.data;
 
   // ── 상품단위 매칭 ───────────────────────────────────────────────────────
-  // 있으면 이것이 이긴다 — 키워드 대표값(도매 중앙가 vs 다나와 중앙가)은
+  // 있으면 이것이 이긴다 — 키워드 대표값(도매 중앙가 vs 쇼핑 검색 중앙가)은
   // "같은 물건인가"를 모른 채 낸 대리 판정이었다(SOURCING §2.7.2).
   // 가격 급 — 단일 중앙값이 뭉개는 "제습기 vs 제습제"를 분리해 보여준다
   const { segs, reason: segReason } = usableSegments(keyword);
@@ -128,12 +128,16 @@ export default async function KeywordDetail({
     .filter((r) => r.verdict === "matched" && r.dome_price && r.market_price)
     .sort((a, b) => (b.margin ?? -Infinity) - (a.margin ?? -Infinity))[0];
 
-  // 대표 시장가 = 배치(danawa)와 라이브 저장분(danawa_live) 중 **가장 최근 것**.
+  // 대표 시장가 = 현재 공급자 체인과 기존 가격비교 저장분 중 **가장 최근 것**.
   // market 은 snapshot_date DESC 정렬이라 먼저 걸리는 것이 최신이다(적대 검수 B-23).
-  const danawa =
-    market.find((x) => x.source === "danawa" || x.source === "danawa_live") ?? market[0];
-  const marketDate = danawa?.snapshot_date;
+  const marketQuote = market.find((x) =>
+    ["brightdata_naver", "serpapi_naver", "danawa_live", "naver_shopping", "danawa", "enuri"].includes(x.source),
+  ) ?? market[0];
+  const marketDate = marketQuote?.snapshot_date;
   const marketLatest = market.filter((x) => x.snapshot_date === marketDate);
+  // 오늘 스냅샷이 이미 있으면 화면 진입 자동 수집을 걸지 않는다(외부 공급자 낭비 방지).
+  // 판정은 서버가 DB 로 한다 — 클라이언트가 추측하지 않는다.
+  const marketFresh = market.some((x) => x.snapshot_date === todaySnapshotDate());
 
   const cost = best?.dome_price ?? supply?.median_cost ?? supply?.min_cost ?? 0;
   const shipFee = best?.deli_fee ?? supply?.ship_fee ?? 0;
@@ -144,7 +148,7 @@ export default async function KeywordDetail({
       ? best.deli_who
       : (supply?.ship_bearer ?? "C");
   const shipBorne = shipWho === "P" ? shipFee : 0;
-  const sell = best?.market_price ?? danawa?.median ?? 0;
+  const sell = best?.market_price ?? marketQuote?.median ?? 0;
 
   const be = cost
     ? calcMargin({
@@ -160,6 +164,16 @@ export default async function KeywordDetail({
   const m =
     cost && sell && cmp.ok
       ? calcMargin({
+          sellPrice: sell,
+          costPrice: cost,
+          shippingFee: shipFee,
+          shippingBearer: shipWho,
+        })
+      : null;
+  // 광고비 반영 마진(설계 C4/D14) — margin.ts 의 calcAdvanced 를 그대로 쓴다. 산식 재구현 금지.
+  const adv =
+    cost && sell && cmp.ok
+      ? calcAdvanced({
           sellPrice: sell,
           costPrice: cost,
           shippingFee: shipFee,
@@ -187,26 +201,42 @@ export default async function KeywordDetail({
           {watch && (
             <span
               className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                watch.status === "confirmed"
+                watch.status === "confirmed" || watch.status === "starred"
                   ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400"
                   : watch.status === "rejected"
                     ? "bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-400"
-                    : "bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400"
+                    : watch.status === "excluded"
+                      ? "bg-neutral-100 text-neutral-400 dark:bg-neutral-800 dark:text-neutral-500"
+                      : "bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400"
               }`}
+              title={watch.gate_note ?? undefined}
             >
               {watch.status === "confirmed"
                 ? "소싱 가능"
-                : watch.status === "rejected"
-                  ? "제외됨"
-                  : "확인 대기"}
-              {watch.gate_note ? ` · ${watch.gate_note}` : ""}
+                : watch.status === "starred"
+                  ? "★ 내가 확정"
+                  : watch.status === "rejected"
+                    ? "공급 부족"
+                    : watch.status === "excluded"
+                      ? "내가 숨김"
+                      : "확인 대기"}
             </span>
           )}
+          {/* 사용자 판단 — 다음 수집 타깃에 누적된다(설계 B2). 자동 판정 근거는 게이트 배지가 말한다 */}
+          <WatchToggle keyword={keyword} status={watch?.status} />
         </div>
         <p className="mt-1 text-sm text-neutral-500">
           {latest.seed} 계열 · 스냅샷 {history.at(-1)?.snapshot_date}
         </p>
       </div>
+
+      {/* 진입 시 시장가 자동 수집 — 오늘 스냅샷이 없을 때만 1회 */}
+      <MarketRefresh keyword={keyword} marketFresh={marketFresh} />
+      {/* 도매꾹 공급 스냅샷도 같은 원칙 — 오늘 것이 없으면 자동으로 조회·영속한다(설계 A2) */}
+      <SupplyAutoQuick
+        keyword={keyword}
+        suppliedToday={supply?.snapshot_date === todaySnapshotDate()}
+      />
 
       {/* ── ① 합법성 (판정 순서 1번) ───────────── */}
       {(legal.hits.length > 0 || legal.reason) && (
@@ -260,6 +290,45 @@ export default async function KeywordDetail({
                 </span>
               )}
             </p>
+            {/* 광고비 반영 — "마진 25% = 좋음"이라는 오판을 막는다(설계 C4).
+                광고 10%를 넣으면 사라지는 이익이 가장 흔한 함정이다(marginTier 근거). */}
+            {adv && (
+              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+                <span
+                  className={`rounded-full px-2 py-0.5 font-medium ${
+                    adv.tier.tier === "good"
+                      ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400"
+                      : adv.tier.tier === "adRisk"
+                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+                        : "bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-400"
+                  }`}
+                  title={adv.tier.note}
+                >
+                  손익선: {adv.tier.label}
+                </span>
+                <span
+                  className={`tabular-nums ${
+                    adv.withAd > 0 ? "text-neutral-700 dark:text-neutral-300" : "text-rose-600 dark:text-rose-400"
+                  }`}
+                >
+                  광고 {Math.round(adv.adRateUsed * 100)}% 가정 시{" "}
+                  <strong className="font-semibold">{adv.withAd > 0 ? "+" : ""}{won(adv.withAd)}원</strong>/개
+                </span>
+                {adv.minRoas != null && (
+                  <span className="text-neutral-500 tabular-nums">
+                    최소 ROAS {Math.round(adv.minRoas * 100).toLocaleString()}%
+                  </span>
+                )}
+              </div>
+            )}
+            {/* 운전자본 — 규모 셀러의 병목은 현금흐름이다(설계 E1). 정산주기 실측 전 통설임을 함께 말한다. */}
+            {sell > 0 && cost > 0 && (
+              <p className="mt-2 text-[11px] text-neutral-400">
+                운전자본 추정: 월매출 {manwon(target)}원 × 원가율 {Math.round((cost / sell) * 100)}% × 정산지연
+                {" "}30일 ≈ <strong className="font-medium text-neutral-500">
+                  {won(workingCapital(target, cost / sell).amount)}원</strong> 매입 선결제분 묶임 [통설]
+              </p>
+            )}
           </>
         ) : be ? (
           <>
@@ -282,23 +351,8 @@ export default async function KeywordDetail({
         )}
       </section>
 
-      {/* ── 지금 시장가 ─────────────────────── */}
-      {/* 저장된 스냅샷은 어제 값일 수 있다. 화면을 여는 순간의 경쟁가를 따로 잡는다. */}
-      <LiveMarket
-        keyword={keyword}
-        stored={
-          danawa
-            ? {
-                source: danawa.source,
-                median: danawa.median,
-                p25: danawa.p25,
-                p75: danawa.p75,
-                sample_n: danawa.sample_n,
-                snapshot_date: danawa.snapshot_date,
-              }
-            : null
-        }
-      />
+      {/* ── 다중 소스 가격 탐색 ─────────────── */}
+      <MultiSourceSourcing keyword={keyword} />
 
       {/* ── 시장 세그먼트 ─────────────────────
           🔴 "제습기 41만원" 하나로는 6만원 소형기도 4천원 제습제도 전부 뭉개진다.
@@ -345,6 +399,22 @@ export default async function KeywordDetail({
         )}
       </Panel>
 
+      {/* ── 판매가 시나리오 — "얼마에 팔아야 경쟁력인가"를 가격 사다리로 답한다(설계 C5) */}
+      {cost > 0 && segs.length > 0 && (
+        <Panel
+          title="얼마에 팔아야 하나 — 판매가 시나리오"
+          note={`매입 ${won(cost)}원 · 배송 ${won(shipBorne)}원 기준 · 광고 10%는 통설 가정이라 실제 입찰가로 달라집니다`}
+        >
+          <PriceLadder
+            cost={cost}
+            shipFee={shipFee}
+            shipWho={shipWho}
+            low={segs[0]?.low ?? null}
+            median={segs[0]?.median ?? null}
+          />
+        </Panel>
+      )}
+
       <div className="grid gap-4 lg:grid-cols-2">
         {/* ── 수요 ─────────────────────────── */}
         <Panel title="수요" note="네이버 검색광고 · 월간 집계라 하루로는 움직이지 않습니다">
@@ -386,7 +456,7 @@ export default async function KeywordDetail({
         </Panel>
 
         {/* ── 공급·가격 ─────────────────────── */}
-        <Panel title="공급과 가격" note="도매꾹 · 다나와">
+        <Panel title="공급과 가격" note="도매꾹 · 시장가 공급자 체인">
           <SupplySummary
             keyword={keyword}
             feePct={FEE_PCT}
@@ -410,36 +480,36 @@ export default async function KeywordDetail({
             }
           />
 
-          {danawa ? (
+          {marketQuote ? (
             <div className="mt-3 border-t border-neutral-100 pt-3 dark:border-neutral-800">
               <div className="mb-2 text-xs text-neutral-500">
-                시장 가격대 · 표본 {danawa.sample_n}건 ({danawa.snapshot_date})
+                시장 가격대 · 표본 {marketQuote.sample_n}건 ({marketQuote.snapshot_date})
               </div>
               {/* 가격 분포를 막대로 — 중앙값 하나보다 폭이 판단에 쓰인다 */}
               <div className="relative h-2 rounded-full bg-neutral-100 dark:bg-neutral-800">
                 <div
                   className="absolute h-2 rounded-full bg-neutral-300 dark:bg-neutral-600"
                   style={{
-                    left: `${((danawa.p25 - danawa.low) / (danawa.high - danawa.low)) * 100}%`,
-                    width: `${((danawa.p75 - danawa.p25) / (danawa.high - danawa.low)) * 100}%`,
+                    left: `${((marketQuote.p25 - marketQuote.low) / Math.max(1, marketQuote.high - marketQuote.low)) * 100}%`,
+                    width: `${((marketQuote.p75 - marketQuote.p25) / Math.max(1, marketQuote.high - marketQuote.low)) * 100}%`,
                   }}
                 />
                 <div
                   className="absolute top-[-2px] h-3 w-0.5 rounded bg-neutral-900 dark:bg-white"
                   style={{
-                    left: `${((danawa.median - danawa.low) / (danawa.high - danawa.low)) * 100}%`,
+                    left: `${((marketQuote.median - marketQuote.low) / Math.max(1, marketQuote.high - marketQuote.low)) * 100}%`,
                   }}
                 />
               </div>
               <div className="mt-1.5 flex justify-between text-[11px] text-neutral-500">
-                <span>{won(danawa.low)}</span>
+                <span>{won(marketQuote.low)}</span>
                 <span className="font-medium text-neutral-900 dark:text-white">
-                  중앙 {won(danawa.median)}
+                  중앙 {won(marketQuote.median)}
                 </span>
-                <span>{won(danawa.high)}</span>
+                <span>{won(marketQuote.high)}</span>
               </div>
               <div className="mt-1 text-[11px] text-neutral-400">
-                가운데 절반 {won(danawa.p25)} ~ {won(danawa.p75)}원
+                가운데 절반 {won(marketQuote.p25)} ~ {won(marketQuote.p75)}원
               </div>
 
               {/* 출처별 대표 시장가 — 한 출처만 믿지 않는다 */}
@@ -456,7 +526,7 @@ export default async function KeywordDetail({
                 <tbody className="tabular-nums">
                   {marketLatest.map((x) => (
                     <tr key={x.source}>
-                      <td className="py-0.5">{MARKET_SOURCE_LABEL[x.source] ?? x.source}</td>
+                      <td className="py-0.5">{marketSourceLabel(x.source)}</td>
                       <td className="py-0.5 text-right font-medium">{won(x.median)}</td>
                       <td className="py-0.5 text-right text-neutral-500">{won(x.p25)}</td>
                       <td className="py-0.5 text-right text-neutral-500">{won(x.p75)}</td>
@@ -475,8 +545,8 @@ export default async function KeywordDetail({
             </div>
           ) : (
             <p className="mt-3 border-t border-neutral-100 pt-3 text-sm text-neutral-500 dark:border-neutral-800">
-              시장가는 이 화면을 열 때 자동으로 조회합니다 — 위 &ldquo;지금 시장가&rdquo;가
-              채워지면 여기에도 반영됩니다.
+              저장된 시장가가 없습니다 — 이 화면에 들어오면 오늘 치를 한 번 자동으로 조회해
+              저장합니다. 진행·실패 사유는 페이지 맨 위 줄에 나옵니다.
             </p>
           )}
 
@@ -505,7 +575,11 @@ export default async function KeywordDetail({
             : "키워드가 아니라 상품끼리 대조한다 — 5배 게이트를 대체하는 근거"
         }
       >
-        <ProductMatchTable res={pmRes} watchStatus={watch?.status} />
+        <div className="space-y-3">
+          {/* 배치 LIMIT(상위 40)과 무관하게 이 키워드만 즉시 대조한다(설계 A3) */}
+          <MatchRunButton keyword={keyword} />
+          <ProductMatchTable res={pmRes} watchStatus={watch?.status} />
+        </div>
       </Panel>
 
       {/* ── 매입처 ─────────────────────────── */}
@@ -514,25 +588,6 @@ export default async function KeywordDetail({
         note="도매꾹 실시간 조회 · 위탁(도매매)과 사입(도매꾹) 마진을 함께 계산합니다"
       >
         <SupplyDetailPanel keyword={keyword} />
-      </Panel>
-
-      {/* ── 쿠팡 판매가 (참고) ─────────────────
-          다나와가 안 다루는 품목(성인용품 등)에서 시장가를 가늠하는 통로.
-          🔴 쿠팡에 직접 붙지 않는다 — Exa 검색 인덱스 캐시만 읽는다. */}
-      <Panel
-        title="쿠팡 판매가 [참고]"
-        note="검색 인덱스 캐시 — 마진 판정에는 쓰지 않습니다"
-      >
-        <CoupangPrices keyword={keyword} />
-      </Panel>
-
-      {/* ── 해외 소싱 (참고) ───────────────────
-          마진 축이 아니라 "해외엔 얼마에 있나"를 눈으로 보는 채널이다. */}
-      <Panel
-        title="해외 소싱 후보 [참고]"
-        note="알리익스프레스 · 테무 · 1688 — 원가로 쓰지 않습니다"
-      >
-        <GlobalSourcing keyword={keyword} />
       </Panel>
 
       {/* ── 연관 키워드 ─────────────────────── */}

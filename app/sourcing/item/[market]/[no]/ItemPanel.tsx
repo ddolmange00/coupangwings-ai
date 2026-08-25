@@ -6,12 +6,14 @@ import GlobalSourcing from "@/app/sourcing/[keyword]/GlobalSourcing";
 import LegalBadges from "@/app/sourcing/LegalBadges";
 import { isBlocked, needsAck, type GateVerdict } from "@/lib/legalGateView";
 import { DIFFICULTY_STYLE } from "@/lib/difficulty";
+import { marketSourceLabel } from "@/lib/marketSources";
 
 const won = (n: number) => n.toLocaleString("ko-KR");
 
 interface Saved {
   name: string | null;
   cost: number | null;
+  market_source: string | null;
   market_name: string | null;
   market_price: number | null;
   similarity: number | null;
@@ -53,6 +55,16 @@ interface Item {
     factors: { label: string; penalty: number; reason: string }[];
     missing: string[];
   };
+  /** 광고비를 반영한 마진 v2 — 최소 재판매가가 있을 때만 채워진다 */
+  advanced?: {
+    withAd: number;
+    withAdRate: number;
+    adCost: number;
+    adRateUsed: number;
+    minRoas: number | null;
+    tier: { tier: string; label: string; note: string };
+    returnProvision: number | null;
+  } | null;
   minRoasAtResale?: number | null;
   tierAtResale?: { tier: string; label: string; note: string } | null;
   breakEven: number | null;
@@ -70,6 +82,10 @@ interface MatchOut {
   margin?: number | null;
   breakeven?: number | null;
   verdict_note?: string | null;
+  market_source?: string;
+  /** 대조 결과가 DB 에 남았는가 — 다음 방문에도 유지되는지를 화면이 말한다 */
+  persisted?: boolean;
+  persistWarning?: string;
   reason?: string;
 }
 
@@ -88,7 +104,7 @@ function verdictView(verdict: string | null, similarity: number | null) {
   // 유사도 0%·no_match 는 성공이 아니다 — 못 찾은 것이고, 회색으로 그렇게 말한다
   if (verdict === "no_match" || (similarity ?? 0) === 0)
     return {
-      label: "다나와에 동일 상품 없음",
+      label: "시장가 검색에 동일 상품 없음",
       tone: "bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300",
       ok: false,
     };
@@ -181,7 +197,16 @@ export default function ItemPanel({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         // 상품명을 직접 넘긴다 — 키워드 기록이 없어도 대조가 된다
-        body: JSON.stringify({ no, market, name: item?.name, keyword }),
+        body: JSON.stringify({
+          no,
+          name: item?.name,
+          keyword,
+          // 위탁/사입은 매입가가 다르다 — 저장되는 행이 어느 쪽인지 밝힌다
+          market,
+          cost: item?.cost,
+          shippingFee: item?.shippingFee,
+          shippingBearer: item?.shippingBearer,
+        }),
       });
       setMatch((await res.json()) as MatchOut);
     } catch (e) {
@@ -202,7 +227,7 @@ export default function ItemPanel({
         verdict: live.verdict ?? null,
         verdict_note: live.verdict_note ?? null,
         margin: live.margin ?? null,
-        source: "방금 대조",
+        source: `방금 대조 · ${marketSourceLabel(live.market_source ?? "시장가")}`,
       }
     : saved
       ? {
@@ -212,7 +237,7 @@ export default function ItemPanel({
           verdict: saved.verdict,
           verdict_note: saved.verdict_note,
           margin: saved.margin,
-          source: `저장분 ${saved.matched_date ?? ""}`.trim(),
+          source: `저장분 ${saved.matched_date ?? ""} · ${marketSourceLabel(saved.market_source ?? "시장가")}`.trim(),
         }
       : null;
 
@@ -226,6 +251,17 @@ export default function ItemPanel({
   const legal = item?.legal;
   const blocked = legal ? isBlocked(legal) : false;
   const mustAck = legal ? needsAck(legal) : false;
+
+  // 등록기로 상품번호만 넘기면 판매가를 손으로 다시 입력해야 한다.
+  // 🔴 여기서 넘기는 판매가는 **이 화면이 마진 판정에 실제로 쓴 시장가**뿐이다
+  //    (동일 상품 판정일 때만 mp 가 채워진다). 없으면 파라미터를 생략한다 — 추측 금지.
+  const newProductHref =
+    `/products/new?no=${encodeURIComponent(no)}` +
+    // 시장 구분(dome=사입/supply=위탁)을 함께 넘긴다 — 등록기가 같은 시장으로 조회해야
+    // 가격·재고가 이 화면에서 본 것과 일치한다
+    `&market=${encodeURIComponent(market)}` +
+    (mp != null && mp > 0 ? `&price=${encodeURIComponent(String(Math.round(mp)))}` : "") +
+    (keyword ? `&keyword=${encodeURIComponent(keyword)}` : "");
 
   return (
     <div className="space-y-4">
@@ -283,13 +319,52 @@ export default function ItemPanel({
             </div>
             <p className="mt-2 text-sm text-neutral-500">
               {vv && !vv.ok
-                ? "다나와에서 같은 상품을 찾지 못해 시장가 기준 마진을 낼 수 없습니다. 손익분기가는 매입가만으로 정확합니다."
+                ? "시장가 검색에서 같은 상품을 찾지 못해 시장가 기준 마진을 낼 수 없습니다. 손익분기가는 매입가만으로 정확합니다."
                 : "아직 시장가 대조를 하지 않았습니다 — 아래 버튼으로 지금 대조할 수 있습니다."}
             </p>
           </>
         ) : (
           <p className="text-sm text-neutral-500">
             {loading ? "상품 정보를 불러오는 중…" : (itemErr ?? "매입가를 확인하지 못했습니다.")}
+          </p>
+        )}
+
+        {/* 광고를 태울 여력 — /api/item 이 이미 내려주는 값인데 화면에 없던 자리.
+            🔴 값이 없으면(최소 재판매가 미제공) 행 자체를 생략한다 — 0원을 지어내지 않는다. */}
+        {(item?.advanced || item?.tierAtResale || item?.minRoasAtResale != null) && (
+          <p className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 border-t border-neutral-100 pt-2 text-[11px] text-neutral-500 dark:border-neutral-800">
+            <span className="font-medium text-neutral-600 dark:text-neutral-400">
+              광고 집행 시
+            </span>
+            {item.advanced && (
+              <span>
+                (광고비 {(item.advanced.adRateUsed * 100).toFixed(0)}% 가정 ·{" "}
+                {won(item.advanced.adCost)}원) 마진{" "}
+                <strong
+                  className={
+                    item.advanced.withAd > 0
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-rose-600 dark:text-rose-400"
+                  }
+                >
+                  {item.advanced.withAd > 0 ? "+" : ""}
+                  {won(Math.round(item.advanced.withAd))}원
+                </strong>{" "}
+                ({(item.advanced.withAdRate * 100).toFixed(1)}%)
+              </span>
+            )}
+            {(item.advanced?.minRoas ?? item.minRoasAtResale) != null && (
+              <span>
+                · 최소 ROAS{" "}
+                {((item.advanced?.minRoas ?? item.minRoasAtResale)! * 100).toFixed(0)}%
+              </span>
+            )}
+            {(item.advanced?.tier ?? item.tierAtResale) && (
+              <span>· {(item.advanced?.tier ?? item.tierAtResale)!.label}</span>
+            )}
+            <span className="text-neutral-400">
+              최소 재판매가 기준 [계산] — 쿠팡 실판매가 아님
+            </span>
           </p>
         )}
 
@@ -312,6 +387,17 @@ export default function ItemPanel({
             {matching ? "대조 중…" : shown ? "다시 대조" : "시장가 대조 지금 실행"}
           </button>
           {shown && <span className="text-[11px] text-neutral-400">{shown.source}</span>}
+          {/* 🔴 저장 여부를 말한다 — 저장이 안 됐으면 새로고침에 사라진다는 뜻이다 */}
+          {match?.ok && match.persisted && (
+            <span className="text-[11px] text-emerald-600 dark:text-emerald-400">
+              저장됨 — 다음 방문에도 유지
+            </span>
+          )}
+          {match?.ok && match.persistWarning && (
+            <span className="text-[11px] text-amber-700 dark:text-amber-400">
+              {match.persistWarning}
+            </span>
+          )}
           {match && !match.ok && (
             <span className="text-[11px] text-amber-700 dark:text-amber-400">{match.reason}</span>
           )}
@@ -486,7 +572,7 @@ export default function ItemPanel({
           </span>
         ) : (
           <Link
-            href={`/products/new?no=${encodeURIComponent(no)}`}
+            href={newProductHref}
             className="rounded-lg bg-neutral-900 px-4 py-2 text-sm font-medium text-white dark:bg-white dark:text-neutral-900"
           >
             이 상품 등록 →

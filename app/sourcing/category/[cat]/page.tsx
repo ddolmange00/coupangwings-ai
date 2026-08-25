@@ -3,6 +3,7 @@ import { categoryKeywords, REPORT_SCOPE_LABEL, type CategoryKeywordRow } from "@
 import { cachedSync } from "@/lib/coupangCache";
 import KeywordRow from "./KeywordRow";
 import { compact } from "@/app/sourcing/CategoryReport";
+import { ensureSourcingDb } from "@/lib/sourcingCollector";
 
 export const dynamic = "force-dynamic";
 
@@ -33,6 +34,7 @@ export default async function CategoryDetail({
   params: Promise<{ cat: string }>;
   searchParams: Promise<{ cat2?: string }>;
 }) {
+  ensureSourcingDb();
   // ⚠️ 실측(2026-08-03): params 는 **퍼센트 인코딩된 채로** 들어온다(디코드를 빼니
   //    "스포츠/레져"가 0건이 됐다). 다만 잘못된 '%' 는 URIError → 500 이므로 안전 디코드한다.
   //    searchParams 는 이미 디코드돼 오지만 같은 함수를 태워도 무해하다(정상 문자열은 그대로).

@@ -1,9 +1,10 @@
-import { confirmedSupply, gateSummary, collectRuns, bestMatches } from "@/lib/db";
+import { confirmedSupply, gateSummary, collectRuns, bestMatches, latestCompetition } from "@/lib/db";
 import { cachedSync } from "@/lib/coupangCache";
-import { calcMargin, DEFAULT_CATEGORY_FEE, PAYMENT_FEE_RATE, VAT_RATE } from "@/lib/margin";
+import { calcMargin, calcAdvanced, DEFAULT_CATEGORY_FEE, PAYMENT_FEE_RATE, VAT_RATE } from "@/lib/margin";
 import { aovGrade, ordersNeeded, priceComparable, manwon } from "@/lib/goal";
 import { readSettings } from "@/lib/settings";
 import Link from "next/link";
+import WatchToggle from "./WatchToggle";
 
 const won = (n: number) => n.toLocaleString("ko-KR");
 const FEE_PCT = ((DEFAULT_CATEGORY_FEE + PAYMENT_FEE_RATE) * (1 + VAT_RATE) * 100).toFixed(1);
@@ -14,10 +15,12 @@ const FEE_PCT = ((DEFAULT_CATEGORY_FEE + PAYMENT_FEE_RATE) * (1 + VAT_RATE) * 10
  */
 const TIER_LABEL: Record<string, string> = {
   keywords: "수요",
+  watchlist: "후보 선별",
   supply: "공급",
   market: "시장가",
   category: "분류",
   match: "상품매칭",
+  signals: "변화 신호",
 };
 
 /** 숫자를 읽기 쉬운 크기로 — 42만처럼 */
@@ -48,6 +51,9 @@ export default function Pipeline() {
   const bmRes = cachedSync("sourcing:bestMatches", () => bestMatches()).data;
   const bm = bmRes.ok ? bmRes.data : {};
   const bmReason = bmRes.ok ? null : bmRes.reason;
+  // 경쟁 강도 근거(설계 C7) — "왜 이 상품인가" 한 줄의 재료. 없으면 그 줄은 말하지 않는다.
+  const compRes = cachedSync("sourcing:latestCompetition", () => latestCompetition()).data;
+  const comp = compRes.ok ? compRes.data : {};
 
   if (!gate) {
     // 🔴 "저장소를 열지 못했습니다"라고 뭉뚱그리지 않는다 — 실제 사유를 그대로 보여준다
@@ -100,82 +106,82 @@ export default function Pipeline() {
             shippingBearer: shipWho,
           })
         : null;
+    // 광고비 반영(설계 C4) — 카드에서도 "광고 태울 여력"이 함께 보인다. 산식은 margin.ts SSOT.
+    const adv =
+      sell && cmp.ok
+        ? calcAdvanced({
+            sellPrice: sell,
+            costPrice: cost,
+            shippingFee: shipFee,
+            shippingBearer: shipWho,
+          })
+        : null;
+    const compInfo = comp[r.keyword];
+    // 점수가 높을수록 출처·리뷰가 붙어 치열한 시장이다. 컷: 70 치열 / 40 여유.
+    const competitionLabel = !compInfo
+      ? null
+      : compInfo.value >= 70
+        ? "경쟁 치열"
+        : compInfo.value >= 40
+          ? "경쟁 보통"
+          : "경쟁 여유";
     // 배지와 툴팁이 서로 다른 가격을 근거로 삼으면 안 된다(적대 검수 B-19) — 기준을 하나로.
     const aovBase = mk ? sell : be;
-    return { r, cost, shipBorne, be, mk, cmp, match, sell, aovBase, aov: aovGrade(aovBase, target) };
+    return {
+      r,
+      cost,
+      shipBorne,
+      be,
+      mk,
+      cmp,
+      match,
+      sell,
+      aovBase,
+      aov: aovGrade(aovBase, target),
+      adv,
+      compInfo,
+      competitionLabel,
+    };
   });
 
   // 목표 매출이 개당 이익 × 판매량이므로 **개당 순이익이 큰 쪽이 유리하다**(CLAUDE.md §1).
   // 마진을 아는 것을 먼저 세우고, 그 안에서 순이익 순으로 정렬한다.
   cards.sort((a, b) => (b.mk?.margin ?? -Infinity) - (a.mk?.margin ?? -Infinity));
+  const profitableCards = cards.filter((card) => card.mk && card.mk.margin > 0);
+  const actionableCards = profitableCards.length > 0 ? profitableCards : cards.slice(0, 3);
+  const actionableKeywords = new Set(actionableCards.map((card) => card.r.keyword));
+  const reviewCards = cards.filter((card) => !actionableKeywords.has(card.r.keyword));
 
   // 하단 문구를 실제 수집 상태에서 파생시키기 위한 실측값
   const withMarket = cards.filter((c) => c.sell > 0).length;
 
   return (
     <section className="space-y-5">
-      {/* ── 게이트 요약 ─────────────────────────── */}
-      <div className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-base font-semibold">추적 대상 선별</h2>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="text-base font-semibold">지금 볼 후보</h2>
+          <p className="mt-1 text-sm text-neutral-500">
+            공급과 시장가가 확인된 후보 중 개당 순이익이 큰 순서입니다.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
           {running && (
             <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-950/50 dark:text-blue-300">
               수집 중 {won(running.seeds_ok)}/{won(running.seeds_total)}
             </span>
           )}
+          <div className="flex overflow-hidden rounded-lg border border-neutral-200 bg-white text-xs dark:border-neutral-800 dark:bg-neutral-900">
+            <span className="px-3 py-2 text-emerald-600 dark:text-emerald-400">
+              소싱 가능 <b className="tabular-nums">{won(confirmed)}</b>
+            </span>
+            <span className="border-l border-neutral-100 px-3 py-2 text-neutral-500 dark:border-neutral-800">
+              확인 대기 <b className="tabular-nums">{won(candidate)}</b>
+            </span>
+            <span className="border-l border-neutral-100 px-3 py-2 text-neutral-400 dark:border-neutral-800">
+              제외 <b className="tabular-nums">{won(rejected)}</b>
+            </span>
+          </div>
         </div>
-        <p className="mt-1 text-sm text-neutral-500">
-          검색량이 많아도 팔 물건이 없으면 소용없습니다. 공급건수로 걸러냅니다.
-        </p>
-
-        <div className="mt-4 flex items-stretch gap-1">
-          {[
-            { n: confirmed, label: "소싱 가능", bar: "bg-emerald-500", text: "text-emerald-600 dark:text-emerald-400" },
-            { n: candidate, label: "확인 대기", bar: "bg-neutral-300 dark:bg-neutral-700", text: "text-neutral-500" },
-            { n: rejected, label: "제외됨", bar: "bg-neutral-200 dark:bg-neutral-800", text: "text-neutral-400" },
-          ].map((s) => (
-            <div key={s.label} className="flex-1">
-              <div className={`h-1.5 rounded-full ${s.bar}`} />
-              <div className={`mt-2 text-xl font-semibold tabular-nums ${s.text}`}>{won(s.n)}</div>
-              <div className="text-xs text-neutral-500">{s.label}</div>
-            </div>
-          ))}
-        </div>
-
-        {gate.rejected.length > 0 && (
-          <details className="mt-4 border-t border-neutral-100 pt-3 dark:border-neutral-800">
-            <summary className="cursor-pointer text-xs text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300">
-              검색량 상위인데 제외된 것 보기 — 왜 버렸는지 남깁니다
-            </summary>
-            <ul className="mt-2 space-y-1">
-              {gate.rejected.map((x) => (
-                <li key={x.keyword} className="flex items-baseline gap-2 text-xs">
-                  <span className="w-24 shrink-0 font-medium">{x.keyword}</span>
-                  <span className="w-16 shrink-0 text-right tabular-nums text-neutral-500">
-                    {compact(x.base_qc)}회
-                  </span>
-                  <span className="text-neutral-400">{x.gate_note}</span>
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
-      </div>
-
-      {/* ── 손익분기 카드 ─────────────────────────── */}
-      <div>
-        <h2 className="text-base font-semibold">개당 순이익</h2>
-        <p className="mt-1 text-sm text-neutral-500">
-          시장가(다나와 절사 중앙값)에서 매입가·배송비·수수료 {FEE_PCT}% 를 뺀 값입니다.
-          순이익이 큰 순으로 정렬했습니다 — {manwon(target)}원은 개당 이익 × 판매량이고, 판매량은 노동입니다.
-        </p>
-        {/* 🔴 상품단위 매칭이 없으면 왜 없는지 말한다 — 조용히 키워드 대표값만 쓰지 않는다 */}
-        {bmReason && (
-          <p className="mt-2 rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs text-neutral-600 dark:border-neutral-800 dark:bg-neutral-800/40 dark:text-neutral-400">
-            상품단위 대조 미적용 — {bmReason} · 그때까지는 키워드 대표값 + 5배 게이트로
-            판정합니다(SOURCING §2.7.2).
-          </p>
-        )}
       </div>
 
       {supplyReason ? (
@@ -195,18 +201,49 @@ export default function Pipeline() {
         </div>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {cards.map(({ r, cost, shipBorne, be, mk, cmp, match, sell, aovBase, aov }) => (
-            <Link
+          {actionableCards.map(({ r, cost, shipBorne, be, mk, cmp, match, sell, aovBase, aov, adv, compInfo, competitionLabel }) => (
+            <div
               key={r.keyword}
-              href={`/sourcing/${encodeURIComponent(r.keyword)}`}
-              className="block rounded-2xl border border-neutral-200 bg-white p-4 transition hover:border-neutral-400 hover:shadow-sm dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-neutral-600"
+              className="overflow-hidden rounded-2xl border border-neutral-200 bg-white transition hover:border-neutral-400 hover:shadow-sm dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-neutral-600"
             >
+              <Link
+                href={`/sourcing/${encodeURIComponent(r.keyword)}`}
+                className="block p-4"
+              >
               <div className="flex items-baseline justify-between gap-2">
                 <span className="truncate text-sm font-semibold">{r.keyword}</span>
                 <span className="shrink-0 text-xs text-neutral-400">
                   월 {compact(r.base_qc)}회 검색
                 </span>
               </div>
+
+              {/* 근거 요약 한 줄(설계 C7/E2) — 숫자 나열보다 판단 이유가 먼저 읽힌다 */}
+              <p className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-neutral-500">
+                <span>공급 {won(r.supply_count)}건</span>
+                {mk && (
+                  <>
+                    <span className="text-neutral-300 dark:text-neutral-700">·</span>
+                    <span className={adv && adv.withAd <= 0 ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400"}>
+                      광고 포함 마진{" "}
+                      {adv
+                        ? `${adv.withAd > 0 ? "+" : ""}${won(adv.withAd)}원`
+                        : `${mk.margin > 0 ? "+" : ""}${won(mk.margin)}원`}
+                      {adv && adv.minRoas != null ? ` · 최소 ROAS ${Math.round(adv.minRoas * 100).toLocaleString()}%` : ""}
+                    </span>
+                  </>
+                )}
+                {competitionLabel && (
+                  <>
+                    <span className="text-neutral-300 dark:text-neutral-700">·</span>
+                    <span title={compInfo.note}>{competitionLabel}</span>
+                  </>
+                )}
+                {r.watch_status === "starred" && (
+                  <span className="rounded-full bg-amber-100 px-1.5 py-0.5 font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                    ★ 확정
+                  </span>
+                )}
+              </p>
 
               {/* 시장가를 알면 그것이 주인공 — 손익분기가는 아래 근거로 내린다 */}
               <div className="mt-3 flex items-baseline gap-1.5">
@@ -350,73 +387,162 @@ export default function Pipeline() {
                   </>
                 )}
               </div>
-            </Link>
+              </Link>
+              {/* 사용자 판단 푸터 — 별표/숨김이 다음 수집 타깃에 누적된다(설계 B2).
+                  Link 안에 버튼을 넣지 않는다 — 인터랙티브 요소 중첩은 금지. */}
+              <div className="flex items-center justify-between gap-2 border-t border-neutral-100 px-4 py-2 dark:border-neutral-800">
+                <WatchToggle keyword={r.keyword} status={r.watch_status} size="sm" />
+                <Link
+                  href={`/sourcing/${encodeURIComponent(r.keyword)}`}
+                  className="text-[11px] text-neutral-400 underline-offset-2 hover:text-neutral-700 hover:underline dark:hover:text-neutral-300"
+                >
+                  심사 →
+                </Link>
+              </div>
+            </div>
           ))}
         </div>
       )}
 
-      {/* 🔴 위에서 시장가로 마진을 계산해놓고 아래서 "시장가를 못 가져온다"고 말하면 모순이다
-             (적대 검수 B-7). 실제 수집 상태에서 파생시킨다 — 하드코딩 금지. */}
-      <p className="text-xs leading-relaxed text-neutral-500">
-        {withMarket > 0 ? (
-          <>
-            <strong className="text-neutral-600 dark:text-neutral-400">시장가 출처</strong> —{" "}
-            {withMarket}/{cards.length}건은 다나와 절사 중앙값(배치 수집)입니다. 상세 화면을 열면
-            그 자리에서 라이브 시세를 다시 조회합니다. 쿠팡 셀러 API에는 타사 가격이 없어
-            가격비교 사이트를 씁니다.
-          </>
-        ) : (
-          <>
-            <strong className="text-neutral-600 dark:text-neutral-400">시장가 미수집</strong> —
-            아직 시장가가 모이지 않아 손익분기가로만 판정했습니다 — 키워드를 열면 그 자리에서
-            자동 조회하고, 위 <strong>최신 수집</strong>으로 한꺼번에 채울 수도 있습니다.
-            손익분기가는 매입가만으로 정확합니다.
-          </>
-        )}
-      </p>
-
-      {/* ── 수집 이력 ─────────────────────────── */}
-      <details className="rounded-2xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
-        <summary className="cursor-pointer text-sm font-medium">
-          수집 이력{" "}
-          <span className="ml-1 font-normal text-neutral-500">
-            공급 {gate.supplyDays}일 누적 · 실패를 숨기지 않습니다
-          </span>
-        </summary>
-        <table className="mt-3 w-full text-xs">
-          <thead className="text-left text-neutral-500">
-            <tr className="border-b border-neutral-100 dark:border-neutral-800">
-              <th className="pb-1.5 font-medium">단계</th>
-              <th className="pb-1.5 font-medium">날짜</th>
-              <th className="pb-1.5 text-right font-medium">성공/전체</th>
-              <th className="pb-1.5 text-right font-medium">실패</th>
-              <th className="pb-1.5 text-right font-medium">적재</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-neutral-50 dark:divide-neutral-800/60">
-            {runs.map((x) => (
-              <tr key={x.run_id}>
-                <td className="py-1.5">
-                  {x.finished_at ? "완료" : "진행 중"} {TIER_LABEL[x.tier] ?? x.tier}
-                </td>
-                <td className="py-1.5 text-neutral-500">{x.snapshot_date}</td>
-                <td className="py-1.5 text-right tabular-nums">
-                  {won(x.seeds_ok)}/{won(x.seeds_total)}
-                </td>
-                <td
-                  className={`py-1.5 text-right tabular-nums ${
-                    x.seeds_failed > 0 ? "text-rose-600 dark:text-rose-400" : "text-neutral-400"
-                  }`}
-                >
-                  {x.seeds_failed}
-                </td>
-                <td className="py-1.5 text-right tabular-nums text-neutral-500">
-                  {won(x.rows_written)}
-                </td>
-              </tr>
+      {!supplyReason && reviewCards.length > 0 && (
+        <details className="group overflow-hidden rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3.5 text-sm font-medium">
+            <span>
+              추가 확인이 필요한 후보
+              <span className="ml-2 font-normal text-neutral-400">{reviewCards.length}개 · 적자 또는 가격 비교 미완료</span>
+            </span>
+            <span className="text-neutral-400 transition group-open:rotate-180">⌄</span>
+          </summary>
+          <div className="divide-y divide-neutral-100 border-t border-neutral-100 dark:divide-neutral-800 dark:border-neutral-800">
+            {reviewCards.map(({ r, cost, be, mk, cmp, sell }) => (
+              <Link
+                key={r.keyword}
+                href={`/sourcing/${encodeURIComponent(r.keyword)}`}
+                className="grid gap-2 px-4 py-3 text-sm transition hover:bg-neutral-50 sm:grid-cols-[minmax(0,1fr)_8rem_1fr] sm:items-center dark:hover:bg-neutral-800/40"
+              >
+                <div className="min-w-0">
+                  <p className="truncate font-medium">{r.keyword}</p>
+                  <p className="text-[11px] text-neutral-400">월 {compact(r.base_qc)}회 · 공급 {won(r.supply_count)}건</p>
+                </div>
+                <p className={`font-semibold tabular-nums ${mk && mk.margin < 0 ? "text-rose-600 dark:text-rose-400" : "text-neutral-600 dark:text-neutral-300"}`}>
+                  {mk ? `${mk.margin > 0 ? "+" : ""}${won(mk.margin)}원/개` : `본전 ${won(be)}원`}
+                </p>
+                <p className="text-xs text-neutral-500 sm:text-right">
+                  {mk
+                    ? "현재 시장가 기준 적자"
+                    : sell > 0 && !cmp.ok
+                      ? cmp.reason
+                      : `시장가 미수집 · 매입 ${won(cost)}원`}
+                </p>
+              </Link>
             ))}
-          </tbody>
-        </table>
+          </div>
+        </details>
+      )}
+
+      {/* ── 판정 기준·수집 상태 — 부가 정보는 전부 여기 한 곳에 접는다(화면 정리 2026-08-17) ── */}
+      <details className="group overflow-hidden rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3.5 text-sm font-medium">
+          <span>
+            판정 기준 · 수집 상태
+            <span className="ml-2 font-normal text-neutral-400">
+              수수료 {FEE_PCT}% · 공급 {gate.supplyDays}일 누적
+            </span>
+          </span>
+          <span className="text-neutral-400 transition group-open:rotate-180">⌄</span>
+        </summary>
+        <div className="space-y-4 border-t border-neutral-100 p-4 text-xs text-neutral-500 dark:border-neutral-800">
+          <p>
+            마진 = 시장가 − 매입가 − 배송비 − 수수료 {FEE_PCT}%(보수적 상한). 개당 순이익이 큰
+            순서로 정렬합니다.
+          </p>
+
+          {/* 🔴 위에서 시장가로 마진을 계산해놓고 "시장가를 못 가져온다"고 말하면 모순이다
+                 (적대 검수 B-7). 실제 수집 상태에서 파생시킨다 — 하드코딩 금지. */}
+          <p className="leading-relaxed">
+            {withMarket > 0 ? (
+              <>
+                <strong className="text-neutral-600 dark:text-neutral-400">시장가 출처</strong> —{" "}
+                {withMarket}/{cards.length}건은 저장된 시장 가격 분포입니다. 키워드 상세를 열었을
+                때 그날 스냅샷이 없으면 Bright Data → SerpApi → 다나와 순서로 한 번 조회해
+                저장합니다(이미 오늘 것이 있으면 다시 부르지 않습니다). 쿠팡 셀러 API에는 타사
+                가격이 없어 별도 시장가 공급자 체인을 씁니다.
+              </>
+            ) : (
+              <>
+                <strong className="text-neutral-600 dark:text-neutral-400">시장가 미수집</strong> —
+                아직 시장가가 모이지 않아 손익분기가로만 판정했습니다 — 키워드를 열면 그 키워드
+                하나를 그 자리에서 조회해 저장하고, 위 <strong>최신 수집</strong>으로 후보 전체를
+                한꺼번에 채울 수도 있습니다. 손익분기가는 매입가만으로 정확합니다.
+              </>
+            )}
+          </p>
+
+          {/* 🔴 상품단위 매칭이 없으면 왜 없는지 말한다 — 조용히 키워드 대표값만 쓰지 않는다 */}
+          {bmReason && (
+            <p className="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-neutral-600 dark:border-neutral-800 dark:bg-neutral-800/40 dark:text-neutral-400">
+              상품단위 대조 미적용 — {bmReason} · 그때까지는 키워드 대표값 + 5배 게이트로
+              판정합니다(SOURCING §2.7.2).
+            </p>
+          )}
+
+          {gate.rejected.length > 0 && (
+            <div>
+              <p className="font-medium text-neutral-600 dark:text-neutral-400">선별 제외 사유</p>
+              <ul className="mt-1.5 space-y-1">
+                {gate.rejected.map((x) => (
+                  <li key={x.keyword} className="flex items-baseline gap-2">
+                    <span className="w-24 shrink-0 font-medium">{x.keyword}</span>
+                    <span className="w-16 shrink-0 text-right tabular-nums">
+                      {compact(x.base_qc)}회
+                    </span>
+                    <span className="text-neutral-400">{x.gate_note}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div>
+            <p className="font-medium text-neutral-600 dark:text-neutral-400">
+              수집 이력 <span className="font-normal text-neutral-400">실패를 숨기지 않습니다</span>
+            </p>
+            <table className="mt-1.5 w-full">
+              <thead className="text-left text-neutral-500">
+                <tr className="border-b border-neutral-100 dark:border-neutral-800">
+                  <th className="pb-1.5 font-medium">단계</th>
+                  <th className="pb-1.5 font-medium">날짜</th>
+                  <th className="pb-1.5 text-right font-medium">성공/전체</th>
+                  <th className="pb-1.5 text-right font-medium">실패</th>
+                  <th className="pb-1.5 text-right font-medium">적재</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-50 dark:divide-neutral-800/60">
+                {runs.map((x) => (
+                  <tr key={x.run_id}>
+                    <td className="py-1.5">
+                      {x.finished_at ? "완료" : "진행 중"} {TIER_LABEL[x.tier] ?? x.tier}
+                    </td>
+                    <td className="py-1.5 text-neutral-500">{x.snapshot_date}</td>
+                    <td className="py-1.5 text-right tabular-nums">
+                      {won(x.seeds_ok)}/{won(x.seeds_total)}
+                    </td>
+                    <td
+                      className={`py-1.5 text-right tabular-nums ${
+                        x.seeds_failed > 0 ? "text-rose-600 dark:text-rose-400" : "text-neutral-400"
+                      }`}
+                    >
+                      {x.seeds_failed}
+                    </td>
+                    <td className="py-1.5 text-right tabular-nums text-neutral-500">
+                      {won(x.rows_written)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
       </details>
     </section>
   );

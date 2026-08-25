@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import SupplyDetailPanel from "./SupplyPanel";
 
 export interface KeywordRow {
@@ -12,7 +13,18 @@ export interface KeywordRow {
   pl_avg_depth: number;
   seed: string;
   gap_score: number;
+  /** 기회 점수(lib/keywordScore) — 서버가 계산해 내려준다 */
+  opp_score?: number;
+  opp_grade?: string;
+  opp_note?: string;
 }
+
+const GRADE_STYLE: Record<string, string> = {
+  A: "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400",
+  B: "bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-400",
+  C: "bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-400",
+  D: "bg-neutral-100 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400",
+};
 
 const COMP_STYLE: Record<string, string> = {
   높음: "bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-400",
@@ -43,7 +55,14 @@ export default function SourcingRow({ row, max }: { row: KeywordRow; max: number
             >
               ›
             </span>
-            <span className="font-medium">{row.keyword}</span>
+            {/* 행 클릭은 펼침(가격 훑기), 키워드명 클릭은 심사 화면 직행 — 두 의도를 모두 지원한다(설계 A1/D1). */}
+            <Link
+              href={`/sourcing/${encodeURIComponent(row.keyword)}`}
+              onClick={(e) => e.stopPropagation()}
+              className="font-medium underline-offset-2 transition hover:text-neutral-900 hover:underline dark:hover:text-white"
+            >
+              {row.keyword}
+            </Link>
           </div>
         </td>
         <td className="w-[38%] py-2.5 pr-4">
@@ -60,6 +79,16 @@ export default function SourcingRow({ row, max }: { row: KeywordRow; max: number
           </div>
         </td>
         <td className="py-2.5 pr-4 text-center">
+          {row.opp_grade && (
+            <span
+              title={row.opp_note}
+              className={`rounded px-1.5 py-0.5 text-xs font-semibold ${GRADE_STYLE[row.opp_grade] ?? ""}`}
+            >
+              {row.opp_grade} {row.opp_score}
+            </span>
+          )}
+        </td>
+        <td className="py-2.5 pr-4 text-center">
           <span className={`rounded px-1.5 py-0.5 text-xs ${COMP_STYLE[row.comp_idx] ?? ""}`}>
             {row.comp_idx}
           </span>
@@ -68,7 +97,7 @@ export default function SourcingRow({ row, max }: { row: KeywordRow; max: number
       </tr>
       {open && (
         <tr>
-          <td colSpan={4} className="bg-neutral-50 px-4 pb-4 dark:bg-neutral-800/30">
+          <td colSpan={5} className="bg-neutral-50 px-4 pb-4 dark:bg-neutral-800/30">
             <SupplyDetailPanel keyword={row.keyword} />
           </td>
         </tr>
