@@ -229,50 +229,83 @@ function CategoryExplorer() {
       </p>
     );
   }
-  const groups = new Map<string, typeof bySeed>();
+  // 대주제(cat1) → 중주제(cat2) → 소주제(seed) 3단 — 소주제 수백 개를 한 벽으로 쏟지 않는다
+  //(대표님 2026-08-26 "소주제가 너무 많다"). 트리는 쿠팡 분류 원본(seed_universe path)에서 왔다.
+  const byCat1 = new Map<string, Map<string, typeof bySeed>>();
   for (const t of bySeed) {
-    const key = t.cat1 ?? "기타";
-    const arr = groups.get(key) ?? [];
+    const c1 = t.cat1 ?? "기타";
+    const c2 = t.cat2 && t.cat2 !== c1 ? t.cat2 : "일반";
+    const mid = byCat1.get(c1) ?? new Map<string, typeof bySeed>();
+    const arr = mid.get(c2) ?? [];
     arr.push(t);
-    groups.set(key, arr);
+    mid.set(c2, arr);
+    byCat1.set(c1, mid);
   }
-  const sorted = [...groups.entries()].sort(
-    (a, b) => b[1].reduce((s, x) => s + x.totalQc, 0) - a[1].reduce((s, x) => s + x.totalQc, 0),
-  );
+  const qcOfMid = (mid: Map<string, typeof bySeed>) =>
+    [...mid.values()].flat().reduce((s, x) => s + x.totalQc, 0);
+  const cat1Sorted = [...byCat1.entries()].sort((a, b) => qcOfMid(b[1]) - qcOfMid(a[1]));
 
   return (
     <section className="rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
       <div className="flex items-baseline justify-between border-b border-neutral-100 px-4 py-3 dark:border-neutral-800">
         <h2 className="text-sm font-semibold">카테고리 탐색</h2>
         <span className="text-[11px] text-neutral-400">
-          등록 카테고리 → 소주제 → 키워드 · 소주제 {bySeed.length}개
+          대주제 → 중주제 → 소주제 → 키워드 · 소주제 {bySeed.length}개
         </span>
       </div>
       <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
-        {sorted.map(([cat1, seeds]) => (
-          <details key={cat1} className="group">
-            <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-2.5 text-sm transition hover:bg-neutral-50 dark:hover:bg-neutral-800/40">
-              <span className="font-medium">{cat1}</span>
-              <span className="flex items-center gap-3 text-[11px] text-neutral-400">
-                <span>소주제 {seeds.length} · 월 노출 합 {compactQc(seeds.reduce((s, x) => s + x.totalQc, 0))}</span>
-                <span className="transition group-open:rotate-180">⌄</span>
-              </span>
-            </summary>
-            <div className="flex flex-wrap gap-1.5 px-4 pb-3.5 pt-0.5">
-              {seeds.map((t) => (
-                <a
-                  key={t.seed}
-                  href={`/sourcing/keywords?seed=${encodeURIComponent(t.seed)}`}
-                  title={`${t.path || t.seed} · 키워드 ${t.candidates.toLocaleString("ko-KR")}개`}
-                  className="rounded-lg border border-neutral-200 px-2.5 py-1 text-xs text-neutral-700 transition hover:border-neutral-400 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:border-neutral-500 dark:hover:bg-neutral-800"
-                >
-                  {t.seed}
-                  <span className="ml-1.5 tabular-nums text-neutral-400">{compactQc(t.totalQc)}</span>
-                </a>
-              ))}
-            </div>
-          </details>
-        ))}
+        {cat1Sorted.map(([cat1, mid]) => {
+          const midSorted = [...mid.entries()].sort(
+            (a, b) =>
+              b[1].reduce((s, x) => s + x.totalQc, 0) - a[1].reduce((s, x) => s + x.totalQc, 0),
+          );
+          const seedCount = [...mid.values()].flat().length;
+          return (
+            <details key={cat1} className="group/c1">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-2.5 text-sm transition hover:bg-neutral-50 dark:hover:bg-neutral-800/40">
+                <span className="font-semibold">{cat1}</span>
+                <span className="flex items-center gap-3 text-[11px] text-neutral-400">
+                  <span>
+                    중주제 {midSorted.length} · 소주제 {seedCount} · 월 노출 합{" "}
+                    {compactQc(qcOfMid(mid))}
+                  </span>
+                  <span className="transition group-open/c1:rotate-180">⌄</span>
+                </span>
+              </summary>
+              <div className="space-y-1 px-4 pb-3">
+                {midSorted.map(([cat2, seeds]) => (
+                  <details key={cat2} className="group/c2 rounded-lg border border-neutral-100 dark:border-neutral-800">
+                    <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-3 py-2 text-[13px] transition hover:bg-neutral-50 dark:hover:bg-neutral-800/40">
+                      <span className="font-medium text-neutral-700 dark:text-neutral-300">{cat2}</span>
+                      <span className="flex items-center gap-2 text-[11px] text-neutral-400">
+                        <span>
+                          소주제 {seeds.length} ·{" "}
+                          {compactQc(seeds.reduce((s, x) => s + x.totalQc, 0))}
+                        </span>
+                        <span className="transition group-open/c2:rotate-180">⌄</span>
+                      </span>
+                    </summary>
+                    <div className="flex flex-wrap gap-1.5 px-3 pb-2.5 pt-0.5">
+                      {seeds.map((t) => (
+                        <a
+                          key={t.seed}
+                          href={`/sourcing/keywords?seed=${encodeURIComponent(t.seed)}`}
+                          title={`${t.path || t.seed} · 키워드 ${t.candidates.toLocaleString("ko-KR")}개`}
+                          className="rounded-lg border border-neutral-200 px-2.5 py-1 text-xs text-neutral-700 transition hover:border-neutral-400 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:border-neutral-500 dark:hover:bg-neutral-800"
+                        >
+                          {t.seed}
+                          <span className="ml-1.5 tabular-nums text-neutral-400">
+                            {compactQc(t.totalQc)}
+                          </span>
+                        </a>
+                      ))}
+                    </div>
+                  </details>
+                ))}
+              </div>
+            </details>
+          );
+        })}
       </div>
     </section>
   );

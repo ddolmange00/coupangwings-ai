@@ -7,6 +7,8 @@ import { keywordTool, toInt, type KeywordRow } from "./naver";
 import { readSettings, DEFAULT_LLM_CLASSIFY_LIMIT } from "./settings";
 import { loadCoupangCategoryTree } from "./sourcingCategoryTree";
 import {
+  assignTopicSeed,
+  prepareTopicIndex,
   buildCategorySeedUniverse,
   filterSeedsByFocus,
   mergeCustomSeeds,
@@ -93,6 +95,7 @@ export function ensureSourcingDb(): void {
         confidence REAL,
         is_product INTEGER,
         sourcing_fit INTEGER,
+        topic_seed TEXT,
         product_note TEXT,
         classified_at TEXT NOT NULL DEFAULT ''
       );
@@ -138,6 +141,7 @@ export function ensureSourcingDb(): void {
     };
     addColumn("keyword_category", "product_note", "TEXT");
     addColumn("keyword_category", "sourcing_fit", "INTEGER");
+    addColumn("keyword_category", "topic_seed", "TEXT");
     addColumn("keyword_category", "classified_at", "TEXT NOT NULL DEFAULT ''");
     addColumn("seed_universe", "cat1", "TEXT");
     addColumn("seed_universe", "cat2", "TEXT");
@@ -295,6 +299,39 @@ async function collectSeed(seed: string) {
     last = await keywordTool([seed]);
   }
   return last;
+}
+
+/** 최신 스냅샷 키워드 전체에 topic_seed(포함 최장일치)를 채운다 — 실측 3초/10만행. */
+function assignTopicsForSnapshot(db: DatabaseSync, snapshotDate: string): number {
+  const index = prepareTopicIndex(
+    (db.prepare("SELECT seed FROM seed_universe WHERE active=1").all() as { seed: string }[]).map(
+      (r) => r.seed,
+    ),
+  );
+  if (index.length === 0) return 0;
+  const rows = db
+    .prepare("SELECT keyword FROM keyword_daily WHERE snapshot_date=?")
+    .all(snapshotDate) as { keyword: string }[];
+  const upsert = db.prepare(`
+    INSERT INTO keyword_category(keyword, cat1, topic_seed, classified_at)
+    VALUES(@keyword, '', @topicSeed, '')
+    ON CONFLICT(keyword) DO UPDATE SET topic_seed=excluded.topic_seed
+  `);
+  let assigned = 0;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    for (const row of rows) {
+      const topicSeed = assignTopicSeed(row.keyword, index);
+      if (!topicSeed) continue;
+      upsert.run({ keyword: row.keyword, topicSeed });
+      assigned += 1;
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  return assigned;
 }
 
 async function classifyTopKeywords(
@@ -457,6 +494,10 @@ export async function runSourcingCollection(onProgress?: ProgressListener): Prom
       emit("keywords");
       await delay(THROTTLE_MS);
     }
+
+    // 소주제 재배정 — 발굴 시드가 아니라 이름을 품은 시드로(말랑이키링→키링).
+    // LLM 없이 결정적이라 수집마다 같은 결과다. 못 찾은 키워드는 발굴 시드 폴백(소비처 COALESCE).
+    assignTopicsForSnapshot(db, snapshotDate);
 
     try {
       emit("category");

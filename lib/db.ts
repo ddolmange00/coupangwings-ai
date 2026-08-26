@@ -127,6 +127,14 @@ function unfitExists(db: DB, keywordExpr: string): string {
                       WHERE c.keyword = ${keywordExpr} AND (${conds.join(" OR ")}))`;
 }
 
+/** 키워드의 소주제 — 재배정(topic_seed)이 있으면 그것, 없으면 발굴 시드 폴백.
+ *  kdAlias = keyword_daily(또는 seed 를 가진 테이블) 별칭. 컬럼 미존재 DB 는 발굴 시드만. */
+function topicSeedExpr(db: DB, kdAlias: string): string {
+  return columnExists(db, "keyword_category", "topic_seed")
+    ? `COALESCE(NULLIF((SELECT tc.topic_seed FROM keyword_category tc WHERE tc.keyword = ${kdAlias}.keyword), ''), ${kdAlias}.seed)`
+    : `${kdAlias}.seed`;
+}
+
 function latestSnapshot(db: DB): string | null {
   const r = db.prepare("SELECT MAX(snapshot_date) AS d FROM keyword_daily").get() as {
     d: string | null;
@@ -216,12 +224,14 @@ export function sourcingCandidates(
         };
     if (!searching && f.commercialOnly) where.push("(mobile_clk > 0 OR pc_clk > 0)");
     if (!searching && f.seed) {
-      where.push("seed = @seed");
+      // 소주제 필터 = 재배정(topic_seed) 우선 — "말랑이키링"은 발굴 시드가 무엇이든 키링에 뜬다
+      where.push(`${topicSeedExpr(db, "keyword_daily")} = @seed`);
       params.seed = f.seed;
     }
     return db
       .prepare(
-        `SELECT keyword, total_qc, pc_qc, mobile_qc, comp_idx, pl_avg_depth, seed,
+        `SELECT keyword, total_qc, pc_qc, mobile_qc, comp_idx, pl_avg_depth,
+                ${topicSeedExpr(db, "keyword_daily")} AS seed,
                 mobile_clk, pc_clk,
                 CAST(total_qc AS REAL) / NULLIF(pl_avg_depth, 0) AS gap_score
          FROM keyword_daily
@@ -372,13 +382,17 @@ export function topicKeywords(seed: string): DbResult<TopicKeywordRow[]> {
         .get() as { d: string | null }
     ).d;
     if (!latestDate) return [];
+    // 소주제 판정 = 재배정 우선, 없으면 발굴 시드(watchlist.seed) — '미지정' 라벨 유지
+    const wTopic = columnExists(db, "keyword_category", "topic_seed")
+      ? `COALESCE(NULLIF((SELECT tc.topic_seed FROM keyword_category tc WHERE tc.keyword = w.keyword), ''), NULLIF(w.seed,''), '미지정')`
+      : `COALESCE(NULLIF(w.seed,''),'미지정')`;
     const kwRows = db
       .prepare(
         `SELECT w.keyword, w.status, w.gate_note,
                 k.total_qc AS base_qc, k.comp_idx, k.pl_avg_depth
          FROM watchlist w JOIN keyword_daily k
            ON k.keyword=w.keyword AND k.snapshot_date=@latest
-         WHERE COALESCE(NULLIF(w.seed,''),'미지정') = @seed
+         WHERE ${wTopic} = @seed
            AND w.active = 1 AND w.status IN ('candidate','confirmed','starred')
          ORDER BY k.total_qc DESC LIMIT 60`,
       )
@@ -396,7 +410,7 @@ export function topicKeywords(seed: string): DbResult<TopicKeywordRow[]> {
         `SELECT kd.keyword, kd.snapshot_date, kd.total_qc
          FROM keyword_daily kd
          JOIN watchlist w ON w.keyword = kd.keyword
-         WHERE COALESCE(NULLIF(w.seed,''),'미지정') = @seed
+         WHERE ${wTopic} = @seed
          ORDER BY kd.snapshot_date ASC`,
       )
       .all({ seed }) as unknown as { keyword: string; snapshot_date: string; total_qc: number }[];
@@ -471,7 +485,8 @@ export function confirmedSupply(limit = 60): DbResult<SupplyRow[]> {  return wit
          )
          SELECT ls.keyword, w.base_qc, ls.supply_count, ls.min_cost, ls.median_cost,
                 ls.ship_fee, ls.ship_bearer, ls.resale_min, w.gate_note, ls.snapshot_date,
-                ls.market AS supply_market, w.status AS watch_status, kd.seed AS seed,
+                ls.market AS supply_market, w.status AS watch_status,
+                ${topicSeedExpr(db, "kd")} AS seed,
                 ${marketCols}
          FROM ls
          JOIN watchlist w ON w.keyword = ls.keyword
@@ -1798,10 +1813,12 @@ export interface KeywordTrends {
 
 export interface SeedTreeRow {
   seed: string;
-  /** 쿠팡 대분류 — 없으면 "기타" 로 묶는다(빈 그룹 라벨 금지) */
+  /** 쿠팡 대분류(대주제) — 없으면 "기타" 로 묶는다(빈 그룹 라벨 금지) */
   cat1: string | null;
+  /** 쿠팡 중분류(중주제) — 대주제 안을 한 번 더 묶는다(대표님 2026-08-26 3단 트리) */
+  cat2: string | null;
   path: string;
-  /** 최신 스냅샷에서 이 시드로 발굴된 키워드 수 */
+  /** 최신 스냅샷에서 이 소주제에 **배정된** 키워드 수(topic_seed 우선, 발굴 시드 폴백) */
   candidates: number;
   /** 그 키워드들의 월 노출수 합 */
   totalQc: number;
@@ -1811,20 +1828,21 @@ export interface SeedTreeRow {
 export function activeSeedTree(): DbResult<SeedTreeRow[]> {
   return withDb((db) => {
     if (!tableExists(db, "seed_universe")) return [];
+    const expr = topicSeedExpr(db, "kd");
     return db
       .prepare(
-        `SELECT su.seed, su.cat1, su.path,
+        `SELECT su.seed, su.cat1, su.cat2, su.path,
                 COALESCE(k.n, 0) AS candidates,
                 COALESCE(k.qc, 0) AS totalQc
          FROM seed_universe su
          LEFT JOIN (
-           SELECT seed, COUNT(*) AS n, SUM(total_qc) AS qc
-           FROM keyword_daily
-           WHERE snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_daily)
-           GROUP BY seed
-         ) k ON k.seed = su.seed
+           SELECT ${expr} AS topic, COUNT(*) AS n, SUM(kd.total_qc) AS qc
+           FROM keyword_daily kd
+           WHERE kd.snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_daily)
+           GROUP BY topic
+         ) k ON k.topic = su.seed
          WHERE su.active = 1
-         ORDER BY su.cat1, COALESCE(k.qc, 0) DESC`,
+         ORDER BY su.cat1, su.cat2, COALESCE(k.qc, 0) DESC`,
       )
       .all() as unknown as SeedTreeRow[];
   });

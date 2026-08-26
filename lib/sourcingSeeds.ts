@@ -145,3 +145,32 @@ export function mergeCustomSeeds(categorySeeds: SourcingSeed[], customSeeds: str
   }
   return [...bySeed.values()];
 }
+
+/**
+ * 키워드 → 소주제(시드) 재배정 — "말랑이키링" 은 발굴 시드가 무엇이든 소주제 "키링" 이다
+ * (대표님 2026-08-26: 세부 키워드가 미리 짜둔 카테고리에 정확히 매칭돼야 한다).
+ * 규칙: 키워드가 **이름을 통째로 품은** 시드 중 가장 긴 것. 결정적이라 실행마다 안 뒤집힌다.
+ * 🔴 1글자 시드는 제외 — 실측에서 '헬스장→장', '전기차→차' 같은 오염이 나왔다(2026-08-26).
+ * 실측 커버 36.5%(재배정 1.8만) — 못 찾으면 null 을 주고 소비처가 발굴 시드로 폴백한다.
+ */
+export interface TopicIndexEntry {
+  seed: string;
+  norm: string;
+}
+
+/** 시드 정규화를 1회만 — 10만 키워드 × 수백 시드 배정의 성능 전제 */
+export function prepareTopicIndex(seeds: string[]): TopicIndexEntry[] {
+  return seeds
+    .map((seed) => ({ seed, norm: normalizeSeed(seed).toLowerCase() }))
+    .filter((x) => x.norm.length >= 2) // 1글자 시드 오염 차단
+    .sort((a, b) => b.norm.length - a.norm.length);
+}
+
+export function assignTopicSeed(keyword: string, index: TopicIndexEntry[]): string | null {
+  const nk = normalizeSeed(keyword).toLowerCase();
+  if (!nk) return null;
+  for (const entry of index) {
+    if (nk.includes(entry.norm)) return entry.seed; // 길이 내림차순이라 첫 일치가 최장
+  }
+  return null;
+}

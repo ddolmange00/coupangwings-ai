@@ -6,6 +6,8 @@ import {
   mergeCustomSeeds,
   parseCategoryTree,
   type CoupangCategoryNode,
+  assignTopicSeed,
+  prepareTopicIndex,
 } from "../lib/sourcingSeeds.ts";
 
 test("복합 카테고리명은 원형과 접미사 승계형을 모두 만든다", () => {
@@ -85,4 +87,13 @@ test("집중 수집 필터: 선택 카테고리에 걸리는 시드만 남기고
   assert.deepEqual(focused.map((s) => s.seed).sort(), ["주방수납", "커스텀시드"]);
   // 공백·표기 차이("주방 수납")도 정규화로 걸린다
   assert.equal(filterSeedsByFocus(seeds, ["주방 수납"]).length, 2);
+});
+
+test("소주제 재배정: 이름을 품은 가장 긴 시드로, 1글자 시드는 무시한다", () => {
+  const index = prepareTopicIndex(["장", "계산기", "캠핑", "키링", "나이프"]);
+  assert.equal(assignTopicSeed("말랑이키링", index), "키링");
+  assert.equal(assignTopicSeed("부가세계산기", index), "계산기");
+  assert.equal(assignTopicSeed("헬스장", index), null); // '장' 오염 금지
+  assert.equal(assignTopicSeed("글로벌 나이프", index), "나이프");
+  assert.equal(assignTopicSeed("말복", index), null); // 못 찾으면 발굴 시드 폴백
 });
