@@ -130,14 +130,23 @@ async function call<T>(
       cache: "no-store",
     });
     const text = await res.text();
-    if (!res.ok) return { ok: false, status: res.status, reason: text.slice(0, 300) };
+    if (!res.ok) {
+      // 🔴 본문 없는 HTTP 오류가 "도매꾹 조회 실패: " 처럼 사유 없이 뜨던 실사고(2026-08-26)
+      return {
+        ok: false,
+        status: res.status,
+        reason: text.slice(0, 300).trim() || `HTTP ${res.status} — 응답 본문 없음`,
+      };
+    }
     const json = JSON.parse(text);
     // 도매꾹은 HTTP 200 으로 에러를 돌려준다 — 조용히 넘기지 않는다
     if (json.errors) {
       return {
         ok: false,
         status: 200,
-        reason: `${json.errors.dcode ?? ""} ${json.errors.dmessage ?? json.errors.message}`.trim(),
+        reason:
+          `${json.errors.dcode ?? ""} ${json.errors.dmessage ?? json.errors.message ?? ""}`.trim() ||
+          "도매꾹이 오류를 반환했으나 사유를 주지 않았습니다",
       };
     }
     return { ok: true, data: json as T };

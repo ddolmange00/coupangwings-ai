@@ -25,19 +25,22 @@ export default async function SourcingKeywords({
   const sp = await searchParams;
   const preset = PRESETS.find((p) => p.key === sp.preset) ?? PRESETS[0];
   const q = sp.q?.trim() ?? "";
+  // 소주제로 들어온 화면 — 그 주제의 키워드 **전부**를 보여준다. 프리셋(월 3천+·깊이 5~8)을
+  // 그대로 걸면 대부분 걸러져 "조건에 맞는 키워드가 없습니다"가 떴다(대표님 실측 2026-08-26).
+  const seedView = !q && Boolean(sp.seed);
   const db = cachedSync("sourcing:dbStatus", () => dbStatus()).data;
 
   const candidates = cachedSync(
-    `sourcing:candidates:${preset.key}:${sp.seed ?? "*"}:${q || "*"}`,
+    `sourcing:candidates:${seedView ? "seed" : preset.key}:${sp.seed ?? "*"}:${q || "*"}`,
     () =>
       sourcingCandidates({
-        minVolume: preset.minVolume,
-        depthMin: preset.depthMin,
-        depthMax: preset.depthMax,
-        commercialOnly: preset.commercial,
+        minVolume: seedView ? 0 : preset.minVolume,
+        depthMin: seedView ? 0 : preset.depthMin,
+        depthMax: seedView ? 10 : preset.depthMax,
+        commercialOnly: seedView ? false : preset.commercial,
         seed: sp.seed || undefined,
         q: q || undefined,
-        limit: q ? 100 : 40,
+        limit: q || seedView ? 100 : 40,
       }),
   ).data;
   // 기회 점수 — 검색량 로그 캡 + 광고경쟁(깊이 대리) + 쇼핑성. "검색량 많다고 좋은 게
@@ -97,6 +100,7 @@ export default async function SourcingKeywords({
         <DirectPreviewCard q={q} />
       ) : (
         <>
+        {!seedView && (
         <div className="flex flex-wrap gap-2">
           {PRESETS.map((p) => (
             <a
@@ -112,24 +116,12 @@ export default async function SourcingKeywords({
             </a>
           ))}
         </div>
+        )}
 
         {/* ── 카테고리 탐색(대표님 2026-08-26 IA) — 등록 카테고리 → 소주제 → 키워드로 내려간다.
               구 "주제 탐색" 탭의 통합 지점: 소주제 클릭이 세부 키워드 전개(topics/[seed])로 간다. */}
         {sp.seed ? (
-          <div className="flex items-center gap-2 text-sm">
-            <span className="rounded-full bg-neutral-900 px-3 py-1 text-xs font-medium text-white dark:bg-white dark:text-neutral-900">
-              소주제: {sp.seed}
-            </span>
-            <Link
-              href={`/sourcing/topics/${encodeURIComponent(sp.seed)}`}
-              className="text-xs text-neutral-500 underline-offset-2 hover:underline"
-            >
-              추이·상태까지 자세히 →
-            </Link>
-            <a href="/sourcing/keywords" className="text-xs text-neutral-400 underline-offset-2 hover:underline">
-              해제
-            </a>
-          </div>
+          <SeedBreadcrumb seed={sp.seed} shown={rows.length} />
         ) : (
           <CategoryExplorer />
         )}
@@ -175,7 +167,9 @@ export default async function SourcingKeywords({
               rows.length === 0 && (
                 <tr>
                   <td colSpan={5} className="px-4 py-10 text-center text-neutral-500">
-                    조건에 맞는 키워드가 없습니다.
+                    {seedView
+                      ? "이 소주제에 배정된 키워드가 아직 없습니다 — 다음 수집에서 채워집니다."
+                      : "조건에 맞는 키워드가 없습니다."}
                   </td>
                 </tr>
               )
@@ -308,5 +302,52 @@ function CategoryExplorer() {
         })}
       </div>
     </section>
+  );
+}
+
+/** 소주제 화면 머리 — 어디로 들어왔는지(대주제 › 중주제 › 소주제)와 몇 개가 보이는지 말한다. */
+function SeedBreadcrumb({ seed, shown }: { seed: string; shown: number }) {
+  const res = cachedSync("sourcing:activeSeedTree", () => activeSeedTree()).data;
+  const node = res.ok ? res.data.find((t) => t.seed === seed) : undefined;
+  const crumbs = node
+    ? [node.cat1, node.cat2 && node.cat2 !== node.cat1 ? node.cat2 : null, seed].filter(Boolean)
+    : [seed];
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border border-neutral-200 bg-white px-4 py-3 text-sm dark:border-neutral-800 dark:bg-neutral-900">
+      <nav aria-label="현재 위치" className="flex min-w-0 items-center gap-1.5">
+        {crumbs.map((c, i) => (
+          <span key={`${c}-${i}`} className="flex items-center gap-1.5">
+            {i > 0 && <span className="text-neutral-300 dark:text-neutral-600">›</span>}
+            <span
+              className={
+                i === crumbs.length - 1
+                  ? "rounded-md bg-neutral-900 px-2 py-0.5 text-xs font-semibold text-white dark:bg-white dark:text-neutral-900"
+                  : "text-xs text-neutral-500"
+              }
+            >
+              {c}
+            </span>
+          </span>
+        ))}
+      </nav>
+      <span className="text-xs text-neutral-400">
+        키워드 {shown.toLocaleString("ko-KR")}개 표시
+        {node && node.candidates > shown ? ` / 전체 ${node.candidates.toLocaleString("ko-KR")}개` : ""}
+      </span>
+      <span className="ml-auto flex items-center gap-3">
+        <Link
+          href={`/sourcing/topics/${encodeURIComponent(seed)}`}
+          className="text-xs text-neutral-500 underline-offset-2 hover:underline"
+        >
+          추이·상태까지 자세히 →
+        </Link>
+        <a
+          href="/sourcing/keywords"
+          className="text-xs text-neutral-400 underline-offset-2 hover:underline"
+        >
+          ✕ 카테고리로
+        </a>
+      </span>
+    </div>
   );
 }
