@@ -103,27 +103,8 @@ export default function DirectPreviewCard({ q }: { q: string }) {
             <p className="text-xs text-amber-700 dark:text-amber-400">{data.reason}</p>
           )}
 
-          {/* 순위별 평균 입찰가(실측) — "광고 10% 통설"의 시세 근거(설계 Q1) */}
-          {data.bids && data.bids.length > 0 && (
-            <p className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-neutral-500">
-              {data.bids
-                .filter((b) => b.bid != null)
-                .sort((a, b) => a.position - b.position)
-                .map((b) => (
-                  <span key={b.position}>
-                    {b.position}위 평균 입찰가{" "}
-                    <strong className="font-semibold tabular-nums text-neutral-700 dark:text-neutral-300">
-                      {won(b.bid ?? 0)}원
-                    </strong>
-                  </span>
-                ))}
-              <span className="text-neutral-400">네이버 검색광고 Estimate</span>
-            </p>
-          )}
-          {!data.bids && data.bidsReason && (
-            <p className="text-[11px] text-neutral-400">입찰가 미확인 — {data.bidsReason}</p>
-          )}
-
+          {/* 입찰가 원시값은 표시하지 않는다(대표님 2026-08-26) — 키워드 등급 산출의
+              내부 입력으로만 쓰고, 판정은 심사 화면의 "키워드 메리트 판정"이 말한다. */}
           {data.stored ? (
             /* 이미 수집된 키워드 — DB 값 그대로, 외부 호출 없음 */
             <dl className="flex flex-wrap gap-x-6 gap-y-2 text-xs">

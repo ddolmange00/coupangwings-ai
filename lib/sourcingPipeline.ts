@@ -139,12 +139,45 @@ export function refreshWatchlist(db: DatabaseSync, snapshotDate: string): number
   return Number(result.changes);
 }
 
-function supplyTargets(db: DatabaseSync): { keyword: string; base_qc: number }[] {
+/**
+ * 🔴 회당 외부호출 상한 — 공급·시장가 배치가 confirmed **전량**(6천 키워드)을 매 실행
+ *    쓸어 도매꾹 쿼터를 하루 만에 태웠다(실사고 2026-08-26: 이후 모든 호출 429).
+ *    ①부적합 키워드 제외 ②오늘 이미 수집한 키워드 스킵(재시작하면 이어서)
+ *    ③회당 상한 — 여러 번 돌면 커버리지가 누적된다. 상한은 [가정]이며 쿼터 실측 전 보수값.
+ */
+const SUPPLY_KEYWORD_LIMIT = 600;
+const MARKET_KEYWORD_LIMIT = 300;
+
+function unfitGateSql(db: DatabaseSync, keywordExpr: string): string {
+  const hasCategory = Boolean(
+    db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='keyword_category'")
+      .get(),
+  );
+  return hasCategory
+    ? `AND NOT EXISTS (
+         SELECT 1 FROM keyword_category c
+         WHERE c.keyword = ${keywordExpr}
+           AND (c.is_product = 0 OR COALESCE(c.sourcing_fit, 1) = 0)
+       )`
+    : "";
+}
+
+function supplyTargets(db: DatabaseSync, snapshotDate: string): { keyword: string; base_qc: number }[] {
   return db.prepare(
-    `SELECT keyword,base_qc FROM watchlist
+    `SELECT keyword,base_qc FROM watchlist w
      WHERE active=1 AND status IN ('candidate','confirmed','starred')
-     ORDER BY CASE status WHEN 'candidate' THEN 0 ELSE 1 END,base_qc DESC`,
-  ).all() as unknown as { keyword: string; base_qc: number }[];
+       ${unfitGateSql(db, "w.keyword")}
+       AND NOT EXISTS (
+         SELECT 1 FROM supply_daily s
+         WHERE s.keyword = w.keyword AND s.snapshot_date = @date
+       )
+     ORDER BY CASE status WHEN 'candidate' THEN 0 ELSE 1 END,base_qc DESC
+     LIMIT @limit`,
+  ).all({ date: snapshotDate, limit: SUPPLY_KEYWORD_LIMIT }) as unknown as {
+    keyword: string;
+    base_qc: number;
+  }[];
 }
 
 export async function collectSupplyStage(
@@ -153,7 +186,7 @@ export async function collectSupplyStage(
   deps: SourcingPipelineDeps = defaultSourcingPipelineDeps,
   emit?: Emit,
 ): Promise<StageResult> {
-  return runSupplyStage(db, supplyTargets(db), snapshotDate, deps, emit);
+  return runSupplyStage(db, supplyTargets(db, snapshotDate), snapshotDate, deps, emit);
 }
 
 /**
@@ -302,11 +335,22 @@ export function segmentMarketItems(items: ShopItem[]): MarketSegmentDraft[] {
   }));
 }
 
-function confirmedTargets(db: DatabaseSync): { keyword: string; base_qc: number }[] {
+function confirmedTargets(db: DatabaseSync, snapshotDate: string): { keyword: string; base_qc: number }[] {
+  // 시장가 배치도 전량 스윕 금지 — 부적합 제외·오늘 수집분 스킵·회당 상한(supplyTargets 주석 참조)
   return db.prepare(
-    `SELECT keyword,base_qc FROM watchlist
-     WHERE active=1 AND status IN ('confirmed','starred') ORDER BY base_qc DESC`,
-  ).all() as unknown as { keyword: string; base_qc: number }[];
+    `SELECT keyword,base_qc FROM watchlist w
+     WHERE active=1 AND status IN ('confirmed','starred')
+       ${unfitGateSql(db, "w.keyword")}
+       AND NOT EXISTS (
+         SELECT 1 FROM market_price mp
+         WHERE mp.keyword = w.keyword AND mp.snapshot_date = @date
+       )
+     ORDER BY base_qc DESC
+     LIMIT @limit`,
+  ).all({ date: snapshotDate, limit: MARKET_KEYWORD_LIMIT }) as unknown as {
+    keyword: string;
+    base_qc: number;
+  }[];
 }
 
 /** 키워드 1개의 시장가 수집 결과. 실패는 사유와 함께 돌려준다(조용한 실패 금지). */
@@ -470,7 +514,7 @@ export async function collectMarketStage(
   deps: SourcingPipelineDeps = defaultSourcingPipelineDeps,
   emit?: Emit,
 ): Promise<StageResult> {
-  const targets = confirmedTargets(db);
+  const targets = confirmedTargets(db, snapshotDate);
   const runId = beginRun(db, "market", snapshotDate, targets.length, deps.now());
   let done = 0;
   let failed = 0;

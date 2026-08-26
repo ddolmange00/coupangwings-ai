@@ -11,6 +11,7 @@ import {
 import { calcMargin, calcAdvanced, workingCapital, DEFAULT_CATEGORY_FEE, PAYMENT_FEE_RATE, VAT_RATE } from "@/lib/margin";
 import { priceComparable, ordersNeeded, manwon } from "@/lib/goal";
 import PriceLadder from "./PriceLadder";
+import { sparklinePoints } from "@/lib/topicStats";
 import AdSimulator from "./AdSimulator";
 import { bidLadder, combineDevices } from "@/lib/adCost";
 import { performanceEstimate } from "@/lib/naver";
@@ -153,7 +154,10 @@ export default async function KeywordDetail({
       ? best.deli_who
       : (supply?.ship_bearer ?? "C");
   const shipBorne = shipWho === "P" ? shipFee : 0;
-  const sell = best?.market_price ?? marketQuote?.median ?? 0;
+  // 🔴 마진·손익 판정의 판매가 = **같은 상품으로 매칭된 실판매가**만(대표님 2026-08-26).
+  //    키워드 검색결과 평균은 다른 상품이 섞인 값이라 참고 표기만 한다.
+  const sell = best?.market_price ?? 0;
+  const marketAvg = marketQuote?.median ?? 0;
 
   const be = cost
     ? calcMargin({
@@ -292,16 +296,11 @@ export default async function KeywordDetail({
               {won(shipBorne)}원 · 수수료 {won(m.totalFee)}원을 뺀 값입니다.
             </p>
             <p className="mt-1.5 text-xs">
-              {best ? (
+              {best && (
                 <span className="rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400">
                   상품단위 대조 [실측 가격 × 계산]
                   {best.similarity != null && ` · 유사도 ${(best.similarity * 100).toFixed(0)}%`}
                   {best.market_name ? ` · ${best.market_name}` : ""}
-                </span>
-              ) : (
-                <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
-                  키워드 대표값 비교 · 배수 {cmp.ratio.toFixed(1)}배 (5배 게이트 통과) — 상품단위
-                  대조는 아직 없습니다
                 </span>
               )}
             </p>
@@ -357,16 +356,20 @@ export default async function KeywordDetail({
           </>
         ) : be ? (
           <>
-            <div className="flex flex-wrap items-baseline gap-2">
-              <span className="text-3xl font-semibold tabular-nums">{won(be)}원</span>
-              <span className="text-neutral-500">이상에 팔아야 이익</span>
-            </div>
-            {/* 왜 마진을 못 내는지 반드시 말한다 — 조용히 비우지 않는다 */}
-            <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
-              {sell > 0
-                ? `${cmp.reason}. 도매 ${won(cost)}원 · 시장 ${won(sell)}원 — 같은 물건이 아니라 마진을 계산하지 않았습니다. 상품단위 대조가 붙으면 이 판정을 대체합니다(SOURCING §2.7.2).`
-                : "시장가를 아직 수집하지 않았습니다. 손익분기가는 매입가만으로 정확합니다."}
+            {/* 🔴 키워드 평균 손익분기 헤드라인은 폐기(대표님 2026-08-26) — 테이블 안 상품이
+                제각각인데 평균으로 "얼마 이상에 팔아야"를 말하는 것 자체가 오판을 만든다.
+                손익분기는 아래 매입처 후보의 **상품별** 계산으로만 보여준다. */}
+            <p className="text-sm text-neutral-600 dark:text-neutral-400">
+              아직 <strong>같은 상품으로 확인된 매입·판매 짝</strong>이 없어 마진을 판정하지
+              않습니다. 아래 <strong>매입처 후보</strong>에서 상품별 손익분기를 확인하고,
+              [상품단위 대조 실행]으로 실판매가 짝을 붙이십시오.
             </p>
+            {marketAvg > 0 && (
+              <p className="mt-2 text-xs text-neutral-400">
+                참고: 키워드 검색결과 시장가 평균 {won(marketAvg)}원 — 다른 상품이 섞인 값이라
+                판정에 쓰지 않습니다.
+              </p>
+            )}
           </>
         ) : (
           <p className="text-sm text-neutral-500">
@@ -480,35 +483,48 @@ export default async function KeywordDetail({
             label="클릭률"
             value={`PC ${(latest.pc_ctr ?? 0).toFixed(2)}% · 모바일 ${(latest.mobile_ctr ?? 0).toFixed(2)}%`}
           />
-          {bidRows.length > 0 ? (
-            <Row
-              label="평균 입찰가"
-              value={bidRows
-                .sort((a, b) => a.position - b.position)
-                .map((row) => `${row.position}위 ${won(row.bid ?? 0)}원`)
-                .join(" · ")}
-              sub="네이버 검색광고 Estimate 실측 — 광고비 가정의 근거"
-            />
-          ) : (
-            <Row label="평균 입찰가" value="—" sub={bidsRes.ok ? "추정치 미제공" : bidsRes.reason} />
-          )
-          }
+          {/* 입찰가 원시값은 표시하지 않는다(대표님 2026-08-26) — 키워드 메리트 판정의
+              내부 입력으로만 쓴다. 판정 결과는 아래 "키워드 메리트 판정" 패널이 말한다. */}
           {history.length > 1 && (
             <div className="mt-3 border-t border-neutral-100 pt-3 dark:border-neutral-800">
-              <div className="mb-1.5 text-xs text-neutral-500">검색량 추이</div>
-              <div className="flex items-end gap-1" style={{ height: 48 }}>
-                {history.map((h) => {
-                  const max = Math.max(...history.map((x) => x.total_qc));
-                  return (
-                    <div
-                      key={h.snapshot_date}
-                      className="flex-1 rounded-t bg-neutral-800 dark:bg-neutral-300"
-                      style={{ height: `${Math.max(6, (h.total_qc / max) * 100)}%` }}
-                      title={`${h.snapshot_date} · ${won(h.total_qc)}회`}
-                    />
-                  );
-                })}
+              <div className="mb-1.5 flex items-baseline justify-between text-xs text-neutral-500">
+                <span>검색량 추이</span>
+                <span className="tabular-nums text-neutral-400">
+                  최근 {won(history.at(-1)!.total_qc)}회
+                </span>
               </div>
+              {/* 꺾은선(대표님 2026-08-26 — 막대 대신) · sparklinePoints 공용 계산 사용 */}
+              {(() => {
+                const points = sparklinePoints(history.map((h) => h.total_qc), 240, 48);
+                if (!points) return null;
+                const last = points.split(" ").at(-1)!.split(",");
+                return (
+                  <svg
+                    viewBox="0 0 240 48"
+                    className="h-12 w-full overflow-visible"
+                    preserveAspectRatio="none"
+                    role="img"
+                    aria-label="검색량 추이 꺾은선"
+                  >
+                    <polyline
+                      points={points}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      vectorEffect="non-scaling-stroke"
+                      className="text-neutral-700 dark:text-neutral-300"
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                    />
+                    <circle
+                      cx={last[0]}
+                      cy={last[1]}
+                      r="2.5"
+                      className="fill-blue-500"
+                    />
+                  </svg>
+                );
+              })()}
               <div className="mt-1 flex justify-between text-[10px] text-neutral-400">
                 <span>{history[0].snapshot_date}</span>
                 <span>{history.at(-1)!.snapshot_date}</span>

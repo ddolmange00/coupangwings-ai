@@ -111,6 +111,29 @@ export function parsePrice(v: unknown): { price: number; tiers: PriceTier[] } {
   return { price: tiers[0].price, tiers };
 }
 
+/**
+ * 🔴 전역 호출 간격 — 수집 파이프라인·화면 온디맨드·상품 대조가 같은 API 를 동시에 때리면
+ *    도매꾹이 HTTP 429 를 던져 화면까지 죽는다(실사고 2026-08-26 "도매매 연결이 안 되네").
+ *    프로세스 안의 모든 호출을 한 줄로 세워 최소 간격을 보장하고, 429 는 잠깐 쉬고 재시도한다.
+ */
+const CALL_GAP_MS = 700;
+const RETRY_429_DELAYS_MS = [1_500, 4_000];
+let callChain: Promise<void> = Promise.resolve();
+
+function throttled<T>(task: () => Promise<T>): Promise<T> {
+  const run = callChain.then(async () => {
+    const out = await task();
+    await new Promise((resolve) => setTimeout(resolve, CALL_GAP_MS));
+    return out;
+  });
+  // 체인은 실패해도 계속 흘러야 한다 — 한 번의 오류가 뒤 호출 전부를 죽이면 안 된다
+  callChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 async function call<T>(
   params: Record<string, string | number>,
 ): Promise<Result<T>> {
@@ -125,11 +148,28 @@ async function call<T>(
     ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])),
   });
   try {
-    const res = await fetch(`${URL_BASE}?${qs}`, {
-      headers: { "User-Agent": "Mozilla/5.0" },
-      cache: "no-store",
-    });
-    const text = await res.text();
+    let res: Response;
+    let text: string;
+    let attempt = 0;
+    for (;;) {
+      res = await throttled(() =>
+        fetch(`${URL_BASE}?${qs}`, {
+          headers: { "User-Agent": "Mozilla/5.0" },
+          cache: "no-store",
+        }),
+      );
+      text = await res.text();
+      if (res.status !== 429 || attempt >= RETRY_429_DELAYS_MS.length) break;
+      await new Promise((resolve) => setTimeout(resolve, RETRY_429_DELAYS_MS[attempt]));
+      attempt += 1;
+    }
+    if (res.status === 429) {
+      return {
+        ok: false,
+        status: 429,
+        reason: "도매꾹 호출 한도 초과(429) — 잠시 뒤 자동으로 풀립니다. 수집과 화면 조회가 겹치면 잦아집니다",
+      };
+    }
     if (!res.ok) {
       // 🔴 본문 없는 HTTP 오류가 "도매꾹 조회 실패: " 처럼 사유 없이 뜨던 실사고(2026-08-26)
       return {
