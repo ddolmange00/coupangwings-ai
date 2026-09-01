@@ -58,7 +58,11 @@ const KNOWN_KEYS = [
   "NAVER_AD_API_KEY",
   "NAVER_AD_SECRET_KEY",
   "NAVER_AD_CUSTOMER_ID",
-  // 네이버 클라우드 API HUB (데이터랩 검색어트렌드 — 유행 신호)
+  // 네이버 클라우드 API HUB — 검색·검색어트렌드·쇼핑인사이트를 한 앱이 모두 커버한다.
+  // NAVER_SEARCH_* 가 우선이고 NCP_APIGW_* 는 검색 권한이 없는 구 앱용 폴백이다
+  // (해석 순서는 lib/naverApiHub.ts apiHubCredentials 하나가 소유한다).
+  "NAVER_SEARCH_CLIENT_ID",
+  "NAVER_SEARCH_CLIENT_SECRET",
   "NCP_APIGW_API_KEY_ID",
   "NCP_APIGW_API_KEY",
   "BRIGHTDATA_API_KEY",
@@ -81,6 +85,8 @@ export const EDITABLE_ENV_KEYS = [
   "NAVER_AD_CUSTOMER_ID",
   "NAVER_AD_API_KEY",
   "NAVER_AD_SECRET_KEY",
+  "NAVER_SEARCH_CLIENT_ID",
+  "NAVER_SEARCH_CLIENT_SECRET",
   "NCP_APIGW_API_KEY_ID",
   "NCP_APIGW_API_KEY",
   "BRIGHTDATA_API_KEY",
