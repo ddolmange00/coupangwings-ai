@@ -40,45 +40,45 @@ export default function LiveTrendPanel() {
   }, []);
 
   return (
-    <section className="overflow-hidden rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
-      <h2 className="border-b border-neutral-100 px-4 py-3 text-sm font-semibold dark:border-neutral-800">
-        실시간 급상승 검색어{" "}
-        <span className="ml-1 font-normal text-neutral-400">
-          구글 트렌드 한국 · 이슈·시즌템 조기 신호
+    <section aria-labelledby="google-live">
+      <header className="border-b border-[var(--border-subtle)] px-4 py-4">
+        <h3 id="google-live" className="text-lg font-semibold">구글 실시간 후보</h3>
+        <p className="mt-1 text-sm leading-5 text-[var(--text-secondary)]">
+          이슈·시즌성 조기 신호
           {filterInfo.filtered
             ? filterInfo.hidden > 0
               ? ` · 상품성 없는 검색어 ${filterInfo.hidden}개 숨김`
               : " · 상품성 검색어만"
             : " (LLM 미가동 — 연예·뉴스 섞임)"}
-        </span>
-      </h2>
+        </p>
+      </header>
       {reason ? (
-        <p className="px-4 py-4 text-xs text-amber-800 dark:text-amber-300">{reason}</p>
+        <p className="px-4 py-4 text-sm text-amber-800">{reason}</p>
       ) : items === null ? (
-        <p className="px-4 py-4 text-sm text-neutral-500">불러오는 중…</p>
+        <p className="px-4 py-4 text-sm text-[var(--text-secondary)]">불러오는 중…</p>
       ) : (
-        <div className="grid sm:grid-cols-2">
+        <div className="divide-y divide-[var(--border-subtle)]">
           {items.slice(0, 20).map((t, i) => (
             <div
               key={`${t.keyword}-${i}`}
-              className="flex items-center gap-2.5 border-b border-neutral-50 px-4 py-2 transition hover:bg-neutral-50 dark:border-neutral-800/60 dark:hover:bg-neutral-800/40"
+              className="flex min-h-12 items-center gap-3 px-4 py-2 text-sm transition hover:bg-neutral-50"
             >
               <Link
                 href={`/sourcing/keywords?q=${encodeURIComponent(t.keyword)}`}
-                className="flex min-w-0 flex-1 items-center gap-2.5"
-                title="수집된 키워드 목록에서 열기"
+                className="flex min-w-0 flex-1 items-center gap-3"
+                title={`${t.keyword} · 정확 수요와 실상품 분석 열기`}
               >
-                <span className="w-6 shrink-0 text-right text-xs font-semibold tabular-nums text-neutral-400">
+                <span className="w-7 shrink-0 text-right text-xs font-semibold tabular-nums text-[var(--text-secondary)]">
                   {i + 1}
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium">{t.keyword}</span>
                   {t.newsTitle && (
-                    <span className="block truncate text-[11px] text-neutral-400">{t.newsTitle}</span>
+                    <span className="block truncate text-xs text-[var(--text-secondary)]" title={t.newsTitle}>{t.newsTitle}</span>
                   )}
                 </span>
                 {t.traffic && (
-                  <span className="shrink-0 text-[11px] tabular-nums text-neutral-400">
+                  <span className="shrink-0 text-xs tabular-nums text-[var(--text-secondary)]">
                     {t.traffic}
                   </span>
                 )}

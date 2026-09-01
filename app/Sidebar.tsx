@@ -94,7 +94,7 @@ export default function Sidebar({
         </span>
         {!collapsed && (
           <span className="whitespace-nowrap">
-            카이브라 <span className="text-blue-600 dark:text-blue-400">AI</span>
+            카이브라 <span className="text-[var(--accent)] dark:text-teal-400">AI</span>
           </span>
         )}
       </Link>

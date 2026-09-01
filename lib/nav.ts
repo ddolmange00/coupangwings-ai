@@ -89,8 +89,8 @@ export const SECTIONS: NavSection[] = [
     pages: [
       {
         href: "/sourcing",
-        label: "소싱 탐색기",
-        tagline: "들어가기 전에 적자를 판정한다",
+        label: "소싱",
+        tagline: "수요에서 실상품까지 관련 분기만 좁혀 간다",
         status: "live",
         group: "💰 소싱·마진",
         features: [

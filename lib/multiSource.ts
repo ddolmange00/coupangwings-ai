@@ -8,7 +8,7 @@ export const SOURCE_PLATFORMS = [
 ] as const;
 
 export type SourcePlatform = (typeof SOURCE_PLATFORMS)[number];
-export type SourceAttemptPlatform = SourcePlatform | "naver_extended";
+export type SourceAttemptPlatform = SourcePlatform | "naver_extended" | "coupang_index";
 export type Currency = "KRW" | "CNY" | "USD" | string;
 export type MatchStatus = "matched" | "weak" | "excluded";
 
@@ -52,6 +52,10 @@ export interface SourceItem {
   maker: string;
   discountText: string;
   collectedAt: string;
+  /** 실제 상품을 어떤 보조 경로에서 읽었는지. 없으면 플랫폼 직접 조회다. */
+  retrievalLabel?: string;
+  /** 검색 인덱스처럼 원문 시점을 보증하지 못할 때 화면에 그대로 공개한다. */
+  freshnessNote?: string;
   matchStatus?: MatchStatus;
   matchScore?: number;
   matchReason?: string;
@@ -80,7 +84,7 @@ export interface MultiSourcePayload {
   ok: boolean;
   keyword: string;
   overseasKeyword: string;
-  mode: "quick" | "full";
+  mode: "market" | "quick" | "full";
   items: SourceItem[];
   attempts: SourceAttempt[];
   summaries: SourceSummary[];

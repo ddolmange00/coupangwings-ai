@@ -57,6 +57,14 @@ test("다중 소스 캐시와 신상품 이력은 재접속 뒤에도 남는다"
     const restored = cache.readSourceCache(key);
     assert.equal(restored?.cached, true);
     assert.equal(restored?.items[0].priceMin, 20_000);
+    const snapshot = cache.sourceProductSnapshot({
+      keyword: payload.keyword,
+      platform: sourceItem.platform,
+      itemId: sourceItem.id,
+    });
+    assert.equal(snapshot?.item.seller, "테스트몰");
+    assert.equal(snapshot?.item.priceMin, 20_000);
+    assert.equal(snapshot?.lastSeen, "2026-08-13T01:00:00.000Z");
     const velocity = cache.newProductVelocity(payload.keyword, 30_000);
     assert.equal(velocity.최대_신상품, 1, "같은 상품 재수집은 신상품으로 중복 집계하지 않는다");
   } finally {

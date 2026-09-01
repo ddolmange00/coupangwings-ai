@@ -7,6 +7,7 @@ import LegalBadges from "@/app/sourcing/LegalBadges";
 import { isBlocked, needsAck, type GateVerdict } from "@/lib/legalGateView";
 import { DIFFICULTY_STYLE } from "@/lib/difficulty";
 import { marketSourceLabel } from "@/lib/marketSources";
+import { wholesaleRegistrationHref } from "@/lib/sourcingLinks";
 
 const won = (n: number) => n.toLocaleString("ko-KR");
 
@@ -46,6 +47,7 @@ interface Item {
   sellerType?: string;
   categoryCode?: string;
   imageReusable?: boolean;
+  thumbOriginal?: string;
   certAutoCheck?: boolean;
   certReason?: string;
   legal?: GateVerdict;
@@ -160,7 +162,7 @@ export default function ItemPanel({
   saved,
 }: {
   no: string;
-  market: string;
+  market: "supply" | "dome";
   keyword: string | null;
   saved: Saved | null;
 }) {
@@ -255,13 +257,18 @@ export default function ItemPanel({
   // 등록기로 상품번호만 넘기면 판매가를 손으로 다시 입력해야 한다.
   // 🔴 여기서 넘기는 판매가는 **이 화면이 마진 판정에 실제로 쓴 시장가**뿐이다
   //    (동일 상품 판정일 때만 mp 가 채워진다). 없으면 파라미터를 생략한다 — 추측 금지.
-  const newProductHref =
-    `/products/new?no=${encodeURIComponent(no)}` +
+  const sourceUrl = `https://domeggook.com/${encodeURIComponent(no)}`;
+  const newProductHref = wholesaleRegistrationHref({
+    no,
     // 시장 구분(dome=사입/supply=위탁)을 함께 넘긴다 — 등록기가 같은 시장으로 조회해야
     // 가격·재고가 이 화면에서 본 것과 일치한다
-    `&market=${encodeURIComponent(market)}` +
-    (mp != null && mp > 0 ? `&price=${encodeURIComponent(String(Math.round(mp)))}` : "") +
-    (keyword ? `&keyword=${encodeURIComponent(keyword)}` : "");
+    market,
+    sellPrice: mp,
+    keyword,
+    sourceTitle: item?.name ?? saved?.name,
+    sourceUrl,
+    sourceImage: item?.thumbOriginal,
+  });
 
   return (
     <div className="space-y-4">
@@ -579,7 +586,7 @@ export default function ItemPanel({
           </Link>
         )}
         <a
-          href={`https://domeggook.com/${encodeURIComponent(no)}`}
+          href={sourceUrl}
           target="_blank"
           rel="noopener noreferrer"
           className="rounded-lg border border-neutral-300 px-4 py-2 text-sm text-neutral-600 dark:border-neutral-700 dark:text-neutral-400"

@@ -476,6 +476,32 @@ test("시장가 단계가 실패해도 신호 단계까지 닫고 실패 근거�
   db.close();
 });
 
+test("자동 발굴 파이프라인은 상품·가격 외부 호출을 건너뛴다", async () => {
+  const db = database();
+  seedKeyword(db, "good");
+  const base = fakeDeps();
+  const deps: SourcingPipelineDeps = {
+    ...base,
+    searchSupply: async () => {
+      throw new Error("automatic discovery must not call supply");
+    },
+    shopItems: async () => {
+      throw new Error("automatic discovery must not call market search");
+    },
+  };
+
+  const results = await runSourcingPipeline(db, DATE, deps, undefined, {
+    includeProductEnrichment: false,
+  });
+
+  assert.deepEqual(results.map((result) => result.phase), ["watchlist", "signals"]);
+  for (const table of ["supply_daily", "market_price", "market_item", "product_match"]) {
+    const row = db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number };
+    assert.equal(row.n, 0, `${table} should remain empty`);
+  }
+  db.close();
+});
+
 test("임시 파일 DB에서도 전체 파이프라인 결과가 재접속 뒤 보존된다", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kaibra-sourcing-"));
   const filename = join(directory, "sourcing.db");

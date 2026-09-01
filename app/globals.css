@@ -1,5 +1,9 @@
 @import "tailwindcss";
 
+/* 대표님이 선택한 라이트 작업대가 운영체제 테마에 따라 뒤집히지 않게 한다.
+   기존 dark: 유틸리티는 추후 html.dark를 명시했을 때만 활성화된다. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 /* macOS 는 신호등 버튼 높이(36px)가 필요하고, Windows/Linux 는 로고가 창 상단에
    딱 붙어 잘려 보이지 않게 숨을 조금만 준다(대표님 실측 스크린샷 2026-08-26). */
 html[data-platform="win32"] .desktop-title-spacer,
@@ -8,22 +12,29 @@ html[data-platform="linux"] .desktop-title-spacer {
 }
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: light;
+  --background: #f7f9f8;
+  --surface: #ffffff;
+  --foreground: #15201e;
+  --text-secondary: #596662;
+  --border-subtle: #d9e1de;
+  --accent: #0f766e;
+  --accent-hover: #115e59;
+  --accent-soft: #e7f4f1;
+  --status-warning: #a96300;
+  --status-error: #b42318;
+  --status-success: #237a57;
+  --font-ui:
+    system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic",
+    "Noto Sans KR", sans-serif;
+  --font-code: "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  --font-sans: var(--font-ui);
+  --font-mono: var(--font-code);
 }
 
 body {
@@ -31,14 +42,8 @@ body {
   color: var(--foreground);
   /* 한국어 UI 스택 — Arial 은 한글이 굴림 폴백으로 떨어져 낡아 보였다.
      Windows=Segoe UI Variable+맑은 고딕, macOS=SF+Apple SD Gothic Neo 로 시스템과 한 몸이 된다. */
-  font-family:
-    system-ui,
-    -apple-system,
-    "Segoe UI",
-    "Apple SD Gothic Neo",
-    "Malgun Gothic",
-    "Noto Sans KR",
-    sans-serif;
+  font-family: var(--font-ui);
+  font-kerning: normal;
   /* 한국어 조판 — 단어 중간 개행을 막는다(제목·라벨이 한 글자씩 꺾이는 것 방지) */
   word-break: keep-all;
   overflow-wrap: break-word;
@@ -46,7 +51,7 @@ body {
 
 /* 키보드 포커스 — 마우스 클릭에는 안 보이고 키보드 이동에만 일관된 링 */
 :focus-visible {
-  outline: 2px solid #3b82f6;
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
   border-radius: 4px;
 }

@@ -152,6 +152,7 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
       platform TEXT NOT NULL,
       item_id TEXT NOT NULL,
       title TEXT NOT NULL,
+      payload_json TEXT,
       first_seen TEXT NOT NULL,
       last_seen TEXT NOT NULL,
       PRIMARY KEY (keyword, platform, item_id)
@@ -180,6 +181,9 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
   // 리뷰 수·등록 상품수는 공급자가 줄 때만 채워진다 — 미수집은 0이 아니라 NULL(모름)로 둔다.
   addColumn(db, "market_item", "review_count", "INTEGER");
   addColumn(db, "market_price", "product_total", "INTEGER");
+  // 상품 목록에서 내부 분석 화면으로 이동한 뒤에도 선택한 판매가·판매처·원문을 복원한다.
+  // 예전 DB는 제목만 보관하므로 JSON 스냅샷 열을 가산하고, 이후 수집분부터 채운다.
+  addColumn(db, "source_product_seen", "payload_json", "TEXT");
   // 구 파이썬 워처가 만든 watch_alert 가 이미 있으면 열이 모자랄 수 있다.
   // 화면 SELECT 가 읽는 열만 가산한다(기존 행이 있으므로 NOT NULL 은 붙이지 않는다).
   addColumn(db, "watch_alert", "created_at", "TEXT");

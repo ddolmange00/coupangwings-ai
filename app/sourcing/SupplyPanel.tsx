@@ -2,6 +2,7 @@
 
 import { useSupply } from "./supplyClient";
 import Link from "next/link";
+import { wholesaleRegistrationHref } from "@/lib/sourcingLinks";
 
 interface MarginData {
   sellPrice: number;
@@ -24,6 +25,7 @@ interface Row {
     shippingFee: number;
     shippingBearer: string;
     url: string;
+    thumb: string;
   };
   detail: {
     priceDome: number;
@@ -223,10 +225,15 @@ export default function SupplyDetailPanel({ keyword }: { keyword: string }) {
           // 등록기로 넘길 판매가 = **소싱이 실제로 마진 계산에 쓴 값**(도매꾹 최소 재판매가).
           // 없으면 파라미터를 빼고 넘긴다 — 없는 판매가를 지어내지 않는다(data.notes 참조).
           const assumedSell = r.consign?.sellPrice ?? r.purchase?.sellPrice ?? 0;
-          const newProductHref =
-            `/products/new?no=${encodeURIComponent(r.item.no)}` +
-            (assumedSell > 0 ? `&price=${encodeURIComponent(String(assumedSell))}` : "") +
-            `&keyword=${encodeURIComponent(keyword)}`;
+          const newProductHref = wholesaleRegistrationHref({
+            no: r.item.no,
+            market: "supply",
+            sellPrice: assumedSell,
+            keyword,
+            sourceTitle: r.item.title,
+            sourceUrl: r.item.url,
+            sourceImage: r.item.thumb,
+          });
           return (
             <div
               key={r.item.no}

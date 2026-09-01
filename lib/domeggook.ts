@@ -50,7 +50,7 @@ export interface SupplyDetail {
   /** 🔴 쿠팡 등록용 대표이미지. 리스트의 thumb(150px)은 최소요건 미달이라 반드시 이걸 쓴다 */
   thumbOriginal: string;
   /** 공급사가 이미지 외부 사용을 허용했는지.
-   *  ⚠️ 실사 20/20 전건 'true' 라 변별력 [미확인] — **게이트로 쓰지 않고 참고 라벨만**(2026-08-04) */
+   *  공식 getItemView 계약상 false면 다른 마켓·샵에서 사용할 수 없으므로 등록 게이트로 쓴다. */
   imageReusable: boolean;
   /** ⚠️ 도매꾹 API 에 인증 데이터가 없다 — 항상 false 이므로 **판정에 쓰지 않는다**(실측 2026-08-04) */
   hasSafetyCert: boolean;

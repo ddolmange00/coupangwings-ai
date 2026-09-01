@@ -21,12 +21,27 @@ export interface KeywordScoreInput {
   compIdx: string | null;
   mobileClk: number;
   pcClk: number;
+  /** 최근 2개월 평균 ÷ 이전 6개월 평균. 없으면 기존 점수 가중치를 그대로 쓴다. */
+  trendRatio?: number | null;
+  /** 네이버 검색광고 순위별 예상 입찰가. 실제 CPC가 아니라 상단 노출 난이도 신호다. */
+  bid1?: number | null;
+  bid3?: number | null;
 }
 
 export interface KeywordScore {
-  /** 0~105 (기본 100 + 광고 타이브레이크 5) */
+  /** 확인된 성분만 재가중한 0~100 점수 */
   score: number;
   grade: "A" | "B" | "C" | "D";
+  action: "우선 검토" | "후보 비교" | "조건 확인" | "보류";
+  /** 5개 성분 중 실제로 확인된 수. 카테고리 집계처럼 입찰·추이가 없으면 낮아진다. */
+  evidence: { observed: number; total: 5; label: "높음" | "보통" | "기초" };
+  components: {
+    demand: number;
+    competition: number;
+    commercial: number;
+    trend: number | null;
+    adEfficiency: number | null;
+  };
   /** 화면 툴팁용 — 왜 이 점수인지 성분별로 밝힌다 */
   note: string;
 }
@@ -50,22 +65,70 @@ export function keywordOpportunity(k: KeywordScoreInput): KeywordScore {
   const clicks = k.mobileClk + k.pcClk;
   const shopping = clicks > 0 ? 1 : 0;
 
-  const base = 100 * (0.45 * demand + 0.35 * competition + 0.2 * shopping);
-  // 타이브레이크 — compIdx 3단계는 주 성분에 넣으면 계단 왜곡이 생긴다
-  const bonus = k.compIdx === "낮음" || k.compIdx?.toLowerCase() === "low" ? 5 : 0;
-  const score = Math.round(base + bonus);
+  const hasTrend = typeof k.trendRatio === "number" && Number.isFinite(k.trendRatio) && k.trendRatio > 0;
+  // 유행 T̂ — 0.5배=0점, 1배=50점, 2배 이상=100점인 로그 스케일.
+  // 급등 배율이 수요·경쟁 근거를 압도하지 않도록 전체 점수의 20%로 제한한다.
+  const trend = hasTrend ? clamp01((Math.log2(k.trendRatio!) + 1) / 2) : null;
+  const bid =
+    typeof k.bid3 === "number" && Number.isFinite(k.bid3) && k.bid3 > 0
+      ? k.bid3
+      : typeof k.bid1 === "number" && Number.isFinite(k.bid1) && k.bid1 > 0
+        ? k.bid1
+        : null;
+  // 순위 예상 입찰가 100~20,000원 로그 구간을 역점수화한다. 실제 CPC로 오인하지 않는다.
+  const adEfficiency = bid == null
+    ? null
+    : 1 - clamp01(Math.log(Math.max(100, bid) / 100) / Math.log(20_000 / 100));
+
+  // 확인되지 않은 성분은 0점으로 넣지 않고 분모에서도 뺀다. 대신 evidence로 완성도를 공개한다.
+  const factors = [
+    { value: demand, weight: 30 },
+    { value: competition, weight: 25 },
+    { value: shopping, weight: 20 },
+    { value: trend, weight: 15 },
+    { value: adEfficiency, weight: 10 },
+  ].filter((factor): factor is { value: number; weight: number } => factor.value !== null);
+  const weighted = factors.reduce((sum, factor) => sum + factor.value * factor.weight, 0);
+  const weight = factors.reduce((sum, factor) => sum + factor.weight, 0);
+  // compIdx 3단계는 계단값이라 주 성분에 섞지 않고 작은 보너스로만 사용한다.
+  const bonus = k.compIdx === "낮음" || k.compIdx?.toLowerCase() === "low" ? 3 : 0;
+  const score = Math.min(100, Math.round((weighted / Math.max(1, weight)) * 100 + bonus));
 
   const grade: KeywordScore["grade"] =
-    score >= 75 ? "A" : score >= 60 ? "B" : score >= 45 ? "C" : "D";
+    score >= 80 ? "A" : score >= 65 ? "B" : score >= 50 ? "C" : "D";
+  const action: KeywordScore["action"] =
+    grade === "A" ? "우선 검토" : grade === "B" ? "후보 비교" : grade === "C" ? "조건 확인" : "보류";
+  const observed = factors.length;
+  const evidence: KeywordScore["evidence"] = {
+    observed,
+    total: 5,
+    label: observed >= 5 ? "높음" : observed >= 4 ? "보통" : "기초",
+  };
 
   return {
     score,
     grade,
+    action,
+    evidence,
+    components: {
+      demand: Math.round(demand * 100),
+      competition: Math.round(competition * 100),
+      commercial: Math.round(shopping * 100),
+      trend: trend == null ? null : Math.round(trend * 100),
+      adEfficiency: adEfficiency == null ? null : Math.round(adEfficiency * 100),
+    },
     note:
       `수요 ${(demand * 100).toFixed(0)} (검색 ${k.totalQc.toLocaleString()}회, ${V_MAX.toLocaleString()} 캡)` +
       ` · 광고경쟁 ${(competition * 100).toFixed(0)} (깊이 ${depth})` +
       ` · 쇼핑성 ${shopping ? "확인" : "미확인(클릭 0)"}` +
-      (bonus ? " · 광고경쟁도 낮음 +5" : "") +
+      (hasTrend
+        ? ` · 유행 ${(trend! * 100).toFixed(0)} (${k.trendRatio!.toFixed(2)}배)`
+        : " · 유행 미확인") +
+      (bid == null
+        ? " · 순위 입찰가 미확인"
+        : ` · 광고비 효율 ${(adEfficiency! * 100).toFixed(0)} (상단 예상입찰 ${bid.toLocaleString()}원)` ) +
+      (bonus ? " · 광고경쟁도 낮음 +3" : "") +
+      ` · 근거 ${observed}/5` +
       " — 상품수 기반 경쟁강도는 미보유(광고 깊이로 대리)",
   };
 }

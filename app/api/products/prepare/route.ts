@@ -155,6 +155,8 @@ export async function GET(req: NextRequest) {
   else if (vision.data.missing.length)
     blockers.push(`이미지에서 못 찾은 필수 항목: ${vision.data.missing.join(", ")}`);
   if (!detail.data.thumbOriginal) blockers.push("대표이미지(thumb.original) 없음");
+  if (!detail.data.imageReusable)
+    blockers.push("공급사가 상세이미지의 외부 마켓 사용을 허용하지 않았습니다 — 자체 촬영 이미지가 필요합니다");
   if (!sell) blockers.push("최소 재판매가 없음 — 판매가를 직접 정해야 합니다");
   if (!isUsableModel(detail.data.model) && !spec.modelNo)
     blockers.push("모델명 확보 실패 — 쿠팡 필수 항목입니다");

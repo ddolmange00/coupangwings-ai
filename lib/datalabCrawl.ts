@@ -3,6 +3,13 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { dataPath } from "./paths";
 import { ensureSourcingSchema } from "./sourcingSchema";
+import {
+  isDatalabCid,
+  parseDatalabCategoryNode,
+  type DatalabCategoryContext,
+  type DatalabCategoryNode,
+} from "./datalabCategories";
+export { DATALAB_CATEGORIES } from "./datalabCategories";
 
 /**
  * 네이버 데이터랩 쇼핑인사이트 **인기검색어 랭킹** — 유행 신호의 출처.
@@ -18,20 +25,11 @@ import { ensureSourcingSchema } from "./sourcingSchema";
  */
 
 const ENDPOINT = "https://datalab.naver.com/shoppingInsight/getCategoryKeywordRank.naver";
+const CATEGORY_ENDPOINT = "https://datalab.naver.com/shoppingInsight/getCategory.naver";
 const THROTTLE_MS = 3_000;
-
-/** 네이버 쇼핑 대분류 cid — 실측 확인: 50000008 응답이 생활/건강 키워드였다 */
-export const DATALAB_CATEGORIES = [
-  { cid: "50000000", name: "패션의류" },
-  { cid: "50000001", name: "패션잡화" },
-  { cid: "50000002", name: "화장품/미용" },
-  { cid: "50000003", name: "디지털/가전" },
-  { cid: "50000004", name: "가구/인테리어" },
-  { cid: "50000005", name: "출산/육아" },
-  { cid: "50000006", name: "식품" },
-  { cid: "50000007", name: "스포츠/레저" },
-  { cid: "50000008", name: "생활/건강" },
-] as const;
+const CATEGORY_CACHE_MS = 24 * 60 * 60 * 1000;
+const USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36";
 
 export interface RankRow {
   rank: number;
@@ -48,10 +46,75 @@ const ymd = (d: Date) => d.toISOString().slice(0, 10);
 const STATE_KEY = Symbol.for("kaibra.datalabCrawl");
 interface CrawlState {
   cache: Map<string, { rank: number; keyword: string }[]>;
+  categories: Map<string, { expiresAt: number; data: DatalabCategoryNode }>;
   lastCallAt: number;
 }
 const g = globalThis as unknown as Record<symbol, CrawlState | undefined>;
-const state: CrawlState = (g[STATE_KEY] ??= { cache: new Map(), lastCallAt: 0 });
+const state: CrawlState = (g[STATE_KEY] ??= {
+  cache: new Map(),
+  categories: new Map(),
+  lastCallAt: 0,
+});
+// 개발 중 hot reload로 예전 전역 객체가 남아 있어도 새 캐시 필드를 복구한다.
+state.categories ??= new Map();
+
+/** 네이버 쇼핑의 실제 4단계 분야 계보. 광고 연관어로 카테고리를 추정하지 않는다. */
+export async function categoryNode(categoryCid: string): Promise<Result<DatalabCategoryNode>> {
+  if (!isDatalabCid(categoryCid)) {
+    return { ok: false, reason: `올바르지 않은 네이버 분야 cid 입니다 — ${categoryCid}` };
+  }
+  const hit = state.categories.get(categoryCid);
+  if (hit && hit.expiresAt > Date.now()) return { ok: true, data: hit.data };
+
+  let response: globalThis.Response;
+  try {
+    response = await fetch(`${CATEGORY_ENDPOINT}?cid=${encodeURIComponent(categoryCid)}`, {
+      headers: {
+        Referer: "https://datalab.naver.com/shoppingInsight/sCategory.naver",
+        "User-Agent": USER_AGENT,
+      },
+      cache: "no-store",
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `네이버 분야 연결 실패 — ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+  const body = await response.text();
+  if (!response.ok) {
+    return { ok: false, reason: `네이버 분야 응답 ${response.status} — 차단됐을 수 있습니다` };
+  }
+  try {
+    const data = parseDatalabCategoryNode(JSON.parse(body));
+    state.categories.set(categoryCid, { expiresAt: Date.now() + CATEGORY_CACHE_MS, data });
+    return { ok: true, data };
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `네이버 분야 응답 해석 실패 — ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
+/** 현재 분야의 자식, 말단이면 같은 부모의 형제를 돌려 관련 선택지만 유지한다. */
+export async function categoryContext(categoryCid: string): Promise<Result<DatalabCategoryContext>> {
+  const current = await categoryNode(categoryCid);
+  if (!current.ok) return current;
+  if (current.data.children.length > 0 || current.data.pid === "-1") {
+    return {
+      ok: true,
+      data: { node: current.data, branches: current.data.children, branchKind: "children" },
+    };
+  }
+  const parent = await categoryNode(current.data.pid);
+  if (!parent.ok) return parent;
+  return {
+    ok: true,
+    data: { node: current.data, branches: parent.data.children, branchKind: "siblings" },
+  };
+}
 
 async function crawlRanks(cid: string): Promise<Result<{ rank: number; keyword: string }[]>> {
   const today = new Date();
@@ -74,8 +137,7 @@ async function crawlRanks(cid: string): Promise<Result<{ rank: number; keyword: 
         "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
         Referer: "https://datalab.naver.com/shoppingInsight/sCategory.naver",
         Origin: "https://datalab.naver.com",
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+        "User-Agent": USER_AGENT,
       },
       body: new URLSearchParams({
         cid,
@@ -124,8 +186,12 @@ async function crawlRanks(cid: string): Promise<Result<{ rank: number; keyword: 
 export async function categoryRanks(cid: string): Promise<
   Result<{ category: string; date: string; rows: RankRow[] }>
 > {
-  const category = DATALAB_CATEGORIES.find((c) => c.cid === cid)?.name;
-  if (!category) return { ok: false, reason: `모르는 카테고리 cid 입니다 — ${cid}` };
+  const metadata = await categoryNode(cid);
+  if (!metadata.ok) return metadata;
+  if (!metadata.data.rankAvailable) {
+    return { ok: false, reason: `${metadata.data.fullPath} 분야는 네이버 인기검색어를 제공하지 않습니다` };
+  }
+  const category = metadata.data.fullPath;
 
   const crawled = await crawlRanks(cid);
   if (!crawled.ok) return crawled;

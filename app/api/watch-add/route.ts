@@ -5,7 +5,7 @@ import { NextRequest } from "next/server";
 import { invalidate } from "@/lib/coupangCache";
 import { dataPath } from "@/lib/paths";
 import { ensureSourcingSchema } from "@/lib/sourcingSchema";
-import { collectSupplyForKeyword, todaySnapshotDate } from "@/lib/sourcingPipeline";
+import { todaySnapshotDate } from "@/lib/sourcingPipeline";
 import { addWatchCandidate } from "@/lib/watchCandidates";
 
 export const dynamic = "force-dynamic";
@@ -18,24 +18,6 @@ function openWritable(): DatabaseSync {
   ensureSourcingSchema(db);
   db.exec("PRAGMA busy_timeout=5000");
   return db;
-}
-
-/**
- * 공급 수집은 기다리지 않는다(fire-and-forget) — 후보 추가 응답은 수요 데이터만으로 즉시 돌려주고,
- * 공급·마진은 심사 화면에 진입했을 때 이미 쌓여 있게 한다. 실패는 collect_error 에 기록된다.
- */
-function scheduleSupply(keyword: string, snapshotDate: string): void {
-  void (async () => {
-    const db = openWritable();
-    try {
-      await collectSupplyForKeyword(db, keyword, snapshotDate);
-      invalidate("sourcing");
-    } catch {
-      // 배치 경로가 recordError 로 남기지만, 여기서 throw 되는 비동기 예외만 눌러 둔다.
-    } finally {
-      db.close();
-    }
-  })();
 }
 
 export async function POST(req: NextRequest) {
@@ -61,7 +43,7 @@ export async function POST(req: NextRequest) {
     db.close();
   }
 
-  if (result.ok && result.status === "candidate") scheduleSupply(keyword, snapshotDate);
+  // 후보 등록은 수요 단계까지만 영속한다. 상품·가격은 최종 키워드 선택 뒤 조회한다.
   if (result.ok) invalidate("sourcing");
 
   return Response.json(result, { status: result.ok ? 200 : 400 });

@@ -1,13 +1,22 @@
 ﻿import { NextRequest } from "next/server";
 import { keywordDetail } from "@/lib/db";
 import { judge } from "@/lib/legalGate";
-import { averagePositionBid, keywordTool, toInt, type KeywordRow } from "@/lib/naver";
+import {
+  averagePositionBid,
+  keywordTool,
+  normalizeHintKeywords,
+  performanceEstimate,
+  toInt,
+  type KeywordRow,
+} from "@/lib/naver";
 
 export const dynamic = "force-dynamic";
 
 interface PreviewOut {
   ok: boolean;
   q: string;
+  /** 이 응답이 네이버 검색광고를 마지막으로 확인한 시각(5분 캐시 포함). */
+  collectedAt?: string;
   /** DB(최신 스냅샷)에 이미 수집된 키워드인가 */
   found: boolean;
   /** 수집돼 있다면 최신 수요 데이터 — 목록 행과 같은 값이다 */
@@ -17,6 +26,7 @@ interface PreviewOut {
     mobileQc: number;
     compIdx: string;
     depth: number;
+    monthlyClicks: number;
     seed: string | null;
     status: string | null;
   };
@@ -46,6 +56,9 @@ interface PreviewOut {
   /** 순위별 평균 입찰가(실측, 설계 Q1/D13 해소) — 광고비 가정의 근거 */
   bids?: { position: number; bid: number | null }[];
   bidsReason?: string;
+  /** 3위 예상 입찰가를 적용한 PC·모바일 성과 추정. 실제 집행 실적이 아니다. */
+  performance?: { device: "pc" | "mobile"; bid: number; clicks: number; impressions: number; cost: number }[];
+  performanceReason?: string;
   blocked?: boolean;
   blockReason?: string;
   reason?: string;
@@ -63,6 +76,20 @@ function cached(q: string): PreviewOut | undefined {
     return undefined;
   }
   return hit.value;
+}
+
+function livePreview(row: KeywordRow, lookupKey: string): NonNullable<PreviewOut["preview"]> {
+  const pcQc = toInt(row.monthlyPcQcCnt);
+  const mobileQc = toInt(row.monthlyMobileQcCnt);
+  return {
+    totalQc: pcQc < 0 || mobileQc < 0 ? Math.max(pcQc, mobileQc) : pcQc + mobileQc,
+    pcQc,
+    mobileQc,
+    compIdx: row.compIdx ?? "",
+    depth: row.plAvgDepth ?? 0,
+    monthlyClicks: toInt(row.monthlyAvePcClkCnt) + toInt(row.monthlyAveMobileClkCnt),
+    exact: (normalizeHintKeywords([row.relKeyword])[0] ?? row.relKeyword) === lookupKey,
+  };
 }
 
 /**
@@ -126,6 +153,7 @@ export async function GET(req: NextRequest) {
 
   const hit = cached(q);
   if (hit) return Response.json(hit);
+  const lookupKey = normalizeHintKeywords([q])[0] ?? q;
 
   let out: PreviewOut;
 
@@ -140,7 +168,19 @@ export async function GET(req: NextRequest) {
   if (stored.ok && stored.data) {
     const { latest, watch } = stored.data;
     // 입찰가·연관 키워드는 별도 조회 — 실패해도 수요 분석은 살린다(사유만 남긴다).
-    const [bids, lookup] = await Promise.all([averagePositionBid([q], [1, 3]), keywordTool([q])]);
+    const [bids, lookup] = await Promise.all([
+      averagePositionBid([lookupKey], [1, 3]),
+      keywordTool([lookupKey]),
+    ]);
+    const exact = lookup.ok
+      ? lookup.data.find(
+          (item) => (normalizeHintKeywords([item.relKeyword])[0] ?? item.relKeyword) === lookupKey,
+        )
+      : undefined;
+    const bid3 = bids.ok
+      ? bids.data.find((row) => row.keyword === lookupKey && row.position === 3)?.bid ?? null
+      : null;
+    const performance = bid3 ? await performanceEstimate(lookupKey, [bid3]) : null;
     out = {
       ok: true,
       q,
@@ -151,19 +191,26 @@ export async function GET(req: NextRequest) {
         mobileQc: latest.mobile_qc,
         compIdx: latest.comp_idx ?? "",
         depth: latest.pl_avg_depth ?? 0,
+        monthlyClicks: (latest.mobile_clk ?? 0) + (latest.pc_clk ?? 0),
         seed: latest.seed ?? null,
         status: watch?.status ?? null,
       },
+      ...(exact ? { preview: livePreview(exact, lookupKey) } : {}),
       ...(bids.ok
-        ? { bids: bids.data.filter((row) => row.keyword === q).map(({ position, bid }) => ({ position, bid })) }
+        ? { bids: bids.data.filter((row) => row.keyword === lookupKey).map(({ position, bid }) => ({ position, bid })) }
         : { bidsReason: bids.reason }),
+      ...(performance?.ok
+        ? { performance: performance.data }
+        : bid3
+          ? { performanceReason: performance?.reason ?? "성과 추정 결과가 없습니다" }
+          : { performanceReason: "3위 예상 입찰가가 없어 성과를 추정하지 않았습니다" }),
       ...(lookup.ok
         ? { related: refineRelated(lookup.data, q) }
         : { relatedReason: lookup.reason }),
       ...blockedField,
     };
   } else {
-    const lookup = await keywordTool([q]);
+    const lookup = await keywordTool([lookupKey]);
     if (!lookup.ok) {
       out = {
         ok: false,
@@ -173,33 +220,33 @@ export async function GET(req: NextRequest) {
         ...blockedField,
       };
     } else {
-      const exact = lookup.data.find((item) => item.relKeyword === q);
+      const exact = lookup.data.find(
+        (item) => (normalizeHintKeywords([item.relKeyword])[0] ?? item.relKeyword) === lookupKey,
+      );
       const nearest = exact ?? lookup.data[0] ?? null;
       if (!nearest) {
         out = { ok: true, q, found: false, preview: null, reason: "키워드 도구 결과가 없습니다" };
       } else {
-        const pcQc = toInt(nearest.monthlyPcQcCnt);
-        const mobileQc = toInt(nearest.monthlyMobileQcCnt);
-        const bids = await averagePositionBid([q], [1, 3]);
+        const bids = await averagePositionBid([lookupKey], [1, 3]);
+        const bid3 = bids.ok
+          ? bids.data.find((row) => row.keyword === lookupKey && row.position === 3)?.bid ?? null
+          : null;
+        const performance = bid3 ? await performanceEstimate(lookupKey, [bid3]) : null;
         out = {
           ok: true,
           q,
           found: false,
-          preview: {
-            totalQc: pcQc < 0 || mobileQc < 0 ? Math.max(pcQc, mobileQc) : pcQc + mobileQc,
-            pcQc,
-            mobileQc,
-            compIdx: nearest.compIdx ?? "",
-            depth: nearest.plAvgDepth ?? 0,
-            monthlyClicks:
-              toInt(nearest.monthlyAvePcClkCnt) + toInt(nearest.monthlyAveMobileClkCnt),
-            exact: nearest.relKeyword === q,
-          },
+          preview: livePreview(nearest, lookupKey),
           ...(bids.ok
-            ? { bids: bids.data.filter((row) => row.keyword === q).map(({ position, bid }) => ({ position, bid })) }
+            ? { bids: bids.data.filter((row) => row.keyword === lookupKey).map(({ position, bid }) => ({ position, bid })) }
             : { bidsReason: bids.reason }),
+          ...(performance?.ok
+            ? { performance: performance.data }
+            : bid3
+              ? { performanceReason: performance?.reason ?? "성과 추정 결과가 없습니다" }
+              : { performanceReason: "3위 예상 입찰가가 없어 성과를 추정하지 않았습니다" }),
           related: refineRelated(lookup.data, q),
-          ...(nearest.relKeyword !== q
+          ...((normalizeHintKeywords([nearest.relKeyword])[0] ?? nearest.relKeyword) !== lookupKey
             ? {
                 reason: `'${q}'의 직접 통계가 없어 연관 키워드 '${nearest.relKeyword}' 기준으로 보여줍니다`,
               }
@@ -210,6 +257,7 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  out.collectedAt = new Date().toISOString();
   cache.set(q, { expiresAt: Date.now() + CACHE_TTL_MS, value: out });
   return Response.json(out);
 }

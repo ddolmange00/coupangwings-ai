@@ -87,6 +87,68 @@ const isHttpUrl = (u: string) => /^https?:\/\//.test(u);
  */
 const proxied = (u: string) => `/api/img?u=${encodeURIComponent(u)}`;
 
+function httpUrl(raw: string | null): string {
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.toString() : "";
+  } catch {
+    return "";
+  }
+}
+
+function marketplaceLabel(platform: string): string {
+  if (platform === "naver") return "네이버쇼핑";
+  if (platform === "coupang") return "쿠팡";
+  return platform || "판매처";
+}
+
+function OriginalProductRow({
+  label,
+  title,
+  image,
+  url,
+  meta,
+  empty,
+}: {
+  label: string;
+  title: string;
+  image: string;
+  url: string;
+  meta: string;
+  empty?: boolean;
+}) {
+  return (
+    <div className="grid gap-3 py-4 sm:grid-cols-[5rem_minmax(0,1fr)_auto] sm:items-center">
+      <div className="flex size-20 items-center justify-center overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-neutral-50 dark:bg-neutral-800">
+        {image ? (
+          /* eslint-disable-next-line @next/next/no-img-element */
+          <img src={proxied(image)} alt="" referrerPolicy="no-referrer" className="size-full object-cover" />
+        ) : (
+          <span className="px-2 text-center text-xs leading-4 text-[var(--text-secondary)]">
+            {empty ? "상품번호 필요" : "이미지 없음"}
+          </span>
+        )}
+      </div>
+      <div className="min-w-0">
+        <p className="text-xs font-semibold text-[var(--accent-hover)]">{label}</p>
+        <h3 className="mt-1 line-clamp-2 text-sm font-semibold leading-5 text-[var(--foreground)]">{title}</h3>
+        <p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">{meta}</p>
+      </div>
+      {url && (
+        <a
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex min-h-11 items-center justify-center rounded-md border border-[var(--border-subtle)] px-3 text-sm font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent-hover)]"
+        >
+          원문 열기 ↗
+        </a>
+      )}
+    </div>
+  );
+}
+
 /** 메타의 certifications 를 select 선택지로 바꾼다. certificationType 이 없으면 만들지 않는다. */
 function certOptions(raw: unknown[]): { value: string; label: string }[] {
   const out: { value: string; label: string }[] = [];
@@ -108,8 +170,8 @@ function certOptions(raw: unknown[]): { value: string; label: string }[] {
 export default function ProductRegistrar() {
   // 소싱 탐색기의 "이 상품 등록 →" 에서 넘어온 값들을 받는다
   const params = useSearchParams();
-  const fromSourcing = params.get("no");
-  const fromKeyword = params.get("keyword");
+  const fromSourcing = params.get("no")?.trim() || null;
+  const fromKeyword = params.get("keyword")?.trim() || null;
   // 소싱이 계산한 권장 판매가 — 있으면 최소 재판매가보다 우선한다
   const priceParam = (() => {
     const raw = params.get("price");
@@ -120,6 +182,22 @@ export default function ProductRegistrar() {
   // 도매꾹 시장 구분 — dome(사입)과 supply(위탁)는 가격·조회 결과가 다르다.
   // 소싱 화면이 넘겨준 값을 그대로 쓰고, 없으면 위탁이 기본이다.
   const marketParam = params.get("market") === "dome" ? "dome" : "supply";
+  const matchParam = params.get("match") === "exact"
+    ? "exact"
+    : params.get("match") === "similar"
+      ? "similar"
+      : null;
+  const matchConfidence = Math.max(0, Math.min(100, Number(params.get("confidence")) || 0));
+  const targetTitle = params.get("targetTitle")?.trim() ?? "";
+  const targetPlatform = params.get("targetPlatform")?.trim() ?? "";
+  const targetId = params.get("targetId")?.trim() ?? "";
+  const targetSeller = params.get("targetSeller")?.trim() ?? "";
+  const targetUrl = httpUrl(params.get("targetUrl"));
+  const targetImage = httpUrl(params.get("targetImage"));
+  const sourceTitle = params.get("sourceTitle")?.trim() ?? "";
+  const sourceUrl = httpUrl(params.get("sourceUrl"));
+  const sourceImage = httpUrl(params.get("sourceImage"));
+  const requiresMatchConfirmation = matchParam === "similar";
 
   const [no, setNo] = useState(fromSourcing ?? "");
   const [category, setCategory] = useState(params.get("category") ?? "");
@@ -136,6 +214,7 @@ export default function ProductRegistrar() {
   const [busy, setBusy] = useState<"prep" | "create" | null>(null);
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [showHtml, setShowHtml] = useState(false);
+  const [matchConfirmed, setMatchConfirmed] = useState(matchParam !== "similar");
   const autoRan = useRef(false);
 
   const prepare = useCallback(async () => {
@@ -214,7 +293,7 @@ export default function ProductRegistrar() {
   }, [prep, spec, summary, highlightText, selectedImages]);
 
   /**
-   * 표시용 HTML — 전송본(previewHtml)과 내용은 같고 <img> src 만 프록시로 바꾼다.
+   * 표시용 HTML — 전송본(previewHtml)과 내용은 같고 이미지 src 만 프록시로 바꾼다.
    * 도매꾹 CDN 핫링크 차단 때문에 원본 URL 은 앱 안에서 안 보인다(실측).
    * 🔴 전송은 previewHtml(원본 URL) 그대로다 — 쿠팡 쪽에서는 원본이 정상 로드된다.
    */
@@ -300,15 +379,63 @@ export default function ProductRegistrar() {
       !certBad &&
       !certTypeMissing &&
       !originMissing &&
-      !soldOut,
+      !soldOut &&
+      prep?.source.imageReusable === true &&
+      (!requiresMatchConfirmation || matchConfirmed),
   );
+  const sourceDisplayTitle = sourceTitle || prep?.title || (fromSourcing ? `도매상품 ${fromSourcing}` : "도매상품을 아직 선택하지 않았습니다");
+  const sourceDisplayImage = sourceImage || prep?.source.heroImage || "";
+  const sourceDisplayUrl = sourceUrl || (fromSourcing ? `https://domeggook.com/${encodeURIComponent(fromSourcing)}` : "");
+  const targetMeta = [
+    marketplaceLabel(targetPlatform),
+    targetSeller && `판매처 ${targetSeller}`,
+    priceParam && `수집 판매가 ${priceParam.toLocaleString("ko-KR")}원`,
+    targetId && `상품 식별자 ${targetId}`,
+  ].filter(Boolean).join(" · ");
+  const sourceMeta = fromSourcing
+    ? `${marketParam === "dome" ? "도매꾹 사입" : "도매매 위탁"} · 상품번호 ${fromSourcing}`
+    : "아래에서 등록 원천이 될 도매상품번호를 입력하십시오.";
 
   return (
     <div className="space-y-6">
+      {(targetTitle || fromSourcing) && (
+        <section aria-labelledby="registration-origin-heading" className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] px-5">
+          <header className="border-b border-[var(--border-subtle)] py-4">
+            <h2 id="registration-origin-heading" className="text-base font-semibold">
+              {targetTitle ? "등록할 상품 확인" : "등록 원천상품 확인"}
+            </h2>
+            <p className="mt-1 text-sm leading-6 text-[var(--text-secondary)]">
+              {targetTitle
+                ? "판매 기준으로 고른 상품과 실제 상세페이지·원가를 가져올 도매상품을 구분해 확인하십시오."
+                : "선택한 도매 원문을 확인한 뒤 쿠팡 등록 정보를 작성하십시오."}
+            </p>
+          </header>
+          {targetTitle && (
+            <OriginalProductRow
+              label="판매 기준상품"
+              title={targetTitle}
+              image={targetImage}
+              url={targetUrl}
+              meta={targetMeta || "판매처 상세정보 미표기"}
+            />
+          )}
+          <div className={targetTitle ? "border-t border-[var(--border-subtle)]" : ""}>
+            <OriginalProductRow
+              label="등록 원천상품"
+              title={sourceDisplayTitle}
+              image={sourceDisplayImage}
+              url={sourceDisplayUrl}
+              meta={sourceMeta}
+              empty={!fromSourcing}
+            />
+          </div>
+        </section>
+      )}
+
       <section className="rounded-xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
         <div className="flex flex-wrap items-end gap-3">
           <label className="flex-1 min-w-40">
-            <span className="mb-1 block text-xs font-medium text-neutral-500">도매꾹 상품번호</span>
+            <span className="mb-1 block text-xs font-medium text-neutral-500">등록 원천 도매상품번호</span>
             <input
               value={no}
               onChange={(e) => setNo(e.target.value)}
@@ -343,6 +470,28 @@ export default function ProductRegistrar() {
           </p>
         )}
       </section>
+
+      {matchParam && (
+        <section className={`rounded-xl border p-4 ${matchParam === "exact" ? "border-teal-200 bg-teal-50/70" : "border-amber-300 bg-amber-50"}`}>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm font-semibold">상품 일치도 · {matchParam === "exact" ? "동일 가능" : "유사 후보"} {Math.round(matchConfidence)}%</p>
+              <p className="mt-1 text-xs leading-5 text-neutral-600">위 두 원문의 동일성 판정입니다. 등록 전 규격·구성·옵션을 최종 확인하십시오.</p>
+            </div>
+            <span className="rounded-md border border-current/15 bg-white/70 px-2 py-1 text-xs font-medium">
+              {marketParam === "dome" ? "도매꾹 사입" : "도매매 위탁"}
+            </span>
+          </div>
+          {requiresMatchConfirmation ? (
+            <label className="mt-3 flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-amber-300 bg-white/80 px-3 py-2.5 text-sm">
+              <input type="checkbox" checked={matchConfirmed} onChange={(event) => setMatchConfirmed(event.target.checked)} className="mt-0.5 size-4" />
+              <span>두 원문의 규격·구성·옵션을 직접 비교했고, 이 도매 상품을 등록 원천으로 사용합니다.</span>
+            </label>
+          ) : (
+            <p className="mt-2 text-xs leading-5 text-neutral-600">상세페이지와 원가 정보는 네이버 판매상품이 아니라 선택한 도매 상품에서 불러옵니다.</p>
+          )}
+        </section>
+      )}
 
       {msg && (
         <p
@@ -409,7 +558,7 @@ export default function ProductRegistrar() {
                 </b>
               </span>
               <span>상세이미지 <b>{prep.source.imageCount}</b>장</span>
-              <span>이미지 사용 {prep.source.imageReusable ? "✅ 허용" : "⚠️ 미확인"}</span>
+              <span>이미지 사용 {prep.source.imageReusable ? "✅ 외부 마켓 사용 허용" : "⛔ 외부 마켓 사용 불가"}</span>
               {prep.margin && (
                 <span className="sm:col-span-3">
                   개당 마진{" "}
@@ -783,6 +932,8 @@ export default function ProductRegistrar() {
                   <li>· 필수 구매옵션 미입력: {missingAttrs.map((a) => a.attributeTypeName).join(", ")}</li>
                 )}
                 {soldOut && <li>· 품절 상품은 등록할 수 없습니다</li>}
+                {!prep.source.imageReusable && <li>· 공급사가 상세이미지 외부 마켓 사용을 허용하지 않았습니다</li>}
+                {requiresMatchConfirmation && !matchConfirmed && <li>· 유사 후보의 규격·구성 확인이 필요합니다</li>}
                 {(certBad || certTypeMissing || originMissing) && <li>· 등록 법무 항목을 확인하십시오</li>}
               </ul>
             )}

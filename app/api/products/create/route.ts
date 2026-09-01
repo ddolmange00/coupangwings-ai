@@ -118,6 +118,17 @@ export async function POST(req: Request) {
       { status: 400 },
     );
   }
+  // 도매꾹 공식 getItemView의 desc.license.usable=false는 다른 마켓에서 상세이미지를
+  // 사용할 수 없다는 뜻이다. 등록 화면을 우회해도 공급사 이미지를 전송하지 못하게 막는다.
+  if (!detail.data.imageReusable) {
+    return Response.json(
+      {
+        error: "공급사가 상세이미지의 외부 마켓 사용을 허용하지 않았습니다. 자체 촬영·제작 이미지를 준비한 뒤 등록하십시오.",
+        field: "images",
+      },
+      { status: 400 },
+    );
+  }
 
   // 출고지 / 반품지
   const [ob, rc] = await Promise.all([

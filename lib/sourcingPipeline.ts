@@ -55,6 +55,14 @@ export interface SourcingPipelineDeps {
   now: () => Date;
 }
 
+export interface SourcingPipelineOptions {
+  /**
+   * 상품·가격 단계는 사용자가 최종 키워드를 고른 뒤에만 실행한다.
+   * 기존 명시적 전체 파이프라인 호출은 기본값(true)으로 호환한다.
+   */
+  includeProductEnrichment?: boolean;
+}
+
 export const defaultSourcingPipelineDeps: SourcingPipelineDeps = {
   searchSupply,
   shopItems,
@@ -891,7 +899,9 @@ export async function runSourcingPipeline(
   snapshotDate: string,
   deps: SourcingPipelineDeps = defaultSourcingPipelineDeps,
   emit?: Emit,
+  options: SourcingPipelineOptions = {},
 ): Promise<StageResult[]> {
+  const includeProductEnrichment = options.includeProductEnrichment !== false;
   const results: StageResult[] = [];
   const watchStarted = deps.now();
   const watchRun = beginRun(db, "watchlist", snapshotDate, 1, watchStarted);
@@ -908,12 +918,16 @@ export async function runSourcingPipeline(
   finishRun(db, watchRun, watchResult, deps.now());
   results.push(watchResult);
 
-  results.push(await collectSupplyStage(db, snapshotDate, deps, emit));
-  results.push(await collectMarketStage(db, snapshotDate, deps, emit));
-  results.push(await collectMatchStage(db, snapshotDate, deps, emit));
+  if (includeProductEnrichment) {
+    results.push(await collectSupplyStage(db, snapshotDate, deps, emit));
+    results.push(await collectMarketStage(db, snapshotDate, deps, emit));
+    results.push(await collectMatchStage(db, snapshotDate, deps, emit));
+  }
 
   const signalRun = beginRun(db, "signals", snapshotDate, 1, deps.now());
-  const signalRows = persistSignals(db, snapshotDate) + persistCompetitionSignals(db, snapshotDate);
+  const signalRows =
+    persistSignals(db, snapshotDate) +
+    (includeProductEnrichment ? persistCompetitionSignals(db, snapshotDate) : 0);
   const signalResult: StageResult = {
     phase: "signals",
     total: 1,

@@ -25,7 +25,7 @@ export default function RootLayout({
       className="h-full antialiased"
       data-platform={process.env.KAIBRA_PLATFORM ?? process.platform}
     >
-      <body className="min-h-full bg-neutral-50 text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
+      <body className="min-h-full bg-[var(--background)] text-[var(--foreground)] dark:bg-neutral-950 dark:text-neutral-100">
         <div className="flex min-h-screen">
           <Sidebar
             home={toPage(HOME)}
@@ -54,9 +54,9 @@ export default function RootLayout({
                 </Link>
               ))}
             </nav>
-            {/* 앱을 켜면 소싱 수집을 세션당 1회 걸어둔다(스케줄러 불채용 — 온디맨드) */}
+            {/* 명시적으로 시작한 소싱 수집의 진행 상태만 전역에서 이어서 보여준다. */}
             <AutoRefresh />
-            <main className="mx-auto w-full max-w-5xl px-6 py-8">{children}</main>
+            <main className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 sm:py-8">{children}</main>
           </div>
         </div>
       </body>

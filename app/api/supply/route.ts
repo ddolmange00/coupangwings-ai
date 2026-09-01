@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
-import { searchSupply, supplyDetail, isUsableModel } from "@/lib/domeggook";
+import { searchSupply, supplyDetail, isUsableModel, type SupplyItem } from "@/lib/domeggook";
 import { calcMargin, grade, DEFAULT_CATEGORY_FEE } from "@/lib/margin";
+import { productSimilarity } from "@/lib/productMatch";
 import {
   marketBand,
   matchesByDomeNo,
@@ -8,11 +9,14 @@ import {
   type MarketBand,
   type MarketSegment,
 } from "@/lib/db";
+import { hasPlausibleSupplyCandidate, supplySearchQueries } from "@/lib/supplyQuery";
 
 export const dynamic = "force-dynamic";
 
 /** 상세를 조회할 상위 후보 수. 도매꾹 한도(분당 180)를 고려해 보수적으로 잡는다. */
 const DETAIL_LIMIT = 6;
+/** 정확 제목→발굴 키워드→축약어 중 무관 결과만 나올 때 확인할 최대 검색어 수. */
+const QUERY_ATTEMPT_LIMIT = 4;
 
 export type BandFit =
   | { fit: "in" | "low" | "below"; label: string; detail: string }
@@ -117,16 +121,52 @@ export async function GET(req: NextRequest) {
   if (!keyword) {
     return Response.json({ error: "keyword 가 필요합니다" }, { status: 400 });
   }
+  const requestedSellPriceRaw = Number(req.nextUrl.searchParams.get("sellPrice"));
+  const requestedSellPrice =
+    Number.isFinite(requestedSellPriceRaw) && requestedSellPriceRaw > 0
+      ? Math.round(requestedSellPriceRaw)
+      : null;
+  const contextKeyword = req.nextUrl.searchParams.get("contextKeyword")?.trim().slice(0, 100) ?? "";
 
   // 위탁(도매매) 기준으로 후보를 찾되, 상세에는 사입가(dome)도 함께 오므로
   // 한 번의 조회로 두 시장의 마진을 동시에 계산한다.
-  const list = await searchSupply(keyword, "supply", 20);
-  if (!list.ok) {
+  const queryLadder = requestedSellPrice
+    // 사용자가 실제 상품을 발견한 검색 문맥을 제목의 1단어 폴백보다 먼저 쓴다.
+    // 제목 첫 단어(예: "밀착형")는 결과가 많아도 전혀 다른 상품으로 오염되기 쉽다.
+    ? supplySearchQueries(keyword, contextKeyword)
+    : [keyword];
+  const queryAttempts: string[] = [];
+  const queryFailures: { query: string; reason: string }[] = [];
+  const found = new Map<string, SupplyItem>();
+  let supplyCount = 0;
+  let hadSuccessfulSearch = false;
+  let lastFailure: Extract<Awaited<ReturnType<typeof searchSupply>>, { ok: false }> | null = null;
+  for (const query of queryLadder.slice(0, QUERY_ATTEMPT_LIMIT)) {
+    const result = await searchSupply(query, "supply", 20);
+    if (!result.ok) {
+      lastFailure = result;
+      queryFailures.push({ query, reason: result.reason });
+      continue;
+    }
+    hadSuccessfulSearch = true;
+    queryAttempts.push(query);
+    supplyCount = Math.max(supplyCount, result.data.totalCount);
+    for (const item of result.data.items) if (!found.has(item.no)) found.set(item.no, item);
+    // 예전에는 결과가 1건이라도 있으면 멈췄다. 전혀 다른 상품 20건이어도 다음 검색어를
+    // 보지 않아 도매매에 있는 후보를 놓쳤다. 제목상 유사 후보가 있을 때만 조기 종료한다.
+    if (hasPlausibleSupplyCandidate(keyword, result.data.items.map((item) => item.title))) break;
+  }
+  if (!queryLadder.length) {
+    return Response.json({ error: "도매꾹 검색어를 만들지 못했습니다" }, { status: 400 });
+  }
+  if (!hadSuccessfulSearch && lastFailure) {
     return Response.json(
-      { error: `도매꾹 조회 실패: ${list.reason}`, status: list.status },
+      { error: `도매꾹 조회 실패: ${lastFailure.reason}`, status: lastFailure.status },
       { status: 502 },
     );
   }
+  const queryUsed = queryAttempts.join(" → ") || queryLadder[0];
+  const listItems = [...found.values()];
 
   // ── 후보 정렬 ────────────────────────────────────────────────────────────
   //
@@ -151,7 +191,11 @@ export async function GET(req: NextRequest) {
   // 판정은 db.ts 가 SSOT 다(화면과 API 가 어긋나지 않게).
   const { segs, reason: segmentsReason } = usableSegments(keyword);
 
-  const ranked = list.data.items.map((item, i) => ({ item, rank: i }));
+  const ranked = listItems.map((item, i) => ({
+    item,
+    rank: i,
+    similarity: productSimilarity(keyword, item.title),
+  }));
   const inBand = (price: number) => {
     if (!bandData) return true; // 시장가가 없으면 정합을 판정할 수 없다 → 순서 유지
     // 손익분기가 기준으로 비교해야 공정하다(매입가는 수수료 전 값이라 항상 낮게 보인다)
@@ -164,6 +208,10 @@ export async function GET(req: NextRequest) {
     return be >= bandData.low;
   };
   ranked.sort((a, b) => {
+    // 검색어를 여러 단계로 넓혔으므로 제목상 유사 후보가 상위 6개 상세 조회 안에 먼저 든다.
+    const ap = a.similarity >= 0.5 ? 0 : 1;
+    const bp = b.similarity >= 0.5 ? 0 : 1;
+    if (ap !== bp) return ap - bp;
     const ai = inBand(a.item.price) ? 0 : 1;
     const bi = inBand(b.item.price) ? 0 : 1;
     return ai !== bi ? ai - bi : a.rank - b.rank;
@@ -190,7 +238,9 @@ export async function GET(req: NextRequest) {
           error: d.reason,
         };
 
-      const sellPrice = d.data.resaleMinimum;
+      // 상품 분석 화면에서는 사용자가 누른 실제 등록 판매가가 기준이다.
+      // 키워드 상세의 기존 호출은 공급사가 공표한 최소 재판매가로 폴백한다.
+      const sellPrice = requestedSellPrice ?? d.data.resaleMinimum;
       const common = {
         sellPrice,
         shippingFee: item.shippingFee,
@@ -285,8 +335,11 @@ export async function GET(req: NextRequest) {
 
   return Response.json({
     keyword,
+    queryUsed,
     /** 공급 지표 — 네이버 검색 API total 의 대체 */
-    supplyCount: list.data.totalCount,
+    supplyCount,
+    queryAttempts,
+    queryFailures,
     /** 정렬 근거를 화면이 정직하게 라벨링할 수 있게 함께 내려준다 */
     sort: bandData ? "시장 대역 정합 우선 · 도매꾹 관련도순" : "도매꾹 관련도순",
     marketBand: bandData,
@@ -296,7 +349,9 @@ export async function GET(req: NextRequest) {
     segmentSummary: segSummary,
     results,
     notes: {
-      sellPriceSource: "판매가 = 도매꾹 최소 재판매가(공급사 하한). 쿠팡 실판매가 아님",
+      sellPriceSource: requestedSellPrice
+        ? `판매가 = 선택한 등록 상품의 수집 판매가 ${requestedSellPrice.toLocaleString("ko-KR")}원`
+        : "판매가 = 도매꾹 최소 재판매가(공급사 하한). 쿠팡 실판매가 아님",
       feeModel: "판매수수료 10.9%(상한 가정) + 결제 2.9% → 합계에 부가세 10% = 실효 15.2%",
       returnRate: "반품률 0으로 계산 — 실측 전까지 추정하지 않음",
       purchaseRisk: "사입은 재고 부담이 생긴다. 초기 발주금액을 함께 확인할 것",

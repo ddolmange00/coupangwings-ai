@@ -1765,47 +1765,13 @@ export function lastCollectRun(): DbResult<{
   });
 }
 
-/** 자동 갱신 완료 기준. 키워드만 끝난 실행을 전체 파이프라인 완료로 오인하지 않는다. */
-export function lastCompletedCollectTier(tier: string): DbResult<{ finishedAt: string | null }> {
-  return withDb((db) => {
-    const row = db
-      .prepare(
-        `SELECT finished_at FROM collect_run
-         WHERE tier=? AND finished_at IS NOT NULL
-         ORDER BY run_id DESC LIMIT 1`,
-      )
-      .get(tier) as { finished_at: string | null } | undefined;
-    return { finishedAt: row?.finished_at ?? null };
-  });
-}
+// lastCompletedCollectTier 는 참조 0건이라 제거했다(2026-09-02 grep 확인).
+// 유일한 소비자였던 /api/refresh 의 `auto=1` 하루 1회 가드가 사라졌고,
+// 지금 수집은 사용자가 버튼으로만 시작한다(RefreshControls.tsx onClick).
 
 // depthDistribution 은 참조 0건이라 제거했다(2026-08-03 grep 확인).
 // 광고 깊이 분포는 셀러가 그것으로 할 행동이 없는 진단 지표이고 근거는
 // docs/SOURCING.md 에 남아 있다 — 화면에는 판단에 쓰이는 것만 둔다(CLAUDE.md §5).
-
-// ─────────────────────────────────────────────────────────────────────────
-// 변화 추세 — /sourcing/trends 전용. 최근 두 스냅샷의 검색량 차이로
-// 뜨는/식는 키워드를 본다. 스냅샷이 2일 미만이면 계산하지 않고 사유를 올린다.
-// ─────────────────────────────────────────────────────────────────────────
-
-export interface KeywordTrendRow {
-  keyword: string;
-  qc_now: number;
-  qc_prev: number;
-  delta: number;
-  /** qc_prev 가 0이면 비율을 만들 수 없다 — null 로 두고 화면이 "신규"로 표시한다 */
-  delta_pct: number | null;
-  pl_avg_depth: number;
-}
-
-export interface KeywordTrends {
-  latestDate: string;
-  prevDate: string;
-  risers: KeywordTrendRow[];
-  fallers: KeywordTrendRow[];
-  /** 최신 스냅샷 검색량 상위 — "지금 큰 키워드"의 순위표 */
-  top: { keyword: string; total_qc: number; pl_avg_depth: number; comp_idx: string | null }[];
-}
 
 // ─────────────────────────────────────────────────────────────────────────
 // 카테고리 → 소주제(시드) 트리 — 키워드 검색 탭 드릴다운과 추천 후보 필터의 SSOT
@@ -1813,15 +1779,24 @@ export interface KeywordTrends {
 
 export interface SeedTreeRow {
   seed: string;
+  source: "d2" | "d3" | "custom";
   /** 쿠팡 대분류(대주제) — 없으면 "기타" 로 묶는다(빈 그룹 라벨 금지) */
   cat1: string | null;
   /** 쿠팡 중분류(중주제) — 대주제 안을 한 번 더 묶는다(대표님 2026-08-26 3단 트리) */
   cat2: string | null;
   path: string;
+  /** 마지막 수집 시도에 성공해 응답을 받은 로컬 달력일. null이면 아직 미수집이다. */
+  lastTried: string | null;
+  lastYield: number | null;
   /** 최신 스냅샷에서 이 소주제에 **배정된** 키워드 수(topic_seed 우선, 발굴 시드 폴백) */
   candidates: number;
   /** 그 키워드들의 월 노출수 합 */
   totalQc: number;
+  /** 넓은 카테고리가 합계만으로 과대평가되지 않도록 쓰는 키워드당 평균 수요 */
+  avgQc: number;
+  avgDepth: number;
+  totalClicks: number;
+  commercialCount: number;
 }
 
 /** 수집 활성(seed_universe.active=1) 시드만 — 집중 수집 설정과 같은 범위다. */
@@ -1831,12 +1806,24 @@ export function activeSeedTree(): DbResult<SeedTreeRow[]> {
     const expr = topicSeedExpr(db, "kd");
     return db
       .prepare(
-        `SELECT su.seed, su.cat1, su.cat2, su.path,
+        `SELECT su.seed, su.source, su.cat1, su.cat2, su.path,
+                su.last_tried AS lastTried,
+                su.last_yield AS lastYield,
                 COALESCE(k.n, 0) AS candidates,
-                COALESCE(k.qc, 0) AS totalQc
+                COALESCE(k.qc, 0) AS totalQc,
+                COALESCE(k.avgQc, 0) AS avgQc,
+                COALESCE(k.avgDepth, 0) AS avgDepth,
+                COALESCE(k.clicks, 0) AS totalClicks,
+                COALESCE(k.commercial, 0) AS commercialCount
          FROM seed_universe su
          LEFT JOIN (
-           SELECT ${expr} AS topic, COUNT(*) AS n, SUM(kd.total_qc) AS qc
+           SELECT ${expr} AS topic,
+                  COUNT(*) AS n,
+                  SUM(kd.total_qc) AS qc,
+                  AVG(kd.total_qc) AS avgQc,
+                  AVG(COALESCE(kd.pl_avg_depth,0)) AS avgDepth,
+                  SUM(COALESCE(kd.mobile_clk,0) + COALESCE(kd.pc_clk,0)) AS clicks,
+                  SUM(CASE WHEN COALESCE(kd.mobile_clk,0) + COALESCE(kd.pc_clk,0) > 0 THEN 1 ELSE 0 END) AS commercial
            FROM keyword_daily kd
            WHERE kd.snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_daily)
            GROUP BY topic
@@ -1845,58 +1832,5 @@ export function activeSeedTree(): DbResult<SeedTreeRow[]> {
          ORDER BY su.cat1, su.cat2, COALESCE(k.qc, 0) DESC`,
       )
       .all() as unknown as SeedTreeRow[];
-  });
-}
-
-export function keywordTrends(limit = 20): DbResult<KeywordTrends> {
-  return withDb((db) => {
-    const days = db
-      .prepare(
-        "SELECT DISTINCT snapshot_date AS d FROM keyword_daily ORDER BY snapshot_date DESC LIMIT 2",
-      )
-      .all() as { d: string }[];
-    if (days.length < 2) {
-      throw new Error(
-        `변화를 계산하려면 스냅샷이 2일 이상 필요합니다 — 현재 ${days.length}일. 내일 수집이 쌓이면 자동으로 나타납니다.`,
-      );
-    }
-    const [latestDate, prevDate] = [days[0].d, days[1].d];
-    // 비상품·소싱 부적합(말복·웹툰·아반떼·복숭아 류) 제외 — 소싱 화면에 올리지 않는다
-    //(대표님 2026-08-26 "소싱 관련된 것만"). 분류 전(NULL)은 통과 — LLM 판정이 쌓일수록 정제된다.
-    const unfitGate = unfitExists(db, "a.keyword");
-    const noNonProduct = unfitGate ? `AND ${unfitGate}` : "";
-    const deltas = db
-      .prepare(
-        `SELECT a.keyword,
-                a.total_qc AS qc_now,
-                b.total_qc AS qc_prev,
-                a.total_qc - b.total_qc AS delta,
-                a.pl_avg_depth
-         FROM keyword_daily a
-         JOIN keyword_daily b ON b.keyword = a.keyword AND b.snapshot_date = ?
-         WHERE a.snapshot_date = ? AND a.total_qc >= 1000
-           ${noNonProduct}
-         ORDER BY ABS(a.total_qc - b.total_qc) DESC
-         LIMIT 400`,
-      )
-      .all(prevDate, latestDate) as Omit<KeywordTrendRow, "delta_pct">[];
-    const rows: KeywordTrendRow[] = deltas.map((r) => ({
-      ...r,
-      delta_pct: r.qc_prev > 0 ? r.delta / r.qc_prev : null,
-    }));
-    const risers = rows.filter((r) => r.delta > 0).slice(0, limit);
-    const fallers = rows
-      .filter((r) => r.delta < 0)
-      .sort((a, b) => a.delta - b.delta)
-      .slice(0, limit);
-    const top = db
-      .prepare(
-        `SELECT a.keyword, a.total_qc, a.pl_avg_depth, a.comp_idx
-         FROM keyword_daily a WHERE a.snapshot_date=?
-           ${noNonProduct}
-         ORDER BY a.total_qc DESC LIMIT ?`,
-      )
-      .all(latestDate, limit) as KeywordTrends["top"];
-    return { latestDate, prevDate, risers, fallers, top };
   });
 }

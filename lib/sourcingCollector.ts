@@ -10,6 +10,7 @@ import {
   assignTopicSeed,
   prepareTopicIndex,
   buildCategorySeedUniverse,
+  buildMissingFocusSeedSupplements,
   filterSeedsByFocus,
   mergeCustomSeeds,
   type SourcingSeed,
@@ -409,7 +410,12 @@ export async function runSourcingCollection(onProgress?: ProgressListener): Prom
   const categoryTree = await loadCoupangCategoryTree();
   if (categoryTree.note) notes.push(categoryTree.note);
   const categorySeeds = buildCategorySeedUniverse(categoryTree.tree);
-  const merged = mergeCustomSeeds(categorySeeds, settings.sourcingSeeds);
+  const supplements = buildMissingFocusSeedSupplements(
+    categoryTree.tree,
+    settings.sourcingFocus,
+    categorySeeds,
+  );
+  const merged = mergeCustomSeeds([...categorySeeds, ...supplements], settings.sourcingSeeds);
   // 🔴 집중 수집 — 선택 카테고리에 걸리는 시드만 활성화한다(syncSeedUniverse 가
   //    "주어진 것만 active" 방식이라 필터를 여기서 걸면 나머지는 자동으로 꺼진다).
   //    전 카테고리 60~90분 → 선택 30개면 수 분. 빈 선택 = 전체 수집(기존 동작).
@@ -421,7 +427,7 @@ export async function runSourcingCollection(onProgress?: ProgressListener): Prom
   notes.push(
     settings.sourcingFocus.length
       ? `집중 수집 — 선택 카테고리 ${settings.sourcingFocus.length}개 기준 시드 ${universe.length.toLocaleString("ko-KR")}개 (전체 ${merged.length.toLocaleString("ko-KR")}개 중)`
-      : `전체 카테고리 시드 ${categorySeeds.length.toLocaleString("ko-KR")}개` +
+      : `전체 카테고리 시드 ${(categorySeeds.length + supplements.length).toLocaleString("ko-KR")}개` +
         (settings.sourcingSeeds.length ? ` + 사용자 추가 ${settings.sourcingSeeds.length}개` : ""),
   );
   const run = db
@@ -447,7 +453,7 @@ export async function runSourcingCollection(onProgress?: ProgressListener): Prom
       seedsOk,
       seedsFailed,
       unitsTotal: seeds.length,
-      unitsDone: seedsOk,
+      unitsDone: seedsOk + seedsFailed,
       unitsFailed: seedsFailed,
       rowsWritten,
       classified,
@@ -524,7 +530,15 @@ export async function runSourcingCollection(onProgress?: ProgressListener): Prom
         classificationTotal,
         startedAt,
       });
-    const downstream = await runSourcingPipeline(db, snapshotDate, undefined, emitDownstream);
+    // 자동 수집은 수요→카테고리→주제→후보까지만 좁힌다. 공급가·시장가·상품 대조는
+    // 사용자가 최종 키워드를 선택한 뒤 온디맨드로 실행해 API 쿼터와 대기시간을 보존한다.
+    const downstream = await runSourcingPipeline(
+      db,
+      snapshotDate,
+      undefined,
+      emitDownstream,
+      { includeProductEnrichment: false },
+    );
     // 🔴 등록 상품 품절·가격 감시. 공급사 조회가 실패해도 수집 결과 전체를 깨지 않는다 —
     //    사유는 notes 로 올려 화면이 "왜 감시가 안 돌았는지" 읽게 한다.
     try {

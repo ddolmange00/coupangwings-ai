@@ -25,6 +25,20 @@ export function toInt(v: number | string | undefined): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+/**
+ * 검색광고 키워드 도구의 hintKeywords는 공백이 든 한국어 구문을 11001로 거절한다.
+ * 화면과 DB의 원문은 보존하고, 외부 API 요청값만 NFKC + 공백 제거로 정규화한다.
+ */
+export function normalizeHintKeywords(hintKeywords: string[]): string[] {
+  return [
+    ...new Set(
+      hintKeywords
+        .map((keyword) => keyword.normalize("NFKC").replace(/\s+/g, "").trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
 /** 검색광고 API: message = timestamp.method.uri → HMAC-SHA256 → base64 */
 export async function keywordTool(
   hintKeywords: string[],
@@ -34,11 +48,15 @@ export async function keywordTool(
     return { ok: false, status: null, reason: "네이버 검색광고 키가 .env 에 없습니다" };
   }
   const uri = "/keywordstool";
+  const normalized = normalizeHintKeywords(hintKeywords);
+  if (normalized.length === 0) {
+    return { ok: false, status: null, reason: "검색광고 조회용 키워드가 비어 있습니다" };
+  }
   // 🔴 응답 봉투는 { keywordList: [...] } 다 — 여기서 벗겨 배열로 돌려준다.
   //    d0f540d 리팩터에서 이 언랩이 유실돼 수집기·직접검색·감시후보가 전부
   //    "lookup.data.find is not a function" 으로 죽었다(실측 2026-08-26 회귀).
   const r = await signedCall<{ keywordList?: KeywordRow[] }>(uri, {
-    hintKeywords: hintKeywords.join(","),
+    hintKeywords: normalized.join(","),
     showDetail: "1",
   });
   if (!r.ok) return r;

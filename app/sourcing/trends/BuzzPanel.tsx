@@ -1,21 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
+import { keywordTrendState } from "@/lib/keywordTrend";
+import { DATALAB_CATEGORIES } from "@/lib/datalabCategories";
 import AddCandidateButton from "../AddCandidateButton";
-
-/** lib/datalabCrawl.ts DATALAB_CATEGORIES 와 동일 — 서버 모듈(sqlite)을 클라이언트로 못 끌어온다 */
-const CATEGORIES = [
-  { cid: "50000000", name: "패션의류" },
-  { cid: "50000001", name: "패션잡화" },
-  { cid: "50000002", name: "화장품/미용" },
-  { cid: "50000003", name: "디지털/가전" },
-  { cid: "50000004", name: "가구/인테리어" },
-  { cid: "50000005", name: "출산/육아" },
-  { cid: "50000006", name: "식품" },
-  { cid: "50000007", name: "스포츠/레저" },
-  { cid: "50000008", name: "생활/건강" },
-];
 
 interface RankRow {
   rank: number;
@@ -28,189 +17,152 @@ interface Buzz {
   series: { period: string; ratio: number }[];
 }
 
-/**
- * 유행 신호 — 네이버 쇼핑 카테고리별 인기검색어 TOP20 + 직전 대비 순위 변화.
- * 카테고리를 고르면 그 카테고리만 크롤한다(서버 일일 캐시 — 같은 날 재클릭 공짜).
- */
+/** 네이버 쇼핑 인기 순위를 발견하고, 같은 키워드의 공식 API HUB 12개월 방향을 붙인다. */
 export default function BuzzPanel() {
+  const requestId = useRef(0);
   const [cid, setCid] = useState<string | null>(null);
   const [data, setData] = useState<{ category: string; date: string; rows: RankRow[] } | null>(null);
   const [buzz, setBuzz] = useState<Record<string, Buzz>>({});
   const [busy, setBusy] = useState(false);
   const [buzzBusy, setBuzzBusy] = useState(false);
-  const [reason, setReason] = useState<string | null>(null);
+  const [rankReason, setRankReason] = useState<string | null>(null);
+  const [trendReason, setTrendReason] = useState<string | null>(null);
 
-  async function load(nextCid: string) {
-    setCid(nextCid);
-    setBusy(true);
-    setReason(null);
-    setBuzz({});
+  async function loadTrends(rows: RankRow[], token: number) {
+    setBuzzBusy(true);
+    setTrendReason(null);
     try {
-      const r = await fetch(`/api/datalab-rank?cid=${nextCid}`);
-      const j = await r.json();
-      if (j.ok) setData({ category: j.category, date: j.date, rows: j.rows });
-      else {
-        setData(null);
-        setReason(j.reason ?? "인기검색어를 가져오지 못했습니다");
+      const response = await fetch("/api/trend-buzz", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keywords: rows.map((row) => row.keyword) }),
+      });
+      const payload = await response.json();
+      if (token !== requestId.current) return;
+      if (!response.ok || !payload.ok) throw new Error(payload.reason ?? "12개월 추이를 가져오지 못했습니다");
+      const next: Record<string, Buzz> = {};
+      for (const row of payload.rows as ({ keyword: string } & Buzz)[]) {
+        next[row.keyword] = { score: row.score, series: row.series };
       }
-    } catch (e) {
-      setData(null);
-      setReason(String(e));
+      setBuzz(next);
+    } catch (error) {
+      if (token === requestId.current) setTrendReason(error instanceof Error ? error.message : String(error));
     } finally {
-      setBusy(false);
+      if (token === requestId.current) setBuzzBusy(false);
     }
   }
 
-  // 공식 데이터랩(NCP API HUB)으로 TOP20 의 12개월 추이를 받는다 — API 4회, 일일 캐시
-  async function loadBuzz() {
-    if (!data) return;
-    setBuzzBusy(true);
-    setReason(null);
+  async function load(nextCid: string) {
+    const token = ++requestId.current;
+    setCid(nextCid);
+    setBusy(true);
+    setRankReason(null);
+    setTrendReason(null);
+    setBuzz({});
     try {
-      const r = await fetch("/api/trend-buzz", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ keywords: data.rows.map((row) => row.keyword) }),
-      });
-      const j = await r.json();
-      if (j.ok) {
-        const map: Record<string, Buzz> = {};
-        for (const row of j.rows as ({ keyword: string } & Buzz)[]) {
-          map[row.keyword] = { score: row.score, series: row.series };
-        }
-        setBuzz(map);
-      } else setReason(j.reason ?? "추이를 가져오지 못했습니다");
-    } catch (e) {
-      setReason(String(e));
+      const response = await fetch(`/api/datalab-rank?cid=${nextCid}`);
+      const payload = await response.json();
+      if (token !== requestId.current) return;
+      if (!response.ok || !payload.ok) throw new Error(payload.reason ?? "인기검색어를 가져오지 못했습니다");
+      const next = { category: payload.category, date: payload.date, rows: payload.rows as RankRow[] };
+      setData(next);
+      void loadTrends(next.rows, token);
+    } catch (error) {
+      if (token === requestId.current) {
+        setData(null);
+        setRankReason(error instanceof Error ? error.message : String(error));
+      }
     } finally {
-      setBuzzBusy(false);
+      if (token === requestId.current) setBusy(false);
     }
   }
 
   return (
-    <section className="overflow-hidden rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
-      <div className="border-b border-neutral-100 px-4 py-3 dark:border-neutral-800">
-        <h2 className="text-sm font-semibold">
-          지금 뜨는 검색어{" "}
-          <span className="ml-1 font-normal text-neutral-400">
-            네이버 쇼핑 인기검색어 TOP20 · 직전 조회 대비 순위 변화
-          </span>
-        </h2>
-        <div className="mt-2.5 flex flex-wrap gap-1.5">
-          {CATEGORIES.map((c) => (
+    <section aria-labelledby="naver-popular">
+      <header className="border-b border-[var(--border-subtle)] px-4 py-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h3 id="naver-popular" className="text-lg font-semibold">네이버 쇼핑 인기 키워드</h3>
+            <p className="mt-1 text-sm leading-5 text-[var(--text-secondary)]">
+              현재 TOP20은 인기도, 12개월 API HUB는 상승·하락 방향입니다.
+            </p>
+          </div>
+          {buzzBusy && <span className="text-xs font-medium text-[var(--accent-hover)]">12개월 추이 반영 중…</span>}
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {DATALAB_CATEGORIES.map((category) => (
             <button
-              key={c.cid}
-              onClick={() => load(c.cid)}
+              key={category.cid}
+              type="button"
+              onClick={() => void load(category.cid)}
               disabled={busy}
-              className={`rounded-md border px-2.5 py-1 text-xs font-medium transition disabled:opacity-40 ${
-                c.cid === cid
-                  ? "border-neutral-900 bg-neutral-900 text-white dark:border-white dark:bg-white dark:text-neutral-900"
-                  : "border-neutral-300 text-neutral-600 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-400 dark:hover:bg-neutral-800"
+              className={`min-h-11 rounded-md border px-3 py-2 text-sm font-medium transition disabled:opacity-40 ${
+                category.cid === cid
+                  ? "border-[var(--accent)] bg-[var(--accent)] text-white"
+                  : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-neutral-50 hover:text-[var(--foreground)]"
               }`}
             >
-              {c.name}
+              {category.name}
             </button>
           ))}
         </div>
-      </div>
+      </header>
 
-      {reason && (
-        <p className="border-b border-neutral-100 bg-amber-50 px-4 py-2.5 text-xs text-amber-800 dark:border-neutral-800 dark:bg-amber-950/30 dark:text-amber-300">
-          {reason}
+      {(rankReason || trendReason) && (
+        <p className="border-b border-[var(--border-subtle)] bg-amber-50 px-4 py-3 text-sm leading-5 text-amber-800">
+          {rankReason ?? `12개월 방향 미반영 — ${trendReason}`}
         </p>
       )}
 
       {busy ? (
-        <p className="px-4 py-6 text-sm text-neutral-500">불러오는 중…</p>
+        <p className="px-4 py-6 text-sm text-[var(--text-secondary)]">인기 순위를 불러오는 중…</p>
       ) : data === null ? (
-        !reason && (
-          <p className="px-4 py-6 text-sm text-neutral-500">
-            카테고리를 고르면 요즘 그 시장에서 뜨는 검색어를 보여줍니다. 첫 조회가 내일의
-            &ldquo;순위 변화&rdquo; 기준이 됩니다.
+        !rankReason && (
+          <p className="px-4 py-6 text-sm text-[var(--text-secondary)]">
+            시장을 선택하면 인기 순위와 12개월 방향을 함께 계산합니다.
           </p>
         )
       ) : (
-        <div className="grid sm:grid-cols-2">
-          {data.rows.map((r) => {
-            const delta = r.prevRank != null ? r.prevRank - r.rank : null;
-            const b = buzz[r.keyword];
-            const max = b ? Math.max(1, ...b.series.map((p) => p.ratio)) : 1;
-            const pct = b?.score != null ? Math.round((b.score - 1) * 100) : null;
+        <div className="divide-y divide-[var(--border-subtle)]">
+          {data.rows.map((row) => {
+            const rankDelta = row.prevRank == null ? null : row.prevRank - row.rank;
+            const trend = buzz[row.keyword];
+            const state = keywordTrendState(null, trend?.score);
+            const max = trend ? Math.max(1, ...trend.series.map((point) => point.ratio)) : 1;
             return (
-              <div
-                key={r.rank}
-                className="flex items-center gap-2.5 border-b border-neutral-50 px-4 py-2 text-sm transition hover:bg-neutral-50 dark:border-neutral-800/60 dark:hover:bg-neutral-800/40"
-              >
-                <Link
-                  href={`/sourcing/keywords?q=${encodeURIComponent(r.keyword)}`}
-                  className="flex min-w-0 flex-1 items-center gap-2.5"
-                >
-                  <span className="w-6 shrink-0 text-right text-xs font-semibold tabular-nums text-neutral-400">
-                    {r.rank}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate font-medium">{r.keyword}</span>
-                  {/* 공식 데이터랩 12개월 추이 — [추이 확인] 후에만 채워진다 */}
-                  {b && (
-                    <>
-                      <span className="hidden h-5 w-20 items-end gap-px sm:flex" aria-hidden>
-                        {b.series.map((p) => (
-                          <span
-                            key={p.period}
-                            title={`${p.period} · ${p.ratio.toFixed(1)}`}
-                            className="flex-1 rounded-sm bg-neutral-300 dark:bg-neutral-600"
-                            style={{ height: `${Math.max(10, (p.ratio / max) * 100)}%` }}
-                          />
-                        ))}
+              <div key={row.rank} className="flex min-h-12 items-center gap-3 px-4 py-2 text-sm transition hover:bg-neutral-50">
+                <Link href={`/sourcing/keywords?q=${encodeURIComponent(row.keyword)}`} className="flex min-w-0 flex-1 items-center gap-3">
+                  <span className="w-7 shrink-0 text-right text-xs font-semibold tabular-nums text-[var(--text-secondary)]">{row.rank}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium" title={row.keyword}>{row.keyword}</span>
+                    <span className="mt-1 flex flex-wrap gap-1 text-xs font-normal">
+                      <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[var(--accent-hover)]">인기 TOP20</span>
+                      <span className="rounded bg-neutral-100 px-1.5 py-0.5 tabular-nums text-[var(--text-secondary)]">
+                        12개월 {state.directionLabel}{typeof trend?.score === "number" ? ` · ${trend.score.toFixed(2)}배` : ""}
                       </span>
-                      <span
-                        className={`shrink-0 text-[11px] font-semibold tabular-nums ${
-                          pct == null
-                            ? "text-neutral-400"
-                            : pct >= 20
-                              ? "text-emerald-600 dark:text-emerald-400"
-                              : pct <= -20
-                                ? "text-rose-600 dark:text-rose-400"
-                                : "text-neutral-500"
-                        }`}
-                      >
-                        {pct == null ? "표본↓" : `${pct > 0 ? "+" : ""}${pct}%`}
+                      <span className="rounded bg-neutral-100 px-1.5 py-0.5 tabular-nums text-[var(--text-secondary)]">
+                        {rankDelta == null ? "순위 신규" : rankDelta > 0 ? `순위 +${rankDelta}` : rankDelta < 0 ? `순위 ${rankDelta}` : "순위 유지"}
                       </span>
-                    </>
-                  )}
-                  <span
-                    className={`shrink-0 text-[11px] font-medium tabular-nums ${
-                      delta == null
-                        ? "text-blue-600 dark:text-blue-400"
-                        : delta > 0
-                          ? "text-emerald-600 dark:text-emerald-400"
-                          : delta < 0
-                            ? "text-rose-600 dark:text-rose-400"
-                            : "text-neutral-400"
-                    }`}
-                  >
-                    {delta == null ? "NEW" : delta > 0 ? `▲${delta}` : delta < 0 ? `▼${-delta}` : "—"}
+                    </span>
                   </span>
+                  {trend?.series.length ? (
+                    <span className="hidden h-8 w-28 shrink-0 items-end gap-1 sm:flex" aria-label={`${row.keyword} 12개월 추이`}>
+                      {trend.series.map((point) => (
+                        <span key={point.period} title={`${point.period} · ${point.ratio.toFixed(1)}`} className="min-w-1 flex-1 rounded-sm bg-teal-600/40" style={{ height: `${Math.max(8, point.ratio / max * 100)}%` }} />
+                      ))}
+                    </span>
+                  ) : null}
                 </Link>
-                <AddCandidateButton keyword={r.keyword} />
+                <AddCandidateButton keyword={row.keyword} />
               </div>
             );
           })}
         </div>
       )}
       {data && (
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2">
-          <p className="text-[11px] text-neutral-400">
-            {data.category} · {data.date} 조회 · 키워드를 누르면 내 수집 데이터에서 검색합니다
-          </p>
-          <button
-            onClick={loadBuzz}
-            disabled={buzzBusy || Object.keys(buzz).length > 0}
-            className="rounded-lg border border-neutral-300 px-3 py-1 text-[11px] font-medium disabled:opacity-40 dark:border-neutral-700"
-            title="NAVER API HUB 공식 데이터랩 — 12개월 추이로 '최근 2개월 vs 이전 6개월' 상승률을 계산합니다 (API 4회, 같은 날 재클릭 무료)"
-          >
-            {buzzBusy ? "추이 확인 중…" : Object.keys(buzz).length > 0 ? "추이 반영됨" : "📈 12개월 추이 확인"}
-          </button>
-        </div>
+        <p className="border-t border-[var(--border-subtle)] px-4 py-3 text-xs leading-5 text-[var(--text-secondary)]">
+          {data.category} · {data.date} 조회 · 키워드를 누르면 정확 수요·입찰가·실상품 분석으로 이동합니다.
+        </p>
       )}
     </section>
   );

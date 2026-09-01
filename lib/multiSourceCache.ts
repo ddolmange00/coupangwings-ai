@@ -17,7 +17,7 @@ function open(): DatabaseSync {
 export function sourceCacheKey(input: {
   keyword: string;
   overseasKeyword: string;
-  mode: "quick" | "full";
+  mode: MultiSourcePayload["mode"];
 }): string {
   return JSON.stringify([
     input.mode,
@@ -77,21 +77,77 @@ export function recordSourceItems(keyword: string, items: SourceItem[], seenAt: 
   const db = open();
   try {
     const upsert = db.prepare(
-      `INSERT INTO source_product_seen(keyword,platform,item_id,title,first_seen,last_seen)
-       VALUES(?,?,?,?,?,?)
+      `INSERT INTO source_product_seen(keyword,platform,item_id,title,payload_json,first_seen,last_seen)
+       VALUES(?,?,?,?,?,?,?)
        ON CONFLICT(keyword,platform,item_id) DO UPDATE SET
-         title=excluded.title,last_seen=excluded.last_seen`,
+         title=excluded.title,payload_json=excluded.payload_json,last_seen=excluded.last_seen`,
     );
     db.exec("BEGIN IMMEDIATE");
     try {
       for (const item of items) {
-        upsert.run(keyword, item.platform, item.id, item.title, seenAt, seenAt);
+        upsert.run(keyword, item.platform, item.id, item.title, JSON.stringify(item), seenAt, seenAt);
       }
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;
     }
+  } finally {
+    db.close();
+  }
+}
+
+/** 검색 결과에서 선택한 판매 상품의 구조화 스냅샷을 내부 분석 화면에 복원한다. */
+export function sourceProductSnapshot(input: {
+  keyword: string;
+  platform: string;
+  itemId: string;
+}): { item: SourceItem; firstSeen: string; lastSeen: string } | null {
+  const db = open();
+  try {
+    const row = db
+      .prepare(
+        `SELECT payload_json, first_seen, last_seen
+         FROM source_product_seen
+         WHERE keyword=? AND platform=? AND item_id=?`,
+      )
+      .get(input.keyword, input.platform, input.itemId) as
+      | { payload_json: string | null; first_seen: string; last_seen: string }
+      | undefined;
+    let payloadJson = row?.payload_json ?? null;
+    // 이 열이 생기기 전에 수집된 설치본 데이터는 캐시 본문에서 한 번 더 복원한다.
+    if (!payloadJson) {
+      const cached = db
+        .prepare(
+          `SELECT payload_json FROM source_crawl_cache
+           WHERE keyword=? ORDER BY collected_at DESC LIMIT 12`,
+        )
+        .all(input.keyword) as unknown as { payload_json: string }[];
+      for (const value of cached) {
+        try {
+          const parsed = JSON.parse(value.payload_json) as MultiSourcePayload;
+          const found = parsed.items?.find(
+            (item) => item.platform === input.platform && item.id === input.itemId,
+          );
+          if (found) {
+            payloadJson = JSON.stringify(found);
+            break;
+          }
+        } catch {
+          // 손상된 캐시 한 건은 건너뛰고 다음 스냅샷을 확인한다.
+        }
+      }
+    }
+    if (!payloadJson) return null;
+    const item = JSON.parse(payloadJson) as SourceItem;
+    if (!item.id || !item.title || item.platform !== input.platform) return null;
+    return {
+      item,
+      firstSeen: row?.first_seen ?? item.collectedAt,
+      lastSeen: row?.last_seen ?? item.collectedAt,
+    };
+  } catch {
+    return null;
   } finally {
     db.close();
   }

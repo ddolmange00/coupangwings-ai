@@ -11,8 +11,6 @@ interface RefreshResult {
   previousError?: string;
 }
 
-const SESSION_KEY = "coupangwings.autoRefresh";
-
 interface RunStatus {
   ok: boolean;
   running: boolean;
@@ -26,10 +24,13 @@ interface RunStatus {
   unitsFailed: number;
   reason?: string;
   previousError?: string | null;
+  refreshVersion?: number;
+  scopeFocus?: string | null;
 }
 
 const TIER_KO: Record<string, string> = {
   keywords: "수요 키워드",
+  keywords_branch: "선택 분기 수요",
   watchlist: "후보 선별",
   supply: "도매 공급",
   market: "시장가",
@@ -39,34 +40,23 @@ const TIER_KO: Record<string, string> = {
 };
 
 /**
- * 앱을 켤 때 소싱 수집을 1회 걸어둔다.
- *
- * 스케줄러를 쓰지 않기로 했으므로(2026-08-03) 갱신 시점은 "앱 오픈"과 "최신 버튼"뿐이다.
- * 🔴 세션당 1회만 — sessionStorage 가드가 없으면 화면을 옮길 때마다 수집기가 뜬다.
- * 🔴 실제 실행 여부는 라우트가 판정한다(오늘 전체 파이프라인 완료 시 스킵). 여기서는 요청만 건다.
- * 화면을 가리지 않도록 결과는 조용히 두되, **실패는 숨기지 않고** 작은 줄로 남긴다.
+ * 명시적으로 시작한 소싱 수집의 상태만 감시한다.
+ * 페이지 진입이 광고 키워드 수집을 시작하면 탐색과 데이터 생성의 경계가 무너지고 API 호출도
+ * 예고 없이 발생한다. 실행은 소싱 상단의 `최신 수집` 버튼에서만 시작한다.
  */
 export function AutoRefresh() {
   const router = useRouter();
   const [note, setNote] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [tier, setTier] = useState<string | null>(null);
+  const [scopeFocus, setScopeFocus] = useState<string | null>(null);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     let alive = true;
-
-    // 세션당 1회만 요청한다. **오늘 이미 수집했는지**의 판정은 서버(달력일 기준)가 한다.
-    let firstRun = false;
-    try {
-      if (!sessionStorage.getItem(SESSION_KEY)) {
-        sessionStorage.setItem(SESSION_KEY, String(Date.now()));
-        firstRun = true;
-      }
-    } catch {
-      // 프라이빗 모드 등으로 sessionStorage 를 못 쓰면 가드가 없으므로 자동 실행을 걸지 않는다
-    }
+    let seenRefreshVersion = 0;
+    let wasRunning = false;
 
     const poll = async () => {
       try {
@@ -74,12 +64,19 @@ export function AutoRefresh() {
         if (!alive) return;
         setRunning(s.running);
         setTier(s.phase ?? s.tier);
+        setScopeFocus(s.scopeFocus ?? null);
         setProgress(s.unitsTotal > 0 ? { done: s.unitsDone, total: s.unitsTotal } : null);
-        if (!s.running) {
-          // 수집이 끝났다 — 서버가 소싱 캐시를 비웠으니 화면을 한 번 다시 그린다
+        if (s.previousError) setNote(s.previousError);
+        if (s.running && (s.refreshVersion ?? 0) > seenRefreshVersion) {
+          seenRefreshVersion = s.refreshVersion ?? 0;
           router.refresh();
+        }
+        if (!s.running) {
+          // 이 화면이 실제로 실행 중 상태를 봤을 때만 완료 재렌더를 건다.
+          if (wasRunning) router.refresh();
           return false;
         }
+        wasRunning = true;
       } catch {
         /* 폴링 실패는 배너만 사라지게 두고 화면을 막지 않는다 */
       }
@@ -87,19 +84,7 @@ export function AutoRefresh() {
     };
 
     const start = async () => {
-      if (firstRun) {
-        try {
-          const r = (await (
-            await fetch("/api/refresh?auto=1", { method: "POST" })
-          ).json()) as RefreshResult;
-          if (!alive) return;
-          if (!r.ok) setNote(r.reason);
-          else if (r.previousError) setNote(r.previousError);
-        } catch (e) {
-          if (alive) setNote(`자동 갱신 요청 실패 — ${String(e)}`);
-        }
-      }
-      // 내가 시작했든 남이 돌리고 있든, 돌고 있으면 배너를 띄운다
+      // 다른 화면에서 명시적으로 시작한 실행도 배너로 이어서 보여준다.
       if (await poll()) {
         const id = setInterval(async () => {
           if (!alive || !(await poll())) clearInterval(id);
@@ -121,10 +106,10 @@ export function AutoRefresh() {
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs text-blue-900 dark:border-blue-800/50 dark:bg-blue-950/30 dark:text-blue-300">
           <span className="size-2 shrink-0 animate-pulse rounded-full bg-blue-500" />
           <span>
-            오늘 첫 실행 — 시장 데이터 수집 중
+            {scopeFocus ? `‘${scopeFocus}’ 분기` : "명시적 갱신"} — 키워드·카테고리 신호 수집 중
             {tier ? ` (${TIER_KO[tier] ?? tier})` : ""}
             {progress ? ` · ${progress.done.toLocaleString()}/${progress.total.toLocaleString()}` : ""}
-            {" "}· 첫 전체 수집은 약 60~90분 · 화면은 그대로 쓸 수 있습니다
+            {" "}· 상품 가격은 최종 키워드를 선택할 때 조회합니다
           </span>
           <Link href="/sourcing" className="ml-auto shrink-0 font-medium underline">
             진행 보기 →

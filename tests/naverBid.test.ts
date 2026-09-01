@@ -74,3 +74,26 @@ test("호출에는 서명 헤더(X-Timestamp·X-API-KEY·X-Customer·X-Signature
     globalThis.fetch = realFetch;
   }
 });
+
+test("keywordTool은 화면 원문을 바꾸지 않고 hintKeywords 요청값의 공백만 제거한다", async () => {
+  let requested: URL | null = null;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    requested = new URL(String(input));
+    return new Response(JSON.stringify({ keywordList: [] }), { status: 200 });
+  }) as unknown as typeof fetch;
+
+  try {
+    process.env.NAVER_AD_API_KEY ||= "k";
+    process.env.NAVER_AD_SECRET_KEY ||= "s";
+    process.env.NAVER_AD_CUSTOMER_ID ||= "1";
+    const { keywordTool, normalizeHintKeywords } = await import("../lib/naver.ts");
+    assert.deepEqual(normalizeHintKeywords([" 송장  지우개 ", "송장지우개"]), ["송장지우개"]);
+
+    const result = await keywordTool(["송장 지우개"]);
+    assert.equal(result.ok, true);
+    assert.ok(requested);
+    assert.equal((requested as URL).searchParams.get("hintKeywords"), "송장지우개");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

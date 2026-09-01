@@ -19,6 +19,32 @@ export function normalizeSeed(value: string): string {
   return value.replace(/\s+/g, "").trim();
 }
 
+/**
+ * 화면의 사람이 읽는 집중 카테고리와 쿠팡 카테고리 트리의 실제 표기 차이.
+ *
+ * 일반 부분일치로 되돌리면 `차량용품 → 차`, `욕실용품 → 실` 같은 1글자 오염이
+ * 다시 생긴다. 표기가 실제로 다른 범주만 여기서 명시적으로 연결한다.
+ */
+const FOCUS_ALIASES: Record<string, string[]> = {
+  반려동물용품: ["반려/애완용품"],
+  차량용품: ["자동차용품"],
+  여행용품: ["여행용가방", "여행파우치/소품", "공용 잡화 > 캐리어"],
+  "파티/이벤트": ["포장/파티용품", "이벤트꽃"],
+};
+
+export function focusMatchTerms(focus: string): string[] {
+  const label = focus.trim();
+  const normalized = normalizeSeed(label);
+  return [...new Set([normalized, ...(FOCUS_ALIASES[label] ?? []).map(normalizeSeed)])]
+    .filter((term) => term.length >= 2);
+}
+
+/** 한 집중 카테고리가 이 시드의 이름 또는 전체 계보를 실제로 포함하는가. */
+export function seedMatchesFocus(item: SourcingSeed, focus: string): boolean {
+  const haystack = normalizeSeed(`${item.seed} ${item.path}`);
+  return focusMatchTerms(focus).some((term) => haystack.includes(term));
+}
+
 /** 쿠팡의 분류 라벨을 네이버 키워드 도구가 확장할 수 있는 검색어로 바꾼다. */
 export function expandCategorySeed(name: string): string[] {
   const base = name.replace(/\([^)]*\)/g, "").trim();
@@ -64,6 +90,9 @@ export function buildCategorySeedUniverse(root: CoupangCategoryNode): SourcingSe
     const path = node.name === "ROOT" ? ancestors : [...ancestors, node.name];
     if (depth === 2 || depth === 3) {
       for (const seed of expandCategorySeed(node.name)) {
+        // 검색광고 도구에 한 글자만 보내면 의미가 갈라진다(실측: 식품의 `차` → 자동차 111건).
+        // 카테고리 탐색은 네이버 분야 랭킹이 맡고, 자동 수집에는 문맥 없는 1글자 시드를 넣지 않는다.
+        if (seed.length < 2) continue;
         if (!bySeed.has(seed)) {
           bySeed.set(seed, {
             seed,
@@ -81,6 +110,51 @@ export function buildCategorySeedUniverse(root: CoupangCategoryNode): SourcingSe
   walk(root, 0, []);
   if (bySeed.size === 0) throw new Error("쿠팡 카테고리 트리에서 중·소분류 시드를 만들지 못했습니다");
   return [...bySeed.values()];
+}
+
+/**
+ * 기본 depth 2~3에 카테고리 표기가 전혀 없는 등록 범주만 더 깊게 보강한다.
+ * 예: 쿠팡의 여행용품은 `패션의류잡화 > ... > 공용 잡화 > 여행파우치/소품`처럼
+ * depth 4에 처음 나타난다. 모든 범주를 깊게 펼치면 API 호출량이 폭증하므로 누락 범주만
+ * depth 4~5에서 추가한다.
+ */
+export function buildMissingFocusSeedSupplements(
+  root: CoupangCategoryNode,
+  focus: string[],
+  baseSeeds: SourcingSeed[],
+): SourcingSeed[] {
+  const missing = focus.filter((label) => !baseSeeds.some((seed) => seedMatchesFocus(seed, label)));
+  if (missing.length === 0) return [];
+  const bySeed = new Map<string, SourcingSeed>();
+
+  const walk = (node: CoupangCategoryNode, depth: number, ancestors: string[]) => {
+    if (node.status && node.status !== "ACTIVE") return;
+    const segments = node.name === "ROOT" ? ancestors : [...ancestors, node.name];
+    const path = segments.join(" > ");
+    if (
+      depth >= 4 &&
+      depth <= 5 &&
+      missing.some((label) => focusMatchTerms(label).some((term) => normalizeSeed(path).includes(term)))
+    ) {
+      for (const seed of expandCategorySeed(node.name)) {
+        if (seed.length < 2) continue;
+        if (!bySeed.has(seed)) {
+          bySeed.set(seed, {
+            seed,
+            source: "d3",
+            path,
+            cat1: segments[0] ?? null,
+            // 바깥 root는 등록 카테고리가 맡으므로 깊은 가지의 실질 상품군을 중주제로 쓴다.
+            cat2: segments[3] ?? segments.at(-1) ?? null,
+          });
+        }
+      }
+    }
+    for (const child of node.child ?? []) walk(child, depth + 1, segments);
+  };
+
+  walk(root, 0, []);
+  return [...bySeed.values()].filter((seed) => !baseSeeds.some((base) => base.seed === seed.seed));
 }
 
 /**
@@ -122,16 +196,15 @@ export const RECOMMENDED_FOCUS: string[] = [
  * 집중 수집 필터 — 선택 카테고리(focus)에 걸리는 시드만 남긴다.
  * 🔴 focus 가 비면 **전체 수집**(기존 동작)이다. 사용자 추가 시드(custom)는 항상 남긴다 —
  *    사용자가 직접 넣은 것을 필터가 조용히 버리면 안 된다.
- * 매칭 = 정규화(공백 제거) 후 시드명·경로 양방향 부분일치. 쿠팡 라벨("주방수납/정리")과
- * 일반 표기("주방수납")가 서로 어긋나지 않게 하기 위한 것이다.
+ * 매칭 = 정규화(공백 제거) 후 시드명·경로가 집중 카테고리 또는 검증된 별칭을 포함할 때만.
+ * 짧은 시드가 집중 카테고리 안에 들어간다는 이유로 역방향 매칭하지 않는다.
  */
 export function filterSeedsByFocus(seeds: SourcingSeed[], focus: string[]): SourcingSeed[] {
   const terms = [...new Set(focus.map(normalizeSeed).filter(Boolean))];
   if (terms.length === 0) return seeds;
   return seeds.filter((item) => {
     if (item.source === "custom") return true;
-    const haystack = normalizeSeed(`${item.seed} ${item.path}`);
-    return terms.some((term) => haystack.includes(term) || term.includes(item.seed));
+    return focus.some((category) => seedMatchesFocus(item, category));
   });
 }
 
@@ -140,7 +213,7 @@ export function mergeCustomSeeds(categorySeeds: SourcingSeed[], customSeeds: str
   const bySeed = new Map(categorySeeds.map((item) => [item.seed, item]));
   for (const value of customSeeds) {
     const seed = normalizeSeed(value);
-    if (!seed || bySeed.has(seed)) continue;
+    if (seed.length < 2 || bySeed.has(seed)) continue;
     bySeed.set(seed, { seed, source: "custom", path: "사용자 추가", cat1: null, cat2: null });
   }
   return [...bySeed.values()];

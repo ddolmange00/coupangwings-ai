@@ -7,7 +7,8 @@ import { judge } from "./legalGate.ts";
  *
  * 🔴 settings.sourcingSeeds(시드)에 넣으면 다음 전체 수집(60~90분)을 기다려야 한다.
  *    시효가 짧은 트렌드어는 여기서 즉시 수요 데이터를 확보하고 watchlist 에 올린다.
- *    공급 수집은 호출자(라우트)가 collectSupplyForKeyword 로 뒤따라 돌린다 — 이 함수는
+ *    공급·가격은 여기서 따라 돌리지 않는다. 사용자가 최종 키워드를 고른 뒤
+ *    /api/supply-refresh(collectSupplyForKeyword)가 온디맨드로 조회한다 — 이 함수는
  *    순수하게 DB 상태만 만들어 테스트 가능하게 유지한다.
  */
 

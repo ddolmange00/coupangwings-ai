@@ -21,6 +21,7 @@ export interface SupplyItem {
   shippingFee: number;
   shippingBearer: string;
   url: string;
+  thumb: string;
 }
 
 export interface SupplyDetail {

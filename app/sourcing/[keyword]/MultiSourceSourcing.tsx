@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import {
   SELLING_PLATFORMS,
@@ -11,6 +12,7 @@ import {
   type SourceItem,
   type SourcePlatform,
 } from "@/lib/multiSource";
+import { productAnalysisHref, retrievalChannelLabel } from "@/lib/sourcingLinks";
 
 type ApiResult = MultiSourcePayload | { ok: false; reason: string };
 
@@ -22,7 +24,9 @@ function price(value: number, currency: string): string {
 }
 
 function sourceLabel(platform: SourceAttemptPlatform): string {
-  return platform === "naver_extended" ? "추가 통계" : SOURCE_LABEL[platform];
+  if (platform === "naver_extended") return "추가 통계";
+  if (platform === "coupang_index") return "쿠팡 검색 인덱스";
+  return SOURCE_LABEL[platform];
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -50,12 +54,12 @@ function SourceStatus({ attempt }: { attempt: SourceAttempt }) {
         <strong className="font-medium">{sourceLabel(attempt.platform)}</strong>
         <span>{attempt.ok ? `${attempt.itemCount}건` : "실패"}</span>
       </div>
-      {!attempt.ok && <p className="mt-1 line-clamp-2 text-[10px] leading-snug">{attempt.reason}</p>}
+      {attempt.reason && <p className="mt-1 line-clamp-2 text-[10px] leading-snug">{attempt.reason}</p>}
     </div>
   );
 }
 
-function ItemTable({ items }: { items: SourceItem[] }) {
+function ItemTable({ items, keyword }: { items: SourceItem[]; keyword: string }) {
   const sorted = items.slice().sort((a, b) => a.priceMin - b.priceMin);
   return (
     <div className="max-h-[420px] overflow-auto rounded-xl border border-neutral-200 dark:border-neutral-800">
@@ -76,10 +80,17 @@ function ItemTable({ items }: { items: SourceItem[] }) {
               <td className="max-w-[420px] px-3 py-2.5">
                 <div className="flex items-start gap-2">
                   <span className="mt-0.5 shrink-0 rounded bg-neutral-100 px-1.5 py-0.5 text-[10px] text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
-                    {SOURCE_LABEL[item.platform]}
+                    {retrievalChannelLabel(item)}
                   </span>
                   <div className="min-w-0">
-                    {item.url ? (
+                    {SELLING_PLATFORMS.includes(item.platform) ? (
+                      <Link
+                        href={productAnalysisHref(item, keyword)}
+                        className="line-clamp-2 leading-snug hover:underline"
+                      >
+                        {item.title}
+                      </Link>
+                    ) : item.url ? (
                       <a
                         href={item.url}
                         target="_blank"
@@ -94,6 +105,16 @@ function ItemTable({ items }: { items: SourceItem[] }) {
                     <p className="mt-0.5 text-[10px] text-neutral-400">
                       {[item.seller, item.matchReason].filter(Boolean).join(" · ")}
                     </p>
+                    {SELLING_PLATFORMS.includes(item.platform) && item.url && (
+                      <a href={item.url} target="_blank" rel="noopener noreferrer" className="mt-1 inline-block text-[10px] text-[var(--accent-hover)] hover:underline">
+                        판매처 원문 ↗
+                      </a>
+                    )}
+                    {item.freshnessNote && (
+                      <p className="mt-0.5 text-[10px] text-amber-700 dark:text-amber-300">
+                        {item.freshnessNote}
+                      </p>
+                    )}
                   </div>
                 </div>
               </td>
@@ -139,11 +160,13 @@ function SourceGroup({
   note,
   platforms,
   data,
+  keyword,
 }: {
   title: string;
   note: string;
   platforms: readonly SourcePlatform[];
   data: MultiSourcePayload;
+  keyword: string;
 }) {
   const items = data.items.filter(
     (item) => platforms.includes(item.platform) && item.matchStatus !== "excluded",
@@ -170,7 +193,7 @@ function SourceGroup({
         </div>
       </div>
       {items.length ? (
-        <ItemTable items={items} />
+        <ItemTable items={items} keyword={keyword} />
       ) : (
         <div className="rounded-xl border border-dashed border-neutral-300 px-4 py-7 text-center text-xs text-neutral-500 dark:border-neutral-700">
           이 그룹에서 가격이 확인된 일치 상품이 없습니다. 위 소스 상태에서 원인을 확인하십시오.
@@ -239,6 +262,8 @@ export default function MultiSourceSourcing({ keyword }: { keyword: string }) {
     () => data?.items.filter((item) => item.matchStatus === "excluded") ?? [],
     [data],
   );
+
+  const collectedMode: "quick" | "full" = data?.mode === "full" ? "full" : "quick";
 
   async function collect(mode: "quick" | "full", refresh = false) {
     setLoading(mode);
@@ -342,7 +367,7 @@ export default function MultiSourceSourcing({ keyword }: { keyword: string }) {
             <button
               type="button"
               disabled={loading !== null}
-              onClick={() => void collect(data.mode, true)}
+              onClick={() => void collect(collectedMode, true)}
               className="underline underline-offset-2 disabled:opacity-50"
             >
               캐시 무시하고 다시 조회
@@ -360,12 +385,14 @@ export default function MultiSourceSourcing({ keyword }: { keyword: string }) {
             note="네이버쇼핑·쿠팡 가격만 비교합니다. 공급가와 평균내지 않습니다."
             platforms={SELLING_PLATFORMS}
             data={data}
+            keyword={keyword}
           />
           <SourceGroup
             title="공급처 매입가"
             note="도매꾹은 원화, 해외는 원문 통화입니다. 원화 환산은 환율 참고값이며 배송·관세는 별도입니다."
             platforms={SUPPLY_PLATFORMS}
             data={data}
+            keyword={keyword}
           />
 
           <Analytics data={data} />
@@ -379,7 +406,7 @@ export default function MultiSourceSourcing({ keyword }: { keyword: string }) {
               >
                 다른 상품으로 판정한 {excluded.length}건 {showExcluded ? "접기" : "확인"}
               </button>
-              {showExcluded && <div className="mt-2"><ItemTable items={excluded} /></div>}
+              {showExcluded && <div className="mt-2"><ItemTable items={excluded} keyword={keyword} /></div>}
             </section>
           )}
 

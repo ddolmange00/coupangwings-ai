@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { assessItemMatch, summarizeSourceItems, type SourceItem } from "../lib/multiSource.ts";
 import { validateCrawlerPayload } from "../lib/crawlerBridge.ts";
+import { normalizeProductInterpretation } from "../lib/productInterpretation.ts";
+import { searchCoupangIndexFallback } from "../lib/coupangIndexFallback.ts";
 
 function item(overrides: Partial<SourceItem> = {}): SourceItem {
   return {
@@ -84,4 +86,54 @@ test("수집기 응답 검증은 잘못된 가격과 미지원 플랫폼을 제�
   });
   assert.equal(result.items.length, 1);
   assert.equal(result.items[0].id, "item-1");
+});
+
+test("LLM 상품 유형 해석은 입력에 없던 상품 ID와 중복 배정을 제거한다", () => {
+  const result = normalizeProductInterpretation(
+    {
+      summary: "바닥 청소솔 유형",
+      groups: [
+        { label: "일반형", itemIds: ["n1", "hallucinated"], modifiers: ["30cm", "30cm"] },
+        { label: "세트형", itemIds: ["n1", "n2"], modifiers: ["2단"] },
+      ],
+    },
+    new Set(["n1", "n2"]),
+  );
+  assert.deepEqual(result.groups, [
+    { label: "일반형", itemIds: ["n1"], modifiers: ["30cm"] },
+    { label: "세트형", itemIds: ["n2"], modifiers: ["2단"] },
+  ]);
+});
+
+test("쿠팡 직접 검색 차단 시 검색 인덱스 상품을 출처·신선도 경고와 함께 정규화한다", async () => {
+  const result = await searchCoupangIndexFallback(
+    "팁런에기",
+    async () => ({
+      ok: true as const,
+      data: [
+        { name: "팁런에기 3호", priceKrw: 7_900, url: "https://www.coupang.com/vp/products/1" },
+        { name: "팁런에기 3호", priceKrw: 7_900, url: "https://www.coupang.com/vp/products/1" },
+        { name: "가격 미확인", priceKrw: null, url: null },
+      ],
+    }),
+    () => new Date("2026-08-28T00:00:00.000Z"),
+  );
+
+  assert.equal(result.attempt.platform, "coupang_index");
+  assert.equal(result.attempt.ok, true);
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0].platform, "coupang");
+  assert.equal(result.items[0].priceMin, 7_900);
+  assert.equal(result.items[0].retrievalLabel, "쿠팡 검색 인덱스");
+  assert.match(result.items[0].freshnessNote ?? "", /수집시점 미확인/);
+});
+
+test("쿠팡 검색 인덱스 실패를 빈 성공으로 바꾸지 않는다", async () => {
+  const result = await searchCoupangIndexFallback("팁런에기", async () => ({
+    ok: false as const,
+    reason: "Exa 429",
+  }));
+  assert.equal(result.items.length, 0);
+  assert.equal(result.attempt.ok, false);
+  assert.match(result.attempt.reason, /429/);
 });

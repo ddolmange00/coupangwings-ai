@@ -66,7 +66,7 @@ export default function NavLink({
         collapsed ? "justify-center" : ""
       } ${
         active
-          ? "bg-neutral-100 font-medium text-neutral-900 dark:bg-neutral-800 dark:text-white"
+          ? "bg-[var(--accent-soft)] font-medium text-[var(--accent-hover)] dark:bg-teal-950/50 dark:text-teal-300"
           : dim
             ? "text-neutral-400 hover:bg-neutral-100 dark:text-neutral-500 dark:hover:bg-neutral-800"
             : "text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800"

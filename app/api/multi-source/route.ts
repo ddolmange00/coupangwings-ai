@@ -3,6 +3,7 @@ import { searchSupply } from "@/lib/domeggook.ts";
 import { toEnglish } from "@/lib/exa.ts";
 import { fxTable, toKrw } from "@/lib/fx.ts";
 import { crawlSources } from "@/lib/crawlerBridge.ts";
+import { searchCoupangIndexFallback } from "@/lib/coupangIndexFallback.ts";
 import {
   attachMatch,
   summarizeSourceItems,
@@ -50,10 +51,12 @@ function emptyItem(input: Partial<SourceItem> & Pick<SourceItem, "id" | "platfor
 async function run(input: {
   keyword: string;
   overseasKeyword: string;
-  mode: "quick" | "full";
+  mode: MultiSourcePayload["mode"];
 }): Promise<MultiSourcePayload> {
   const sources: SourcePlatform[] =
-    input.mode === "quick"
+    input.mode === "market"
+      ? ["naver", "coupang"]
+      : input.mode === "quick"
       ? ["naver"]
       : ["naver", "coupang", "1688", "temu", "aliexpress"];
   const [crawlerResult, domeResult, fx] = await Promise.allSettled([
@@ -67,7 +70,7 @@ async function run(input: {
       maxItems: input.mode === "quick" ? 40 : 60,
       extended: input.mode === "full",
     }),
-    searchSupply(input.keyword, "dome", 40),
+    input.mode === "market" ? Promise.resolve(null) : searchSupply(input.keyword, "dome", 40),
     fxTable(),
   ]);
 
@@ -93,7 +96,18 @@ async function run(input: {
     }
   }
 
-  if (domeResult.status === "fulfilled" && domeResult.value.ok) {
+  const directCoupang = attempts.find((attempt) => attempt.platform === "coupang");
+  const hasDirectCoupangItems = items.some((item) => item.platform === "coupang");
+  if (sources.includes("coupang") && (!directCoupang?.ok || !hasDirectCoupangItems)) {
+    const fallback = await searchCoupangIndexFallback(input.keyword);
+    items.push(...fallback.items);
+    attempts.push(fallback.attempt);
+  }
+
+  if (input.mode === "market") {
+    // 시장 검색은 판매 채널만 조회한다. 도매 공급가를 섞으면 사용자가 선택하기 전부터
+    // 키워드 평균 손익처럼 보이는 회귀가 생긴다.
+  } else if (domeResult.status === "fulfilled" && domeResult.value?.ok) {
     const domeItems = domeResult.value.data.items
       .filter((item) => item.title && item.price > 0)
       .map((item) =>
@@ -126,7 +140,7 @@ async function run(input: {
     let reason: string;
     if (domeResult.status === "rejected") {
       reason = domeResult.reason instanceof Error ? domeResult.reason.message : String(domeResult.reason);
-    } else if (!domeResult.value.ok) {
+    } else if (domeResult.value && !domeResult.value.ok) {
       reason = domeResult.value.reason;
     } else {
       reason = "도매꾹 응답을 해석하지 못했습니다";
@@ -198,7 +212,8 @@ export async function POST(req: NextRequest) {
     return Response.json({ ok: false, reason: "JSON 요청 본문이 필요합니다" }, { status: 400 });
   }
   const keyword = typeof body.keyword === "string" ? body.keyword.trim().slice(0, 100) : "";
-  const mode = body.mode === "full" ? "full" : "quick";
+  const mode: MultiSourcePayload["mode"] =
+    body.mode === "full" ? "full" : body.mode === "market" ? "market" : "quick";
   if (!keyword) return Response.json({ ok: false, reason: "keyword가 필요합니다" }, { status: 400 });
 
   let overseasKeyword =
@@ -225,7 +240,7 @@ export async function POST(req: NextRequest) {
       const next = translateNote
         ? { ...payload, analytics: { ...payload.analytics, translateNote } }
         : payload;
-      if (next.ok) writeSourceCache(key, next, mode === "quick" ? QUICK_TTL_MS : FULL_TTL_MS);
+      if (next.ok) writeSourceCache(key, next, mode === "full" ? FULL_TTL_MS : QUICK_TTL_MS);
       return next;
     })
     .finally(() => inFlight.delete(key));
