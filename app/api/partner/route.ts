@@ -64,7 +64,7 @@ async function buildContext() {
 원가 입력 상품: ${Object.keys(costs).length}개
 
 키워드 적재: ${db.exists ? `${db.days.length}일 · 고유 ${db.distinctKeywords}개` : `없음${db.reason ? ` — ${db.reason}` : ""}`}
-소싱 범위: 쿠팡 중·소분류 전체 자동 수집
+소싱 범위: ${settings.sourcingFocus.length ? `집중 카테고리 ${settings.sourcingFocus.join(", ")}` : "쿠팡 중·소분류 전체"} (사용자가 '최신 수집'을 실행할 때만 수집)
 사용자 추가 시드: ${settings.sourcingSeeds.length ? settings.sourcingSeeds.join(", ") : "없음"}
 상위 소싱 후보 (월검색 3,000+ / 광고깊이 5~8 / 광고 클릭 있음):
 ${candidates.ok

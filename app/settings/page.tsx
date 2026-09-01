@@ -230,8 +230,8 @@ export default async function Settings() {
                 {db.seeds.length > 6 ? " 외" : ""}
               </p>
               <p className="mt-2 text-xs text-neutral-400">
-                수집은 앱이 자동으로 합니다 — 앱을 열면 하루 1회, 또는 소싱 화면의 “최신 수집”
-                버튼으로 지금 실행합니다.
+                수집은 소싱 화면의 “최신 수집” 버튼으로만 시작합니다 — 화면에 들어왔다는 이유로
+                광고 API를 호출하지 않습니다. 상품·가격은 최종 키워드를 고른 뒤 조회합니다.
               </p>
             </>
           ) : (
@@ -240,7 +240,7 @@ export default async function Settings() {
           <div className="mt-4 border-t border-neutral-100 pt-4 dark:border-neutral-800">
             <p className="mb-1 text-xs font-medium text-neutral-600 dark:text-neutral-400">사용자 추가 시드 · 쉼표 또는 줄바꿈으로 구분</p>
             <p className="mb-2 text-xs text-neutral-500">
-              쿠팡 중·소분류 전체는 자동 수집합니다. 여기는 카테고리 트리에 없는 계절 상품군이나 관심 상품만 추가합니다.
+              수집을 실행하면 쿠팡 중·소분류 전체를 훑습니다. 여기는 카테고리 트리에 없는 계절 상품군이나 관심 상품만 추가합니다.
             </p>
             <SourcingSeedsEditor initial={settings.sourcingSeeds} />
           </div>
