@@ -223,3 +223,30 @@ test("키가 없으면 네트워크를 때리지 않고 사유를 돌려준다",
     "# 키 없음\n",
   );
 });
+
+test("진행 중인 달은 유행 계산에서 잘라낸다 — 안 그러면 전부 하락으로 판정된다", async () => {
+  await withSandbox(async (mod) => {
+    // 실측(2026-09-02): 마지막 포인트가 이틀치라 급락한다.
+    const raw = [
+      "2025-09-01", "2025-10-01", "2025-11-01", "2025-12-01", "2026-01-01", "2026-02-01",
+      "2026-03-01", "2026-04-01", "2026-05-01", "2026-06-01", "2026-07-01", "2026-08-01", "2026-09-01",
+    ].map((period, i) => ({ period, ratio: [100, 87, 61, 59, 67, 52, 54, 52, 50, 48, 53, 52, 2][i] }));
+    const now = new Date("2026-09-02T00:00:00.000Z");
+
+    const trimmed = mod.dropPartialPeriod(raw, now);
+    assert.equal(trimmed.length, 12, "이번 달 포인트가 빠져야 한다");
+    assert.equal(trimmed.at(-1)!.period, "2026-08-01");
+
+    const withPartial = mod.buzzOf({ keyword: "베개", data: raw }, new Date("2026-10-01T00:00:00.000Z"));
+    const withoutPartial = mod.buzzOf({ keyword: "베개", data: raw }, now);
+    assert.ok(
+      withoutPartial.score! > withPartial.score!,
+      `부분 달을 빼면 점수가 정상화돼야 한다 — 포함 ${withPartial.score} vs 제외 ${withoutPartial.score}`,
+    );
+    // 완결된 달만 보면 52·53 대 48~67 이라 "안정"에 가깝지 급락이 아니다.
+    assert.ok(withoutPartial.score! > 0.8, `실제로는 안정 구간이다 — ${withoutPartial.score}`);
+
+    // 지난달이 마지막이면 자르지 않는다.
+    assert.equal(mod.dropPartialPeriod(raw, new Date("2026-10-05T00:00:00.000Z")).length, 13);
+  });
+});

@@ -486,9 +486,29 @@ export async function fetchSearchTrends(
   return { ok: true, data: out };
 }
 
+/**
+ * 🔴 진행 중인 달을 잘라낸다.
+ *
+ * 데이터랩은 요청 마지막 달을 **그 시점까지만** 집계해 돌려준다. 9월 2일에 12개월을 부르면
+ * 마지막 포인트가 이틀치라 실측에서 이렇게 나왔다:
+ *   베개 [100,87,…,53,52, 2] · 전동드릴 [13,12,…,12,12, 0] · 무선송풍기 [4,5,…,3,4, 0]
+ * 그 값을 최근 2개월 평균에 넣으면 **모든 키워드가 하락으로 판정**된다(유행 점수가 전부
+ * 0.5 근처로 뭉쳤다). 계절성이 있으면 반대로 부풀기도 한다(추석 3.35).
+ * 완결된 달만 쓴다.
+ */
+export function dropPartialPeriod(
+  points: { period: string; ratio: number }[],
+  now = new Date(),
+): { period: string; ratio: number }[] {
+  const last = points.at(-1);
+  if (!last) return points;
+  const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  return last.period.slice(0, 7) === month ? points.slice(0, -1) : points;
+}
+
 /** 유행 점수 — 최근 2개월 평균 ÷ 이전 6개월 평균. 표본 8개월 미만이면 점수를 만들지 않는다. */
-export function buzzOf(series: TrendSeries): BuzzRow {
-  const pts = series.data;
+export function buzzOf(series: TrendSeries, now = new Date()): BuzzRow {
+  const pts = dropPartialPeriod(series.data, now);
   const recent = pts.slice(-2);
   const base = pts.slice(-8, -2);
   const avg = (xs: { ratio: number }[]) =>

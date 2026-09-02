@@ -30,6 +30,7 @@ export async function POST(req: Request) {
   const trends = await fetchSearchTrends(keywords);
   if (!trends.ok) return Response.json({ ok: false, reason: trends.reason });
 
-  const rows: BuzzRow[] = trends.data.map(buzzOf);
+  // map(buzzOf) 로 넘기면 배열 index 가 두 번째 인자(now)로 들어간다 — 명시 호출로 막는다.
+  const rows: BuzzRow[] = trends.data.map((series) => buzzOf(series));
   return Response.json({ ok: true, rows });
 }
