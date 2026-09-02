@@ -138,6 +138,22 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
       resolved INTEGER NOT NULL DEFAULT 0
     );
 
+    -- 네이버 쇼핑 분야 트리. 발굴의 출발점이자 검색기의 드릴다운 뼈대다.
+    -- 🔴 키워드를 모아 놓고 나중에 분류하는 대신, **분야에서 키워드를 내려받아** 소속을
+    --    태생부터 확정한다. 시드 연관어 확장이 만들던 오염(실측 79.7%)이 원천적으로 없다.
+    CREATE TABLE IF NOT EXISTS category_node (
+      cid TEXT PRIMARY KEY,
+      pid TEXT NOT NULL,
+      name TEXT NOT NULL,
+      full_path TEXT NOT NULL,
+      level INTEGER NOT NULL,
+      leaf INTEGER NOT NULL,
+      -- 네이버가 이 분야의 인기검색어를 제공하는가. 0이면 랭킹 수집 대상이 아니다.
+      rank_available INTEGER NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_category_node_pid ON category_node(pid);
+
     CREATE TABLE IF NOT EXISTS datalab_rank (
       snapshot_date TEXT NOT NULL,
       cid TEXT NOT NULL,
