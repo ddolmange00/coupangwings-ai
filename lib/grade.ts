@@ -107,11 +107,11 @@ export function gradeByPercentile(
  * 가정값이 아니라 실측이다: 2026-09-01 스냅샷의 월검색 500+ 키워드를 이 산식으로 채점해
  * 얻은 백분위. 산식이 바뀌면 이 값도 다시 뽑아야 한다 — 안 하면 단건 조회의 등급만 조용히
  * 어긋난다.
- *   2026-09-02 재측정(백분위 정규화 도입 후, 유효 5,791건):
- *     상위 10% ≥ 82 · 30% ≥ 69 · 60% ≥ 55 · 중앙 60
+ *   2026-09-02 재측정(서비스·정보탐색 규칙 게이트 도입 후, 유효 4,816건):
+ *     상위 10% ≥ 79 · 30% ≥ 66 · 60% ≥ 53 · 중앙 57
  * 모집단이 있으면 언제나 gradeByPercentile 이 우선이다.
  */
-export const REFERENCE_CUTOFFS = { a: 82, b: 69, c: 55 };
+export const REFERENCE_CUTOFFS = { a: 79, b: 66, c: 53 };
 
 export function gradeByReference(score: number): Grade {
   return score >= REFERENCE_CUTOFFS.a
@@ -332,13 +332,43 @@ export interface KeywordGradeInput {
  */
 export const NEWS_SHARE_LIMIT = 0.02;
 
+/**
+ * 상품이 아니라 **누가 해주는 일**을 찾는 검색어. 접미사가 결정적이라 LLM 없이 판정한다.
+ *
+ * LLM 만 믿으면 흔들린다 — 실측(2026-09-02) 에서 "티셔츠주문제작"이 cat1=의류·
+ * sourcing_fit=1 로 상품 판정을 받아 A등급 93점 상위에 올라왔다("티셔츠"라는 상품 명사에
+ * 끌린 것이다). "사원증제작"·"단체티주문제작"·"거북이분양"도 같았다.
+ * 규칙은 흔들리지 않으므로 LLM 앞에 세운다.
+ */
+export const SERVICE_SUFFIX =
+  /(제작|인쇄|시공|수리|출장|대행|견적|학원|자격증|과외|강의|병원|의원|치과|시술|성형|교정|치료|보험|대출|채용|알바|구인|분양|임대|여행|숙소|펜션|호텔|맛집)$/;
+
+/**
+ * 상품을 찾긴 하지만 **그 말로 상품을 등록하지는 않는** 검색어.
+ * "올리브유추천"으로 검색하는 사람은 올리브유를 사려는 사람이지만, 상품명에 "추천"을
+ * 넣어 팔지는 않는다. 서비스와는 부적합 사유가 다르므로 따로 표기한다.
+ */
+export const RESEARCH_SUFFIX = /(추천|후기|비용|가격|요금|방법|뜻|디시|나무위키|순위|비교)$/;
+
+export function keywordShape(keyword: string): "service" | "research" | null {
+  const trimmed = keyword.trim();
+  if (SERVICE_SUFFIX.test(trimmed)) return "service";
+  if (RESEARCH_SUFFIX.test(trimmed)) return "research";
+  return null;
+}
+
 export function gradeKeyword(input: KeywordGradeInput): Scored {
+  const shape = keywordShape(input.keyword);
   const blocked =
     input.adult === true
       ? "성인 검색어 — 취급 대상이 아닙니다"
-      : input.sourcingFit === false
-        ? "소싱 대상 아님 — 팔 상품을 특정할 수 없는 검색어입니다"
-        : null;
+      : shape === "service"
+        ? "서비스·용역 검색어 — 상품이 아니라 누가 해주는 일을 찾는 말입니다"
+        : shape === "research"
+          ? "정보 탐색형 검색어 — 상품을 찾지만 이 말로 상품을 등록하지는 않습니다"
+          : input.sourcingFit === false
+            ? "소싱 대상 아님 — 팔 상품을 특정할 수 없는 검색어입니다"
+            : null;
 
   const product = input.productCount ?? null;
   const competition = product == null ? null : competitionScore(product, input.monthlyQc);

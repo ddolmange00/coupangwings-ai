@@ -41,11 +41,13 @@ const slim = (rows) =>
     t: (r.evidence.trendSeries ?? []).map((p) => ({ p: p.period.slice(0, 7), q: p.estimatedQc })),
   }));
 
+// 실제 상위(2026-09-02 재채점) — 지어낸 목록이 아니다.
 const products = [
-  "종합비타민", "고압세척기", "보냉가방", "지퍼백", "온습도계",
-  "키링제작", "티셔츠주문제작", "베개", "무릎보호대",
+  "종합비타민", "고압세척기", "보냉가방", "온습도계", "지퍼백",
+  "고양이사료", "영양제", "바닥매트", "여행용크로스백", "현관CCTV",
 ];
-const blocked = ["추석", "미세먼지", "임플란트가격"];
+// 차단 표본 — 사유가 서로 다른 것을 하나씩 담는다(서비스 / 정보탐색 / LLM 판정).
+const blocked = ["키링제작", "티셔츠주문제작", "올리브유추천", "추석", "미세먼지"];
 
 const out = {};
 const list = await resolveKeywords(db, { mode: "list", snapshotDate, keywords: [...products, ...blocked] }, deps);

@@ -294,3 +294,29 @@ test("combine 은 가중치 합이 달라도 0~100 안에 머문다", () => {
   assert.equal(half.score, 100, "확인된 성분만 만점이면 100 — 미확인이 점수를 깎지 않는다");
   assert.ok(Math.abs(half.evidence.coverage - 0.3) < 1e-9);
 });
+
+test("서비스·용역 검색어는 상품 명사가 들어 있어도 차단된다", () => {
+  // 실사고(2026-09-02): "티셔츠주문제작"이 cat1=의류·sourcing_fit=1 로 상품 판정을 받아
+  // A등급 93점 상위에 올라왔다. LLM 이 "티셔츠"에 끌린 것이다 — 규칙을 앞에 세운다.
+  for (const kw of ["티셔츠주문제작", "키링제작", "사원증제작", "거북이분양", "임플란트치료", "미용사자격증"]) {
+    const s = gradeKeyword({ keyword: kw, monthlyQc: 18_620, adDepth: 8, bid: 20_310, sourcingFit: true });
+    assert.equal(s.score, 0, `${kw} 는 서비스라 차단돼야 한다`);
+    assert.match(s.blocked ?? "", /서비스·용역/);
+  }
+});
+
+test("정보 탐색형 어미는 서비스와 다른 사유로 차단된다", () => {
+  const s = gradeKeyword({ keyword: "올리브유추천", monthlyQc: 5_770, adDepth: 8, bid: 1_000 });
+  assert.equal(s.score, 0);
+  assert.match(s.blocked ?? "", /정보 탐색형/);
+  assert.doesNotMatch(s.blocked ?? "", /서비스/, "사유가 뭉뚱그려지면 안 된다");
+});
+
+test("접미사 규칙이 진짜 상품을 잡아채지 않는다 — 과차단 확인", () => {
+  // 접미사 매칭이라 단어 중간에 들어간 것은 걸리지 않는다.
+  for (const kw of ["보냉가방", "여행용가방", "종합비타민", "고압세척기", "지퍼백", "온습도계", "베개", "무릎보호대"]) {
+    const s = gradeKeyword({ keyword: kw, monthlyQc: 20_000, adDepth: 8, bid: 2_000 });
+    assert.equal(s.blocked, null, `${kw} 는 상품인데 차단됐다`);
+    assert.ok(s.score > 0);
+  }
+});
