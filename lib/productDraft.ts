@@ -17,8 +17,18 @@ import type { ProductDetail } from "./productResolve.ts";
 export type PriceBasis =
   /** 같은 상품이 시장에서 확인됐다 — 그 가격이 정답이다. */
   | "confirmed"
-  /** 같은 상품은 없고 비슷한 것들이 이 값에 팔린다 — 그 자리에 건다. */
+  /** 같은 상품은 없고 **이 상품과 비슷한 것들**이 이 값에 팔린다 — 그 자리에 건다. */
   | "band"
+  /**
+   * 이 상품으로는 아무것도 못 찾아 **키워드 전체 표본**의 분포에 걸었다. 약한 근거다.
+   *
+   * 🔴 band 와 반드시 구분한다. 대표님이 명시적으로 거부한 방식이 이것이다 —
+   *    "그 상품 위의 쇼파 카테고리 전체 가격 평균은 중요하지가 않아... 어림짐작으로는
+   *    마진계산이 전혀 메리트가 없다." 실측(2026-09-03): "[홈앤비전]걸이형 타공 스텐
+   *    사각 수저통" 초안이 근거를 band 로 적었지만 evidence.band 는 null 이었다 —
+   *    상품별 밴드가 아니라 키워드 표본에서 나온 값이었고, 이름이 그 사실을 가리고 있었다.
+   */
+  | "pool"
   /** 시세를 못 봤다 — 최소 마진 하한만으로 정했다. 가장 약한 근거다. */
   | "floor";
 
@@ -52,7 +62,17 @@ export interface DraftEvidence {
   /** 같은 상품으로 확인된 시장 상품(있을 때만) */
   matched: { title: string; price: number; url: string | null; basis: "image" | "title" } | null;
   /** 비슷한 상품들이 팔리던 값 */
-  band: { low: number; median: number; high: number; sampleN: number } | null;
+  band: {
+    low: number;
+    median: number;
+    high: number;
+    sampleN: number;
+    /**
+     * 밴드를 이룬 상품들. 🔴 개수만 저장하면 검수가 **무엇 때문에 이 값이 나왔는지** 못 본다 —
+     * "시세 12,815원"만 남으면 그 안에 서랍용 칸막이가 섞였는지 알 길이 없다.
+     */
+    samples: { title: string; price: number }[];
+  } | null;
   /** 경쟁 — 그때 판매처가 몇 곳이었나 */
   competition: { sellerCount: number; coupangLowest: number | null } | null;
   /** 매입처 비교에서 진 후보들. 최선이 품절나면 여기서 고른다. */
@@ -92,7 +112,18 @@ export interface ProductDraft {
  * 🔴 동일 상품이 있으면 **그 가격에 맞춘다**(경쟁 상대가 그 값이므로). 없으면 밴드 중앙값 ±5%.
  *    둘 다 없으면 하한만으로 내되 근거를 "floor"로 적어 약한 근거임을 남긴다.
  */
-export function draftFrom(detail: ProductDetail, now: () => Date = () => new Date()): ProductDraft | null {
+export function draftFrom(
+  detail: ProductDetail,
+  /**
+   * 이 상품을 찾은 키워드.
+   * 🔴 ProductDetail 이 안 갖고 있어서 **밖에서 받는다.** 예전에는 제목을 여기 넣었는데,
+   *    그러면 검수가 키워드 표본을 다시 못 찾고(readMarketItems 가 0건) 시장 재검색의
+   *    앵커도 틀린다 — 초안이 "키워드 표본으로 낸 값"이라고 적어 놓고 그 표본을
+   *    되찾을 수 없는 상태였다(실측 2026-09-03).
+   */
+  keyword: string,
+  now: () => Date = () => new Date(),
+): ProductDraft | null {
   const supply = detail.supply;
   // 살 곳이 없으면 초안이 성립하지 않는다.
   if (!supply || supply.price <= 0) return null;
@@ -110,7 +141,15 @@ export function draftFrom(detail: ProductDetail, now: () => Date = () => new Dat
   const best = detail.supplyComparison?.best;
 
   const at = now().toISOString();
-  const basis: PriceBasis = detail.sale ? "confirmed" : detail.suggested?.withinMarket ? "band" : "floor";
+  // 🔴 근거의 이름이 실제로 무엇을 봤는지와 일치해야 한다. band 와 pool 을 한 이름으로
+  //    묶으면 검수도 사람도 "이 값이 얼마나 믿을 만한가"를 구별할 수 없다.
+  const basis: PriceBasis = detail.sale
+    ? "confirmed"
+    : !detail.suggested?.withinMarket
+      ? "floor"
+      : detail.band
+        ? "band"
+        : "pool";
 
   // 동일 상품이 확인되면 그 가격이 기준이다 — 경쟁 상대가 정확히 그 값이기 때문이다.
   const price = detail.sale
@@ -132,7 +171,7 @@ export function draftFrom(detail: ProductDetail, now: () => Date = () => new Dat
 
   return {
     id: `${detail.id}@${at.slice(0, 10)}`,
-    keyword: detail.title,
+    keyword,
     title: detail.title,
     supplySource: source,
     supplyNo: supply.no,
@@ -146,7 +185,13 @@ export function draftFrom(detail: ProductDetail, now: () => Date = () => new Dat
         ? { title: detail.sale.title, price: detail.sale.price, url: detail.sale.url, basis: detail.sale.basis }
         : null,
       band: detail.band
-        ? { low: detail.band.low, median: detail.band.median, high: detail.band.high, sampleN: detail.band.samples.length }
+        ? {
+            low: detail.band.low,
+            median: detail.band.median,
+            high: detail.band.high,
+            sampleN: detail.band.samples.length,
+            samples: detail.band.samples.map((s) => ({ title: s.title, price: s.price })),
+          }
         : null,
       competition: detail.competition
         ? { sellerCount: detail.competition.sellerCount, coupangLowest: detail.competition.coupangLowest }

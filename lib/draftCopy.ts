@@ -55,11 +55,45 @@ const SYSTEM =
  * 🔴 없는 값을 채우지 않는다. 모델번호가 '상세페이지 참조' 같은 자리표시자면 그 줄을 아예 뺀다 —
  *    빈 항목을 남기면 상세페이지가 "정보가 없는 상품"처럼 보인다.
  */
+/**
+ * 도매 원문의 분류가 이 상품과 **말이 되나**.
+ *
+ * 🔴 공급사가 분류를 잘못 넣는다. 실측(2026-09-03): "[cm00191] 수저통 수저정리함 주방 포크
+ *    수저통"의 분류가 "디지털/가전 > 음향가전 > 이어폰"이었다. 그대로 상세페이지에 실으면
+ *    쿠팡에 잘못된 카테고리로 등록된다.
+ *
+ * 판정은 **글자 겹침**으로 한다 — 분류의 어느 마디도 어휘와 두 글자 이상 겹치지 않으면
+ * 남의 카테고리로 본다. 한국어 상품 분류는 상품명의 말을 그대로 쓴다("수저" ⊂ "수저통").
+ *
+ * 🔴 어휘에 **시장 상품 제목까지 넣는다.** 상품명·키워드만 쓰면 맞는 분류도 떨어진다 —
+ *    "주방 > 정리"는 "로에드 스테인레스 칼블럭"과 글자가 안 겹치지만 맞는 분류다.
+ *    같은 자리에서 팔리는 상품들의 제목에는 "싱크대 칼 꽂이 **주방** 부착식"처럼
+ *    그 상품군이 실제로 쓰는 말이 들어 있어서, 그걸 어휘로 삼으면 이 오판이 사라진다.
+ */
+export function categoryFits(
+  categoryPath: string[],
+  title: string,
+  keyword: string,
+  marketTitles: string[] = [],
+): boolean {
+  if (categoryPath.length === 0) return true; // 분류가 없으면 판정할 것도 없다
+  const words = [title, keyword, ...marketTitles].join(" ").replace(/[^가-힣a-zA-Z0-9]+/g, "");
+  const grams = new Set<string>();
+  for (let i = 0; i + 2 <= words.length; i++) grams.add(words.slice(i, i + 2));
+  return categoryPath.some((seg) => {
+    const s = seg.replace(/[^가-힣a-zA-Z0-9]+/g, "");
+    for (let i = 0; i + 2 <= s.length; i++) if (grams.has(s.slice(i, i + 2))) return true;
+    return false;
+  });
+}
+
 export function factSections(draft: ProductDraft, facts: CopyFacts): DraftSection[] {
   const sections: DraftSection[] = [];
 
+  // 🔴 남의 분류는 싣지 않는다. 빼는 것으로 끝내지 않고 buildSections 가 사유를 올린다.
+  const fits = categoryFits(facts.categoryPath, draft.title, draft.keyword, facts.marketTitles);
   const specLines = [
-    facts.categoryPath.length ? `분류 · ${facts.categoryPath.join(" > ")}` : null,
+    facts.categoryPath.length && fits ? `분류 · ${facts.categoryPath.join(" > ")}` : null,
     real(facts.country) ? `원산지 · ${facts.country}` : null,
     real(facts.manufacturer) ? `제조 · ${facts.manufacturer}` : null,
     real(facts.model) ? `모델 · ${facts.model}` : null,
@@ -119,7 +153,9 @@ export async function copySections(
 ): Promise<{ sections: DraftSection[]; reason: string | null }> {
   const user = [
     `상품명: ${draft.title}`,
-    facts.categoryPath.length ? `분류: ${facts.categoryPath.join(" > ")}` : null,
+    facts.categoryPath.length && categoryFits(facts.categoryPath, draft.title, draft.keyword, facts.marketTitles)
+      ? `분류: ${facts.categoryPath.join(" > ")}`
+      : null,
     // 🔴 자리표시자를 프롬프트에도 넣지 않는다. 사실 조각에서만 거르면
     //    LLM 이 "수입산 스테인레스 칼꽂이" 처럼 카피에 그대로 써 버린다(실측 2026-09-03).
     real(facts.country) ? `원산지: ${facts.country}` : null,
@@ -176,5 +212,13 @@ export async function buildSections(
     return { sections: [], reason: "도매 원문에서 가져올 사실이 없습니다 — 카피만으로는 상세페이지를 만들지 않습니다" };
   }
   const copy = await copySections(draft, facts, deps);
-  return { sections: [...copy.sections, ...fact], reason: copy.reason };
+  // 🔴 뺐다고 조용히 넘기지 않는다. 분류가 어긋난 것은 등록 카테고리 문제라 사람이 알아야 한다.
+  const mismatch =
+    facts.categoryPath.length && !categoryFits(facts.categoryPath, draft.title, draft.keyword, facts.marketTitles)
+      ? `도매 원문 분류가 상품과 맞지 않아 뺐습니다 — "${facts.categoryPath.join(" > ")}"`
+      : null;
+  return {
+    sections: [...copy.sections, ...fact],
+    reason: [copy.reason, mismatch].filter(Boolean).join(" · ") || null,
+  };
 }

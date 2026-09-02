@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildSections, copySections, factSections, type CopyFacts } from "../lib/draftCopy.ts";
+import { buildSections, copySections, factSections, type CopyFacts, categoryFits } from "../lib/draftCopy.ts";
 import type { ProductDraft } from "../lib/productDraft.ts";
 
 const draft = (over: Partial<ProductDraft> = {}): ProductDraft => ({
@@ -34,7 +34,8 @@ const facts = (over: Partial<CopyFacts> = {}): CopyFacts => ({
   shipFee: 3_000,
   shipBearer: "P",
   returnShippingFee: 3_000,
-  marketTitles: ["웰굿즈 싱크대 칼 꽂이", "키밍 스테인레스 칼 블럭"],
+  // 실제 다나와 제목 그대로 — "주방"·"정리" 같은 말이 여기 들어 있어야 분류 판정이 현실과 맞는다.
+  marketTitles: ["웰굿즈 싱크대 칼 꽂이 칼 블럭 주방 부착식 하부장", "로에드 원목 칼 블럭 칼 꽂이 정리대"],
   ...over,
 });
 
@@ -139,4 +140,40 @@ test("🔴 자리표시자를 프롬프트에도 넣지 않는다 — 사실 조
     write: async (_s, user) => { realPrompt = user; return "HERO: x\nSEO: a, b, c"; },
   });
   assert.match(realPrompt, /원산지: 중국/, "진짜 값은 넣는다");
+});
+
+test("🔴 공급사가 잘못 넣은 분류를 상세페이지에 싣지 않는다", () => {
+  // 실측(2026-09-03): "[cm00191] 수저통 수저정리함 주방 포크 수저통" 의 도매 원문 분류가
+  // "디지털/가전 > 음향가전 > 이어폰" 이었다. 그대로 실으면 쿠팡에 잘못된 카테고리로 올라간다.
+  const 수저시장 = ["사각 스텐 물빠짐 수저 통 정리함", "쿠지나인 감성 수저 통 도자기"];
+  assert.equal(categoryFits(["디지털/가전", "음향가전", "이어폰"], "[cm00191] 수저통 수저정리함 주방 포크 수저통", "수저통", 수저시장), false);
+  assert.equal(categoryFits(["생활용품", "주방용품", "식기", "수저"], "걸이형 타공 스텐 사각 수저통", "수저통", 수저시장), true);
+  assert.equal(categoryFits(["생활용품", "주방용품", "칼/커팅기구", "칼꽂이/블럭"], "싱크대칼블럭 정리 칼꽂이", "칼꽂이"), true);
+  assert.equal(categoryFits([], "무엇이든", "키워드"), true, "분류가 없으면 판정할 것도 없다");
+
+  // 🔴 상품명만 보면 맞는 분류도 떨어진다 — 시장 제목이 그 상품군의 말을 갖고 있다.
+  assert.equal(categoryFits(["주방", "정리"], "로에드 스테인레스 칼블럭", "칼꽂이"), false, "상품명만으로는 못 맞힌다");
+  assert.equal(
+    categoryFits(["주방", "정리"], "로에드 스테인레스 칼블럭", "칼꽂이", ["웰굿즈 싱크대 칼 꽂이 주방 부착식"]),
+    true,
+    "시장 제목에 '주방'이 있으면 맞는 분류로 본다",
+  );
+
+  const sections = factSections(
+    draft({ title: "[cm00191] 수저통 수저정리함 주방 포크 수저통", keyword: "수저통" }),
+    facts({ categoryPath: ["디지털/가전", "음향가전", "이어폰"], country: "중국", marketTitles: 수저시장 }),
+  );
+  const spec = sections.find((s) => s.kind === "spec");
+  assert.ok(spec, "원산지는 남는다");
+  assert.doesNotMatch(spec!.body, /이어폰/, `남의 분류가 실렸다 — ${spec!.body}`);
+});
+
+test("분류를 뺐으면 사유를 올린다 — 조용히 지우지 않는다", async () => {
+  const r = await buildSections(
+    draft({ title: "수저통 수저정리함", keyword: "수저통" }),
+    facts({ categoryPath: ["디지털/가전", "음향가전", "이어폰"], country: "중국", marketTitles: ["스텐 수저 통 정리함"] }),
+    { write: async () => "HERO: x\nSEO: a, b, c" },
+  );
+  assert.match(r.reason!, /분류가 상품과 맞지 않아 뺐습니다/);
+  assert.match(r.reason!, /이어폰/);
 });

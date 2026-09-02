@@ -53,7 +53,7 @@ test("동일 상품이 확인되면 그 가격에 맞춘다 — 경쟁 상대가
     sale: { source: "danawa_live", title: "같은 것", price: 7_920, url: "u", similarity: 0.95, basis: "image", confidence: "same", via: "live", ratio: 1.3, imageMatch: { distance: 1, verdict: "same", reason: null } },
     margin: { rate: 0.1, amount: 800, breakEven: 6_000, effectiveFeeRate: 0.1518 },
     suggested: null,
-  }), AT)!;
+  }), "수저통", AT)!;
   assert.equal(d.priceBasis, "confirmed");
   assert.equal(d.price.mid, 7_920);
   assert.equal(d.price.low, 7_920, "동일 상품이면 폭을 주지 않는다 — 그 값이 기준이다");
@@ -62,7 +62,7 @@ test("동일 상품이 확인되면 그 가격에 맞춘다 — 경쟁 상대가
 
 test("동일 상품이 없으면 비슷한 상품군 자리에 ±5% 로 건다", () => {
   // "이 상품이 1000원인데 비슷한 상품군이 2000원? 1900~2100원 사이로 잡고 판다"
-  const d = draftFrom(detail(), AT)!;
+  const d = draftFrom(detail(), "수저통", AT)!;
   assert.equal(d.priceBasis, "band");
   assert.deepEqual(d.price, { low: 1_900, mid: 2_000, high: 2_100, floor: 1_400 });
   assert.equal(d.supplyCost, 1_000);
@@ -73,20 +73,20 @@ test("시세를 못 봤으면 근거를 floor 로 적는다 — 약한 근거임
   const d = draftFrom(detail({
     band: null,
     suggested: { price: 1_400, low: 1_400, high: 1_500, floor: 1_400, basis: "하한만", withinMarket: false, margin: 200, marginRate: 0.14 },
-  }), AT)!;
+  }), "수저통", AT)!;
   assert.equal(d.priceBasis, "floor");
   assert.equal(d.evidence.band, null);
 });
 
 test("살 곳이 없거나 원가가 0이면 초안을 만들지 않는다 — 팔 수 없는 것을 초안으로 남기지 않는다", () => {
-  assert.equal(draftFrom(detail({ supply: null, supplyComparison: null }), AT), null);
-  assert.equal(draftFrom(detail({ supply: { no: "1", price: 0, moq: 1, shipFee: 0, shipBearer: "C", url: "u" } }), AT), null);
+  assert.equal(draftFrom(detail({ supply: null, supplyComparison: null }), "수저통", AT), null);
+  assert.equal(draftFrom(detail({ supply: { no: "1", price: 0, moq: 1, shipFee: 0, shipBearer: "C", url: "u" } }), "수저통", AT), null);
 });
 
 test("🔴 재검증에 필요한 것을 함께 저장한다 — 초안만 읽고 다듬는 건 검수가 아니라 윤문이다", () => {
   const d = draftFrom(detail({
     competition: { sellerCount: 8, lowestTotal: 7_920, coupangLowest: 7_920, coupangListings: 1, offers: [], image: null, priceUsed: 7_920, priceSource: "쿠팡 실판매가" },
-  }), AT)!;
+  }), "수저통", AT)!;
   assert.equal(d.evidence.competition?.sellerCount, 8, "그때 경쟁이 몇 곳이었는지");
   assert.equal(d.evidence.collectedAt, AT().toISOString(), "언제 모은 근거인지");
   assert.ok(d.supplyUrl, "매입 원문 — 나중에 다시 열어 대조해야 한다");
@@ -100,7 +100,7 @@ test("더 싼 후보를 제안으로 남긴다 — 최선이 품절나거나 사
   const best = opt("1688", 1_000);
   const d = draftFrom(detail({
     supplyComparison: { options: [best, opt("도매매", 1_500), opt("테무", 1_800)], best, bestReason: "x", excluded: [] },
-  }), AT)!;
+  }), "수저통", AT)!;
   // 🔴 매입처는 실제 조회한 상품이다(확인 안 된 해외를 확정하지 않는다).
   //    여기서는 도매 매입가가 1,000원이므로 그보다 싼 후보만 제안으로 남는다.
   assert.equal(d.supplySource, "도매매");
@@ -111,13 +111,13 @@ test("더 싼 후보를 제안으로 남긴다 — 최선이 품절나거나 사
   const cheap = opt("1688", 400);
   const d2 = draftFrom(detail({
     supplyComparison: { options: [cheap, opt("도매매", 1_500)], best: cheap, bestReason: "x", excluded: [] },
-  }), AT)!;
+  }), "수저통", AT)!;
   assert.deepEqual(d2.evidence.alternatives.map((a) => a.source), ["1688"]);
 });
 
 test("저장하고 되읽는다", () => {
   const database = db();
-  const d = draftFrom(detail(), AT)!;
+  const d = draftFrom(detail(), "수저통", AT)!;
   assert.equal(saveDraft(database, d).saved, true);
   const back = readDraft(database, d.id)!;
   assert.equal(back.title, d.title);
@@ -129,7 +129,7 @@ test("저장하고 되읽는다", () => {
 
 test("🔴 사람이 손댄 초안을 덮지 않는다 — 승인해 뒀는데 draft 로 되돌아가면 승인이 무의미하다", () => {
   const database = db();
-  const d = draftFrom(detail(), AT)!;
+  const d = draftFrom(detail(), "수저통", AT)!;
   saveDraft(database, d);
   recordReview(database, d.id, "approved", "확인함");
 
@@ -142,7 +142,7 @@ test("🔴 사람이 손댄 초안을 덮지 않는다 — 승인해 뒀는데 d
 
 test("상세페이지는 조각으로 저장한다 — 통짜면 한 줄 고치려고 전부 다시 만들어야 한다", () => {
   const database = db();
-  const d = draftFrom(detail(), AT)!;
+  const d = draftFrom(detail(), "수저통", AT)!;
   saveDraft(database, d);
   saveSections(database, d.id, [
     { kind: "hero", heading: "제목", body: "카피", from: "generated" },
@@ -158,7 +158,7 @@ test("상세페이지는 조각으로 저장한다 — 통짜면 한 줄 고치�
 
 test("검수 자동화가 집을 수 있게 상태별로 뽑힌다", () => {
   const database = db();
-  const a = draftFrom(detail(), AT)!;
+  const a = draftFrom(detail(), "수저통", AT)!;
   const b: ProductDraft = { ...a, id: "supply:2@2026-09-03", title: "다른 상품" };
   saveDraft(database, a);
   saveDraft(database, b);
@@ -183,7 +183,7 @@ test("🔴 확인 안 된 해외 후보를 매입처로 확정하지 않는다 �
   const d = draftFrom(detail({
     supply: { no: "1", price: 1_000, moq: 1, shipFee: 0, shipBearer: "C", url: "https://domeggook.com/1" },
     supplyComparison: { options: [cheaper, opt("도매매", 1_000)], best: cheaper, bestReason: "x", excluded: [] },
-  }), AT)!;
+  }), "수저통", AT)!;
 
   assert.equal(d.supplySource, "도매매", "실제로 조회한 그 상품이 매입처다");
   assert.equal(d.supplyCost, 1_000, "확인 안 된 해외 원가를 쓰지 않는다");
@@ -193,8 +193,49 @@ test("🔴 확인 안 된 해외 후보를 매입처로 확정하지 않는다 �
 });
 
 test("셀러가 무는 배송비를 원가에 넣는다 — 착불은 우리 돈이 아니다", () => {
-  const 선불 = draftFrom(detail({ supply: { no: "1", price: 1_000, moq: 1, shipFee: 3_000, shipBearer: "P", url: "u" } }), AT)!;
+  const 선불 = draftFrom(detail({ supply: { no: "1", price: 1_000, moq: 1, shipFee: 3_000, shipBearer: "P", url: "u" } }), "수저통", AT)!;
   assert.equal(선불.supplyCost, 4_000);
-  const 착불 = draftFrom(detail({ supply: { no: "1", price: 1_000, moq: 1, shipFee: 3_000, shipBearer: "C", url: "u" } }), AT)!;
+  const 착불 = draftFrom(detail({ supply: { no: "1", price: 1_000, moq: 1, shipFee: 3_000, shipBearer: "C", url: "u" } }), "수저통", AT)!;
   assert.equal(착불.supplyCost, 1_000);
+});
+
+test("🔴 키워드 표본에 걸친 값을 'band' 라 부르지 않는다 — 대표님이 거부한 어림짐작이다", () => {
+  // 실측(2026-09-03): "[홈앤비전]걸이형 타공 스텐 사각 수저통" 초안이 근거를 band 로 적었는데
+  // evidence.band 는 null 이었다. 상품별 밴드가 아니라 키워드 표본에서 나온 값이었고,
+  // 이름이 그 사실을 가리고 있어 검수도 사람도 값의 무게를 구별할 수 없었다.
+  const pool = draftFrom(detail({
+    sale: null,
+    band: null,
+    suggested: { price: 16_000, low: 12_000, high: 20_000, floor: 9_000, basis: "시장 하위 25%", withinMarket: true, margin: 5_000, marginRate: 0.31 },
+  }), "수저통", AT)!;
+  assert.equal(pool.priceBasis, "pool", "상품별 밴드가 없으면 band 가 아니다");
+
+  const band = draftFrom(detail({
+    sale: null,
+    band: { samples: [{ title: "비슷한 수저통", price: 11_000, similarity: 0.5, link: null }], low: 9_000, median: 11_000, high: 13_000, ratioMedian: 2 },
+    suggested: { price: 11_000, low: 10_450, high: 11_550, floor: 9_000, basis: "밴드 중앙값", withinMarket: true, margin: 4_000, marginRate: 0.36 },
+  }), "수저통", AT)!;
+  assert.equal(band.priceBasis, "band");
+  assert.equal(band.evidence.band?.median, 11_000, "band 면 근거가 함께 저장돼야 검수가 대조할 수 있다");
+
+  // 시세를 못 봐서 최소 마진 하한만으로 낸 값 — suggested 는 있지만 시장 안에 못 든다.
+  const floor = draftFrom(detail({
+    sale: null,
+    band: null,
+    suggested: { price: 1_400, low: 1_400, high: 1_400, floor: 1_400, basis: "최소 마진 하한", withinMarket: false, margin: 400, marginRate: 0.28 },
+  }), "수저통", AT)!;
+  assert.equal(floor.priceBasis, "floor");
+
+  // suggested 자체가 없으면 초안이 성립하지 않는다 — 팔 값을 모르는데 등록할 수는 없다.
+  assert.equal(draftFrom(detail({ sale: null, band: null, suggested: null }), "수저통", AT), null);
+});
+
+test("🔴 초안은 자기를 찾은 키워드를 기억한다 — 제목을 넣으면 표본을 되찾을 수 없다", () => {
+  // 실측(2026-09-03): keyword 자리에 detail.title 이 들어가 있었다. 그래서 검수가
+  // readMarketItems(db, keyword) 로 키워드 표본을 다시 못 찾았고("시세를 다시 찾지 못했습니다"),
+  // 시장 재검색의 앵커도 상품 제목이 되어 사다리가 헛돌았다.
+  // 초안은 "키워드 표본으로 낸 값"이라 적어 놓고 그 표본을 되찾을 수 없는 상태였다.
+  const d = draftFrom(detail({ title: "[홈앤비전]걸이형 타공 스텐 사각 수저통" }), "수저통", AT)!;
+  assert.equal(d.keyword, "수저통");
+  assert.notEqual(d.keyword, d.title);
 });

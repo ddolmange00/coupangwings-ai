@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { calcMargin, DEFAULT_CATEGORY_FEE } from "./margin.ts";
-import { matchSignal } from "./productMatch.ts";
+import { isBundle, matchSignal } from "./productMatch.ts";
 import {
   compareSupply,
   domesticOption,
@@ -391,7 +391,25 @@ export function classifyMarket(
   //    이미 주제가 좁혀져 있다 — 유사도는 명백한 오답만 걸러내면 된다
   //    (실측: "모던 안심 위생 칼블럭…" 검색에 딸려온 "계란보관함"이 0.23).
   //    짝짓기 문턱(0.45)을 밴드에도 쓰면 표본이 말라 시세를 못 낸다.
-  const others = scored.filter((x) => x !== sames[0] && x.m.similarity >= BAND_FLOOR);
+  const near = scored.filter((x) => x !== sames[0] && x.m.similarity >= BAND_FLOOR);
+
+  /**
+   * 🔴 밴드는 **팔 값을 정하는 자리**라 유사도만으로는 부족하다. 걸러야 할 것이 둘 있다.
+   *
+   * ① **세트 상품** — 알맹이가 함께 들어 있어 값이 다른 물건이다(실측 2026-09-03:
+   *    빈 칼꽂이 밴드에 "나이프 5종·스위스 8종 세트"가 들어가 중앙값이 2.6배가 됐다).
+   * ② **자릿수가 다른 이상치** — "드라이작 칼블럭 847,680원"이 밴드 상한에 앉아 있었다.
+   *    중앙값은 버텼지만 상한은 그대로 오염됐고, 추천가 범위가 거기서 나온다.
+   */
+  const supplyIsBundle = isBundle(supplyTitle);
+  const sameForm = near.filter((x) => supplyIsBundle || !isBundle(x.row.name));
+  // 세트를 빼서 표본이 마르면 빼지 않는다 — 시세를 못 내는 것보다 낫다.
+  const kept = sameForm.length >= MIN_BAND_SAMPLES ? sameForm : near;
+
+  const mid = median(kept.map((x) => x.row.price));
+  const others = kept.filter(
+    (x) => x.row.price >= mid / OUTLIER_FACTOR && x.row.price <= mid * OUTLIER_FACTOR,
+  );
   if (others.length < MIN_BAND_SAMPLES) return { confirmed, band: null };
 
   const prices = others.map((x) => x.row.price).sort((a, b) => a - b);
@@ -420,6 +438,17 @@ export function classifyMarket(
 export const MIN_BAND_SAMPLES = 3;
 /** 시세 밴드에 넣을 최소 유사도 — 검색이 이미 주제를 좁혔으므로 오답만 걸러낸다. */
 export const BAND_FLOOR = 0.25;
+/**
+ * 중앙값에서 몇 배까지 밴드에 남기나. 4배를 넘으면 같은 물건의 가격 분포가 아니다.
+ * 🔴 좁히면 정상 분포까지 잘린다 — 주방용품 실측에서 정상 밴드가 최저:최고 3배까지 벌어졌다.
+ */
+export const OUTLIER_FACTOR = 4;
+
+function median(values: number[]): number {
+  const s = [...values].sort((a, b) => a - b);
+  if (s.length === 0) return 0;
+  return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
+}
 
 /**
  * 아무도 안 파는(=짝이 없는) 상품에 매길 **추천 판매가**.

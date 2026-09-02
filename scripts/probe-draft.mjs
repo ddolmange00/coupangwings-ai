@@ -28,7 +28,7 @@ for (const row of list.data.slice(0, take)) {
   const d = await resolveProductDetail(db, { keyword, origin, no, minMarginRate: 0.15 }, deps);
   if (!d.ok) { console.log(`  ✗ ${row.title.slice(0, 24)} — ${d.reason}`); continue; }
 
-  const draft = draftFrom(d.data);
+  const draft = draftFrom(d.data, keyword);
   if (!draft) { console.log(`  ✗ ${row.title.slice(0, 24)} — 초안 불가(살 곳 또는 가격 없음)`); continue; }
 
   const saved = saveDraft(db, draft);

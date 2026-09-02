@@ -14,7 +14,7 @@ import {
   type ProductDetailDeps,
   type ResolveProductsDeps,
 } from "../lib/productResolve.ts";
-import { headIsGeneric, leadBrand, matchSignal } from "../lib/productMatch.ts";
+import { headIsGeneric, leadBrand, matchSignal, isBundle } from "../lib/productMatch.ts";
 import { productSearchQueries } from "../lib/marketSearch.ts";
 
 const DATE = "2026-09-02";
@@ -747,4 +747,70 @@ test("사진을 못 읽었으면 확정을 거두지 않는다 — 못 본 것�
   assert.equal(result.data.sale?.basis, "title", "다만 근거는 제목까지다");
   assert.match(result.data.sale?.imageMatch?.reason ?? "", /대표이미지가 없습니다/);
   database.close();
+});
+
+test("🔴 칼이 든 세트는 빈 칼꽂이의 시세가 아니다 — 밴드에서 뺀다", () => {
+  // 실측(2026-09-03): 매입 11,600원짜리 **빈 칼꽂이**의 밴드에 칼 세트 4건이 들어가
+  // 중앙값이 29,850원(2.6배)이 됐다. 그 값에 올리면 안 팔린다.
+  const rows: MarketRow[] = [
+    { name: "조셉조셉 듀오 칼 블럭 나이프 5종", price: 56_910, source: "danawa_live", link: null },
+    { name: "로얄티라인 스위스 8종 스테인레스 칼 블럭 세트", price: 93_900, source: "danawa_live", link: null },
+    { name: "도루코 마이셰프 뉴베이직 4-1호 칼 블럭 4종", price: 26_940, source: "danawa_live", link: null },
+    { name: "푸코 스텐 칼 꽂이 칼 블럭 보관함 지문방지", price: 19_090, source: "danawa_live", link: null },
+    { name: "살림마녀 스텐 칼 꽂이 보관함 칼 블럭", price: 31_800, source: "danawa_live", link: null },
+    { name: "나인딜즈 쿠지나인 스테인리스 멀티 칼 블럭", price: 12_590, source: "danawa_live", link: null },
+    { name: "푸코 스텐레스 칼 블럭 칼 꽂이 멀티홀더", price: 27_900, source: "danawa_live", link: null },
+  ];
+  const { band } = classifyMarket("스테인리스 칼블럭 칼꽂이", rows, 11_600, "칼꽂이");
+  assert.ok(band);
+  const titles = band!.samples.map((s) => s.title);
+  for (const set of ["나이프 5종", "8종", "4종"]) {
+    assert.ok(!titles.some((t) => t.includes(set)), `세트가 남았다 — ${titles.join(" / ")}`);
+  }
+  assert.equal(band!.samples.length, 4, "꽂이 4건만 남는다");
+  assert.ok(band!.median < 29_000, `세트를 빼면 중앙값이 내려간다 — 실제 ${band!.median}`);
+});
+
+test("🔴 자릿수가 다른 이상치는 밴드에서 잘린다", () => {
+  // 실측(2026-09-03): "드라이작 칼블럭 847,680원"이 밴드 상한에 앉아 있었다.
+  // 중앙값은 버텼지만 상한이 오염되고, 추천가 범위가 거기서 나온다.
+  const rows: MarketRow[] = [
+    { name: "드라이작 칼 블럭 칼집 나이프 홀더 너도밤나무 우드", price: 847_680, source: "danawa_live", link: null },
+    { name: "로에드 원목 칼 블럭 칼 꽂이 칼집 정리대", price: 8_440, source: "danawa_live", link: null },
+    { name: "NHB 스테인레스 칼 꽂이 칼 블럭 칼집", price: 15_360, source: "danawa_live", link: null },
+    { name: "우일 씽크대 위생 칼집 칼 꽂이 보관함", price: 3_500, source: "danawa_live", link: null },
+    { name: "하우스데코 대나무 칼 꽂이 칼집 원목 칼 꽂이", price: 5_140, source: "danawa_live", link: null },
+  ];
+  const { band } = classifyMarket("칼꽂이 칼블럭 칼집 칼보관함 거치대", rows, 16_900, "칼꽂이");
+  assert.ok(band);
+  assert.ok(band!.high < 100_000, `847,680원이 상한에 남았다 — 실제 ${band!.high}`);
+});
+
+test("도매 상품 자체가 세트면 세트끼리 비교한다", () => {
+  const rows: MarketRow[] = [
+    { name: "조셉조셉 듀오 칼 블럭 나이프 5종", price: 56_910, source: "danawa_live", link: null },
+    { name: "도루코 마이셰프 칼 블럭 4종", price: 26_940, source: "danawa_live", link: null },
+    { name: "락앤락 원목 칼 블럭 세트", price: 56_060, source: "danawa_live", link: null },
+  ];
+  const { band } = classifyMarket("주방 칼블럭 칼세트 5종", rows, 20_000, "칼블럭");
+  assert.ok(band, "세트 상품에는 세트가 시세다");
+  assert.equal(band!.samples.length, 3);
+});
+
+test("세트를 빼면 표본이 마르는 경우엔 빼지 않는다 — 시세를 못 내는 것보다 낫다", () => {
+  const rows: MarketRow[] = [
+    { name: "조셉조셉 듀오 칼 블럭 나이프 5종", price: 56_910, source: "danawa_live", link: null },
+    { name: "도루코 마이셰프 칼 블럭 4종", price: 46_940, source: "danawa_live", link: null },
+    { name: "푸코 스텐 칼 꽂이 칼 블럭 보관함", price: 39_090, source: "danawa_live", link: null },
+  ];
+  const { band } = classifyMarket("스테인리스 칼블럭 칼꽂이", rows, 20_000, "칼꽂이");
+  assert.ok(band, "세트 2건을 빼면 1건뿐이라 밴드가 죽는다 — 그럴 바엔 원본을 쓴다");
+  assert.equal(band!.samples.length, 3);
+});
+
+test("'2개입'은 세트가 아니다 — 같은 물건을 여러 개 파는 것이다", () => {
+  assert.equal(isBundle("스텐 수저통 2개입"), false);
+  assert.equal(isBundle("칼꽂이 3개 묶음"), false);
+  assert.equal(isBundle("조셉조셉 듀오 칼 블럭 나이프 5종"), true);
+  assert.equal(isBundle("락앤락 원목 칼 블럭 세트"), true);
 });
