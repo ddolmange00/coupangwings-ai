@@ -174,6 +174,45 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
       PRIMARY KEY (keyword, platform, item_id)
     );
 
+    /**
+     * 등록 초안 — 상세페이지 생성부터 사람 승인까지가 여기서 산다.
+     *
+     * 🔴 **재검증에 필요한 것을 함께 저장한다.** 초안만 읽고 문장을 다듬는 것은 검수가 아니라
+     *    윤문이다. 나중에 도는 AI 검수가 "이 가격이 아직 타당한가"를 판정하려면
+     *    당시의 매입 원문 URL·수집 시각·시세 근거가 있어야 그때와 지금을 대조할 수 있다.
+     */
+    CREATE TABLE IF NOT EXISTS product_draft (
+      id TEXT PRIMARY KEY,
+      keyword TEXT NOT NULL,
+      title TEXT NOT NULL,
+      /** 어디서 사기로 했나 — 도매매·도매꾹·1688·알리 등 */
+      supply_source TEXT NOT NULL,
+      supply_no TEXT NOT NULL,
+      supply_url TEXT NOT NULL,
+      /** 실질 원가(관세·배송비 반영). 표시가가 아니다. */
+      supply_cost INTEGER NOT NULL,
+      /** 가격 근거 — confirmed(동일상품) · band(동종 시세) · floor(하한만) */
+      price_basis TEXT NOT NULL,
+      price_low INTEGER NOT NULL,
+      price_mid INTEGER NOT NULL,
+      price_high INTEGER NOT NULL,
+      /** 손익분기 — 이 아래로는 어떤 이유로도 못 내린다 */
+      price_floor INTEGER NOT NULL,
+      margin_rate REAL,
+      /** 판정 당시의 근거 전량(짝·밴드·경쟁·품질). 재검증 때 지금과 대조한다. */
+      evidence_json TEXT NOT NULL,
+      /** 상세페이지 — 섹션 배열. 통짜 HTML 이 아니라 조각이라 부분 재생성이 된다. */
+      sections_json TEXT,
+      status TEXT NOT NULL DEFAULT 'draft',
+      review_notes TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      reviewed_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_draft_status ON product_draft(status, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_draft_keyword ON product_draft(keyword, created_at DESC);
+
     CREATE INDEX IF NOT EXISTS idx_supply_keyword ON supply_daily(keyword, snapshot_date);
     CREATE INDEX IF NOT EXISTS idx_market_price_keyword ON market_price(keyword, snapshot_date);
     CREATE INDEX IF NOT EXISTS idx_market_item_keyword ON market_item(keyword, snapshot_date, source);

@@ -1,0 +1,200 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
+
+import {
+  draftFrom,
+  listDrafts,
+  readDraft,
+  recordReview,
+  saveDraft,
+  saveSections,
+  type ProductDraft,
+} from "../lib/productDraft.ts";
+import { ensureSourcingSchema } from "../lib/sourcingSchema.ts";
+import type { ProductDetail } from "../lib/productResolve.ts";
+
+function db(): DatabaseSync {
+  const database = new DatabaseSync(":memory:");
+  ensureSourcingSchema(database);
+  return database;
+}
+
+const AT = () => new Date("2026-09-03T00:00:00.000Z");
+
+function detail(over: Partial<ProductDetail> = {}): ProductDetail {
+  return {
+    id: "supply:1",
+    title: "테스트 상품",
+    origin: "supply",
+    quadrant: "band",
+    supply: { no: "1", price: 1_000, moq: 1, shipFee: 0, shipBearer: "C", url: "https://domeggook.com/1" },
+    sale: null,
+    band: { samples: [], low: 1_800, median: 2_000, high: 2_200, ratioMedian: 2 },
+    competition: null,
+    suggested: { price: 2_000, low: 1_900, high: 2_100, floor: 1_400, basis: "x", withinMarket: true, margin: 400, marginRate: 0.2 },
+    overseas: [],
+    margin: null,
+    score: 70,
+    grade: "B",
+    action: "후보 비교",
+    scored: { score: 70, blocked: null, components: [], evidence: { observed: 2, total: 4, coverage: 0.5 } },
+    missing: [],
+    supplyComparison: null,
+    listing: null,
+    operations: null,
+    ...over,
+  } as ProductDetail;
+}
+
+test("동일 상품이 확인되면 그 가격에 맞춘다 — 경쟁 상대가 정확히 그 값이다", () => {
+  // 대표님 지침(2026-09-03): "동일상품 있으면 그거로 가고".
+  const d = draftFrom(detail({
+    sale: { source: "danawa_live", title: "같은 것", price: 7_920, url: "u", similarity: 0.95, basis: "image", confidence: "same", via: "live", ratio: 1.3, imageMatch: { distance: 1, verdict: "same", reason: null } },
+    margin: { rate: 0.1, amount: 800, breakEven: 6_000, effectiveFeeRate: 0.1518 },
+    suggested: null,
+  }), AT)!;
+  assert.equal(d.priceBasis, "confirmed");
+  assert.equal(d.price.mid, 7_920);
+  assert.equal(d.price.low, 7_920, "동일 상품이면 폭을 주지 않는다 — 그 값이 기준이다");
+  assert.equal(d.evidence.matched?.basis, "image");
+});
+
+test("동일 상품이 없으면 비슷한 상품군 자리에 ±5% 로 건다", () => {
+  // "이 상품이 1000원인데 비슷한 상품군이 2000원? 1900~2100원 사이로 잡고 판다"
+  const d = draftFrom(detail(), AT)!;
+  assert.equal(d.priceBasis, "band");
+  assert.deepEqual(d.price, { low: 1_900, mid: 2_000, high: 2_100, floor: 1_400 });
+  assert.equal(d.supplyCost, 1_000);
+  assert.equal(d.evidence.band?.median, 2_000);
+});
+
+test("시세를 못 봤으면 근거를 floor 로 적는다 — 약한 근거임을 숨기지 않는다", () => {
+  const d = draftFrom(detail({
+    band: null,
+    suggested: { price: 1_400, low: 1_400, high: 1_500, floor: 1_400, basis: "하한만", withinMarket: false, margin: 200, marginRate: 0.14 },
+  }), AT)!;
+  assert.equal(d.priceBasis, "floor");
+  assert.equal(d.evidence.band, null);
+});
+
+test("살 곳이 없거나 원가가 0이면 초안을 만들지 않는다 — 팔 수 없는 것을 초안으로 남기지 않는다", () => {
+  assert.equal(draftFrom(detail({ supply: null, supplyComparison: null }), AT), null);
+  assert.equal(draftFrom(detail({ supply: { no: "1", price: 0, moq: 1, shipFee: 0, shipBearer: "C", url: "u" } }), AT), null);
+});
+
+test("🔴 재검증에 필요한 것을 함께 저장한다 — 초안만 읽고 다듬는 건 검수가 아니라 윤문이다", () => {
+  const d = draftFrom(detail({
+    competition: { sellerCount: 8, lowestTotal: 7_920, coupangLowest: 7_920, coupangListings: 1, offers: [], image: null, priceUsed: 7_920, priceSource: "쿠팡 실판매가" },
+  }), AT)!;
+  assert.equal(d.evidence.competition?.sellerCount, 8, "그때 경쟁이 몇 곳이었는지");
+  assert.equal(d.evidence.collectedAt, AT().toISOString(), "언제 모은 근거인지");
+  assert.ok(d.supplyUrl, "매입 원문 — 나중에 다시 열어 대조해야 한다");
+});
+
+test("더 싼 후보를 제안으로 남긴다 — 최선이 품절나거나 사람이 확인했을 때 쓴다", () => {
+  const opt = (source: string, cost: number) => ({
+    source: source as never, title: source, url: `https://${source}`, price: cost, landedCost: cost,
+    costIsFloor: false, moq: null, initialCapital: null, rating: null, reviewCount: null, notes: [],
+  });
+  const best = opt("1688", 1_000);
+  const d = draftFrom(detail({
+    supplyComparison: { options: [best, opt("도매매", 1_500), opt("테무", 1_800)], best, bestReason: "x", excluded: [] },
+  }), AT)!;
+  // 🔴 매입처는 실제 조회한 상품이다(확인 안 된 해외를 확정하지 않는다).
+  //    여기서는 도매 매입가가 1,000원이므로 그보다 싼 후보만 제안으로 남는다.
+  assert.equal(d.supplySource, "도매매");
+  assert.equal(d.supplyCost, 1_000);
+  assert.deepEqual(d.evidence.alternatives, [], "1,000원보다 싼 후보가 없으면 제안도 없다");
+
+  // 더 싼 후보가 있으면 제안으로 나온다.
+  const cheap = opt("1688", 400);
+  const d2 = draftFrom(detail({
+    supplyComparison: { options: [cheap, opt("도매매", 1_500)], best: cheap, bestReason: "x", excluded: [] },
+  }), AT)!;
+  assert.deepEqual(d2.evidence.alternatives.map((a) => a.source), ["1688"]);
+});
+
+test("저장하고 되읽는다", () => {
+  const database = db();
+  const d = draftFrom(detail(), AT)!;
+  assert.equal(saveDraft(database, d).saved, true);
+  const back = readDraft(database, d.id)!;
+  assert.equal(back.title, d.title);
+  assert.deepEqual(back.price, d.price);
+  assert.equal(back.evidence.band?.median, 2_000, "근거가 JSON 왕복에서 살아남는다");
+  assert.equal(back.status, "draft");
+  database.close();
+});
+
+test("🔴 사람이 손댄 초안을 덮지 않는다 — 승인해 뒀는데 draft 로 되돌아가면 승인이 무의미하다", () => {
+  const database = db();
+  const d = draftFrom(detail(), AT)!;
+  saveDraft(database, d);
+  recordReview(database, d.id, "approved", "확인함");
+
+  const again = saveDraft(database, { ...d, price: { low: 1, mid: 1, high: 1, floor: 1 } });
+  assert.equal(again.saved, false);
+  assert.match(again.reason ?? "", /이미 approved/);
+  assert.equal(readDraft(database, d.id)!.price.mid, 2_000, "덮이지 않았다");
+  database.close();
+});
+
+test("상세페이지는 조각으로 저장한다 — 통짜면 한 줄 고치려고 전부 다시 만들어야 한다", () => {
+  const database = db();
+  const d = draftFrom(detail(), AT)!;
+  saveDraft(database, d);
+  saveSections(database, d.id, [
+    { kind: "hero", heading: "제목", body: "카피", from: "generated" },
+    { kind: "spec", heading: "규격", body: "원문 그대로", from: "supply" },
+  ]);
+  const back = readDraft(database, d.id)!;
+  assert.equal(back.sections?.length, 2);
+  // 🔴 지어낸 문장과 원문에서 온 문장을 구별한다 — 검수 AI 가 대조 대상을 갈라야 한다.
+  assert.equal(back.sections?.find((s) => s.kind === "spec")?.from, "supply");
+  assert.equal(back.sections?.find((s) => s.kind === "hero")?.from, "generated");
+  database.close();
+});
+
+test("검수 자동화가 집을 수 있게 상태별로 뽑힌다", () => {
+  const database = db();
+  const a = draftFrom(detail(), AT)!;
+  const b: ProductDraft = { ...a, id: "supply:2@2026-09-03", title: "다른 상품" };
+  saveDraft(database, a);
+  saveDraft(database, b);
+  recordReview(database, b.id, "ai_reviewed", "가격 여전히 타당");
+
+  assert.equal(listDrafts(database, "draft").length, 1);
+  assert.equal(listDrafts(database, "ai_reviewed").length, 1);
+  assert.equal(listDrafts(database).length, 2);
+  assert.equal(readDraft(database, b.id)!.reviewNotes, "가격 여전히 타당", "사유 없이 상태만 바꾸지 않는다");
+  database.close();
+});
+
+test("🔴 확인 안 된 해외 후보를 매입처로 확정하지 않는다 — 같은 물건이라는 근거가 없다", () => {
+  // 실사고(2026-09-03): 국내 도매 상품의 초안이 "알리바바 13,606원에 사서 32,700원에 판다"로
+  // 나왔는데, 그 알리바바 상품이 이 상품이라는 근거가 없었다.
+  // 해외 후보는 **키워드로 찾은 것**이라 상품군 시세이지 동일 상품가가 아니다.
+  const opt = (source: string, cost: number) => ({
+    source: source as never, title: source, url: `https://${source}`, price: cost, landedCost: cost,
+    costIsFloor: false, moq: null, initialCapital: null, rating: null, reviewCount: null, notes: [],
+  });
+  const cheaper = opt("알리바바", 500);
+  const d = draftFrom(detail({
+    supply: { no: "1", price: 1_000, moq: 1, shipFee: 0, shipBearer: "C", url: "https://domeggook.com/1" },
+    supplyComparison: { options: [cheaper, opt("도매매", 1_000)], best: cheaper, bestReason: "x", excluded: [] },
+  }), AT)!;
+
+  assert.equal(d.supplySource, "도매매", "실제로 조회한 그 상품이 매입처다");
+  assert.equal(d.supplyCost, 1_000, "확인 안 된 해외 원가를 쓰지 않는다");
+  assert.equal(d.supplyUrl, "https://domeggook.com/1");
+  // 더 싼 곳은 제안으로만 남는다 — 사람이 원문을 열어 같은 물건인지 봐야 한다.
+  assert.deepEqual(d.evidence.alternatives.map((a) => a.source), ["알리바바"]);
+});
+
+test("셀러가 무는 배송비를 원가에 넣는다 — 착불은 우리 돈이 아니다", () => {
+  const 선불 = draftFrom(detail({ supply: { no: "1", price: 1_000, moq: 1, shipFee: 3_000, shipBearer: "P", url: "u" } }), AT)!;
+  assert.equal(선불.supplyCost, 4_000);
+  const 착불 = draftFrom(detail({ supply: { no: "1", price: 1_000, moq: 1, shipFee: 3_000, shipBearer: "C", url: "u" } }), AT)!;
+  assert.equal(착불.supplyCost, 1_000);
+});

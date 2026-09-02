@@ -1,0 +1,291 @@
+import type { DatabaseSync } from "node:sqlite";
+import type { ProductDetail } from "./productResolve.ts";
+
+/**
+ * 등록 초안 — 상세페이지 생성부터 사람 승인까지가 여기서 산다.
+ *
+ * 🔴 왜 DB 에 두는가: 대표님 구상(2026-09-03) — "상세페이지를 데이터베이스에 저장해서
+ *    클로드 자동화 시켜서 매일 몇시에 어느 데이터베이스 확인해서 실제 타당한지 보고
+ *    상세페이지 개선해줘." 그러려면 초안이 **다시 열어 볼 수 있는 상태로** 남아야 한다.
+ *
+ * 🔴 **재검증에 필요한 것을 함께 저장한다.** 초안 문장만 읽고 다듬는 것은 검수가 아니라 윤문이다.
+ *    "이 가격이 아직 타당한가"를 판정하려면 당시 근거(매입 원문·시세·짝)가 있어야
+ *    그때와 지금을 대조할 수 있다. evidence 가 그 자리다.
+ */
+
+/** 가격을 무엇에 근거해 정했나. 강한 순이다. */
+export type PriceBasis =
+  /** 같은 상품이 시장에서 확인됐다 — 그 가격이 정답이다. */
+  | "confirmed"
+  /** 같은 상품은 없고 비슷한 것들이 이 값에 팔린다 — 그 자리에 건다. */
+  | "band"
+  /** 시세를 못 봤다 — 최소 마진 하한만으로 정했다. 가장 약한 근거다. */
+  | "floor";
+
+export type DraftStatus =
+  /** 막 만들어졌다. 아직 아무도 안 봤다. */
+  | "draft"
+  /** AI 검수를 거쳤다. 사람이 볼 차례다. */
+  | "ai_reviewed"
+  /** 사람이 승인했다. 등록해도 된다. */
+  | "approved"
+  /** 등록됐다. */
+  | "listed"
+  /** 접었다 — 사유는 review_notes 에 남는다. */
+  | "dropped";
+
+/** 상세페이지 한 조각. 통짜 HTML 이 아니라 조각이라 **부분 재생성**이 된다. */
+export interface DraftSection {
+  /** hero=대표 문구 · spec=규격 · option=옵션 · shipping=배송 · caution=주의 · seo=검색어 */
+  kind: "hero" | "spec" | "option" | "shipping" | "caution" | "seo";
+  heading: string;
+  body: string;
+  /**
+   * 이 문장이 어디서 나왔나. 🔴 **지어낸 문장과 원문에서 온 문장을 구별한다** —
+   * 검수 AI 가 "이건 원문 대조 대상"과 "이건 카피라 취향 문제"를 갈라야 하기 때문이다.
+   */
+  from: "supply" | "market" | "generated";
+}
+
+/** 판정 당시의 근거. 나중에 지금과 대조해 "아직 타당한가"를 본다. */
+export interface DraftEvidence {
+  /** 같은 상품으로 확인된 시장 상품(있을 때만) */
+  matched: { title: string; price: number; url: string | null; basis: "image" | "title" } | null;
+  /** 비슷한 상품들이 팔리던 값 */
+  band: { low: number; median: number; high: number; sampleN: number } | null;
+  /** 경쟁 — 그때 판매처가 몇 곳이었나 */
+  competition: { sellerCount: number; coupangLowest: number | null } | null;
+  /** 매입처 비교에서 진 후보들. 최선이 품절나면 여기서 고른다. */
+  alternatives: { source: string; landedCost: number; url: string }[];
+  /** 품질 신호(없으면 null). 지금은 대부분 null 이다 — 소스가 없다(실측 2026-09-03). */
+  quality: { rating: number | null; reviewCount: number | null } | null;
+  /** 이 근거를 언제 모았나. 재검증이 "며칠 전 값"인지 알아야 한다. */
+  collectedAt: string;
+}
+
+export interface ProductDraft {
+  id: string;
+  keyword: string;
+  title: string;
+  supplySource: string;
+  supplyNo: string;
+  supplyUrl: string;
+  supplyCost: number;
+  priceBasis: PriceBasis;
+  price: { low: number; mid: number; high: number; floor: number };
+  marginRate: number | null;
+  evidence: DraftEvidence;
+  sections: DraftSection[] | null;
+  status: DraftStatus;
+  reviewNotes: string | null;
+  createdAt: string;
+  updatedAt: string;
+  reviewedAt: string | null;
+}
+
+/**
+ * 상세 결과에서 초안을 만든다 — **가격 규칙은 대표님 지침 그대로**다(2026-09-03).
+ *
+ *   "그 제품 호출해서 동일상품 있으면 그거로 가고, 아니면 그냥 적당하게 마진 붙혀서 올리는 방식.
+ *    이 상품이 1000원인데 시장에서 비슷한 상품군이 2000원에 팔린다? 1900~2100원 사이로 잡고 판다."
+ *
+ * 🔴 동일 상품이 있으면 **그 가격에 맞춘다**(경쟁 상대가 그 값이므로). 없으면 밴드 중앙값 ±5%.
+ *    둘 다 없으면 하한만으로 내되 근거를 "floor"로 적어 약한 근거임을 남긴다.
+ */
+export function draftFrom(detail: ProductDetail, now: () => Date = () => new Date()): ProductDraft | null {
+  const supply = detail.supply;
+  // 살 곳이 없으면 초안이 성립하지 않는다.
+  if (!supply || supply.price <= 0) return null;
+
+  /**
+   * 🔴 매입처는 **실제로 조회한 그 상품**이다. supplyComparison 의 최선이 더 싸더라도
+   *    초안의 매입처로 확정하지 않는다 — 해외 후보는 **키워드로 찾은 것**이라
+   *    그게 같은 물건인지 확인되지 않았기 때문이다(실측 2026-09-03: 국내 도매 상품의
+   *    초안이 "알리바바 13,606원에 사서 32,700원에 판다"로 나왔는데, 그 알리바바 상품이
+   *    이 상품이라는 근거가 없었다). 더 싼 후보는 alternatives 에 제안으로만 남긴다.
+   */
+  const source = detail.origin === "supply" ? "도매매" : "도매꾹";
+  const borne = supply.shipBearer === "C" ? 0 : (supply.shipFee ?? 0);
+  const cost = supply.price + borne;
+  const best = detail.supplyComparison?.best;
+
+  const at = now().toISOString();
+  const basis: PriceBasis = detail.sale ? "confirmed" : detail.suggested?.withinMarket ? "band" : "floor";
+
+  // 동일 상품이 확인되면 그 가격이 기준이다 — 경쟁 상대가 정확히 그 값이기 때문이다.
+  const price = detail.sale
+    ? {
+        low: detail.sale.price,
+        mid: detail.sale.price,
+        high: detail.sale.price,
+        floor: detail.margin?.breakEven ?? Math.round(cost * 1.2),
+      }
+    : detail.suggested
+      ? {
+          low: detail.suggested.low,
+          mid: detail.suggested.price,
+          high: detail.suggested.high,
+          floor: detail.suggested.floor,
+        }
+      : null;
+  if (!price) return null;
+
+  return {
+    id: `${detail.id}@${at.slice(0, 10)}`,
+    keyword: detail.title,
+    title: detail.title,
+    supplySource: source,
+    supplyNo: supply.no,
+    supplyUrl: supply.url,
+    supplyCost: Math.round(cost),
+    priceBasis: basis,
+    price,
+    marginRate: detail.margin?.rate ?? detail.suggested?.marginRate ?? null,
+    evidence: {
+      matched: detail.sale
+        ? { title: detail.sale.title, price: detail.sale.price, url: detail.sale.url, basis: detail.sale.basis }
+        : null,
+      band: detail.band
+        ? { low: detail.band.low, median: detail.band.median, high: detail.band.high, sampleN: detail.band.samples.length }
+        : null,
+      competition: detail.competition
+        ? { sellerCount: detail.competition.sellerCount, coupangLowest: detail.competition.coupangLowest }
+        : null,
+      // 🔴 더 싼 곳이 있다는 **제안**이지 확정된 매입처가 아니다.
+      //    해외 후보는 같은 물건인지 확인되지 않았으므로 사람이 원문을 열어 봐야 한다.
+      alternatives: (detail.supplyComparison?.options ?? [])
+        .filter((o) => o.landedCost < cost)
+        .slice(0, 5)
+        .map((o) => ({ source: o.source, landedCost: o.landedCost, url: o.url })),
+      quality: best ? { rating: best.rating, reviewCount: best.reviewCount } : null,
+      collectedAt: at,
+    },
+    sections: null,
+    status: "draft",
+    reviewNotes: null,
+    createdAt: at,
+    updatedAt: at,
+    reviewedAt: null,
+  };
+}
+
+interface Row {
+  id: string;
+  keyword: string;
+  title: string;
+  supply_source: string;
+  supply_no: string;
+  supply_url: string;
+  supply_cost: number;
+  price_basis: string;
+  price_low: number;
+  price_mid: number;
+  price_high: number;
+  price_floor: number;
+  margin_rate: number | null;
+  evidence_json: string;
+  sections_json: string | null;
+  status: string;
+  review_notes: string | null;
+  created_at: string;
+  updated_at: string;
+  reviewed_at: string | null;
+}
+
+function toDraft(row: Row): ProductDraft {
+  return {
+    id: row.id,
+    keyword: row.keyword,
+    title: row.title,
+    supplySource: row.supply_source,
+    supplyNo: row.supply_no,
+    supplyUrl: row.supply_url,
+    supplyCost: row.supply_cost,
+    priceBasis: row.price_basis as PriceBasis,
+    price: { low: row.price_low, mid: row.price_mid, high: row.price_high, floor: row.price_floor },
+    marginRate: row.margin_rate,
+    evidence: JSON.parse(row.evidence_json) as DraftEvidence,
+    sections: row.sections_json ? (JSON.parse(row.sections_json) as DraftSection[]) : null,
+    status: row.status as DraftStatus,
+    reviewNotes: row.review_notes,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    reviewedAt: row.reviewed_at,
+  };
+}
+
+/**
+ * 초안을 저장한다.
+ *
+ * 🔴 이미 있으면 **사람이 손댄 것을 덮지 않는다.** 같은 상품을 다시 뽑았다고
+ *    승인해 둔 초안이 draft 로 되돌아가면 승인이 무의미해진다.
+ *    되살릴지는 사람이 정한다(status 를 draft 로 되돌리면 다음 저장이 갱신한다).
+ */
+export function saveDraft(db: DatabaseSync, draft: ProductDraft): { saved: boolean; reason: string | null } {
+  const existing = db.prepare("SELECT status FROM product_draft WHERE id=?").get(draft.id) as
+    | { status: string }
+    | undefined;
+  if (existing && existing.status !== "draft") {
+    return { saved: false, reason: `이미 ${existing.status} 상태입니다 — 사람이 손댄 초안을 덮지 않습니다` };
+  }
+  db.prepare(
+    `INSERT INTO product_draft(
+       id, keyword, title, supply_source, supply_no, supply_url, supply_cost,
+       price_basis, price_low, price_mid, price_high, price_floor, margin_rate,
+       evidence_json, sections_json, status, review_notes, created_at, updated_at, reviewed_at
+     ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(id) DO UPDATE SET
+       supply_source=excluded.supply_source, supply_no=excluded.supply_no, supply_url=excluded.supply_url,
+       supply_cost=excluded.supply_cost, price_basis=excluded.price_basis,
+       price_low=excluded.price_low, price_mid=excluded.price_mid, price_high=excluded.price_high,
+       price_floor=excluded.price_floor, margin_rate=excluded.margin_rate,
+       evidence_json=excluded.evidence_json, updated_at=excluded.updated_at`,
+  ).run(
+    draft.id, draft.keyword, draft.title, draft.supplySource, draft.supplyNo, draft.supplyUrl, draft.supplyCost,
+    draft.priceBasis, draft.price.low, draft.price.mid, draft.price.high, draft.price.floor, draft.marginRate,
+    JSON.stringify(draft.evidence), draft.sections ? JSON.stringify(draft.sections) : null,
+    draft.status, draft.reviewNotes, draft.createdAt, draft.updatedAt, draft.reviewedAt,
+  );
+  return { saved: true, reason: null };
+}
+
+export function readDraft(db: DatabaseSync, id: string): ProductDraft | null {
+  const row = db.prepare("SELECT * FROM product_draft WHERE id=?").get(id) as Row | undefined;
+  return row ? toDraft(row) : null;
+}
+
+/** 상태별 목록. 검수 자동화가 status='draft' 를 이걸로 집는다. */
+export function listDrafts(db: DatabaseSync, status?: DraftStatus, limit = 50): ProductDraft[] {
+  const rows = status
+    ? (db
+        .prepare("SELECT * FROM product_draft WHERE status=? ORDER BY updated_at DESC LIMIT ?")
+        .all(status, limit) as unknown as Row[])
+    : (db.prepare("SELECT * FROM product_draft ORDER BY updated_at DESC LIMIT ?").all(limit) as unknown as Row[]);
+  return rows.map(toDraft);
+}
+
+/** 상세페이지 조각을 갈아 끼운다. 조각 단위라 전부 다시 만들 필요가 없다. */
+export function saveSections(db: DatabaseSync, id: string, sections: DraftSection[], now = new Date()): void {
+  db.prepare("UPDATE product_draft SET sections_json=?, updated_at=? WHERE id=?").run(
+    JSON.stringify(sections),
+    now.toISOString(),
+    id,
+  );
+}
+
+/** 검수 결과를 남긴다. 사유 없이 상태만 바꾸지 않는다 — 왜 그렇게 판정했는지가 남아야 다음에 쓴다. */
+export function recordReview(
+  db: DatabaseSync,
+  id: string,
+  status: DraftStatus,
+  notes: string,
+  now = new Date(),
+): void {
+  db.prepare("UPDATE product_draft SET status=?, review_notes=?, reviewed_at=?, updated_at=? WHERE id=?").run(
+    status,
+    notes,
+    now.toISOString(),
+    now.toISOString(),
+    id,
+  );
+}

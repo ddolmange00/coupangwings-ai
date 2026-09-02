@@ -1,0 +1,180 @@
+import type { DraftSection, ProductDraft } from "./productDraft.ts";
+
+/**
+ * 상세페이지 조각 생성 — **사실은 원문에서, 문장만 LLM 이 쓴다.**
+ *
+ * 🔴 규격·원산지·옵션은 LLM 에게 맡기지 않는다. 그건 지어내면 허위표시가 되고,
+ *    쿠팡에서는 그게 곧 제재다. LLM 이 만지는 것은 **카피(hero)와 검색어(seo)** 뿐이고
+ *    나머지는 도매 원문 값을 그대로 옮긴다(from: "supply").
+ *
+ * 🔴 조각 단위인 이유: 통짜 HTML 이면 한 줄 고치려고 전부 다시 만들어야 한다.
+ *    나중에 도는 검수 AI 가 "이 조각만 다시 써" 를 할 수 있어야 한다.
+ */
+
+export interface CopyFacts {
+  /** 도매 원문에서 그대로 온 값들. 여기 있는 것만 사실로 쓴다. */
+  optionCount: number;
+  country: string;
+  manufacturer: string;
+  model: string | null;
+  categoryPath: string[];
+  shipFee: number | null;
+  shipBearer: string | null;
+  returnShippingFee: number | null;
+  /** 시장에서 잘 팔리는 상품들의 제목 — 검색어 뽑는 재료다(베끼는 게 아니다). */
+  marketTitles: string[];
+}
+
+export interface CopyDeps {
+  /** LLM 1회. 실패하면 카피 없이 사실 조각만 낸다 — 문장이 없다고 초안이 죽지는 않는다. */
+  write: (system: string, user: string) => Promise<string>;
+}
+
+const won = (n: number) => Math.round(n).toLocaleString("ko-KR");
+
+/**
+ * 도매꾹은 빈 칸 대신 **자리표시자**를 넣는다 — "별도표기"·"상세페이지 참조"·"수입산" 같은 것들이다.
+ * 🔴 이걸 그대로 상세페이지에 실으면 "원산지 · 수입산"처럼 아무 정보도 없는 줄이 남고,
+ *    쿠팡 원산지 표기 요건도 못 채운다. 값이 아니라 자리표시자면 없는 것으로 본다.
+ *    (실측 2026-09-03: 초안에 "원산지 · 수입산 / 제조 · 별도표기"가 그대로 실렸다.)
+ */
+const PLACEHOLDER = /^(별도표기|상세페이지\s*참조|참조|해당없음|없음|미정|기타|수입산|국내산\/수입산|-)$/;
+function real(value: string | null | undefined): boolean {
+  const v = (value ?? "").trim();
+  return v.length > 0 && !PLACEHOLDER.test(v);
+}
+
+const SYSTEM =
+  "쿠팡 상품 상세페이지 카피라이터입니다. 주어진 사실만 사용합니다. " +
+  "확인되지 않은 성능·효능·인증·수상·1위 표현을 쓰지 않습니다. " +
+  "과장 없이 짧고 구체적으로 씁니다. 요청한 형식 외의 말은 하지 않습니다.";
+
+/**
+ * 사실 조각 — LLM 없이 만든다. 여기 있는 값은 전부 도매 원문에서 온 것이다.
+ *
+ * 🔴 없는 값을 채우지 않는다. 모델번호가 '상세페이지 참조' 같은 자리표시자면 그 줄을 아예 뺀다 —
+ *    빈 항목을 남기면 상세페이지가 "정보가 없는 상품"처럼 보인다.
+ */
+export function factSections(draft: ProductDraft, facts: CopyFacts): DraftSection[] {
+  const sections: DraftSection[] = [];
+
+  const specLines = [
+    facts.categoryPath.length ? `분류 · ${facts.categoryPath.join(" > ")}` : null,
+    real(facts.country) ? `원산지 · ${facts.country}` : null,
+    real(facts.manufacturer) ? `제조 · ${facts.manufacturer}` : null,
+    real(facts.model) ? `모델 · ${facts.model}` : null,
+  ].filter(Boolean) as string[];
+  if (specLines.length) {
+    sections.push({ kind: "spec", heading: "상품 정보", body: specLines.join("\n"), from: "supply" });
+  }
+
+  if (facts.optionCount > 1) {
+    sections.push({
+      kind: "option",
+      heading: "선택 옵션",
+      body: `${facts.optionCount}가지 옵션 중에서 고르실 수 있습니다.`,
+      from: "supply",
+    });
+  }
+
+  const shipLines: string[] = [];
+  if (facts.shipFee != null) {
+    shipLines.push(
+      facts.shipFee === 0
+        ? "배송비 무료"
+        : `배송비 ${won(facts.shipFee)}원${facts.shipBearer === "C" ? " (착불)" : ""}`,
+    );
+  }
+  if (facts.returnShippingFee != null && facts.returnShippingFee > 0) {
+    shipLines.push(`반품 배송비 ${won(facts.returnShippingFee)}원`);
+  }
+  if (shipLines.length) {
+    sections.push({ kind: "shipping", heading: "배송·반품", body: shipLines.join("\n"), from: "supply" });
+  }
+
+  // 🔴 해외 매입이면 리드타임과 통관을 반드시 적는다 — 안 적으면 배송 지연 클레임이 된다.
+  const overseas = !["도매매", "도매꾹"].includes(draft.supplySource);
+  if (overseas) {
+    sections.push({
+      kind: "caution",
+      heading: "배송 안내",
+      body: "해외에서 들여오는 상품이라 국내 배송보다 오래 걸립니다. 통관 절차가 포함됩니다.",
+      from: "supply",
+    });
+  }
+
+  return sections;
+}
+
+/**
+ * 카피 조각 — LLM 이 쓴다. 사실 조각과 **명확히 구분**해 저장한다(from: "generated").
+ *
+ * 실패하면 빈 배열을 낸다. 문장이 없다고 초안이 죽지는 않는다 —
+ * 사실 조각만으로도 사람이 검토하고 손으로 쓸 수 있다.
+ */
+export async function copySections(
+  draft: ProductDraft,
+  facts: CopyFacts,
+  deps: CopyDeps,
+): Promise<{ sections: DraftSection[]; reason: string | null }> {
+  const user = [
+    `상품명: ${draft.title}`,
+    facts.categoryPath.length ? `분류: ${facts.categoryPath.join(" > ")}` : null,
+    // 🔴 자리표시자를 프롬프트에도 넣지 않는다. 사실 조각에서만 거르면
+    //    LLM 이 "수입산 스테인레스 칼꽂이" 처럼 카피에 그대로 써 버린다(실측 2026-09-03).
+    real(facts.country) ? `원산지: ${facts.country}` : null,
+    facts.optionCount > 1 ? `옵션 ${facts.optionCount}가지` : null,
+    `판매가: ${won(draft.price.mid)}원`,
+    facts.marketTitles.length
+      ? `같은 자리에서 팔리는 상품들의 제목:\n${facts.marketTitles.slice(0, 8).map((t) => `- ${t}`).join("\n")}`
+      : null,
+    "",
+    "아래 두 가지만 써 주십시오. 위에 없는 사실은 쓰지 마십시오.",
+    "HERO: 상품을 한 줄로 설명하는 문장 하나. 40자 이내. 과장·최상급 금지.",
+    "SEO: 이 상품을 찾을 때 쓸 검색어 6개를 쉼표로. 위 제목들에서 실제로 쓰이는 말만.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  let raw: string;
+  try {
+    raw = await deps.write(SYSTEM, user);
+  } catch (error) {
+    return { sections: [], reason: `카피 생성 실패 — ${error instanceof Error ? error.message : String(error)}` };
+  }
+
+  const hero = /HERO\s*:\s*(.+)/i.exec(raw)?.[1]?.trim();
+  const seo = /SEO\s*:\s*(.+)/i.exec(raw)?.[1]?.trim();
+  const sections: DraftSection[] = [];
+  // 🔴 형식이 안 맞으면 통째로 버린다. 반쪽짜리 응답을 상세페이지에 넣지 않는다.
+  if (hero && hero.length <= 80) {
+    sections.push({ kind: "hero", heading: draft.title, body: hero, from: "generated" });
+  }
+  if (seo) {
+    const terms = seo
+      .split(/[,·]/)
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2 && t.length <= 20);
+    if (terms.length >= 3) {
+      sections.push({ kind: "seo", heading: "검색어", body: terms.slice(0, 8).join(", "), from: "generated" });
+    }
+  }
+  return {
+    sections,
+    reason: sections.length === 0 ? `카피 형식이 맞지 않아 버렸습니다 — ${raw.slice(0, 80)}` : null,
+  };
+}
+
+/** 사실 조각이 앞, 카피가 뒤. 사실이 없으면 카피만으로 상세페이지를 만들지 않는다. */
+export async function buildSections(
+  draft: ProductDraft,
+  facts: CopyFacts,
+  deps: CopyDeps,
+): Promise<{ sections: DraftSection[]; reason: string | null }> {
+  const fact = factSections(draft, facts);
+  if (fact.length === 0) {
+    return { sections: [], reason: "도매 원문에서 가져올 사실이 없습니다 — 카피만으로는 상세페이지를 만들지 않습니다" };
+  }
+  const copy = await copySections(draft, facts, deps);
+  return { sections: [...copy.sections, ...fact], reason: copy.reason };
+}
