@@ -686,11 +686,13 @@ test("자동화도 화면과 같은 판정기를 쓴다 — 확정 짝이 아니
   assert.ok(band, "대신 시세 밴드로 남긴다");
 });
 
-test("자동화 검색어에 키워드 앵커가 붙는다 — 사다리가 상품 명사를 잃지 않게", async () => {
+test("자동화 검색어도 앵커 단과 비앵커 단을 함께 태운다", async () => {
   const { productSearchQueries } = await import("../lib/marketSearch.ts");
-  // 앵커 없이 내려가면 "모던 안심 위생"이 되어 계란보관함을 물어 온다(실측).
-  const anchored = productSearchQueries("모던 안심 위생 칼블럭 블랙 칼꽂이 칼보관함", "칼꽂이");
-  assert.ok(anchored.every((q) => q.includes("칼꽂이")), JSON.stringify(anchored));
+  // 앵커가 없으면 "모던 안심 위생"이 되어 계란보관함을 물어 오고(실측 2026-09-02),
+  // 앵커를 강제하면 "모벵스턴 … 칼꽂이" 가 0건이 된다(실측 2026-09-03). 둘 다 태운다.
+  const q = productSearchQueries("모던 안심 위생 칼블럭 블랙 칼꽂이 칼보관함", "칼꽂이");
+  assert.ok(q.some((x) => x.includes("칼꽂이")), JSON.stringify(q));
+  assert.ok(q.some((x) => !x.includes("칼꽂이")), JSON.stringify(q));
 });
 
 test("자동화 사진 대조는 확정 짝에만 걸린다 — 밴드·미지에 10초를 쓰지 않는다", async () => {

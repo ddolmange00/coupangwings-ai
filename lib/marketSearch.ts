@@ -12,6 +12,11 @@ const DANAWA_SEARCH_ENDPOINT = "https://search.danawa.com/dsearch.php";
 const DANAWA_ROBOTS_URL = "https://search.danawa.com/robots.txt";
 const BRIGHTDATA_PILOT_LIMIT = 5_000;
 const MIN_MARKET_SAMPLES = 3;
+/**
+ * **특정 상품**을 찾을 때의 최소 표본. 1건이면 충분하다 — 그게 그 상품이면 끝이다.
+ * 시세 분포(MIN_MARKET_SAMPLES=3)와 목적이 다르다.
+ */
+export const PRODUCT_MIN_SAMPLES = 1;
 const DANAWA_MIN_CRAWL_DELAY_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 25_000;
 const HONEST_USER_AGENT = "KaibraAI/0.1 (+local-market-research)";
@@ -798,8 +803,21 @@ export async function productImage(
   });
 }
 
-/** 시장가 단일 진입점: Bright Data 파일럿 → SerpApi → robots 준수 다나와 조회. */
-export async function shopItems(query: string, display = 20): Promise<MarketResult<ShopSearchData>> {
+/**
+ * 시장가 단일 진입점: Bright Data 파일럿 → SerpApi → robots 준수 다나와 조회.
+ *
+ * `minimumSamples` 는 **무엇을 찾느냐에 따라 다르다**:
+ *   · 키워드 시세 분포 → 3건 이상이라야 분포다(기본).
+ *   · **특정 상품 하나** → 1건이면 충분하다. 그게 그 상품이면 그것으로 끝이다.
+ * 🔴 이걸 안 나눠서 진짜 짝을 버리고 있었다(실측 2026-09-03):
+ *    "모벵스턴 스텐 수저통" 2건 · "토끼 국자 거치대" 1건이 다나와에 실제로 있었는데
+ *    최소 3건 규칙에 걸려 "가격 표본 0건"으로 폐기됐다. 상품 검색 실패 44% 의 주범이다.
+ */
+export async function shopItems(
+  query: string,
+  display = 20,
+  minimumSamples = MIN_MARKET_SAMPLES,
+): Promise<MarketResult<ShopSearchData>> {
   const settings = env();
   const limit = Math.min(40, Math.max(MIN_MARKET_SAMPLES, Math.round(display)));
   const brightConfigured = Boolean(settings.BRIGHTDATA_API_KEY && settings.BRIGHTDATA_SERP_ZONE);
@@ -822,7 +840,7 @@ export async function shopItems(query: string, display = 20): Promise<MarketResu
       configured: true,
       run: () => danawaSearch(query, limit, fetch),
     },
-  ]);
+  ], minimumSamples);
 }
 
 /**
@@ -858,10 +876,18 @@ export function productSearchQueries(title: string, anchor?: string): string[] {
       ? (list: string[]) => (list.some((t) => t.replace(/\s+/g, "") === keep) ? list : [...list, keep])
       : (list: string[]) => list;
 
+  // 🔴 앵커를 **강제하지 않는다**. 도매 제목의 상품명과 시장의 분류가 다를 수 있다 —
+  //    실측(2026-09-03): "모벵스턴 스텐레스 수저통 … 칼꽂이 블럭" 을 앵커(칼꽂이)와 함께 치면
+  //    0건인데, 앵커 없이 "모벵스턴 스텐 수저통" 으로 치면 2건이 나온다(그게 그 상품이다).
+  //    다나와가 그 상품을 "수저통"으로 분류하고 있기 때문이다.
+  //    그래서 앵커 있는 단과 없는 단을 **번갈아** 태운다 — 어느 쪽이 맞는지는 해봐야 안다.
   const ladder = [
     anchored(tokens.slice(0, 6)).join(" "),
+    tokens.slice(0, 6).join(" "),
     anchored(core.slice(0, 3)).join(" "),
+    core.slice(0, 3).join(" "),
     anchored(core.slice(0, 2)).join(" "),
+    core.slice(0, 2).join(" "),
     anchored(core.slice(0, 1)).join(" "),
   ].map((q) => q.trim());
   return [...new Set(ladder.filter((q) => q.length >= 2))];
@@ -874,7 +900,9 @@ export function productSearchQueries(title: string, anchor?: string): string[] {
 export async function shopItemsForProduct(
   title: string,
   display = 20,
-  search: (query: string, display?: number) => Promise<MarketResult<ShopSearchData>> = shopItems,
+  search: (query: string, display?: number) => Promise<MarketResult<ShopSearchData>> = (q, d) =>
+    // 🔴 상품 하나를 찾는 것이라 **1건이면 충분하다**. 분포를 구하는 게 아니다.
+    shopItems(q, d, PRODUCT_MIN_SAMPLES),
   anchor?: string,
 ): Promise<MarketResult<ShopSearchData>> {
   const queries = productSearchQueries(title, anchor);
