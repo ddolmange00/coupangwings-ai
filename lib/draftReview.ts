@@ -333,6 +333,21 @@ export async function reviewDraft(draft: ProductDraft, deps: ReviewDeps): Promis
     });
   }
 
+  // 🔴 시세 표본이 전부 "안 팔린 값"이면 그건 시세가 아니다.
+  //    실측(2026-09-03): 도매 제목으로 검색한 밴드는 같은 도매 상품을 올린 위탁셀러들이라
+  //    리뷰 0건이 17/18 이었다. 그 평균을 시세라 부르면 아무도 안 사는 값에 걸게 된다.
+  const bandEvidence = draft.evidence.band;
+  if (draft.priceBasis === "band" && bandEvidence && bandEvidence.soldSamples === 0) {
+    findings.push({
+      severity: "warning",
+      field: "evidence",
+      says:
+        `시세 표본 ${bandEvidence.sampleN}건 중 실제로 팔린 흔적이 있는 것이 0건입니다 — ` +
+        "판매 기록이 없는 값들의 평균이라 시세로 보기 어렵습니다",
+      compared: null,
+    });
+  }
+
   // ── 근거가 약한 채로 남아 있나 ────────────────────────────────────
   if (draft.priceBasis === "floor" && revisedPrice == null) {
     findings.push({

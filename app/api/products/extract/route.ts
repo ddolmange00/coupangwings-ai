@@ -19,7 +19,7 @@ import {
   type ProductDetailDeps,
 } from "@/lib/productResolve";
 import { searchSupply, supplyDetail } from "@/lib/domeggook";
-import { productOffers, shopItemsForProduct } from "@/lib/marketSearch";
+import { productOffers, shopItems, shopItemsForProduct } from "@/lib/marketSearch";
 import { searchGlobal } from "@/lib/exa";
 import { compareProductImages } from "@/lib/imageMatch";
 import { fxTable, toKrw } from "@/lib/fx";
@@ -53,6 +53,30 @@ function deps(): ProductDetailDeps {
             shipFee: i.shippingFee ?? null,
             shipBearer: i.shippingBearer ?? null,
             url: i.url ?? null,
+          })),
+        },
+      };
+    },
+    /**
+     * 🔴 시세용 **키워드 검색**. 제목 검색과 다른 질문이라 따로 부른다.
+     *    결과가 키워드 단위라 상품마다 다시 안 부른다 — TTL 안에서 한 번이면 된다.
+     */
+    searchMarketByKeyword: async (keyword) => {
+      const { value: r } = await withCache("market-keyword", keyword, TTL.marketSearch, () =>
+        shopItems(keyword, 40),
+      );
+      if (!r.ok) return { ok: false, reason: r.reason };
+      return {
+        ok: true,
+        data: {
+          source: r.data.source,
+          items: r.data.items.map((i) => ({
+            title: i.title,
+            price: i.lowestPrice,
+            link: i.link ?? null,
+            productId: i.productId ?? null,
+            rating: i.rating ?? null,
+            reviewCount: i.reviewCount ?? null,
           })),
         },
       };

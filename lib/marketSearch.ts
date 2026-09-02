@@ -31,6 +31,13 @@ const MIN_MARKET_SAMPLES = 3;
 export const PRODUCT_MIN_SAMPLES = 1;
 const DANAWA_MIN_CRAWL_DELAY_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 25_000;
+/**
+ * Bright Data 는 **560KB 짜리 네이버 페이지를 대신 받아서** 넘겨준다 — API 응답 한 건이 아니다.
+ * 🔴 25초로는 간헐적으로 끊긴다(실측 2026-09-03: 같은 키워드가 어떤 실행엔 성공, 어떤 실행엔
+ *    "operation was aborted due to timeout" 으로 다나와 폴백). 폴백 자체는 안전하지만
+ *    **데이터 품질이 실행마다 달라진다** — 리뷰가 오다 말다 하면 시세 판단이 흔들린다.
+ */
+const BRIGHTDATA_TIMEOUT_MS = 60_000;
 const HONEST_USER_AGENT = "KaibraAI/0.1 (+local-market-research)";
 
 export type MarketResult<T> =
@@ -687,7 +694,7 @@ async function brightDataSearch(query: string, limit: number, fetchImpl: typeof 
       },
       body: JSON.stringify({ zone: settings.BRIGHTDATA_SERP_ZONE, url: target.toString(), format: "raw" }),
       cache: "no-store",
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(BRIGHTDATA_TIMEOUT_MS),
     });
     const text = await response.text();
     if (!response.ok) {

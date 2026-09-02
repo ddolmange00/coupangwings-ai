@@ -76,6 +76,11 @@ export interface DraftEvidence {
     high: number;
     sampleN: number;
     /**
+     * 표본 중 **실제로 팔린 흔적(리뷰>0)이 있는 것**의 수.
+     * 🔴 0 이면 이 시세는 "아무도 안 산 값들의 평균"이다 — 검수가 그렇게 말해야 한다.
+     */
+    soldSamples: number;
+    /**
      * 밴드를 이룬 상품들. 🔴 개수만 저장하면 검수가 **무엇 때문에 이 값이 나왔는지** 못 본다 —
      * "시세 12,815원"만 남으면 그 안에 서랍용 칸막이가 섞였는지 알 길이 없다.
      */
@@ -214,6 +219,7 @@ export function draftFrom(
             median: detail.band.median,
             high: detail.band.high,
             sampleN: detail.band.samples.length,
+            soldSamples: detail.band.soldSamples,
             samples: detail.band.samples.map((s) => ({ title: s.title, price: s.price })),
           }
         : null,

@@ -154,6 +154,11 @@ export interface ProductCandidate {
     high: number;
     /** 매입가 대비 배수의 중앙값 — 이 상품군의 통상 유통 배수 */
     ratioMedian: number;
+    /**
+     * 표본 중 **실제로 팔린 흔적(리뷰>0)이 있는 것**의 수.
+     * 🔴 0 이면 이 밴드는 "아무도 안 산 값들의 평균"이다 — 시세라고 부르면 안 된다.
+     */
+    soldSamples: number;
   } | null;
   /**
    * 짝지은 상품을 **누가 얼마에 파는지**. 경쟁 상황이자 마진의 판매가 근거다.
@@ -269,6 +274,30 @@ export interface ResolveProductsDeps {
    * 라는 없는 이익). 제목으로 직접 검색하니 "로에드 스테인레스 칼 블럭"(7,760원)이 잡혔다.
    * 표본이 병목이지 알고리즘이 아니었다.
    */
+  /**
+   * **키워드로** 시장을 검색한다 — "이 상품군이 얼마에 팔리나"를 보는 자리다.
+   *
+   * 🔴 searchMarket(제목 검색)과 **다른 질문**이라 따로 둔다. 제목으로 검색하면 같은 도매
+   *    상품을 올린 다른 위탁셀러가 잡히고 그들은 안 팔린다(실측 2026-09-03: 확정 짝 18건 중
+   *    리뷰가 붙은 것 1건). 키워드로 검색해야 리뷰 수천 건짜리 **실제로 팔리는 상품**이 나온다.
+   *    결과는 키워드 단위라 상품마다 다시 부를 필요가 없다 — 호출부가 캐시한다.
+   *    없으면(undefined) 제목 검색 결과로 밴드를 만든다(이전 동작).
+   */
+  searchMarketByKeyword?: (
+    keyword: string,
+  ) => Promise<
+    Result<{
+      source: string;
+      items: {
+        title: string;
+        price: number;
+        link: string | null;
+        productId?: string | null;
+        rating?: number | null;
+        reviewCount?: number | null;
+      }[];
+    }>
+  >;
   searchMarket: (
     title: string,
     anchor: string,
@@ -435,54 +464,83 @@ export function classifyMarket(
     .sort((a, b) => Number(b.m.brandHit) - Number(a.m.brandHit) || b.m.similarity - a.m.similarity);
   const confirmed = sames[0] ? { row: sames[0].row, similarity: sames[0].m.similarity } : null;
 
-  // 🔴 밴드의 문턱은 짝짓기보다 낮다. 이 목록은 **이 상품 제목으로 검색한 결과**라
-  //    이미 주제가 좁혀져 있다 — 유사도는 명백한 오답만 걸러내면 된다
-  //    (실측: "모던 안심 위생 칼블럭…" 검색에 딸려온 "계란보관함"이 0.23).
+  return { confirmed, band: priceBand(supplyTitle, market, cost, anchor, sames[0]?.row) };
+}
+
+/**
+ * **얼마에 팔리나** — 시세 밴드를 만든다. 확정 짝(무엇과 같은가)과 다른 질문이다.
+ *
+ * 🔴 **리뷰가 있는 표본을 우선한다.** 실측(2026-09-03, 네이버 배선 후 18건):
+ *    확정 짝은 18/18 인데 **리뷰가 붙은 것은 1건뿐**이었다. 도매 상품 제목으로 검색하면
+ *    같은 도매 상품을 그대로 올린 **다른 위탁셀러**가 잡히고 그들도 안 판다 —
+ *    그 값은 시장가가 아니라 그 셀러의 추측이다. 같은 응답에서 **키워드로** 검색한 상품들은
+ *    리뷰가 669·1299·1840·5368건씩 붙어 있었다. 팔린 값과 안 팔린 값을 섞으면 시세가 아니다.
+ *
+ * 🔴 다만 **리뷰 표본이 마르면 있는 대로 쓴다.** 시세를 못 내면 하한(floor)으로 떨어지는데,
+ *    그건 시장을 아예 못 본 상태라 약한 시세보다도 나쁘다.
+ */
+export function priceBand(
+  supplyTitle: string,
+  market: MarketRow[],
+  cost: number,
+  anchor?: string,
+  /** 확정 짝으로 이미 쓰인 행. 밴드에서 뺀다(같은 것을 두 번 세지 않는다). */
+  exclude?: MarketRow,
+): NonNullable<ProductCandidate["band"]> | null {
+  if (!market.length) return null;
+  const corpus = market.map((row) => row.name);
+  const scored = market
+    .filter((row) => row !== exclude)
+    .map((row) => ({ row, m: matchSignal(supplyTitle, row.name, anchor, corpus) }));
+
+  // 🔴 밴드의 문턱은 짝짓기보다 낮다. 이 목록은 이미 주제가 좁혀져 있다 —
+  //    유사도는 명백한 오답만 걸러내면 된다(실측: 칼블럭 검색에 딸려온 "계란보관함"이 0.23).
   //    짝짓기 문턱(0.45)을 밴드에도 쓰면 표본이 말라 시세를 못 낸다.
-  const near = scored.filter((x) => x !== sames[0] && x.m.similarity >= BAND_FLOOR);
+  const near = scored.filter((x) => x.m.similarity >= BAND_FLOOR);
 
   /**
-   * 🔴 밴드는 **팔 값을 정하는 자리**라 유사도만으로는 부족하다. 걸러야 할 것이 둘 있다.
+   * 🔴 밴드는 **팔 값을 정하는 자리**라 유사도만으로는 부족하다. 걸러야 할 것이 셋이다.
    *
    * ① **세트 상품** — 알맹이가 함께 들어 있어 값이 다른 물건이다(실측 2026-09-03:
    *    빈 칼꽂이 밴드에 "나이프 5종·스위스 8종 세트"가 들어가 중앙값이 2.6배가 됐다).
    * ② **자릿수가 다른 이상치** — "드라이작 칼블럭 847,680원"이 밴드 상한에 앉아 있었다.
-   *    중앙값은 버텼지만 상한은 그대로 오염됐고, 추천가 범위가 거기서 나온다.
+   * ③ **아무도 안 산 값** — 리뷰 0건짜리는 그 셀러의 추측이지 시세가 아니다.
    */
   const supplyIsBundle = isBundle(supplyTitle);
   const sameForm = near.filter((x) => supplyIsBundle || !isBundle(x.row.name));
-  // 세트를 빼서 표본이 마르면 빼지 않는다 — 시세를 못 내는 것보다 낫다.
-  const kept = sameForm.length >= MIN_BAND_SAMPLES ? sameForm : near;
+  const formKept = sameForm.length >= MIN_BAND_SAMPLES ? sameForm : near;
+
+  // 팔린 흔적이 있는 것만으로 표본이 서면 그것만 쓴다. 아니면 있는 대로 쓴다.
+  const sold = formKept.filter((x) => (x.row.reviewCount ?? 0) > 0);
+  const kept = sold.length >= MIN_BAND_SAMPLES ? sold : formKept;
 
   const mid = median(kept.map((x) => x.row.price));
   const others = kept.filter(
     (x) => x.row.price >= mid / OUTLIER_FACTOR && x.row.price <= mid * OUTLIER_FACTOR,
   );
-  if (others.length < MIN_BAND_SAMPLES) return { confirmed, band: null };
+  if (others.length < MIN_BAND_SAMPLES) return null;
 
   const prices = others.map((x) => x.row.price).sort((a, b) => a - b);
   const ratios = cost > 0 ? prices.map((p) => p / cost).sort((a, b) => a - b) : [];
   return {
-    confirmed,
-    band: {
-      samples: others
-        .sort((a, b) => b.m.similarity - a.m.similarity)
-        .slice(0, 8)
-        .map((x) => ({
-          title: x.row.name,
-          price: x.row.price,
-          similarity: x.m.similarity,
-          link: x.row.link,
-          // 🔴 표본마다 "이 값이 실제로 팔린 값인가"를 남긴다. 리뷰가 많은 표본이 붙어 있는
-          //    밴드는 희망가가 아니라 실측 시세다. null 은 모름(다나와는 안 준다).
-          rating: x.row.rating ?? null,
-          reviewCount: x.row.reviewCount ?? null,
-        })),
-      low: prices[0],
-      median: prices[Math.floor(prices.length / 2)],
-      high: prices[prices.length - 1],
-      ratioMedian: ratios.length ? ratios[Math.floor(ratios.length / 2)] : 0,
-    },
+    samples: others
+      .sort((a, b) => b.m.similarity - a.m.similarity)
+      .slice(0, 8)
+      .map((x) => ({
+        title: x.row.name,
+        price: x.row.price,
+        similarity: x.m.similarity,
+        link: x.row.link,
+        // 🔴 표본마다 "이 값이 실제로 팔린 값인가"를 남긴다. null 은 모름(다나와는 안 준다).
+        rating: x.row.rating ?? null,
+        reviewCount: x.row.reviewCount ?? null,
+      })),
+    low: prices[0],
+    median: prices[Math.floor(prices.length / 2)],
+    high: prices[prices.length - 1],
+    ratioMedian: ratios.length ? ratios[Math.floor(ratios.length / 2)] : 0,
+    // 이 밴드가 얼마나 믿을 만한가 — 화면·검수가 이 값으로 말을 바꾼다.
+    soldSamples: others.filter((x) => (x.row.reviewCount ?? 0) > 0).length,
   };
 }
 
@@ -1011,8 +1069,10 @@ export async function resolveProductDetail(
     maxInitialCapital: null,
     allow: { consign: true, purchase: true, overseas: true },
   };
-  const [found, overseasForCompare] = await Promise.all([
+  const [found, byKeyword, overseasForCompare] = await Promise.all([
     deps.searchMarket(d.title, keyword),
+    // 🔴 시세는 **키워드 검색**에서 온다. 제목 검색은 "같은 물건인가"에만 쓴다.
+    deps.searchMarketByKeyword ? deps.searchMarketByKeyword(keyword) : Promise.resolve(null),
     preference.allow.overseas ? deps.searchOverseas(keyword) : Promise.resolve(null),
   ]);
 
@@ -1062,6 +1122,45 @@ export async function resolveProductDetail(
     searchFailure = found.reason;
   }
 
+  /**
+   * 🔴 **시세는 키워드 검색으로 다시 낸다.** 제목 검색 밴드는 "같은 도매 상품을 올린
+   *    다른 위탁셀러"라 아무도 안 산 값이다(실측 2026-09-03: 리뷰 0건이 17/18).
+   *    키워드로 검색해야 리뷰 수천 건짜리 실판매 상품이 잡힌다.
+   *    대표님 가격 규칙("비슷한 상품군이 2000원이면 1900~2100원")이 **실제로 팔린 값** 위에서
+   *    돌아야 의미가 있다.
+   *
+   * 🔴 못 만들면 제목 검색 밴드를 그대로 둔다 — 약한 시세가 시세 없음(floor)보다 낫다.
+   */
+  if (byKeyword?.ok) {
+    const keywordRows: MarketRow[] = byKeyword.data.items
+      .filter((i) => i.price > 0)
+      .map((i) => ({
+        name: i.title,
+        price: i.price,
+        source: byKeyword.data.source,
+        link: i.link,
+        productId: i.productId ?? null,
+        rating: i.rating ?? null,
+        reviewCount: i.reviewCount ?? null,
+      }));
+    const fromKeyword = priceBand(d.title, keywordRows, price, keyword, pair?.row);
+    /**
+     * 🔴 **제목 밴드가 먼저다. 키워드 밴드는 보완재다.** 처음엔 반대로 짰다가 실측에서 뒤집었다
+     *    (2026-09-03): 매입 2,200원 걸이형 수저통에 대해
+     *      제목 밴드 2,530원(3건 전부 팔린 흔적 있음, 1.1배)
+     *      키워드 밴드 16,280원(5건 전부 팔린 흔적 있음, **7.4배**)
+     *    키워드 밴드 표본은 34,900원 3구 · 7,900원 식세기용 · 6,900원 사각2구로 **형태가 제각각**이라
+     *    "이 상품의 시세"가 아니라 상품군 평균이다 — 대표님이 명시적으로 거부한 그 값이다
+     *    ("카테고리 전체 가격 평균은 중요하지가 않아").
+     *    팔린 흔적이 있다고 더 정확한 것이 아니다. **좁은 것이 먼저다.**
+     *
+     * 그래서 키워드 밴드는 **제목 밴드가 없거나 팔린 흔적이 하나도 없을 때만** 쓴다.
+     */
+    if (fromKeyword && fromKeyword.soldSamples > 0 && (!band || band.soldSamples === 0)) {
+      band = fromKeyword;
+    }
+  }
+
   // 🔴 확정 짝의 **최종 확인**은 사진이다. 제목·브랜드까지 맞아도 규격이 다른 제품이
   //    같은 이름을 달고 있을 수 있다(실측: 로에드 스테인레스 vs 원목 vs 서랍형).
   //    사진이 다르다고 나오면 확정을 거두고 시세 밴드로 내린다 — 틀린 마진을 내느니 모른다고 한다.
@@ -1070,11 +1169,19 @@ export async function resolveProductDetail(
     imageMatch = await deps.compareImages(d.thumbOriginal || null, competition?.image ?? null);
     if (imageMatch?.verdict === "different") {
       band = band ?? {
-        samples: [{ title: pair.row.name, price: pair.row.price, similarity: pair.similarity, link: pair.row.link }],
+        samples: [{
+          title: pair.row.name,
+          price: pair.row.price,
+          similarity: pair.similarity,
+          link: pair.row.link,
+          rating: pair.row.rating ?? null,
+          reviewCount: pair.row.reviewCount ?? null,
+        }],
         low: pair.row.price,
         median: pair.row.price,
         high: pair.row.price,
         ratioMedian: price > 0 ? pair.row.price / price : 0,
+        soldSamples: (pair.row.reviewCount ?? 0) > 0 ? 1 : 0,
       };
       searchFailure = `제목은 닮았지만 대표이미지가 다릅니다(거리 ${imageMatch.distance}) — 같은 상품이 아닙니다`;
       pair = null;

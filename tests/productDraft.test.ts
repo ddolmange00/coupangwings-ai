@@ -212,7 +212,7 @@ test("🔴 키워드 표본에 걸친 값을 'band' 라 부르지 않는다 — 
 
   const band = draftFrom(detail({
     sale: null,
-    band: { samples: [{ title: "비슷한 수저통", price: 11_000, similarity: 0.5, link: null }], low: 9_000, median: 11_000, high: 13_000, ratioMedian: 2 },
+    band: { samples: [{ title: "비슷한 수저통", price: 11_000, similarity: 0.5, link: null }], low: 9_000, median: 11_000, high: 13_000, ratioMedian: 2, soldSamples: 0 },
     suggested: { price: 11_000, low: 10_450, high: 11_550, floor: 9_000, basis: "밴드 중앙값", withinMarket: true, margin: 4_000, marginRate: 0.36 },
   }), "수저통", AT)!;
   assert.equal(band.priceBasis, "band");

@@ -6,6 +6,7 @@ import {
   attachDomesticPrice,
   resolveOverseas,
   classifyMarket,
+  priceBand,
   pairWithMarket,
   resolveProductDetail,
   resolveProducts,
@@ -813,4 +814,65 @@ test("'2개입'은 세트가 아니다 — 같은 물건을 여러 개 파는 �
   assert.equal(isBundle("칼꽂이 3개 묶음"), false);
   assert.equal(isBundle("조셉조셉 듀오 칼 블럭 나이프 5종"), true);
   assert.equal(isBundle("락앤락 원목 칼 블럭 세트"), true);
+});
+
+test("🔴 팔린 흔적이 있는 표본만으로 시세를 낸다 — 아무도 안 산 값은 시세가 아니다", () => {
+  // 실측(2026-09-03, 네이버 배선 후 18건): 확정 짝은 18/18 인데 리뷰가 붙은 것은 1건뿐이었다.
+  // 도매 제목으로 검색하면 같은 도매 상품을 올린 다른 위탁셀러가 잡히고 그들도 안 판다.
+  const rows: MarketRow[] = [
+    // 안 팔리는 위탁셀러들 — 값이 제각각이다
+    { name: "스텐 수저통 물빠짐 3구", price: 30_000, source: "brightdata_naver", link: null, reviewCount: 0 },
+    { name: "스텐 수저통 물빠짐 3구형", price: 28_000, source: "brightdata_naver", link: null, reviewCount: 0 },
+    { name: "스텐 수저통 3구 걸이", price: 26_000, source: "brightdata_naver", link: null, reviewCount: 0 },
+    // 실제로 팔리는 상품들
+    { name: "퓨어셀 304 올스텐 3구 물빠짐 수저통", price: 12_000, source: "brightdata_naver", link: null, reviewCount: 1_791, rating: 4.84 },
+    { name: "퓨애리 스텐304 물빠짐 수저통 수저정리함", price: 11_000, source: "brightdata_naver", link: null, reviewCount: 5_368, rating: 4.85 },
+    { name: "밧드야 304 스텐 세로형 수저통", price: 13_000, source: "brightdata_naver", link: null, reviewCount: 1_739, rating: 4.87 },
+  ];
+  const band = priceBand("스텐 수저통 3구 물빠짐", rows, 5_000, "수저통");
+  assert.ok(band);
+  assert.equal(band!.soldSamples, 3, "리뷰 있는 3건만 남는다");
+  assert.equal(band!.samples.length, 3);
+  assert.ok(band!.samples.every((x) => (x.reviewCount ?? 0) > 0), `안 팔린 표본이 남았다 — ${JSON.stringify(band!.samples.map((x) => x.reviewCount))}`);
+  assert.equal(band!.median, 12_000, "실판매 중앙값이지 위탁셀러 희망가가 아니다");
+});
+
+test("팔린 표본이 부족하면 있는 대로 쓴다 — 시세 없음(floor)보다는 낫다", () => {
+  const rows: MarketRow[] = [
+    { name: "스텐 수저통 물빠짐 3구", price: 30_000, source: "brightdata_naver", link: null, reviewCount: 0 },
+    { name: "스텐 수저통 물빠짐 3구형", price: 28_000, source: "brightdata_naver", link: null, reviewCount: 0 },
+    { name: "스텐 수저통 3구 걸이", price: 26_000, source: "brightdata_naver", link: null, reviewCount: 0 },
+    { name: "퓨어셀 304 올스텐 3구 수저통", price: 12_000, source: "brightdata_naver", link: null, reviewCount: 1_791 },
+  ];
+  const band = priceBand("스텐 수저통 3구 물빠짐", rows, 5_000, "수저통");
+  assert.ok(band, "리뷰 표본이 1건뿐이면 전부 쓴다");
+  assert.equal(band!.samples.length, 4);
+  assert.equal(band!.soldSamples, 1, "다만 몇 건이 진짜인지는 남긴다");
+});
+
+test("리뷰 수를 아예 못 받으면(다나와) 예전처럼 동작한다 — 모름이 표본을 죽이지 않는다", () => {
+  const rows: MarketRow[] = [
+    { name: "화인센스 웨이브 스텐 수저 통", price: 9_950, source: "danawa_live", link: null },
+    { name: "빈플러스 스텐 물빠짐 수저 통", price: 19_394, source: "danawa_live", link: null },
+    { name: "까사니 멜라 스텐 수저 통", price: 10_496, source: "danawa_live", link: null },
+  ];
+  const band = priceBand("스텐 수저통 3구 물빠짐", rows, 5_000, "수저통");
+  assert.ok(band);
+  assert.equal(band!.samples.length, 3);
+  assert.equal(band!.soldSamples, 0, "모름은 0으로 세되 표본은 살린다");
+});
+
+test("확정 짝으로 쓴 상품은 밴드에서 뺀다 — 같은 것을 두 번 세지 않는다", () => {
+  const same: MarketRow = { name: "로에드 스테인레스 칼블럭 칼꽂이", price: 7_920, source: "brightdata_naver", link: null, reviewCount: 12 };
+  const rows: MarketRow[] = [
+    same,
+    // 실측에서 실제로 밴드에 들던 제목들이다(유사도 0.43~0.57).
+    { name: "로에드 원목 칼블럭 칼꽂이 칼걸이 칼집 정리대", price: 8_440, source: "brightdata_naver", link: null, reviewCount: 30 },
+    { name: "NHB 스테인레스 칼꽂이 칼블럭 칼집", price: 15_360, source: "brightdata_naver", link: null, reviewCount: 44 },
+    { name: "하우스데코 대나무 칼꽂이 칼집 원목 칼블럭", price: 5_140, source: "brightdata_naver", link: null, reviewCount: 21 },
+  ];
+  const band = priceBand("로에드 스테인레스 칼블럭 칼꽂이 칼집", rows, 5_900, "칼꽂이", same);
+  assert.ok(band);
+  assert.ok(!band!.samples.some((x) => x.price === 7_920), "확정 짝이 밴드에 또 들어갔다");
+  assert.equal(band!.samples.length, 3);
 });

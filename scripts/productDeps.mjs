@@ -33,6 +33,30 @@ export async function realProductDeps() {
     },
 
     // 🔴 키워드를 앵커로 넘긴다 — 검색어 사다리가 내려가도 상품 명사를 잃지 않게.
+    /**
+     * 🔴 시세용 **키워드 검색**. 제목 검색과 다른 질문이라 따로 부른다.
+     *    결과가 키워드 단위라 상품마다 다시 안 부른다 — TTL 안에서 한 번이면 된다.
+     */
+    searchMarketByKeyword: async (keyword) => {
+      const { value: r } = await withCache("market-keyword", keyword, TTL.marketSearch, () =>
+        marketSearch.shopItems(keyword, 40),
+      );
+      if (!r.ok) return { ok: false, reason: r.reason };
+      return {
+        ok: true,
+        data: {
+          source: r.data.source,
+          items: r.data.items.map((i) => ({
+            title: i.title,
+            price: i.lowestPrice,
+            link: i.link ?? null,
+            productId: i.productId ?? null,
+            rating: i.rating ?? null,
+            reviewCount: i.reviewCount ?? null,
+          })),
+        },
+      };
+    },
     searchMarket: async (title, anchor) => {
       const { value: r } = await withCache(
         "market-search",

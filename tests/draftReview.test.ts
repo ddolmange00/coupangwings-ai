@@ -9,7 +9,7 @@ const AT = () => new Date("2026-09-03T09:00:00.000Z");
 function draft(over: Partial<ProductDraft> = {}): ProductDraft {
   const evidence: DraftEvidence = {
     matched: null,
-    band: { low: 8_000, median: 10_000, high: 13_000, sampleN: 5, samples: [] },
+    band: { low: 8_000, median: 10_000, high: 13_000, sampleN: 5, soldSamples: 3, samples: [] },
     competition: null,
     alternatives: [],
     quality: null,
@@ -159,7 +159,7 @@ test("밴드 의심은 지적일 뿐 — 가격을 바꾸지 않는다", async (
   const d = draft({
     evidence: {
       band: {
-        low: 5_000, median: 10_000, high: 22_000, sampleN: 2,
+        low: 5_000, median: 10_000, high: 22_000, sampleN: 2, soldSamples: 2,
         samples: [{ title: "센스2030 수저 정리함 길이조절 서랍", price: 21_980 }, { title: "홈즈미 수저 통", price: 6_800 }],
       },
     } as Partial<DraftEvidence> as DraftEvidence,
@@ -178,7 +178,7 @@ test("밴드 의심은 지적일 뿐 — 가격을 바꾸지 않는다", async (
 
 test("밴드 검사가 실패해도 검수 전체가 죽지 않는다", async () => {
   const r = await reviewDraft(
-    draft({ evidence: { band: { low: 1, median: 2, high: 3, sampleN: 1, samples: [{ title: "x", price: 2 }] } } as Partial<DraftEvidence> as DraftEvidence }),
+    draft({ evidence: { band: { low: 1, median: 2, high: 3, sampleN: 1, soldSamples: 1, samples: [{ title: "x", price: 2 }] } } as Partial<DraftEvidence> as DraftEvidence }),
     deps({
       fetchMarket: async () => ({ median: 2, sampleN: 1 }),
       doubtBand: async () => { throw new Error("Ollama 없음"); },
@@ -310,4 +310,28 @@ test("리뷰 수를 못 받았으면 트집잡지 않는다 — 모름은 나쁨
   });
   const r = await reviewDraft(d, deps());
   assert.ok(!r.findings.some((x) => /아무도 그 값에/.test(x.says)));
+});
+
+test("🔴 시세 표본이 전부 안 팔린 값이면 시세라고 부르지 않는다", async () => {
+  const d = draft({
+    priceBasis: "band",
+    evidence: {
+      band: { low: 26_000, median: 28_000, high: 30_000, sampleN: 5, soldSamples: 0, samples: [] },
+    } as Partial<DraftEvidence> as DraftEvidence,
+  });
+  const r = await reviewDraft(d, deps({ fetchMarket: async () => ({ median: 28_000, sampleN: 5 }) }));
+  const f = r.findings.find((x) => /팔린 흔적이 있는 것이 0건/.test(x.says))!;
+  assert.equal(f.severity, "warning");
+  assert.equal(r.verdict, "fix");
+});
+
+test("팔린 표본이 하나라도 있으면 트집잡지 않는다", async () => {
+  const d = draft({
+    priceBasis: "band",
+    evidence: {
+      band: { low: 9_000, median: 10_000, high: 12_000, sampleN: 5, soldSamples: 2, samples: [] },
+    } as Partial<DraftEvidence> as DraftEvidence,
+  });
+  const r = await reviewDraft(d, deps());
+  assert.ok(!r.findings.some((x) => /팔린 흔적이 있는 것이 0건/.test(x.says)));
 });
