@@ -102,6 +102,9 @@ ${title}`,
             priceKrw: converted?.krw ?? null,
             landedKrw: landed?.ok ? landed.cost : null,
             shippingMissing: landed?.ok ? landed.shippingMissing : true,
+            // 품질 신호 — 값이 비슷할 때 이걸로 고른다.
+            rating: item.rating ?? null,
+            reviewCount: item.reviewCount ?? null,
           };
           }),
         },

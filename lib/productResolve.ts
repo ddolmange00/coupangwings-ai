@@ -287,6 +287,9 @@ export interface ResolveProductsDeps {
         priceKrw: number | null;
         landedKrw: number | null;
         shippingMissing: boolean;
+        /** 별점·리뷰. 없으면 null — 0 으로 두면 "나쁨"과 "모름"이 구별되지 않는다. */
+        rating?: number | null;
+        reviewCount?: number | null;
       }[];
     }>
   >;
@@ -625,6 +628,8 @@ interface BuildContext {
     priceKrw: number | null;
     landedKrw: number | null;
     shippingMissing: boolean;
+    rating?: number | null;
+    reviewCount?: number | null;
   }[];
   overseasReason: string | null;
 }
@@ -775,6 +780,8 @@ function buildCandidate(
         : null,
     overseas: ctx.overseas.map((o) => ({
       ...o,
+      rating: o.rating ?? null,
+      reviewCount: o.reviewCount ?? null,
       domestic: null,
       note: o.shippingMissing
         ? "국제배송비 미반영 — 실제 원가는 이보다 높습니다"
@@ -893,6 +900,8 @@ export async function resolveProductDetail(
       maxMoq: number | null;
       maxInitialCapital: number | null;
       allow: { consign: boolean; purchase: boolean; overseas: boolean };
+      minRating?: number | null;
+      minReviews?: number | null;
     };
   },
   deps: ProductDetailDeps,
@@ -1098,6 +1107,8 @@ export async function resolveOverseas(
       translateNote: found.data.translateNote,
       items: found.data.items.map((o) => ({
         ...o,
+        rating: o.rating ?? null,
+        reviewCount: o.reviewCount ?? null,
         domestic: null,
         note: o.shippingMissing
           ? "국제배송비 미반영 — 실제 원가는 이보다 높습니다"

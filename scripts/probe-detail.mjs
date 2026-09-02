@@ -47,7 +47,7 @@ if (d.supplyComparison) {
   console.log(`  매입처 비교 ${d.supplyComparison.options.length}곳 · 최선 = ${d.supplyComparison.best?.source ?? "없음"}`);
   for (const o of d.supplyComparison.options) {
     const mark = o === d.supplyComparison.best ? "★" : " ";
-    console.log(`   ${mark} ${o.source.padEnd(7)} 표시 ${String(o.price).padStart(7)} → 실질 ${String(o.landedCost).padStart(7)}${o.costIsFloor ? " (하한)" : ""} · MOQ ${o.moq ?? "—"} · ${o.title.slice(0, 30)}`);
+    console.log(`   ${mark} ${o.source.padEnd(7)} 실질 ${String(o.landedCost).padStart(7)}${o.costIsFloor ? "^" : " "} · 별점 ${String(o.rating ?? "—").padStart(4)} 리뷰 ${String(o.reviewCount ?? "—").padStart(6)} · MOQ ${String(o.moq ?? "—").padStart(4)} · ${o.title.slice(0, 26)}`);
   }
   if (d.supplyComparison.bestReason) console.log(`     ↳ ${d.supplyComparison.bestReason}`);
   for (const e of d.supplyComparison.excluded) console.log(`   ✗ ${e.option.source} — ${e.why}`);

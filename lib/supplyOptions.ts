@@ -45,6 +45,12 @@ export interface SupplyOption {
   moq: number | null;
   /** 사입일 때 먼저 묶이는 돈. 위탁·소량이면 0 이거나 작다. */
   initialCapital: number | null;
+  /**
+   * 품질 신호. 없으면 null — **0 으로 두면 "나쁨"과 "모름"이 구별되지 않는다.**
+   * 🔴 이건 LLM 이 페이지에서 읽은 값이지 구조화 API 필드가 아니다. 사실이 아니라 신호다.
+   */
+  rating: number | null;
+  reviewCount: number | null;
   /** 이 후보에 대해 사람이 알아야 할 것(배송비 미반영·MOQ 큼 등) */
   notes: string[];
 }
@@ -65,9 +71,54 @@ export interface SupplyPreference {
   /** 초기 발주금 상한. */
   maxInitialCapital: number | null;
   allow: { consign: boolean; purchase: boolean; overseas: boolean };
+  /**
+   * 별점 하한. 이 아래로 **측정된** 것만 뺀다 — 평점이 없는 곳(도매꾹 등)까지 빼면
+   * 국내 매입이 통째로 사라진다. 모르는 것은 빼지 않고 표시한다.
+   */
+  minRating?: number | null;
+  /** 리뷰 하한. 별점 4.9 인데 리뷰 3건이면 그건 평점이 아니다. */
+  minReviews?: number | null;
 }
 
+/**
+ * 값이 이 정도 안에서 비슷하면 **가격이 아니라 품질로 고른다**.
+ *
+ * 🔴 대표님 지침(2026-09-03): "무조건 싸다고 좋은게 아니라 후기나 품질도 봐야해.
+ *    싸다고 샀다가 상품이 개판이면 걍 무조건 반품이잖아."
+ *    반품 한 건은 그 상품 여러 개의 마진을 지운다 — 몇백 원 아끼려고 질을 버리면 손해다.
+ *    그래서 최저가에서 이 폭 안에 드는 후보들은 한 묶음으로 보고 품질순으로 세운다.
+ */
+export const NEAR_TIE = 0.25;
+/** 별점이 몇 건의 리뷰에서 나왔을 때 그대로 믿을 만한가 — 이 값에서 신뢰도 0.5 가 된다. */
+export const REVIEW_CONFIDENCE_K = 30;
+/** 품질을 모를 때의 자리. 나쁨(0)도 좋음(1)도 아니다. */
+export const NEUTRAL_QUALITY = 0.5;
+
 const won = (n: number) => Math.round(n).toLocaleString("ko-KR");
+
+/**
+ * 품질 점수 — 비슷한 값 안에서 줄 세울 때만 쓴다.
+ *
+ * 🔴 리뷰가 적으면 별점을 그대로 믿지 않는다. 별점 5.0 인데 리뷰 2건이면 그건 평점이 아니다 —
+ *    리뷰 수로 신뢰도를 눌러 준다(리뷰가 많을수록 별점을 그대로 쓴다).
+ * 🔴 **모르는 것은 0 이 아니라 중립**이다. 평점이 없는 국내 도매를 0 점으로 두면
+ *    품질 나쁜 것과 같아져 국내 매입이 통째로 밀린다.
+ */
+export function qualityScore(option: SupplyOption): number {
+  if (option.rating == null) return NEUTRAL_QUALITY;
+  const reviews = option.reviewCount ?? 0;
+  const confidence = reviews / (reviews + REVIEW_CONFIDENCE_K);
+  const normalized = Math.max(0, Math.min(1, (option.rating - 3) / 2));
+  return NEUTRAL_QUALITY + (normalized - NEUTRAL_QUALITY) * confidence;
+}
+
+export function describeQuality(option: SupplyOption): string {
+  if (option.rating == null) return "미확인";
+  const reviews = option.reviewCount;
+  if (reviews == null) return `별점 ${option.rating.toFixed(1)}(리뷰 수 미확인)`;
+  if (reviews < 10) return `별점 ${option.rating.toFixed(1)} · 리뷰 ${won(reviews)}건 — 표본이 적어 믿기 어렵습니다`;
+  return `별점 ${option.rating.toFixed(1)} · 리뷰 ${won(reviews)}건`;
+}
 
 const SOURCE_KIND = (source: SupplySource): "consign" | "purchase" | "overseas" =>
   source === "도매매" ? "consign" : source === "도매꾹" ? "purchase" : "overseas";
@@ -118,27 +169,54 @@ export function compareSupply(
       excluded.push({ option, why: "원가를 계산하지 못했습니다(가격 또는 환율 미확인)" });
       continue;
     }
+    // 🔴 품질 하한은 **측정된 것만** 뺀다. 평점이 없는 곳(도매꾹 등)까지 빼면
+    //    국내 매입이 통째로 사라진다 — 모르는 것은 빼지 않고 표시한다.
+    if (preference.minRating != null && option.rating != null && option.rating < preference.minRating) {
+      excluded.push({ option, why: `별점 ${option.rating.toFixed(1)} — 하한 ${preference.minRating.toFixed(1)} 미만입니다` });
+      continue;
+    }
+    if (preference.minReviews != null && option.reviewCount != null && option.reviewCount < preference.minReviews) {
+      excluded.push({
+        option,
+        why: `리뷰 ${won(option.reviewCount)}건 — 하한 ${won(preference.minReviews)}건 미만이라 별점을 믿기 어렵습니다`,
+      });
+      continue;
+    }
     usable.push(option);
   }
 
   const sorted = [...usable].sort((a, b) => a.landedCost - b.landedCost);
-  const best = sorted[0] ?? null;
-  const runnerUp = sorted[1] ?? null;
+  const cheapest = sorted[0] ?? null;
+
+  // 🔴 최저가만 보고 고르지 않는다. 최저가에서 NEAR_TIE 안에 드는 것들은 값이 비슷한
+  //    한 묶음이므로, 그 안에서는 **품질이 이긴다**(싸다고 샀다가 개판이면 반품이다).
+  const tieBand = cheapest ? usable.filter((o) => o.landedCost <= cheapest.landedCost * (1 + NEAR_TIE)) : [];
+  const byQuality = [...tieBand].sort((a, b) => qualityScore(b) - qualityScore(a) || a.landedCost - b.landedCost);
+  const best = byQuality[0] ?? null;
+  const runnerUp = sorted.find((o) => o !== best) ?? null;
 
   let bestReason: string | null = null;
   if (best) {
-    const parts = [`실질 원가 ${won(best.landedCost)}원으로 가장 쌉니다`];
-    if (runnerUp) {
-      const gap = runnerUp.landedCost - best.landedCost;
-      const ratio = best.landedCost > 0 ? gap / best.landedCost : 0;
+    const parts: string[] = [];
+    if (cheapest && best !== cheapest) {
+      // 최저가를 제친 이유를 반드시 말한다 — 안 그러면 "왜 더 비싼 걸 골랐냐"가 된다.
       parts.push(
-        `2위(${runnerUp.source} ${won(runnerUp.landedCost)}원)보다 ${won(gap)}원(${(ratio * 100).toFixed(0)}%) 쌉니다`,
+        `최저가(${cheapest.source} ${won(cheapest.landedCost)}원)보다 ${won(best.landedCost - cheapest.landedCost)}원 비싸지만 ` +
+          `품질 근거가 낫습니다(${describeQuality(best)} vs ${describeQuality(cheapest)}) — ` +
+          `값 차이가 ${(NEAR_TIE * 100).toFixed(0)}% 안이라 품질을 우선했습니다`,
       );
+    } else {
+      parts.push(`실질 원가 ${won(best.landedCost)}원으로 가장 쌉니다`);
+      if (runnerUp) {
+        const gap = runnerUp.landedCost - best.landedCost;
+        const ratio = best.landedCost > 0 ? gap / best.landedCost : 0;
+        parts.push(
+          `2위(${runnerUp.source} ${won(runnerUp.landedCost)}원)보다 ${won(gap)}원(${(ratio * 100).toFixed(0)}%) 쌉니다`,
+        );
+      }
     }
-    // 🔴 싸다고 다가 아니다 — 하한값이면 그렇게 말한다.
-    if (best.costIsFloor) {
-      parts.push("다만 국제배송비가 빠진 **하한**이라 실제는 더 듭니다");
-    }
+    parts.push(`품질 ${describeQuality(best)}`);
+    if (best.costIsFloor) parts.push("국제배송비가 빠진 **하한**이라 실제는 더 듭니다");
     if (best.initialCapital && best.initialCapital > 0) {
       parts.push(`초기 발주금 ${won(best.initialCapital)}원이 먼저 묶입니다`);
     }
@@ -173,6 +251,9 @@ export function domesticOption(input: {
     moq: input.moq,
     // 위탁은 재고를 안 갖는다 — 발주금이 묶이지 않는다.
     initialCapital: input.source === "도매매" ? 0 : input.price * Math.max(input.moq ?? 1, 1),
+    // 도매꾹·도매매는 상품 평점을 주지 않는다 — 없는 것을 0 으로 꾸미지 않는다.
+    rating: null,
+    reviewCount: null,
     notes,
   };
 }
@@ -197,6 +278,8 @@ export function overseasOption(input: {
   landedKrw: number | null;
   shippingMissing: boolean;
   moq?: number | null;
+  rating?: number | null;
+  reviewCount?: number | null;
 }): SupplyOption | null {
   const source = toSupplySource(input.site, input.url);
   if (!source) return null;
@@ -214,6 +297,8 @@ export function overseasOption(input: {
     costIsFloor: input.shippingMissing,
     moq: input.moq ?? null,
     initialCapital: input.landedKrw != null && input.moq ? input.landedKrw * input.moq : null,
+    rating: input.rating ?? null,
+    reviewCount: input.reviewCount ?? null,
     notes,
   };
 }

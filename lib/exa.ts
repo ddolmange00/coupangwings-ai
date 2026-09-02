@@ -53,6 +53,10 @@ export interface GlobalItem {
   site: string | null;
   shippingNote: string | null;
   moq: string | null;
+  /** 별점(5점 만점). 페이지에 없으면 null — 0 으로 두면 "나쁨"과 구별이 안 된다. */
+  rating: number | null;
+  /** 리뷰·평가 수. 평점이 몇 명의 것인지 모르면 평점만으로는 못 믿는다. */
+  reviewCount: number | null;
 }
 
 export interface GlobalSearch {
@@ -82,8 +86,14 @@ const OUTPUT_SCHEMA = {
           currency: { type: "string" },
           url: { type: "string" },
           site: { type: "string" },
-          shipping_note: { type: "string" },
           moq: { type: "string" },
+          // 🔴 값싼 것을 고르면 반품으로 돌아온다 — 품질 신호가 없으면 원가 비교는 반쪽이다.
+          //    실측(2026-09-03): 자리를 만드니 알리·알리바바에서 평점 4.3~4.6 ·
+          //    리뷰 800~2,000건이 실제로 나왔다(자리가 없을 때는 전건 미확인이었다).
+          //    다만 이 값은 **LLM 이 페이지에서 읽은 것**이지 구조화 API 필드가 아니다 —
+          //    사실이 아니라 신호로 다룬다(sold_count 는 요청해도 안 나와서 뺐다).
+          rating: { type: "number" },
+          review_count: { type: "number" },
         },
         required: ["name"],
       },
@@ -95,7 +105,8 @@ const OUTPUT_SCHEMA = {
 const SYSTEM_PROMPT =
   "Extract only product listings with their listed price. Collapse duplicates. " +
   "price_value = numeric price exactly as shown on the page; currency = 3-letter ISO code " +
-  "(USD/CNY/EUR/KRW). shipping_note = shipping/delivery text if shown. moq = minimum order quantity. " +
+  "(USD/CNY/EUR/KRW). moq = minimum order quantity. " +
+  "rating = star rating out of 5 if shown. review_count = number of ratings or reviews if shown. " +
   "If a field is not visible on the page, omit it rather than guessing.";
 
 /**
@@ -219,6 +230,9 @@ async function exaTrack(
           site: str(r.site),
           shippingNote: str(r.shipping_note),
           moq: str(r.moq),
+          rating: Number.isFinite(Number(r.rating)) && Number(r.rating) > 0 ? Number(r.rating) : null,
+          reviewCount:
+            Number.isFinite(Number(r.review_count)) && Number(r.review_count) >= 0 ? Number(r.review_count) : null,
         };
       }),
     };

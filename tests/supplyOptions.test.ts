@@ -3,8 +3,10 @@ import test from "node:test";
 
 import {
   compareSupply,
+  describeQuality,
   domesticOption,
   overseasOption,
+  qualityScore,
   toSupplySource,
   type SupplyOption,
 } from "../lib/supplyOptions.ts";
@@ -30,7 +32,7 @@ test("실질 원가로 줄 세운다 — 표시가로 세우면 틀린다", () =
 test("🔴 '가장 싼 것'이 아니라 '살 수 있는 것 중 가장 싼 것'이다", () => {
   // 1688 은 1000件 단위가 흔하다 — 못 사는 가격은 최선이 될 수 없다.
   const options: SupplyOption[] = [
-    { source: "1688", title: "공장가", url: "u", price: 985, landedCost: 1_180, costIsFloor: true, moq: 1_000, initialCapital: 1_180_000, notes: [] },
+    { source: "1688", title: "공장가", url: "u", price: 985, landedCost: 1_180, costIsFloor: true, moq: 1_000, initialCapital: 1_180_000, rating: null, reviewCount: null, notes: [] },
     domesticOption({ source: "도매매", title: "국내", url: "u", price: 5_900, shipFee: 0, shipBearer: "C", moq: 1 }),
   ];
   const { best, excluded } = compareSupply(options, { ...loose, maxMoq: 10 });
@@ -41,7 +43,7 @@ test("🔴 '가장 싼 것'이 아니라 '살 수 있는 것 중 가장 싼 것'
 
 test("초기 발주금 상한도 건다 — 싸도 돈이 묶이면 못 산다", () => {
   const options: SupplyOption[] = [
-    { source: "1688", title: "싼데 많이 사야 함", url: "u", price: 500, landedCost: 600, costIsFloor: false, moq: 500, initialCapital: 300_000, notes: [] },
+    { source: "1688", title: "싼데 많이 사야 함", url: "u", price: 500, landedCost: 600, costIsFloor: false, moq: 500, initialCapital: 300_000, rating: null, reviewCount: null, notes: [] },
     domesticOption({ source: "도매꾹", title: "국내", url: "u", price: 3_000, shipFee: 0, shipBearer: "C", moq: 2 }),
   ];
   const { best, excluded } = compareSupply(options, { ...loose, maxInitialCapital: 100_000 });
@@ -97,4 +99,81 @@ test("도매매를 논외로 치지 않는다 — 후보로 두되 최선일 때
   const { best, options: sorted } = compareSupply(options, loose);
   assert.equal(best?.source, "도매매", "국내가 더 싸면 국내가 최선이다");
   assert.equal(sorted.length, 2, "진 쪽도 목록에 남는다 — 비교를 볼 수 있어야 한다");
+});
+
+test("🔴 값이 비슷하면 품질이 이긴다 — 싸다고 샀다가 개판이면 반품이다", () => {
+  // 대표님 지침(2026-09-03): "무조건 싸다고 좋은게 아니라 후기나 품질도 봐야해."
+  // 반품 한 건은 그 상품 여러 개의 마진을 지운다.
+  const cheapBad: SupplyOption = {
+    source: "테무", title: "싼데 별점 낮음", url: "u", price: 1_000, landedCost: 1_200,
+    costIsFloor: false, moq: null, initialCapital: null, rating: 3.2, reviewCount: 500, notes: [],
+  };
+  const pricierGood: SupplyOption = {
+    source: "알리익스프레스", title: "조금 비싼데 별점 높음", url: "u", price: 1_200, landedCost: 1_400,
+    costIsFloor: false, moq: null, initialCapital: null, rating: 4.8, reviewCount: 2_000, notes: [],
+  };
+  const { best, bestReason } = compareSupply([cheapBad, pricierGood], loose);
+  assert.equal(best?.source, "알리익스프레스", "17% 비싸지만 별점이 훨씬 낫다");
+  assert.match(bestReason ?? "", /최저가\(테무/, "최저가를 제친 이유를 반드시 말한다");
+  assert.match(bestReason ?? "", /4\.8/, "무엇이 나은지 숫자로 말한다");
+});
+
+test("값 차이가 크면 품질이 좋아도 최저가가 이긴다 — 품질이 가격을 무한정 이기지 않는다", () => {
+  const muchCheaper: SupplyOption = {
+    source: "1688", title: "훨씬 쌈", url: "u", price: 1_000, landedCost: 1_200,
+    costIsFloor: false, moq: null, initialCapital: null, rating: 4.0, reviewCount: 100, notes: [],
+  };
+  const wayPricier: SupplyOption = {
+    source: "알리익스프레스", title: "별점 최고인데 3배", url: "u", price: 3_000, landedCost: 3_600,
+    costIsFloor: false, moq: null, initialCapital: null, rating: 5.0, reviewCount: 5_000, notes: [],
+  };
+  const { best } = compareSupply([muchCheaper, wayPricier], loose);
+  assert.equal(best?.source, "1688", "25% 폭 밖이면 값이 이긴다");
+});
+
+test("리뷰가 적으면 별점을 그대로 믿지 않는다 — 5.0 인데 2건이면 그건 평점이 아니다", () => {
+  const thin: SupplyOption = {
+    source: "테무", title: "별점 5.0 리뷰 2건", url: "u", price: 1_000, landedCost: 1_200,
+    costIsFloor: false, moq: null, initialCapital: null, rating: 5.0, reviewCount: 2, notes: [],
+  };
+  const solid: SupplyOption = {
+    source: "알리익스프레스", title: "별점 4.5 리뷰 3000건", url: "u", price: 1_000, landedCost: 1_300,
+    costIsFloor: false, moq: null, initialCapital: null, rating: 4.5, reviewCount: 3_000, notes: [],
+  };
+  assert.ok(qualityScore(solid) > qualityScore(thin), "표본이 두꺼운 4.5 가 얇은 5.0 을 이긴다");
+  assert.match(describeQuality(thin), /표본이 적어 믿기 어렵습니다/);
+});
+
+test("🔴 품질을 모르는 것은 '나쁨'이 아니라 '중립'이다 — 국내 도매가 통째로 밀리면 안 된다", () => {
+  // 도매꾹·도매매는 상품 평점을 주지 않는다. 0 점으로 두면 별점 3.1 짜리 해외보다 밀린다.
+  const 국내 = domesticOption({ source: "도매매", title: "평점 없음", url: "u", price: 1_000, shipFee: 0, shipBearer: "C", moq: 1 });
+  const 나쁜해외: SupplyOption = {
+    source: "테무", title: "별점 3.1", url: "u", price: 1_000, landedCost: 1_100,
+    costIsFloor: false, moq: null, initialCapital: null, rating: 3.1, reviewCount: 1_000, notes: [],
+  };
+  assert.equal(국내.rating, null, "없는 것을 0 으로 꾸미지 않는다");
+  assert.ok(qualityScore(국내) > qualityScore(나쁜해외), "모르는 것이 측정된 나쁨보다는 낫다");
+  assert.equal(describeQuality(국내), "미확인");
+});
+
+test("별점 하한은 측정된 것만 뺀다 — 평점 없는 국내를 같이 빼면 매입처가 사라진다", () => {
+  const 국내 = domesticOption({ source: "도매매", title: "평점 없음", url: "u", price: 5_000, shipFee: 0, shipBearer: "C", moq: 1 });
+  const 나쁜해외: SupplyOption = {
+    source: "테무", title: "별점 3.0", url: "u", price: 1_000, landedCost: 1_100,
+    costIsFloor: false, moq: null, initialCapital: null, rating: 3.0, reviewCount: 500, notes: [],
+  };
+  const { best, excluded } = compareSupply([국내, 나쁜해외], { ...loose, minRating: 4.0 });
+  assert.equal(best?.source, "도매매", "평점을 모르는 것은 남는다");
+  assert.equal(excluded.length, 1);
+  assert.match(excluded[0].why, /별점 3\.0 — 하한 4\.0 미만/);
+});
+
+test("리뷰 하한도 측정된 것만 건다", () => {
+  const thin: SupplyOption = {
+    source: "테무", title: "리뷰 3건", url: "u", price: 1_000, landedCost: 1_100,
+    costIsFloor: false, moq: null, initialCapital: null, rating: 4.9, reviewCount: 3, notes: [],
+  };
+  const { excluded } = compareSupply([thin], { ...loose, minReviews: 50 });
+  assert.equal(excluded.length, 1);
+  assert.match(excluded[0].why, /리뷰 3건 — 하한 50건 미만이라 별점을 믿기 어렵습니다/);
 });
