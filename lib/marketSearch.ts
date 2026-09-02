@@ -264,9 +264,14 @@ function normalizeNaverProduct(value: Record<string, unknown>): ShopItem | null 
   //    (1차 문서 serpapi.com/naver-shopping-results). 네이버 내부 JSON 은 reviewCount 계열을 쓰므로
   //    양쪽 이름을 다 받는다.
   const reviewCount = num(value.reviewCount, value.reviewTotal, value.ratingReviewCount, value.reviews);
-  const rawRating = num(value.rating, value.averageReviewScore, value.reviewScore);
+  // 🔴 네이버 내부 JSON(Bright Data 경로)의 별점 필드는 **`score`** 다.
+  //    incoming_crawlers/naver_shop.py:74 에서 확인 — 같은 shoppingResult.products 를 읽는
+  //    기존 크롤러가 `p.get("score")` 를 쓴다. `rating` 은 SerpApi 이름이다(1차 문서 확인).
+  //    추측한 이름(averageReviewScore·reviewScore)은 근거가 없어 빼고, 확인된 둘만 둔다.
+  const rawRating = num(value.rating, value.score);
   // 5점 만점 밖의 값은 다른 척도(100점 등)라 그대로 못 쓴다 — 지어내느니 모른다고 한다.
   const rating = rawRating != null && rawRating > 0 && rawRating <= 5 ? rawRating : null;
+  // free_shipping·shipping 은 SerpApi 이름 · deliveryFee 는 네이버 내부 이름(naver_shop.py:77).
   const shippingFee = value.free_shipping === true ? 0 : num(value.shipping, value.deliveryFee);
 
   return {

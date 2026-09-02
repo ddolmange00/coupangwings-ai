@@ -310,3 +310,27 @@ test("🔴 판매처명을 읽는다 — 빈 문자열이 nullish 체인을 끊�
   });
   assert.equal(naver.mallName, "공식몰");
 });
+
+test("🔴 네이버 내부 JSON(Bright Data 경로)의 별점 필드는 `score` 다", () => {
+  // SerpApi 는 `rating`, 네이버 내부 shoppingResult.products 는 `score` 를 쓴다.
+  // 근거: incoming_crawlers/naver_shop.py:74 가 같은 구조에서 p.get("score") 를 읽는다.
+  // 🔴 두 공급자가 이름이 달라서, 한쪽만 보면 다른 쪽 별점이 통째로 사라진다.
+  const html = `<script>
+    naver.search.ext.newshopping["shopping"]._INITIAL_STATE={
+      "initProps":{"pagedSlot":[{"slots":[{"data":{
+        "productName":"스텐 수저통 3구",
+        "discountedSalePrice":12900,
+        "nvMid":777,
+        "mallName":"생활공작소",
+        "score":4.7,
+        "reviewCount":1204,
+        "deliveryFee":3000
+      }}]}]}
+    };
+  </script>`;
+  const [item] = parseBrightDataResponse(html);
+  assert.equal(item.rating, 4.7, "score 를 읽어야 한다");
+  assert.equal(item.reviewCount, 1_204);
+  assert.equal(item.shippingFee, 3_000, "deliveryFee 는 네이버 내부 이름이다");
+  assert.equal(item.mallName, "생활공작소");
+});
