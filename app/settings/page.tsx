@@ -10,7 +10,7 @@ import {
   VAT_RATE,
   MONTHLY_SERVICE_FEE,
 } from "@/lib/margin";
-import { ConnectionEditor, SourcingSeedsEditor } from "./ConnectionEditor";
+import { ClassifyLimitEditor, ConnectionEditor, SourcingSeedsEditor } from "./ConnectionEditor";
 
 export const dynamic = "force-dynamic";
 
@@ -245,6 +245,16 @@ export default async function Settings() {
               수집을 실행하면 쿠팡 중·소분류 전체를 훑습니다. 여기는 카테고리 트리에 없는 계절 상품군이나 관심 상품만 추가합니다.
             </p>
             <SourcingSeedsEditor initial={settings.sourcingSeeds} />
+          </div>
+          <div className="mt-4 border-t border-neutral-100 pt-4 dark:border-neutral-800">
+            <p className="mb-1 text-xs font-medium text-neutral-600 dark:text-neutral-400">
+              한 번의 수집에서 상품성을 판정할 키워드 수
+            </p>
+            <p className="mb-2 text-xs text-neutral-500">
+              절기·장소·서비스처럼 팔 상품이 없는 검색어를 걸러냅니다. 로컬 AI가 판정하므로
+              값이 클수록 수집이 오래 걸립니다.
+            </p>
+            <ClassifyLimitEditor initial={settings.llmClassifyLimit ?? 300} />
           </div>
           <p className="mt-3 break-all text-[11px] text-neutral-400">데이터 폴더: {dataDir()}</p>
         </div>

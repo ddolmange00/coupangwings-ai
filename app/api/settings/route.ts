@@ -5,6 +5,7 @@ import {
   writeSourcingSeeds,
   writeSourcingFocus,
   writeAdCvr,
+  writeLlmClassifyLimit,
 } from "@/lib/settings";
 
 export const dynamic = "force-dynamic";
@@ -28,6 +29,26 @@ export async function POST(req: NextRequest) {
   const raw = (body as { monthlyTarget?: unknown })?.monthlyTarget;
   const seedInput = (body as { sourcingSeeds?: unknown })?.sourcingSeeds;
   const focusInput = (body as { sourcingFocus?: unknown })?.sourcingFocus;
+
+  // LLM 분류 상한 — 저장된 값이 코드 기본값을 이기므로 화면에서 바꿀 길이 있어야 한다.
+  const classifyInput = (body as { llmClassifyLimit?: unknown })?.llmClassifyLimit;
+  if (classifyInput !== undefined) {
+    const limit = Number(classifyInput);
+    if (!Number.isFinite(limit) || limit <= 0 || limit > 1_000) {
+      return Response.json(
+        { ok: false, reason: "분류 상한은 1~1,000 사이의 값이어야 합니다" },
+        { status: 400 },
+      );
+    }
+    try {
+      return Response.json({ ok: true, ...writeLlmClassifyLimit(limit) });
+    } catch (error) {
+      return Response.json(
+        { ok: false, reason: error instanceof Error ? error.message : String(error) },
+        { status: 400 },
+      );
+    }
+  }
 
   // 광고 전환율 가정 — [가정]으로 표시되는 값이라 별도 분기(설계 design-ad-cost.md A6)
   const adCvrInput = (body as { adCvr?: unknown })?.adCvr;

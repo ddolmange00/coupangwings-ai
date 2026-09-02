@@ -160,6 +160,23 @@ export function writeSourcingFocus(focus: string[]): Settings {
   return next;
 }
 
+/**
+ * LLM 분류 상한 저장.
+ * 🔴 이 함수가 없던 동안 settings.json 에 굳은 값(60)을 바꿀 방법이 아예 없었다 —
+ *    코드 기본값을 300 으로 올려도 파일 값이 우선하므로 무의미했다(실측 2026-09-02).
+ */
+export function writeLlmClassifyLimit(limit: number): Settings {
+  if (!Number.isFinite(limit) || limit <= 0) {
+    throw new Error("분류 상한은 1 이상이어야 합니다");
+  }
+  const current = readSettings();
+  const next: Settings = { ...current, llmClassifyLimit: Math.min(1_000, Math.round(limit)) };
+  const file = FILE();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, "utf-8");
+  return next;
+}
+
 /** 광고 전환율 가정 저장 — 화면에서 [가정]으로 표시되는 값이다(설계 A6). */
 export function writeAdCvr(cvr: number): Settings {
   if (!Number.isFinite(cvr) || cvr <= 0 || cvr > 1) {
