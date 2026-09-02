@@ -341,7 +341,22 @@ export const NEWS_SHARE_LIMIT = 0.02;
  * 규칙은 흔들리지 않으므로 LLM 앞에 세운다.
  */
 export const SERVICE_SUFFIX =
-  /(제작|인쇄|시공|수리|출장|대행|견적|학원|자격증|과외|강의|병원|의원|치과|시술|성형|교정|치료|보험|대출|채용|알바|구인|분양|임대|여행|숙소|펜션|호텔|맛집)$/;
+  /(제작|인쇄|시공|수리|출장|대행|견적|학원|자격증|과외|강의|병원|의원|치과|시술|성형|교정|치료|보험|대출|채용|알바|구인|분양|임대|여행|숙소|펜션|호텔|맛집|대여|렌탈|렌트|설치|교체|공사|청소|수선|철거|세탁|이사|배송|납품|예약|상담|촬영|편집|번역|레슨|클래스|교실|체험|창업|가맹|모집|점검|검사|시험|디자인|교육|(?<!메모)리폼)$/;
+// 🔴 넣지 않은 것들 — 접미사가 상품과 겹친다(실측 2026-09-02, 전체 383,804개 스캔):
+//    연장 → 물호스연장·수도꼭지연장·가스배관연장이 진짜 부품이다(속눈썹연장만 서비스)
+//    케어 → LG퓨리케어·각질케어·구강케어가 상품이다
+//    보관 → 사료보관·계란보관은 보관용기를 찾는 말이라 상품 의도다
+//    실   → 치실이 상품이다
+//    이런 것은 규칙이 아니라 LLM sourcing_fit 판정에 맡긴다. 과차단 비용이 더 크다.
+
+/**
+ * 상품이 아니라 **어디로 가는지**를 찾는 검색어. 서비스와 부적합 사유가 달라 따로 둔다.
+ *
+ * 실측(2026-09-02) 에서 코엑스전시회 37,740회·곤충박물관 23,720회처럼 검색량이 큰 장소
+ * 검색어가 규칙에 안 걸려 LLM 판정에만 의존했고, LLM 은 흔들린다(§ SERVICE_SUFFIX 주석).
+ */
+export const PLACE_SUFFIX =
+  /(매장|센터|판매점|백화점|아울렛|대리점|공장|농장|캠핑장|주차장|박물관|전시회|축제|샵)$/;
 
 /**
  * 상품을 찾긴 하지만 **그 말로 상품을 등록하지는 않는** 검색어.
@@ -350,9 +365,10 @@ export const SERVICE_SUFFIX =
  */
 export const RESEARCH_SUFFIX = /(추천|후기|비용|가격|요금|방법|뜻|디시|나무위키|순위|비교)$/;
 
-export function keywordShape(keyword: string): "service" | "research" | null {
+export function keywordShape(keyword: string): "service" | "place" | "research" | null {
   const trimmed = keyword.trim();
   if (SERVICE_SUFFIX.test(trimmed)) return "service";
+  if (PLACE_SUFFIX.test(trimmed)) return "place";
   if (RESEARCH_SUFFIX.test(trimmed)) return "research";
   return null;
 }
@@ -364,11 +380,13 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
       ? "성인 검색어 — 취급 대상이 아닙니다"
       : shape === "service"
         ? "서비스·용역 검색어 — 상품이 아니라 누가 해주는 일을 찾는 말입니다"
-        : shape === "research"
-          ? "정보 탐색형 검색어 — 상품을 찾지만 이 말로 상품을 등록하지는 않습니다"
-          : input.sourcingFit === false
-            ? "소싱 대상 아님 — 팔 상품을 특정할 수 없는 검색어입니다"
-            : null;
+        : shape === "place"
+          ? "장소 검색어 — 상품이 아니라 어디로 갈지를 찾는 말입니다"
+          : shape === "research"
+            ? "정보 탐색형 검색어 — 상품을 찾지만 이 말로 상품을 등록하지는 않습니다"
+            : input.sourcingFit === false
+              ? "소싱 대상 아님 — 팔 상품을 특정할 수 없는 검색어입니다"
+              : null;
 
   const product = input.productCount ?? null;
   const competition = product == null ? null : competitionScore(product, input.monthlyQc);

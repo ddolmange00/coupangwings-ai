@@ -87,7 +87,11 @@ type Result<T> = { ok: true; data: T } | { ok: false; reason: string };
 export type ResolveInput =
   /** 사용자가 직접 친 검색어. DB 에 없으면 그 자리에서 수집한다. */
   | { mode: "search"; query: string }
-  /** 분야 랭킹에서 내려온 키워드들. 소속이 확정돼 있다. */
+  /**
+   * 분야 랭킹에서 내려온 키워드들. 소속이 확정돼 있다.
+   * snapshotDate 는 keyword_daily 쪽 날짜다 — 랭킹 날짜는 분야마다 달라서 여기서 정하지 않고
+   * 그 분야에 실제로 저장된 최신 날짜를 쓴다(아래 latestRankSnapshot).
+   */
   | { mode: "category"; cid: string; snapshotDate: string; limit?: number }
   /** 최신 스냅샷의 후보 목록. */
   | { mode: "list"; snapshotDate: string; keywords?: string[]; limit?: number };
@@ -111,6 +115,13 @@ export interface ResolveDeps {
   fetchTrends: (
     keywords: string[],
   ) => Promise<Result<{ keyword: string; ratio: number | null; series: { period: string; ratio: number }[] }[]>>;
+  /**
+   * 데이터랩 분야 인기검색어를 그 자리에서 크롤해 저장한다.
+   * 아직 수집 배치가 돌지 않은 분야를 "수집되지 않았습니다"로 비워 두지 않기 위한 것이다.
+   */
+  categoryRanks: (
+    cid: string,
+  ) => Promise<Result<{ category: string; date: string; rows: { rank: number; keyword: string }[] }>>;
   now: () => Date;
 }
 
@@ -120,10 +131,11 @@ const toInt = (value: unknown): number => {
 };
 
 export async function defaultResolveDeps(): Promise<ResolveDeps> {
-  const [naver, hub, dome] = await Promise.all([
+  const [naver, hub, dome, datalab] = await Promise.all([
     import("./naver.ts"),
     import("./naverApiHub.ts"),
     import("./domeggook.ts"),
+    import("./datalabCrawl.ts"),
   ]);
   return {
     keywordTool: naver.keywordTool as ResolveDeps["keywordTool"],
@@ -145,6 +157,7 @@ export async function defaultResolveDeps(): Promise<ResolveDeps> {
         }),
       };
     },
+    categoryRanks: datalab.categoryRanks,
     now: () => new Date(),
   };
 }
@@ -326,6 +339,87 @@ export function applyGrades(rows: Omit<KeywordCandidate, "grade" | "action">[]):
 // 공급 함수 — 진입점이 무엇이든 같은 계약을 낸다
 // ─────────────────────────────────────────────────────────────────────────
 
+/**
+ * 그 분야에 저장된 **가장 최근** 랭킹을 읽는다.
+ *
+ * 🔴 keyword_daily 의 최신 날짜로 datalab_rank 를 거르면 안 된다 — 두 테이블은 서로 다른
+ *    배치가 채우고 날짜가 어긋난다(실측 2026-09-02: keyword_daily 2026-09-01 ·
+ *    datalab_rank 2026-09-02 → 오늘 크롤한 4개 분야가 전부 "수집되지 않았습니다"로 나왔다).
+ */
+function readRanks(db: DatabaseSync, cid: string, limit: number) {
+  return db
+    .prepare(
+      `SELECT keyword, category, rank FROM datalab_rank
+       WHERE cid = ? AND snapshot_date = (SELECT MAX(snapshot_date) FROM datalab_rank WHERE cid = ?)
+       ORDER BY rank ASC LIMIT ?`,
+    )
+    .all(cid, cid, limit) as unknown as { keyword: string; category: string; rank: number }[];
+}
+
+/** 검색광고 키워드도구는 한 번에 힌트 5개까지 받는다. */
+const HINT_BATCH = 5;
+/** 입찰가 추정은 키워드×순위를 한 요청에 담는다 — 수집기와 같은 폭을 쓴다. */
+const BID_BATCH = 20;
+
+/**
+ * 검색량·광고 깊이·클릭·입찰가를 **일괄로** 채운다 — 가중치 합 65점(수요 25·클릭단가 25·
+ * 경쟁강도 10·광고유입 5)에 해당하는 축이다.
+ *
+ * 뉴스비중·성인·도매매 매물은 키워드마다 1콜씩이라 여기서 부르지 않는다. 그 축들은
+ * 사용자가 행을 고를 때 mode=search 로 그 한 건만 정밀 조회한다(넓게 싸게, 깊게 필요할 때).
+ */
+async function fillDemandAxes(
+  rows: Omit<KeywordCandidate, "grade" | "action">[],
+  deps: ResolveDeps,
+): Promise<void> {
+  const pending = rows.filter((row) => row.evidence.monthlyQc == null);
+  if (!pending.length) return;
+  const byKey = new Map(pending.map((row) => [row.keyword.replace(/\s+/g, ""), row]));
+
+  for (let i = 0; i < pending.length; i += HINT_BATCH) {
+    const batch = pending.slice(i, i + HINT_BATCH).map((row) => row.keyword);
+    const tool = await deps.keywordTool(batch);
+    if (!tool.ok) {
+      for (const row of pending) row.missing.push({ field: "monthlyQc", reason: tool.reason });
+      return;
+    }
+    for (const item of tool.data) {
+      const row = byKey.get(String(item.relKeyword ?? "").replace(/\s+/g, ""));
+      // 키워드도구는 힌트 말고 연관어도 함께 준다 — 요청한 것만 받는다.
+      if (!row || row.evidence.monthlyQc != null) continue;
+      const pc = toInt(item.monthlyPcQcCnt);
+      const mobile = toInt(item.monthlyMobileQcCnt);
+      row.evidence.monthlyQc = pc < 0 || mobile < 0 ? Math.max(pc, mobile) : pc + mobile;
+      row.evidence.pcQc = pc;
+      row.evidence.mobileQc = mobile;
+      row.evidence.adDepth = typeof item.plAvgDepth === "number" ? item.plAvgDepth : null;
+      row.evidence.compIdx = item.compIdx ?? null;
+      row.evidence.monthlyClicks = toInt(item.monthlyAvePcClkCnt) + toInt(item.monthlyAveMobileClkCnt);
+    }
+  }
+
+  for (const row of pending) {
+    if (row.evidence.monthlyQc == null) {
+      row.missing.push({ field: "monthlyQc", reason: "검색광고 키워드도구에 이 검색어 통계가 없습니다" });
+    }
+  }
+
+  const needBids = rows.filter((row) => row.evidence.bid3 == null && row.evidence.bid1 == null);
+  for (let i = 0; i < needBids.length; i += BID_BATCH) {
+    const batch = needBids.slice(i, i + BID_BATCH);
+    const bids = await deps.averagePositionBid(batch.map((row) => row.keyword), [1, 3]);
+    if (!bids.ok) {
+      for (const row of needBids) row.missing.push({ field: "bid", reason: bids.reason });
+      return;
+    }
+    for (const row of batch) {
+      const mine = bids.data.filter((b) => b.keyword === row.keyword);
+      row.evidence.bid1 = mine.find((b) => b.position === 1)?.bid ?? null;
+      row.evidence.bid3 = mine.find((b) => b.position === 3)?.bid ?? null;
+    }
+  }
+}
+
 export async function resolveKeywords(
   db: DatabaseSync,
   input: ResolveInput,
@@ -363,19 +457,17 @@ export async function resolveKeywords(
   }
 
   if (input.mode === "category") {
-    const ranks = db
-      .prepare(
-        `SELECT keyword, category, rank FROM datalab_rank
-         WHERE cid = ? AND snapshot_date = ? ORDER BY rank ASC LIMIT ?`,
-      )
-      .all(input.cid, input.snapshotDate, input.limit ?? 100) as unknown as {
-      keyword: string;
-      category: string;
-      rank: number;
-    }[];
+    const limit = input.limit ?? 100;
+    let ranks = readRanks(db, input.cid, limit);
     if (!ranks.length) {
-      return { ok: false, reason: "이 분야의 인기검색어가 아직 수집되지 않았습니다" };
+      // 🔴 수집 배치가 아직 안 돈 분야를 빈 화면으로 내지 않는다. 데이터랩은 어느 분야든
+      //    그 자리에서 인기검색어를 준다 — 크롤해 저장한 뒤 다시 읽는다(§3-O⑤ 숨김 금지).
+      const crawled = await deps.categoryRanks(input.cid);
+      if (!crawled.ok) return { ok: false, reason: crawled.reason };
+      ranks = readRanks(db, input.cid, limit);
+      if (!ranks.length) return { ok: false, reason: "이 분야는 인기검색어가 비어 있습니다" };
     }
+
     const stored = readStored(db, input.snapshotDate, ranks.map((r) => r.keyword));
     const rows = ranks.map((rank) => {
       const hit = stored.get(rank.keyword);
@@ -385,9 +477,12 @@ export async function resolveKeywords(
         "category",
         { cid: input.cid, path: rank.category, rank: rank.rank },
         collectedAt,
-        hit ? [] : [{ field: "monthlyQc", reason: "이 키워드는 아직 검색량을 수집하지 않았습니다" }],
+        [],
       );
     });
+    // 분야 랭킹 키워드의 95%(실측 2026-09-02, 80건 중 76건)는 수집 배치가 아직 안 건드린
+    // 신규 유행어다. 검색량 없이 내면 전부 "미조회"라 순위표 말고는 쓸 데가 없다.
+    await fillDemandAxes(rows, deps);
     await attachTrends(rows, deps);
     return { ok: true, data: applyGrades(rows.map(rescore)) };
   }

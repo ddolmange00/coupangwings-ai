@@ -1,6 +1,5 @@
 import SourcingChrome from "../SourcingTabs";
-import DirectPreviewCard from "./DirectPreviewCard";
-import NaverCategoryExplorer from "./NaverCategoryExplorer";
+import KeywordWorkbench from "./KeywordWorkbench";
 
 export const dynamic = "force-dynamic";
 
@@ -10,8 +9,15 @@ interface SearchParams {
 }
 
 /**
- * 네이버 쇼핑의 실제 분야 계보→분야별 인기 검색어→실상품 순서로 좁혀 간다.
- * 광고 연관어로 카테고리를 추정하지 않고, 가격은 마지막 실상품 행에서만 조회한다.
+ * 키워드 작업대 — 직접 검색·분야 드릴다운·스냅샷 목록이 한 화면·한 공급 함수를 쓴다.
+ *
+ * 이전에는 DirectPreviewCard / NaverCategoryExplorer / KeywordOpportunityList 가
+ * 각자 다른 API 를 불러 서로 다른 모양을 만들었다(실사 2026-09-02: 화면 4개 ·
+ * keyword-preview / keyword-bids / datalab-rank / keyword-products). 데이터 계약을 먼저
+ * 못 박고(lib/keywordResolve.ts) 공급을 /api/keywords/resolve 하나로 모은 뒤 화면을 합쳤다.
+ *
+ * 🔴 가격은 이 화면에 없다. 키워드에는 가격이 없기 때문이다 —
+ *    매입가·판매가·마진은 상품을 고른 뒤 상품 화면에서 나온다.
  */
 export default async function SourcingKeywords({
   searchParams,
@@ -19,50 +25,16 @@ export default async function SourcingKeywords({
   searchParams: Promise<SearchParams>;
 }) {
   const sp = await searchParams;
-  const cid = sp.cid?.trim() || "0";
   const q = sp.q?.trim() ?? "";
-  const subtitle = q
-    ? `“${q}”의 네이버·쿠팡 실상품을 원문 가격 그대로 확인합니다`
-    : "네이버 쇼핑의 실제 카테고리를 좁혀 가며 분야별 인기 검색어를 확인합니다";
+  const cid = sp.cid?.trim() ?? "";
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
       <SourcingChrome
         active="keywords"
-        subtitle={subtitle}
+        subtitle="수요·경쟁·매입 가능성을 근거와 함께 보고, 팔 만한 키워드부터 좁혀 갑니다"
       />
-
-      <form
-        action="/sourcing/keywords"
-        method="get"
-        role="search"
-        className="flex max-w-2xl items-center gap-2"
-      >
-        <label htmlFor="sourcing-keyword" className="sr-only">
-          상품 키워드 검색
-        </label>
-        <input
-          id="sourcing-keyword"
-          type="search"
-          name="q"
-          defaultValue={q}
-          placeholder="등록 상품 검색 — 예: 원목 화장대, 캠핑 테이블"
-          className="min-h-11 min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-3 py-2 text-base text-[var(--foreground)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft)]"
-        />
-        {cid !== "0" && <input type="hidden" name="cid" value={cid} />}
-        <button
-          type="submit"
-          className="min-h-11 shrink-0 rounded-lg bg-[var(--accent)] px-4 py-2 text-base font-semibold text-white transition hover:bg-[var(--accent-hover)] active:translate-y-px"
-        >
-          실상품 검색
-        </button>
-      </form>
-
-      {q ? (
-        <DirectPreviewCard q={q} context={{ cid }} />
-      ) : (
-        <NaverCategoryExplorer initialCid={cid} />
-      )}
+      <KeywordWorkbench initialQuery={q} initialCid={cid} />
     </div>
   );
 }

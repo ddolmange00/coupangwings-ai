@@ -519,7 +519,7 @@ export async function classifyTopKeywords(
   onBatch?: (classified: number, total: number) => void,
 ): Promise<number> {
   const limit = readSettings().llmClassifyLimit ?? DEFAULT_LLM_CLASSIFY_LIMIT;
-  const { NEWS_SHARE_LIMIT } = await import("./grade.ts");
+  const { NEWS_SHARE_LIMIT, keywordShape } = await import("./grade.ts");
   // 🔴 "이미 분류됨"의 기준은 classified_at 이 아니라 **sourcing_fit 의 유무**다.
   //    writeRows 의 시드 분류(classifyFromSeed)가 모든 키워드에 classified_at 을 먼저 채우므로,
   //    classified_at 으로 거르면 LLM 대상이 사실상 항상 0건이 된다 —
@@ -539,13 +539,6 @@ export async function classifyTopKeywords(
   if (rows.length === 0) return 0;
   onBatch?.(0, rows.length);
 
-  // 로컬(Ollama)이든 Claude 폴백이든 **쓸 수 있으면 분류한다.** provider 를 ollama 로
-  // 못박아 두던 동안 Claude 키만 가진 사용자는 분류 단계가 통째로 생략됐다.
-  const status = await llmStatus();
-  if (!status.available || !status.model) {
-    throw new Error(status.reason ?? "사용할 수 있는 LLM이 없습니다");
-  }
-
   const upsert = db.prepare(`
     INSERT INTO keyword_category(
       keyword, cat1, cat2, cat_path, source, confidence, is_product, sourcing_fit, product_note, classified_at
@@ -557,9 +550,50 @@ export async function classifyTopKeywords(
       sourcing_fit=excluded.sourcing_fit,
       product_note=NULL, classified_at=excluded.classified_at
   `);
-  let count = 0;
-  for (let index = 0; index < rows.length; index += 20) {
-    const batch = rows.slice(index, index + 20).map((x) => x.keyword);
+  // 🔴 접미사로 판정되는 것을 LLM 에 보내지 않는다. 실측(2026-09-02) 에서 383,804개 중
+  //    11,880개(3.1%)가 대여·설치·청소·전시회처럼 규칙만으로 끝나는 서비스·장소였다.
+  //    그냥 건너뛰면 sourcing_fit 이 NULL 로 남아 다음 배치가 또 같은 것을 집어 큐가 막힌다 —
+  //    규칙 판정을 여기서 확정해 기록하고, LLM 은 모르는 것에만 쓴다.
+  const ruled = rows.filter((row) => keywordShape(row.keyword) !== null);
+  const unknown = rows.filter((row) => keywordShape(row.keyword) === null);
+  if (ruled.length > 0) {
+    const at = new Date().toISOString();
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const row of ruled) {
+        upsert.run({
+          keyword: row.keyword,
+          cat1: null,
+          cat2: null,
+          catPath: null,
+          source: `rule:${keywordShape(row.keyword)}`,
+          confidence: 1,
+          isProduct: 0,
+          sourcingFit: 0,
+          classifiedAt: at,
+        });
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  let count = ruled.length;
+  onBatch?.(count, rows.length);
+  if (unknown.length === 0) return count;
+
+  // 로컬(Ollama)이든 Claude 폴백이든 **쓸 수 있으면 분류한다.** provider 를 ollama 로
+  // 못박아 두던 동안 Claude 키만 가진 사용자는 분류 단계가 통째로 생략됐다.
+  // 규칙 판정은 위에서 이미 끝났으므로 LLM 이 없어도 그 몫은 살아남는다.
+  const status = await llmStatus();
+  if (!status.available || !status.model) {
+    throw new Error(status.reason ?? "사용할 수 있는 LLM이 없습니다");
+  }
+
+  for (let index = 0; index < unknown.length; index += 20) {
+    const batch = unknown.slice(index, index + 20).map((x) => x.keyword);
     const classified = await classifyKeywords(batch);
     db.exec("BEGIN IMMEDIATE");
     try {

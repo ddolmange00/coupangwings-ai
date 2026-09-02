@@ -80,6 +80,7 @@ function deps(over: Partial<ResolveDeps> = {}): ResolveDeps {
     keywordFingerprint: async () => ({ ok: true, data: { newsShare: 0.004 } }),
     isAdultKeyword: async () => ({ ok: true, data: false }),
     searchSupply: async () => ({ ok: true, data: { totalCount: 312 } }),
+    categoryRanks: async () => ({ ok: false, reason: "테스트에서는 데이터랩을 부르지 않는다" }),
     fetchTrends: async (kws) => ({
       ok: true,
       data: kws.map((keyword) => ({
@@ -204,6 +205,71 @@ test("분야 드릴다운은 소속이 확정된 채로 같은 계약을 낸다"
 
   const seen = result.data.find((r) => r.keyword === "전동드릴")!;
   assert.ok(seen.grade, "근거가 있는 키워드는 등급이 나온다");
+  database.close();
+});
+
+test("랭킹 날짜는 keyword_daily 와 따로 논다 — 오늘 크롤한 분야가 사라지지 않는다", async () => {
+  const database = db();
+  // 🔴 실측 회귀(2026-09-02): keyword_daily 최신 = 2026-09-01 인데 datalab_rank 는 2026-09-02.
+  //    랭킹을 keyword_daily 날짜로 거르면 오늘 크롤한 분야가 통째로 "미수집"이 된다.
+  database
+    .prepare("INSERT INTO datalab_rank(snapshot_date, cid, category, rank, keyword) VALUES(?,?,?,?,?)")
+    .run("2099-12-31", "50001027", "공구 > 전동공구", 1, "전동드릴");
+  seedKeyword(database, "전동드릴", { qc: 22_000 });
+
+  const result = await resolveKeywords(
+    database,
+    { mode: "category", cid: "50001027", snapshotDate: DATE },
+    deps(),
+  );
+  assert.equal(result.ok, true, "랭킹 날짜가 스냅샷 날짜보다 뒤여도 읽힌다");
+  if (!result.ok) return;
+  assert.equal(result.data.length, 1);
+  assert.equal(result.data[0].keyword, "전동드릴");
+  database.close();
+});
+
+test("수집 안 된 분야는 빈 화면 대신 그 자리에서 크롤한다", async () => {
+  const database = db();
+  let crawled: string | null = null;
+
+  const result = await resolveKeywords(
+    database,
+    { mode: "category", cid: "50000008", snapshotDate: DATE },
+    deps({
+      categoryRanks: async (cid) => {
+        crawled = cid;
+        // 실제 categoryRanks 는 크롤한 뒤 datalab_rank 에 저장한다 — 그 부분만 흉내낸다.
+        database
+          .prepare("INSERT INTO datalab_rank(snapshot_date, cid, category, rank, keyword) VALUES(?,?,?,?,?)")
+          .run(DATE, cid, "디지털/가전", 1, "생뚱맞은키워드");
+        return { ok: true, data: { category: "디지털/가전", date: DATE, rows: [{ rank: 1, keyword: "생뚱맞은키워드" }] } };
+      },
+    }),
+  );
+
+  assert.equal(crawled, "50000008", "저장된 랭킹이 없으면 데이터랩을 부른다");
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const [row] = result.data;
+  assert.equal(row.keyword, "생뚱맞은키워드");
+  // 랭킹만 있고 지표가 없으면 전부 "미조회"라 순위표 말고는 쓸 데가 없다 — 수요 축을 채운다.
+  assert.equal(row.evidence.monthlyQc, 12_500, "검색광고 키워드도구로 검색량을 일괄로 채운다");
+  assert.equal(row.evidence.bid3, 1_900, "입찰가도 같은 배치에서 채운다");
+  assert.ok(row.grade, "근거가 생겼으므로 등급이 나온다");
+  database.close();
+});
+
+test("크롤해도 랭킹이 없으면 조용히 비우지 않고 사유를 말한다", async () => {
+  const database = db();
+  const result = await resolveKeywords(
+    database,
+    { mode: "category", cid: "50000000", snapshotDate: DATE },
+    deps({ categoryRanks: async () => ({ ok: false, reason: "패션의류 분야는 인기검색어를 제공하지 않습니다" }) }),
+  );
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.match(result.reason, /인기검색어를 제공하지 않습니다/, "실패 사유가 그대로 화면까지 간다");
   database.close();
 });
 
