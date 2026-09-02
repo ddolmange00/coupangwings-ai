@@ -35,6 +35,11 @@ export interface KeywordEvidence {
   /** 네이버 등록 상품수 — 확보 경로가 아직 없어 대개 null */
   productCount: number | null;
   trendRatio: number | null;
+  /**
+   * 12개월 검색 추이. ratio 는 데이터랩 상대 지수(요청 단위 정규화)라 키워드끼리 비교할 수
+   * 없다. estimatedQc 는 그 지수를 **현재 절대 검색량으로 되돌린 추정치**라 비교가 된다.
+   */
+  trendSeries: { period: string; ratio: number; estimatedQc: number | null }[] | null;
   newsShare: number | null;
   adult: boolean | null;
   sourcingFit: boolean | null;
@@ -52,6 +57,7 @@ export const EMPTY_EVIDENCE: KeywordEvidence = {
   supplyCount: null,
   productCount: null,
   trendRatio: null,
+  trendSeries: null,
   newsShare: null,
   adult: null,
   sourcingFit: null,
@@ -101,6 +107,10 @@ export interface ResolveDeps {
   searchSupply: (
     keyword: string,
   ) => Promise<{ ok: true; data: { totalCount: number } } | { ok: false; reason: string }>;
+  /** 데이터랩 12개월 추이. 한 요청에 여러 키워드를 담을 수 있어 목록에서도 1회로 끝난다. */
+  fetchTrends: (
+    keywords: string[],
+  ) => Promise<Result<{ keyword: string; ratio: number | null; series: { period: string; ratio: number }[] }[]>>;
   now: () => Date;
 }
 
@@ -124,6 +134,17 @@ export async function defaultResolveDeps(): Promise<ResolveDeps> {
     },
     isAdultKeyword: hub.isAdultKeyword,
     searchSupply: (keyword) => dome.searchSupply(keyword, "supply", 1),
+    fetchTrends: async (keywords) => {
+      const r = await hub.fetchSearchTrends(keywords);
+      if (!r.ok) return r;
+      return {
+        ok: true,
+        data: r.data.map((series) => {
+          const buzz = hub.buzzOf(series);
+          return { keyword: series.keyword, ratio: buzz.score, series: buzz.series };
+        }),
+      };
+    },
     now: () => new Date(),
   };
 }
@@ -332,7 +353,8 @@ export async function resolveKeywords(
       collectedAt,
       live.missing,
     );
-    return { ok: true, data: applyGrades([row]) };
+    await attachTrends([row], deps);
+    return { ok: true, data: applyGrades([rescore(row)]) };
   }
 
   if (input.mode === "category") {
@@ -361,7 +383,8 @@ export async function resolveKeywords(
         hit ? [] : [{ field: "monthlyQc", reason: "이 키워드는 아직 검색량을 수집하지 않았습니다" }],
       );
     });
-    return { ok: true, data: applyGrades(rows) };
+    await attachTrends(rows, deps);
+    return { ok: true, data: applyGrades(rows.map(rescore)) };
   }
 
   const keywords = input.keywords?.length
@@ -390,7 +413,58 @@ export async function resolveKeywords(
       );
     })
     .filter((row): row is NonNullable<typeof row> => row !== null);
-  return { ok: true, data: applyGrades(rows) };
+  await attachTrends(rows, deps);
+  return { ok: true, data: applyGrades(rows.map(rescore)) };
+}
+
+/** 추이를 붙인 뒤 다시 채점한다 — 유행 성분이 늦게 도착하기 때문이다. */
+function rescore(
+  row: Omit<KeywordCandidate, "grade" | "action">,
+): Omit<KeywordCandidate, "grade" | "action"> {
+  return scoreCandidate(row.keyword, row.evidence, row.origin, row.category, row.collectedAt, row.missing);
+}
+
+/**
+ * 데이터랩 상대 지수를 **절대 검색량 추정치**로 되돌린다.
+ *
+ * 데이터랩은 요청 단위로 정규화된 지수만 준다(같은 요청에 담긴 것 중 최대가 100).
+ * 그래서 지수만으로는 키워드끼리 비교할 수 없다. 그런데 그 키워드의 **현재 절대 검색량**은
+ * 검색광고에서 알고 있으므로, 마지막 달 지수를 그 값에 맞춰 스케일하면 전 구간이 절대치가 된다.
+ * 키워드 내부 비율은 데이터랩이 정확히 주므로 이 변환은 타당하다 — 다만 **추정**이라
+ * 화면이 그렇게 표시해야 한다.
+ */
+export function estimateAbsoluteSeries(
+  series: { period: string; ratio: number }[],
+  monthlyQc: number | null,
+): { period: string; ratio: number; estimatedQc: number | null }[] {
+  const last = series.at(-1);
+  const scale =
+    monthlyQc != null && last != null && last.ratio > 0 ? monthlyQc / last.ratio : null;
+  return series.map((point) => ({
+    ...point,
+    estimatedQc: scale == null ? null : Math.round(point.ratio * scale),
+  }));
+}
+
+/** 여러 키워드의 추이를 한 번에 받아 evidence 에 얹는다. 실패해도 나머지 축은 살린다. */
+async function attachTrends(
+  rows: Omit<KeywordCandidate, "grade" | "action">[],
+  deps: ResolveDeps,
+): Promise<void> {
+  const targets = rows.filter((row) => row.evidence.monthlyQc != null).slice(0, 100);
+  if (!targets.length) return;
+  const result = await deps.fetchTrends(targets.map((row) => row.keyword));
+  if (!result.ok) {
+    for (const row of targets) row.missing.push({ field: "trendRatio", reason: result.reason });
+    return;
+  }
+  const byKeyword = new Map(result.data.map((row) => [row.keyword, row]));
+  for (const row of targets) {
+    const hit = byKeyword.get(row.keyword);
+    if (!hit) continue;
+    row.evidence.trendRatio = hit.ratio;
+    row.evidence.trendSeries = estimateAbsoluteSeries(hit.series, row.evidence.monthlyQc);
+  }
 }
 
 /** 저장값을 바탕으로 하되, 실시간으로 새로 확인한 값이 있으면 그것을 우선한다. */

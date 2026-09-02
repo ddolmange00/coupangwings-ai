@@ -76,6 +76,19 @@ function deps(over: Partial<ResolveDeps> = {}): ResolveDeps {
     keywordFingerprint: async () => ({ ok: true, data: { newsShare: 0.004 } }),
     isAdultKeyword: async () => ({ ok: true, data: false }),
     searchSupply: async () => ({ ok: true, data: { totalCount: 312 } }),
+    fetchTrends: async (kws) => ({
+      ok: true,
+      data: kws.map((keyword) => ({
+        keyword,
+        ratio: 1.1,
+        // 마지막 달 지수 16 → 현재 절대 검색량으로 스케일된다.
+        series: [
+          { period: "2025-10-01", ratio: 32 },
+          { period: "2025-11-01", ratio: 24 },
+          { period: "2025-12-01", ratio: 16 },
+        ],
+      })),
+    }),
     ...over,
   };
 }
@@ -91,6 +104,11 @@ test("DB에 없는 검색어도 그 자리에서 수집해 등급까지 낸다",
   assert.equal(row.evidence.monthlyQc, 12_500, "PC 3,100 + 모바일 9,400");
   assert.equal(row.evidence.supplyCount, 312);
   assert.equal(row.evidence.bid3, 1_900);
+  assert.equal(row.evidence.trendRatio, 1.1, "추이도 함께 붙는다");
+  // 지수 16 이 절대 12,500 회로 스케일되면 32 는 그 두 배여야 한다.
+  const series = row.evidence.trendSeries!;
+  assert.equal(series.at(-1)!.estimatedQc, 12_500, "마지막 달은 현재 검색량과 맞아야 한다");
+  assert.equal(series[0].estimatedQc, 25_000, "지수 2배면 추정 검색량도 2배");
   assert.ok(row.score > 0);
   assert.ok(row.grade, "단건이어도 참조 컷오프로 등급이 나온다");
   assert.equal(row.missing.length, 0);
@@ -279,4 +297,39 @@ test("collectLive 는 다섯 축을 병렬로 긁고 실패 축만 사유로 남
   assert.deepEqual(called.sort(), ["adult", "bid", "fp", "supply", "tool"]);
   assert.equal(result.evidence.monthlyQc, 300);
   assert.deepEqual(result.missing.map((m) => m.field), ["bid"]);
+});
+
+test("절대 검색량 추정 — 데이터랩 상대 지수를 현재 검색량으로 되돌린다", async () => {
+  const { estimateAbsoluteSeries } = await import("../lib/keywordResolve.ts");
+  const series = [
+    { period: "2026-06-01", ratio: 50 },
+    { period: "2026-07-01", ratio: 75 },
+    { period: "2026-08-01", ratio: 25 },
+  ];
+  const scaled = estimateAbsoluteSeries(series, 5_000);
+  assert.equal(scaled.at(-1)!.estimatedQc, 5_000, "마지막 달이 기준점이다");
+  assert.equal(scaled[0].estimatedQc, 10_000, "지수 2배 → 검색량 2배");
+  assert.equal(scaled[1].estimatedQc, 15_000);
+
+  // 현재 검색량을 모르면 추정하지 않는다 — 0 으로 때우지 않는다.
+  for (const row of estimateAbsoluteSeries(series, null)) assert.equal(row.estimatedQc, null);
+  // 마지막 달 지수가 0 이면 스케일을 만들 수 없다.
+  for (const row of estimateAbsoluteSeries([{ period: "2026-08-01", ratio: 0 }], 5_000)) {
+    assert.equal(row.estimatedQc, null);
+  }
+});
+
+test("추이 조회가 실패해도 나머지 축은 살고 사유만 남는다", async () => {
+  const database = db();
+  const result = await resolveKeywords(
+    database,
+    { mode: "search", query: "생뚱맞은키워드" },
+    deps({ fetchTrends: async () => ({ ok: false, reason: "데이터랩 월 한도 소진" }) }),
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const [row] = result.data;
+  assert.equal(row.evidence.monthlyQc, 12_500, "검색량은 그대로 살아 있다");
+  assert.equal(row.evidence.trendRatio, null);
+  assert.ok(row.missing.some((m) => m.field === "trendRatio" && /한도/.test(m.reason)));
 });
