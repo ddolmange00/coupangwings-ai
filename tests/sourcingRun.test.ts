@@ -117,3 +117,48 @@ test("도매 검색이 실패하면 사유를 그대로 낸다 — 빈 결과로
   assert.deepEqual(r.failures, ["도매꾹 인증 실패"]);
   database.close();
 });
+
+test("🔴 재료가 갖춰져도 검수가 접으면 등록 준비가 아니다", async () => {
+  // 실측(2026-09-03): 검수를 빼고 돌렸더니 "등록 준비 완료" 2건의 마진이
+  // -13.3%(역마진)와 +72%(리뷰 0건 짝이라 아무도 안 사는 값)였다.
+  // 재료만 보고 준비됐다고 하면 사람이 그대로 올린다.
+  const database = db();
+  const r = await runSourcing(database, { keyword: "수저통", take: 1 }, deps({
+    // 매입가가 판매가에 근접 — 역마진이다
+    supplyDetail: async () => {
+      const base = await deps().supplyDetail("1", "supply");
+      return base.ok ? { ok: true, data: { ...base.data, priceSupply: 11_900, priceDome: 11_900 } } : base;
+    },
+  }));
+  const step = r.steps[0];
+  assert.ok(step.draft, step.note);
+  assert.equal(step.review?.verdict, "drop", JSON.stringify(step.review?.findings));
+  assert.equal(step.ok, false, "검수가 접었는데 등록 준비라고 하면 안 된다");
+  assert.equal(r.ready, 0);
+  assert.equal(r.dropped, 1);
+  assert.match(step.note, /검수가 접었습니다/);
+  database.close();
+});
+
+test("🔴 검수가 '확인 못 함'으로 남긴 것이 러너 요약에 올라온다", async () => {
+  // 검수는 조회 실패를 삼키도록 설계돼 있다(못 봤다고 죽지 않게). 그래서 러너가
+  // 명시적으로 올리지 않으면 "확인 못 함"이 조용히 사라진다.
+  const database = db();
+  const r = await runSourcing(database, { keyword: "수저통", take: 1 }, deps({
+    supplyDetail: (() => {
+      let n = 0;
+      return async (no: string, market: "supply" | "dome") => {
+        n += 1;
+        // 첫 호출(상세)은 성공, 두 번째(검수 재조회)는 실패시킨다
+        if (n > 1) throw new Error("도매꾹 타임아웃");
+        return deps().supplyDetail(no, market);
+      };
+    })() as never,
+  }));
+  assert.ok(r.steps[0].draft, "초안은 살아야 한다");
+  assert.ok(
+    r.failures.some((f) => /검수: .*도매꾹 타임아웃/.test(f)),
+    `검수가 못 본 것이 요약에 없다 — ${JSON.stringify(r.failures)}`,
+  );
+  database.close();
+});

@@ -2,9 +2,10 @@ import type { DatabaseSync } from "node:sqlite";
 import { buildSections, type CopyDeps, type CopyFacts } from "./draftCopy.ts";
 import { classifyDetailImages, sharedImages } from "./detailPage.ts";
 import { renderDraft } from "./draftRender.ts";
-import { draftFrom, saveDraft, saveSections, type ProductDraft } from "./productDraft.ts";
+import { draftFrom, recordReview, saveDraft, saveSections, type ProductDraft } from "./productDraft.ts";
+import { reviewDraft, reviewNote, type DraftReview, type ReviewDeps } from "./draftReview.ts";
 import type { ProductDetail, ProductDetailDeps } from "./productResolve.ts";
-import { resolveProductDetail, resolveProducts } from "./productResolve.ts";
+import { classifyMarket, resolveProductDetail, resolveProducts } from "./productResolve.ts";
 
 /**
  * **키워드 하나 → 등록 직전 초안까지** 한 번에 흐르는 실행부.
@@ -28,6 +29,13 @@ export interface RunStep {
   draft: ProductDraft | null;
   /** 등록에 필요한데 없는 것 */
   missing: string[];
+  /**
+   * 검수 결과. 🔴 **재료가 갖춰진 것과 팔 만한 것은 다르다.**
+   *    실측(2026-09-03): 러너가 "등록 준비 완료" 2건을 냈는데 마진이 각각
+   *    **-13.3%(역마진)** 과 **+72%(리뷰 0건 짝이라 아무도 안 사는 값)** 이었다.
+   *    재료만 보고 준비됐다고 하면 사람이 그대로 올린다.
+   */
+  review: DraftReview | null;
 }
 
 export interface RunResult {
@@ -38,8 +46,10 @@ export interface RunResult {
   opened: number;
   /** 초안이 만들어진 수 */
   drafted: number;
-  /** 등록에 필요한 것이 다 갖춰진 수 */
+  /** 등록에 필요한 것이 다 갖춰지고 **검수도 통과한** 수 */
   ready: number;
+  /** 검수가 접으라고 한 수 */
+  dropped: number;
   steps: RunStep[];
   /** 도중에 못 한 것들 — 조용히 넘기지 않는다 */
   failures: string[];
@@ -48,6 +58,11 @@ export interface RunResult {
 export interface RunDeps extends ProductDetailDeps, CopyDeps {
   /** 공급사 상세설명의 이미지. 없으면 사진 없는 초안이 된다. */
   detailImages: (no: string, market: "supply" | "dome") => Promise<string[]>;
+  /**
+   * 밴드에 형태가 다른 것이 섞였는지 LLM 에게 묻는다(선택).
+   * 없으면 그 검사만 건너뛴다 — 검수 전체가 죽지 않는다.
+   */
+  doubtBand?: ReviewDeps["doubtBand"];
 }
 
 export interface RunInput {
@@ -95,14 +110,14 @@ export async function runSourcing(
     deps,
   );
   if (!list.ok) {
-    return { keyword, scanned: 0, opened: 0, drafted: 0, ready: 0, steps, failures: [list.reason] };
+    return { keyword, scanned: 0, opened: 0, drafted: 0, ready: 0, dropped: 0, steps, failures: [list.reason] };
   }
 
   let opened = 0;
   for (const row of list.data.slice(0, take)) {
     const [origin, no] = row.id.split(":");
     const market = origin === "supply" ? "supply" : "dome";
-    const step: RunStep = { title: row.title, no, ok: false, note: "", draft: null, missing: [] };
+    const step: RunStep = { title: row.title, no, ok: false, note: "", draft: null, missing: [], review: null };
     steps.push(step);
 
     const detail = await resolveProductDetail(
@@ -158,8 +173,57 @@ export async function runSourcing(
     const rendered = renderDraft(withSections);
     step.draft = withSections;
     step.missing = rendered.missing;
-    step.ok = rendered.missing.length === 0;
-    step.note = `${imageNote} · 조각 ${built.sections.length}개 · 근거 ${draft.priceBasis} · ${step.ok ? "등록 준비 완료" : `부족 ${rendered.missing.length}건`}`;
+
+    /**
+     * 🔴 **재료가 갖춰진 것과 팔 만한 것은 다르다.** 여기서 검수까지 돌려야 한 줄이 완성된다.
+     *    방금 조회한 값이 캐시에 있으므로 재조회 비용은 크지 않다.
+     *    검수를 뺐을 때 실측(2026-09-03): "등록 준비 완료" 2건의 마진이 -13.3%(역마진)와
+     *    +72%(리뷰 0건 짝이라 아무도 안 사는 값)였다 — 그대로 올렸으면 둘 다 손해다.
+     */
+    try {
+      const review = await reviewDraft(withSections, {
+        fetchSupply: async (supplyNo, source) => {
+          const m = source === "도매매" ? "supply" : "dome";
+          const r = await deps.supplyDetail(supplyNo, m);
+          if (!r.ok) throw new Error(r.reason);
+          const p = m === "supply" ? r.data.priceSupply : r.data.priceDome;
+          return {
+            alive: r.data.inventory > 0,
+            price: p > 0 ? p : null,
+            shipFee: r.data.shippingFee ?? null,
+            shipBearer: r.data.shippingBearer ?? null,
+          };
+        },
+        fetchMarket: async (title, anchor) => {
+          const r = await deps.searchMarket(title, anchor);
+          if (!r.ok) return null;
+          const rows = r.data.items
+            .filter((i) => i.price > 0)
+            .map((i) => ({
+              name: i.title, price: i.price, source: r.data.source, link: i.link,
+              rating: i.rating ?? null, reviewCount: i.reviewCount ?? null,
+            }));
+          const { confirmed, band } = classifyMarket(title, rows, 0, anchor);
+          if (confirmed) return { median: confirmed.row.price, sampleN: 1 };
+          return band ? { median: band.median, sampleN: band.samples.length } : null;
+        },
+        doubtBand: deps.doubtBand,
+        now: deps.now,
+      });
+      step.review = review;
+      // 🔴 검수가 "확인 못 함"으로 남긴 것을 러너 요약으로 올린다. 검수는 조회 실패를
+      //    삼키도록 설계돼 있어서(죽지 않게) 여기서 안 올리면 조용히 사라진다.
+      for (const f of review.now.failures) failures.push(`${row.title.slice(0, 20)} — 검수: ${f}`);
+      // 🔴 검수 결과를 초안에 기록한다. 다음에 열었을 때 왜 그런지 알 수 있어야 한다.
+      recordReview(db, draft.id, review.verdict === "drop" ? "dropped" : "ai_reviewed", reviewNote(review));
+    } catch (error) {
+      failures.push(`${row.title.slice(0, 20)} — 검수 실패: ${error instanceof Error ? error.message : String(error)}`);
+    }
+
+    const blocked = step.review?.verdict === "drop";
+    step.ok = rendered.missing.length === 0 && !blocked;
+    const verdictWord = blocked ? "검수가 접었습니다" : step.review?.verdict === "fix" ? "사람이 볼 것 있음" : "검수 통과";
+    step.note = `${imageNote} · 조각 ${built.sections.length}개 · 근거 ${draft.priceBasis} · ${verdictWord}${rendered.missing.length ? ` · 부족 ${rendered.missing.length}건` : ""}`;
   }
 
   return {
@@ -168,6 +232,7 @@ export async function runSourcing(
     opened,
     drafted: steps.filter((s) => s.draft).length,
     ready: steps.filter((s) => s.ok).length,
+    dropped: steps.filter((s) => s.review?.verdict === "drop").length,
     steps,
     failures,
   };

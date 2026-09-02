@@ -16,6 +16,7 @@ const { ensureSourcingSchema } = await import("../lib/sourcingSchema.ts");
 const { realProductDeps } = await import("./productDeps.mjs");
 const dome = await import("../lib/domeggook.ts");
 const { llmChat } = await import("../lib/llm.ts");
+const { doubtBand } = await import("../lib/matchAdjudicator.ts");
 
 const args = process.argv.slice(2);
 const takeAt = args.indexOf("--take");
@@ -37,11 +38,20 @@ const deps = {
     const r = await llmChat(system, [{ role: "user", content: user }], { numPredict: 300, temperature: 0.2 });
     return r.text;
   },
+  doubtBand: async (title, samples) => {
+    const d = await doubtBand(title, samples, {
+      ask: async (system, user) => {
+        const r = await llmChat(system, [{ role: "user", content: user }], { numPredict: 120, temperature: 0 });
+        return r.text;
+      },
+    });
+    return { suspect: d.suspect, failures: d.failures };
+  },
 };
 
 /** 같은 공급사의 공통 배너를 가리려면 키워드를 넘어 누적해야 한다. */
 const seenImages = [];
-let totals = { scanned: 0, opened: 0, drafted: 0, ready: 0 };
+let totals = { scanned: 0, opened: 0, drafted: 0, ready: 0, dropped: 0 };
 
 for (const keyword of keywords) {
   const started = Date.now();
@@ -50,9 +60,10 @@ for (const keyword of keywords) {
   totals = {
     scanned: totals.scanned + r.scanned, opened: totals.opened + r.opened,
     drafted: totals.drafted + r.drafted, ready: totals.ready + r.ready,
+    dropped: totals.dropped + r.dropped,
   };
   console.log(`\n${"=".repeat(76)}`);
-  console.log(`■ ${keyword} — 목록 ${r.scanned}건 · 상세 ${r.opened}건 · 초안 ${r.drafted}건 · 등록준비 ${r.ready}건 · ${((Date.now() - started) / 1000).toFixed(0)}초`);
+  console.log(`■ ${keyword} — 목록 ${r.scanned}건 · 상세 ${r.opened}건 · 초안 ${r.drafted}건 · 등록준비 ${r.ready}건 · 접음 ${r.dropped}건 · ${((Date.now() - started) / 1000).toFixed(0)}초`);
   for (const s of r.steps) {
     console.log(`\n  ${s.ok ? "✅" : "△"} ${s.title.slice(0, 46)}`);
     console.log(`     ${s.note}`);
@@ -61,11 +72,15 @@ for (const keyword of keywords) {
       console.log(`     매입 ${s.draft.supplyCost.toLocaleString("ko-KR")}원 → 판매 ${p.low.toLocaleString("ko-KR")}~${p.high.toLocaleString("ko-KR")}원 (권장 ${p.mid.toLocaleString("ko-KR")}) · 마진 ${s.draft.marginRate == null ? "—" : (s.draft.marginRate * 100).toFixed(1) + "%"}`);
     }
     for (const m of s.missing) console.log(`     🔴 ${m}`);
+    for (const f of s.review?.findings ?? []) {
+      const mark = { blocker: "🔴", warning: "⚠️ ", note: "·" }[f.severity];
+      console.log(`     ${mark} [${f.field}] ${f.says.slice(0, 110)}`);
+    }
   }
   for (const f of r.failures) console.log(`\n  ? ${f.slice(0, 140)}`);
 }
 
 console.log(`\n${"─".repeat(76)}`);
-console.log(`합계 — 목록 ${totals.scanned}건 · 상세 ${totals.opened}건 · 초안 ${totals.drafted}건 · **등록 준비 ${totals.ready}건**`);
+console.log(`합계 — 목록 ${totals.scanned}건 · 상세 ${totals.opened}건 · 초안 ${totals.drafted}건 · **등록 준비 ${totals.ready}건** · 검수가 접음 ${totals.dropped}건`);
 console.log("등록은 사람이 승인한 뒤입니다 — 여기까지가 자동입니다.");
 db.close();
