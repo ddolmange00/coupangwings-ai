@@ -174,7 +174,8 @@ test("짝이 없으면 비우지 않고 추천 판매가를 낸다", async () =>
   assert.equal(row.sale, null);
   assert.ok(row.suggested, "짝이 없어도 얼마에 걸면 되는지는 낸다");
   assert.ok(row.suggested!.marginRate >= 0.15, "추천가는 최소 마진을 넘긴다");
-  assert.match(row.suggested!.basis, /시장|최소 마진/, "근거 문장이 붙는다");
+  assert.match(row.suggested!.basis, /비슷한 상품|최소 마진|시장 표본/, "근거 문장이 붙는다");
+  assert.ok(row.suggested!.low <= row.suggested!.price && row.suggested!.price <= row.suggested!.high, "권장 폭 안에 권장가가 있어야 한다");
   // 🔴 추천가는 제안이지 확정 마진이 아니다 — margin 칸은 비어 있어야 한다.
   assert.equal(row.margin, null, "추천가로 마진을 확정하지 않는다");
   database.close();
@@ -215,8 +216,12 @@ test("목록은 추천가 기준으로 등급을 매긴다 — 정밀 조회 전
   assert.equal(result.data[0].sale, null, "목록에서는 시장을 조회하지 않는다");
   assert.ok(result.data[0].suggested, "대신 추천가를 낸다");
   assert.ok(result.data[0].grade != null, "추천가만으로도 등급이 나온다");
-  // 매입 3,000 이 5,900 보다 싸니 같은 시세에서 더 남는다 → 먼저 온다.
-  assert.equal(result.data[0].supply?.price, 3_000);
+  // 🔴 순서를 단정하지 않는다. 권장가를 중앙값에 맞추면(2026-09-03 규칙) 매입가가 달라도
+  //    둘 다 마진 상한에 닿아 그 축으로는 안 갈린다 — 그때는 다른 성분이 순서를 정한다.
+  //    확인할 것은 "싼 쪽이 더 남는다"이지 "싼 쪽이 위에 온다"가 아니다.
+  const cheap = result.data.find((r) => r.supply?.price === 3_000)!;
+  const pricey = result.data.find((r) => r.supply?.price === 5_900)!;
+  assert.ok(cheap.suggested!.marginRate > pricey.suggested!.marginRate, "같은 자리에 걸면 싸게 산 쪽이 더 남는다");
   database.close();
 });
 
@@ -287,21 +292,50 @@ test("특정 상품 검색은 1건이면 충분하다 — 시세 분포와 목�
   assert.equal(PRODUCT_MIN_SAMPLES, 1, "그게 그 상품이면 1건으로 끝이다");
 });
 
-test("추천가는 최소 마진 하한과 시장 하위 25% 중 높은 쪽이고 근거를 말한다", () => {
-  const market: MarketRow[] = [8_000, 12_000, 20_000, 30_000].map((price) => ({
+test("권장가는 비슷한 상품들이 팔리는 자리(중앙값)에 맞추고 ±5% 폭을 준다", () => {
+  // 🔴 대표님 규칙(2026-09-03): "이 상품이 1000원인데 시장에서 비슷한 상품군이 2000원에
+  //    팔린다? 그러면 1900~2100원 사이로 잡고 파는거지."
+  //    이전에는 하위 25% 에 걸었는데 그건 최저가 경쟁으로 들어가는 값이었다 —
+  //    노브랜드 상품은 "그 상품"이 아니라 "그 자리"에서 팔리므로 깎을 이유가 없다.
+  const market: MarketRow[] = [1_800, 1_900, 2_000, 2_100, 2_200].map((price) => ({
     name: "x", price, source: "danawa_live", link: null,
   }));
-  // 매입이 싸면 시장 하위 25% 가 하한보다 높다 → 시장 기준.
-  const cheap = suggestedPrice(2_000, 0, "P", market, 0.15);
-  assert.ok(cheap);
-  assert.equal(cheap!.price, 12_000);
-  assert.match(cheap!.basis, /하위 25%/);
+  const r = suggestedPrice(1_000, 0, "C", market, 0.15);
+  assert.ok(r);
+  assert.equal(r!.price, 2_000, "중앙값 자리에 건다");
+  assert.equal(r!.low, 1_900, "중앙값 −5%");
+  assert.equal(r!.high, 2_100, "중앙값 +5%");
+  assert.match(r!.basis, /중앙값 2,000원 자리에 겁니다/);
+});
 
-  // 매입이 비싸면 하한이 시장보다 높다 → 경쟁이 어렵다고 말해야 한다.
-  const pricey = suggestedPrice(15_000, 0, "P", market, 0.15);
-  assert.ok(pricey);
-  assert.ok(pricey!.price > 12_000);
-  assert.match(pricey!.basis, /가격 경쟁이 어렵습니다/);
+test("최소 마진 하한이 폭보다 높으면 가격 경쟁이 어렵다고 말한다", () => {
+  const market: MarketRow[] = [1_800, 1_900, 2_000, 2_100, 2_200].map((price) => ({
+    name: "x", price, source: "danawa_live", link: null,
+  }));
+  // 매입 1,800 이면 마진 15% 를 내려면 2,100 보다 높게 걸어야 한다.
+  const r = suggestedPrice(1_800, 0, "C", market, 0.15);
+  assert.ok(r);
+  assert.ok(r!.floor > 2_100);
+  assert.equal(r!.price, r!.floor, "하한이 우선한다 — 그 아래로 팔면 적자다");
+  assert.match(r!.basis, /가격 경쟁이 어렵습니다/);
+  assert.equal(r!.withinMarket, false);
+});
+
+test("하한이 폭 안에 있으면 low 를 하한으로 올린다 — 적자 구간을 권하지 않는다", () => {
+  const market: MarketRow[] = [1_800, 1_900, 2_000, 2_100, 2_200].map((price) => ({
+    name: "x", price, source: "danawa_live", link: null,
+  }));
+  const r = suggestedPrice(1_400, 0, "C", market, 0.15);
+  assert.ok(r);
+  assert.ok(r!.low >= r!.floor, `권장 하단(${r!.low})이 손익 하한(${r!.floor}) 아래면 안 된다`);
+});
+
+test("비교할 시장 표본이 없으면 하한만 내고 그렇게 말한다", () => {
+  const r = suggestedPrice(1_000, 0, "C", [], 0.2);
+  assert.ok(r);
+  assert.equal(r!.withinMarket, false);
+  assert.match(r!.basis, /비교할 시장 표본이 없어/);
+  assert.equal(r!.price, r!.floor);
 });
 
 test("후보가 하나도 안 닮았으면 1등을 고르지 않고 짝 없음으로 둔다", () => {

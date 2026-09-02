@@ -39,9 +39,19 @@ if (d.band) {
   console.log(`  시세밴드 ${d.band.samples.length}건 · ${d.band.low.toLocaleString()}~${d.band.high.toLocaleString()}원 (중앙 ${d.band.median.toLocaleString()}) · 매입 대비 중앙 ${d.band.ratioMedian.toFixed(1)}배`);
   for (const x of d.band.samples.slice(0, 4)) console.log(`      ${x.similarity.toFixed(2)} ${x.price.toLocaleString().padStart(8)}원  ${x.title.slice(0, 40)}`);
 }
-if (d.suggested) console.log(`  추천가 ${d.suggested.price.toLocaleString()}원 (마진 ${(d.suggested.marginRate*100).toFixed(1)}%) — ${d.suggested.basis}`);
+if (d.suggested) console.log(`  권장가 ${d.suggested.low.toLocaleString()}~${d.suggested.high.toLocaleString()}원 (권장 ${d.suggested.price.toLocaleString()} · 손익하한 ${d.suggested.floor.toLocaleString()} · 마진 ${(d.suggested.marginRate*100).toFixed(1)}%)
+          ${d.suggested.basis}`);
 console.log(`  마진 ${d.margin ? (d.margin.rate * 100).toFixed(1) + "%" : "—"} · 판매가 출처 ${d.competition?.priceSource ?? "—"} · 판매처 ${d.competition?.sellerCount ?? "—"}곳 · 쿠팡 ${d.competition?.coupangLowest?.toLocaleString() ?? "—"}`);
 console.log(`  상세재료 이미지 ${d.listing?.image ? "있음" : "없음"} · 옵션 ${d.listing?.optionCount} · 원산지 ${d.listing?.country} · 게이트 ${d.listing?.blockers.length}건`);
+if (d.supplyComparison) {
+  console.log(`  매입처 비교 ${d.supplyComparison.options.length}곳 · 최선 = ${d.supplyComparison.best?.source ?? "없음"}`);
+  for (const o of d.supplyComparison.options) {
+    const mark = o === d.supplyComparison.best ? "★" : " ";
+    console.log(`   ${mark} ${o.source.padEnd(7)} 표시 ${String(o.price).padStart(7)} → 실질 ${String(o.landedCost).padStart(7)}${o.costIsFloor ? " (하한)" : ""} · MOQ ${o.moq ?? "—"} · ${o.title.slice(0, 30)}`);
+  }
+  if (d.supplyComparison.bestReason) console.log(`     ↳ ${d.supplyComparison.bestReason}`);
+  for (const e of d.supplyComparison.excluded) console.log(`   ✗ ${e.option.source} — ${e.why}`);
+}
 console.log(`  운영 ${d.operations?.model} · 초기발주금 ${d.operations?.initialCapital.toLocaleString()}원 · 재고 ${d.operations?.inventory} (${d.operations?.stockRisk}) · 계단가 ${d.operations?.tiers.length}구간`);
 const t2 = Date.now();
 const os = await resolveOverseas(keyword, deps);

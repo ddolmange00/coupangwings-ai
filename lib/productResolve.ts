@@ -2,6 +2,12 @@ import type { DatabaseSync } from "node:sqlite";
 import { calcMargin, DEFAULT_CATEGORY_FEE } from "./margin.ts";
 import { matchSignal } from "./productMatch.ts";
 import {
+  compareSupply,
+  domesticOption,
+  overseasOption,
+  type SupplyComparison,
+} from "./supplyOptions.ts";
+import {
   DEFAULT_CUTOFFS,
   GRADE_ACTION,
   gradeByPercentile,
@@ -143,7 +149,19 @@ export interface ProductCandidate {
    * 짝을 못 찾았을 때 대신 내는 **추천 판매가**. sale 이 있으면 null.
    * 마진 확정값이 아니라 제안이다 — 같은 상품이 시장에 없기 때문이다.
    */
-  suggested: { price: number; basis: string; withinMarket: boolean; margin: number; marginRate: number } | null;
+  suggested: {
+    /** 권장 진입가 — 이 값 하나로 걸어도 된다. 밴드 중앙값에 맞춘다. */
+    price: number;
+    /** 걸 수 있는 폭. 대표님 지침: "비슷한 상품군이 2000원이면 1900~2100원 사이로 잡고 판다" */
+    low: number;
+    high: number;
+    /** 이 아래로는 최소 마진이 안 나온다. low 가 이보다 낮으면 low 를 여기로 올린다. */
+    floor: number;
+    basis: string;
+    withinMarket: boolean;
+    margin: number;
+    marginRate: number;
+  } | null;
   /**
    * 해외 매입 대안 — 국내 도매에 없거나 더 싸게 살 수 있는 경우.
    * 관세·부가세를 얹은 원가(landed)까지 계산해 둔다.
@@ -408,15 +426,30 @@ export const BAND_FLOOR = 0.25;
  *    실제로 그 값에 팔릴지는 미지수다. 화면은 "예상 마진"이 아니라 "추천가 기준"이라 불러야 한다.
  * 근거는 두 가지를 모두 만족시키는 값이다: ① 최소 마진율을 넘길 것 ② 시장 하위 25% 안에 들 것.
  */
+/** 권장가 폭 — 중앙값 기준 ±5%. 대표님 지침("2000원이면 1900~2100")을 그대로 옮긴 것이다. */
+export const PRICE_SPREAD = 0.05;
+
+/**
+ * 아무도 안 파는(=짝이 없는) 상품에 매길 **권장 판매가와 그 폭**.
+ *
+ * 🔴 규칙(대표님 2026-09-03): "이 상품이 1000원인데 시장에서 비슷한 상품군이 2000원에
+ *    팔린다? 그러면 1900~2100원 사이로 잡고 파는거지."
+ *    → **비슷한 상품들이 팔리는 자리(중앙값)에 맞춰 걸고, ±5% 폭을 준다.**
+ *
+ * 🔴 이전에는 하위 25% 지점에 걸었는데 그건 **최저가 경쟁으로 들어가는 값**이다.
+ *    노브랜드 상품은 "그 상품"이 아니라 "그 자리"에서 팔리므로, 남들이 파는 값에
+ *    맞춰 거는 것이 맞고 굳이 깎을 이유가 없다. 깎을지는 사람이 폭 안에서 정한다.
+ *
+ * 최소 마진 하한(floor)은 폭보다 우선한다 — 그 아래로 팔면 적자이기 때문이다.
+ */
 export function suggestedPrice(
   cost: number,
   shipFee: number,
   shipBearer: string,
   market: MarketRow[],
   minMarginRate: number,
-  /** 시장 분포의 어디에 걸 것인가. 조건(SourcingCriteria.sellPricePercentile)이 정한다. */
-  percentile: number = SUGGESTED_PRICE_PERCENTILE,
-): { price: number; basis: string; withinMarket: boolean } | null {
+  spread: number = PRICE_SPREAD,
+): { price: number; low: number; high: number; floor: number; basis: string; withinMarket: boolean } | null {
   if (cost <= 0) return null;
   // 최소 마진을 만족하는 하한: sell·(1−수수료) − 원가 ≥ sell·최소마진
   const borne = shipBearer === "C" ? 0 : shipFee;
@@ -427,25 +460,45 @@ export function suggestedPrice(
     shippingBearer: "C",
     categoryFeeRate: DEFAULT_CATEGORY_FEE,
   }).effectiveFeeRate;
-  const floor = (cost + borne) / Math.max(1 - feeRate - minMarginRate, 0.05);
+  const floor = Math.ceil(((cost + borne) / Math.max(1 - feeRate - minMarginRate, 0.05)) / 100) * 100;
+
+  const round = (n: number) => Math.ceil(n / 100) * 100;
 
   if (market.length < 4) {
     return {
-      price: Math.ceil(floor / 100) * 100,
-      basis: `최소 마진 ${(minMarginRate * 100).toFixed(0)}% 를 넘기는 하한 — 시장 표본이 없어 경쟁가는 못 봤습니다`,
+      price: floor,
+      low: floor,
+      high: round(floor * (1 + spread * 2)),
+      floor,
+      basis: `최소 마진 ${(minMarginRate * 100).toFixed(0)}% 하한 — 비교할 시장 표본이 없어 시세를 못 봤습니다`,
       withinMarket: false,
     };
   }
+
   const sorted = [...market].map((m) => m.price).sort((a, b) => a - b);
-  const target = sorted[Math.floor(sorted.length * percentile)];
-  const price = Math.max(floor, target);
+  const median = sorted[Math.floor(sorted.length / 2)];
+  const low = round(median * (1 - spread));
+  const high = round(median * (1 + spread));
+
+  // 하한이 폭보다 높으면 가격 경쟁이 안 된다 — 숨기지 않고 그렇게 말한다.
+  if (floor > high) {
+    return {
+      price: floor,
+      low: floor,
+      high: round(floor * (1 + spread)),
+      floor,
+      basis: `최소 마진 하한 ${floor.toLocaleString()}원이 시장 중앙값 ${median.toLocaleString()}원보다 높습니다 — 이 매입가로는 가격 경쟁이 어렵습니다`,
+      withinMarket: false,
+    };
+  }
+
   return {
-    price: Math.ceil(price / 100) * 100,
-    basis:
-      price > target
-        ? `최소 마진 ${(minMarginRate * 100).toFixed(0)}% 하한이 시장 하위 ${(percentile * 100).toFixed(0)}%(${target.toLocaleString()}원)보다 높습니다 — 가격 경쟁이 어렵습니다`
-        : `시장 ${market.length}건의 하위 ${(percentile * 100).toFixed(0)}% 지점 — 최저가 싸움은 피하면서 진입 가능한 자리입니다`,
-    withinMarket: price <= sorted[sorted.length - 1],
+    price: Math.max(median, floor),
+    low: Math.max(low, floor),
+    high,
+    floor,
+    basis: `비슷한 상품 ${market.length}건이 ${sorted[0].toLocaleString()}~${sorted[sorted.length - 1].toLocaleString()}원에 팔립니다 — 중앙값 ${median.toLocaleString()}원 자리에 겁니다`,
+    withinMarket: median <= sorted[sorted.length - 1],
   };
 }
 
@@ -711,6 +764,9 @@ function buildCandidate(
       hint && hintMargin
         ? {
             price: hint.price,
+            low: hint.low,
+            high: hint.high,
+            floor: hint.floor,
             basis: hint.basis,
             withinMarket: hint.withinMarket,
             margin: hintMargin.margin,
@@ -744,6 +800,12 @@ function buildCandidate(
 
 /** 상세 조회에서 추가로 얻는 것. 목록에는 없다. */
 export interface ProductDetail extends ProductCandidate {
+  /**
+   * 매입처 비교 — 국내 도매와 해외를 한 줄에 놓고 **가장 좋은 하나**를 강조한다.
+   * 대표님 지침: "도매매도 논외로 치지 말고 후보로 두되 가장 좋은 걸 강조."
+   * 🔴 비교는 표시가가 아니라 **실질 원가**(관세·배송비 반영)로 한다.
+   */
+  supplyComparison: SupplyComparison | null;
   /** 상세페이지를 만들려면 있어야 하는 재료 */
   listing: {
     /** 쿠팡 등록용 대표이미지(원본). 목록 썸네일은 150px 라 최소요건 미달이다. */
@@ -826,6 +888,12 @@ export async function resolveProductDetail(
     no: string;
     minMarginRate?: number;
     sellPricePercentile?: number;
+    /** 매입처 비교에 쓰는 제약. 조건(SourcingCriteria)에서 내려온다. */
+    supplyPreference?: {
+      maxMoq: number | null;
+      maxInitialCapital: number | null;
+      allow: { consign: boolean; purchase: boolean; overseas: boolean };
+    };
   },
   deps: ProductDetailDeps,
 ): Promise<Result<ProductDetail>> {
@@ -843,7 +911,16 @@ export async function resolveProductDetail(
   // 🔴 해외(Exa)는 여기서 기다리지 않는다 — 실측(2026-09-02) 57.6초로 상세 전체를 붙잡는다.
   //    시장 32.2초 · 판매처 8.2초 · 도매상세 1.0초와 지연 급이 다르다.
   //    화면이 resolveOverseas 를 따로 불러 나중에 채운다(먼저 보여줄 것을 붙잡지 않는다).
-  const found = await deps.searchMarket(d.title, keyword);
+  //    다만 **매입처 비교**에는 해외가 있어야 하므로, 조건이 해외를 허용할 때만 함께 부른다.
+  const preference = input.supplyPreference ?? {
+    maxMoq: null,
+    maxInitialCapital: null,
+    allow: { consign: true, purchase: true, overseas: true },
+  };
+  const [found, overseasForCompare] = await Promise.all([
+    deps.searchMarket(d.title, keyword),
+    preference.allow.overseas ? deps.searchOverseas(keyword) : Promise.resolve(null),
+  ]);
 
   let pair: { row: MarketRow; similarity: number } | null = null;
   let band: ProductCandidate["band"] = null;
@@ -936,6 +1013,24 @@ export async function resolveProductDetail(
   );
   const [graded] = applyProductGrades([base]);
 
+  // 🔴 매입처를 한 줄에 놓고 가장 좋은 것을 고른다. "가장 싼 것"이 아니라
+  //    **"살 수 있는 것 중 가장 싼 것"** 이다 — MOQ 1000件짜리 985원은 못 사는 가격이다.
+  const candidates = [
+    domesticOption({
+      source: input.origin === "supply" ? "도매매" : "도매꾹",
+      title: d.title,
+      url: `https://domeggook.com/${input.no}`,
+      price,
+      shipFee: d.shippingFee,
+      shipBearer: d.shippingBearer,
+      moq: d.domeMoq,
+    }),
+    ...(overseasForCompare?.ok ? overseasForCompare.data.items : [])
+      .map((o) => overseasOption(o))
+      .filter((o): o is NonNullable<typeof o> => o != null),
+  ];
+  const supplyComparison = compareSupply(candidates, preference);
+
   // 등록을 막는 것은 경고가 아니라 게이트다 — 여기서 세워 둔다.
   const blockers: string[] = [];
   if (!d.imageReusable) blockers.push("공급사가 이미지 외부 사용을 허용하지 않았습니다 — 사진을 직접 찍거나 등록 불가");
@@ -949,6 +1044,7 @@ export async function resolveProductDetail(
     ok: true,
     data: {
       ...graded,
+      supplyComparison,
       listing: {
         image: d.thumbOriginal || null,
         imageReusable: d.imageReusable,

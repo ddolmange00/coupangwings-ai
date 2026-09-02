@@ -64,7 +64,7 @@ test("🔴 모르는 것을 탈락으로 세지 않는다 — 목록 단계는 �
   const listRow = candidate({
     sale: null,
     margin: null,
-    suggested: { price: 13_200, basis: "시장 하위 25%", withinMarket: true, margin: 5_000, marginRate: 0.38 },
+    suggested: { price: 13_200, low: 13_200, high: 13_200, floor: 13_200, basis: "시장 하위 25%", withinMarket: true, margin: 5_000, marginRate: 0.38 },
     missing: [{ field: "sale", reason: "아직 정밀 조회하지 않았습니다 — 한 번에 조회하는 건수가 정해져 있어 상위부터 봅니다" }],
   });
   const v = judge(listRow, AUTO_CRITERIA);
@@ -76,7 +76,7 @@ test("조회했는데 못 찾은 것은 탈락이다 — 안 본 것과 다르�
   const searched = candidate({
     sale: null,
     margin: null,
-    suggested: { price: 13_200, basis: "x", withinMarket: true, margin: 5_000, marginRate: 0.38 },
+    suggested: { price: 13_200, low: 13_200, high: 13_200, floor: 13_200, basis: "x", withinMarket: true, margin: 5_000, marginRate: 0.38 },
     missing: [{ field: "sale", reason: "이 상품 제목으로 시장을 검색했지만 같은 상품이 없습니다" }],
   });
   const v = judge(searched, AUTO_CRITERIA);
@@ -100,6 +100,7 @@ test("등록이 막힌 상품은 조건과 무관하게 탈락이다 — 조건�
   const blocked = {
     ...candidate(),
     listing: { image: null, imageReusable: false, optionCount: 1, categoryPath: [], country: "", manufacturer: "", model: null, blockers: ["공급사가 이미지 외부 사용을 허용하지 않았습니다"] },
+    supplyComparison: null,
     operations: { model: "위탁" as const, moq: 1, initialCapital: 0, inventory: 500, tiers: [], returnShippingFee: 0, stockRisk: "낮음" as const },
   } as ProductDetail;
   const v = judge(blocked, SEARCH_CRITERIA);
@@ -110,12 +111,14 @@ test("등록이 막힌 상품은 조건과 무관하게 탈락이다 — 조건�
 test("사입 초기 발주금 상한이 걸린다 — 위탁은 0이라 항상 통과", () => {
   const base = { image: null, imageReusable: true, optionCount: 1, categoryPath: [], country: "", manufacturer: "", model: null, blockers: [] };
   const 사입 = { ...candidate({ origin: "dome" }), listing: base,
+    supplyComparison: null,
     operations: { model: "사입" as const, moq: 100, initialCapital: 500_000, inventory: 999, tiers: [], returnShippingFee: 0, stockRisk: "낮음" as const } } as ProductDetail;
   const v = judge(사입, AUTO_CRITERIA);
   assert.ok(v.failures.some((f) => f.field === "capital"), "50만원이 상한 30만원을 넘는다");
   assert.ok(v.failures.some((f) => f.field === "moq"), "최소주문 100개가 상한 10개를 넘는다");
 
   const 위탁 = { ...candidate(), listing: base,
+    supplyComparison: null,
     operations: { model: "위탁" as const, moq: 1, initialCapital: 0, inventory: 999, tiers: [], returnShippingFee: 0, stockRisk: "낮음" as const } } as ProductDetail;
   assert.equal(judge(위탁, AUTO_CRITERIA).pass, true);
 });
@@ -173,7 +176,8 @@ test("S급 추출은 2단이다 — 목록에서 좁히고 남은 것만 연다"
       return {
         ...c,
         listing: { image: "i", imageReusable: true, optionCount: 1, categoryPath: [], country: "중국", manufacturer: "", model: null, blockers: [] },
-        operations: { model: "위탁" as const, moq: 1, initialCapital: 0, inventory: 500, tiers: [], returnShippingFee: 0, stockRisk: "낮음" as const },
+        supplyComparison: null,
+    operations: { model: "위탁" as const, moq: 1, initialCapital: 0, inventory: 500, tiers: [], returnShippingFee: 0, stockRisk: "낮음" as const },
       } as ProductDetail;
     },
     { now: () => 0 },
@@ -197,10 +201,11 @@ test("열어보고 떨어지는 것도 있다 — 사진이 다르면 S급이 �
         ...c,
         sale: null,
         margin: null,
-        suggested: { price: 15_000, basis: "x", withinMarket: true, margin: 5_000, marginRate: 0.35 },
+        suggested: { price: 15_000, low: 15_000, high: 15_000, floor: 15_000, basis: "x", withinMarket: true, margin: 5_000, marginRate: 0.35 },
         missing: [{ field: "sale", reason: "제목은 닮았지만 대표이미지가 다릅니다(거리 25) — 같은 상품이 아닙니다" }],
         listing: { image: "i", imageReusable: true, optionCount: 1, categoryPath: [], country: "", manufacturer: "", model: null, blockers: [] },
-        operations: { model: "위탁" as const, moq: 1, initialCapital: 0, inventory: 500, tiers: [], returnShippingFee: 0, stockRisk: "낮음" as const },
+        supplyComparison: null,
+    operations: { model: "위탁" as const, moq: 1, initialCapital: 0, inventory: 500, tiers: [], returnShippingFee: 0, stockRisk: "낮음" as const },
       }) as ProductDetail,
     { now: () => 0 },
   );
@@ -219,7 +224,8 @@ test("여는 건수 상한에 걸린 것을 침묵하지 않는다 — 전부 �
       ({
         ...c,
         listing: { image: "i", imageReusable: true, optionCount: 1, categoryPath: [], country: "", manufacturer: "", model: null, blockers: [] },
-        operations: { model: "위탁" as const, moq: 1, initialCapital: 0, inventory: 500, tiers: [], returnShippingFee: 0, stockRisk: "낮음" as const },
+        supplyComparison: null,
+    operations: { model: "위탁" as const, moq: 1, initialCapital: 0, inventory: 500, tiers: [], returnShippingFee: 0, stockRisk: "낮음" as const },
       }) as ProductDetail,
     { maxOpen: 2, now: () => 0 },
   );

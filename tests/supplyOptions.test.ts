@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  compareSupply,
+  domesticOption,
+  overseasOption,
+  toSupplySource,
+  type SupplyOption,
+} from "../lib/supplyOptions.ts";
+
+const loose = { maxMoq: null, maxInitialCapital: null, allow: { consign: true, purchase: true, overseas: true } };
+
+test("실질 원가로 줄 세운다 — 표시가로 세우면 틀린다", () => {
+  // 해외는 관세·부가세가 붙고, 국내는 셀러가 배송비를 문다. 표시가만 보면 순서가 뒤집힌다.
+  const options: SupplyOption[] = [
+    domesticOption({ source: "도매매", title: "국내", url: "u", price: 5_900, shipFee: 3_000, shipBearer: "P", moq: 1 }),
+    overseasOption({ title: "1688", site: "1688", url: "https://1688.com/x", priceKrw: 985, landedKrw: 1_180, shippingMissing: true })!,
+  ];
+  // 표시가는 985 < 5,900 이고 실질도 1,180 < 8,900 이다 — 다만 비교는 실질로 한다.
+  assert.equal(options[0].landedCost, 8_900, "국내는 매입가 + 셀러 부담 배송비");
+  assert.equal(options[1].landedCost, 1_180, "해외는 관세 반영 원가");
+
+  const { best, bestReason } = compareSupply(options, loose);
+  assert.equal(best?.source, "1688");
+  assert.match(bestReason ?? "", /2위\(도매매/, "2등과 얼마 차이인지까지 말한다");
+  assert.match(bestReason ?? "", /하한/, "국제배송비가 빠진 값이라는 것을 숨기지 않는다");
+});
+
+test("🔴 '가장 싼 것'이 아니라 '살 수 있는 것 중 가장 싼 것'이다", () => {
+  // 1688 은 1000件 단위가 흔하다 — 못 사는 가격은 최선이 될 수 없다.
+  const options: SupplyOption[] = [
+    { source: "1688", title: "공장가", url: "u", price: 985, landedCost: 1_180, costIsFloor: true, moq: 1_000, initialCapital: 1_180_000, notes: [] },
+    domesticOption({ source: "도매매", title: "국내", url: "u", price: 5_900, shipFee: 0, shipBearer: "C", moq: 1 }),
+  ];
+  const { best, excluded } = compareSupply(options, { ...loose, maxMoq: 10 });
+  assert.equal(best?.source, "도매매", "못 사는 것이 최선이 될 수 없다");
+  assert.equal(excluded.length, 1);
+  assert.match(excluded[0].why, /최소주문 1,000개/, "왜 뺐는지를 숫자로 말한다");
+});
+
+test("초기 발주금 상한도 건다 — 싸도 돈이 묶이면 못 산다", () => {
+  const options: SupplyOption[] = [
+    { source: "1688", title: "싼데 많이 사야 함", url: "u", price: 500, landedCost: 600, costIsFloor: false, moq: 500, initialCapital: 300_000, notes: [] },
+    domesticOption({ source: "도매꾹", title: "국내", url: "u", price: 3_000, shipFee: 0, shipBearer: "C", moq: 2 }),
+  ];
+  const { best, excluded } = compareSupply(options, { ...loose, maxInitialCapital: 100_000 });
+  assert.equal(best?.source, "도매꾹");
+  assert.match(excluded[0].why, /초기 발주금 300,000원/);
+});
+
+test("위탁은 초기 발주금이 0이다 — 사입과 부담이 다르다", () => {
+  const 위탁 = domesticOption({ source: "도매매", title: "x", url: "u", price: 5_000, shipFee: 0, shipBearer: "C", moq: 3 });
+  const 사입 = domesticOption({ source: "도매꾹", title: "x", url: "u", price: 5_000, shipFee: 0, shipBearer: "C", moq: 3 });
+  assert.equal(위탁.initialCapital, 0, "위탁은 재고를 안 갖는다");
+  assert.equal(사입.initialCapital, 15_000, "매입가 × 최소주문");
+});
+
+test("착불 배송비는 우리 원가가 아니다", () => {
+  const 선불 = domesticOption({ source: "도매매", title: "x", url: "u", price: 5_000, shipFee: 3_000, shipBearer: "P", moq: 1 });
+  const 착불 = domesticOption({ source: "도매매", title: "x", url: "u", price: 5_000, shipFee: 3_000, shipBearer: "C", moq: 1 });
+  assert.equal(선불.landedCost, 8_000);
+  assert.equal(착불.landedCost, 5_000, "착불은 구매자가 낸다");
+});
+
+test("배송비를 모르면 원가가 하한이라고 표시한다 — 0으로 두고 확정하지 않는다", () => {
+  const o = domesticOption({ source: "도매매", title: "x", url: "u", price: 5_000, shipFee: null, shipBearer: "P", moq: 1 });
+  assert.equal(o.costIsFloor, true);
+  assert.match(o.notes.join(" "), /배송비가 매물에 없어/);
+});
+
+test("사이트를 우리 어휘로 판별한다 — 모르는 곳은 억지로 끼워 넣지 않는다", () => {
+  assert.equal(toSupplySource("1688", "https://detail.1688.com/x"), "1688");
+  assert.equal(toSupplySource(null, "https://www.aliexpress.com/item/1"), "알리익스프레스");
+  assert.equal(toSupplySource("Temu", "https://temu.com/x"), "테무");
+  assert.equal(toSupplySource(null, "https://alibaba.com/p"), "알리바바");
+  assert.equal(toSupplySource("타오바오", "https://item.taobao.com/x"), "타오바오");
+  assert.equal(toSupplySource("듣보사이트", "https://unknown.example/x"), null, "모르면 null — 추측해서 넣지 않는다");
+});
+
+test("원가를 못 세운 후보는 최선이 될 수 없다 — 0원이 최저가로 뽑히면 안 된다", () => {
+  const options: SupplyOption[] = [
+    overseasOption({ title: "가격 미확인", site: "temu", url: "https://temu.com/x", priceKrw: null, landedKrw: null, shippingMissing: true })!,
+    domesticOption({ source: "도매매", title: "국내", url: "u", price: 5_000, shipFee: 0, shipBearer: "C", moq: 1 }),
+  ];
+  const { best, excluded } = compareSupply(options, loose);
+  assert.equal(best?.source, "도매매");
+  assert.match(excluded[0].why, /원가를 계산하지 못했습니다/);
+});
+
+test("도매매를 논외로 치지 않는다 — 후보로 두되 최선일 때만 뽑힌다", () => {
+  // 대표님 지침: "도매매도 논외로 치기보다는 후보로 두긴 두되, 가장 좋은거를 강조."
+  const options: SupplyOption[] = [
+    domesticOption({ source: "도매매", title: "국내 싼 것", url: "u", price: 800, shipFee: 0, shipBearer: "C", moq: 1 }),
+    overseasOption({ title: "1688", site: "1688", url: "https://1688.com/x", priceKrw: 985, landedKrw: 1_180, shippingMissing: true })!,
+  ];
+  const { best, options: sorted } = compareSupply(options, loose);
+  assert.equal(best?.source, "도매매", "국내가 더 싸면 국내가 최선이다");
+  assert.equal(sorted.length, 2, "진 쪽도 목록에 남는다 — 비교를 볼 수 있어야 한다");
+});
