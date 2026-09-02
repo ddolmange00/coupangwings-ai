@@ -270,3 +270,44 @@ test("별점을 못 구했으면 나쁘다고 하지 않는다 — 다나와는 
   );
   assert.ok(!r.findings.some((x) => x.field === "quality"));
 });
+
+test("🔴 리뷰 0건짜리 확정 짝은 '팔리는 값'이 아니다 — 가짜 마진이 여기로 샌다", async () => {
+  // 실측(2026-09-03): 네이버 배선 후 확정 짝 18/18 인데 리뷰가 붙은 것은 1건뿐이었다.
+  // 도매 제목으로 검색하면 같은 도매 상품을 올린 다른 위탁셀러가 잡히고, 그들도 안 팔린다.
+  // 매입 2,200원 상품에 17,100원(7.8배) 짝이 붙었는데 리뷰 0건이었다 —
+  // 마진이 커 보여서 역마진 가드에는 안 걸린다.
+  const d = draft({
+    priceBasis: "confirmed",
+    supplyCost: 2_200,
+    price: { low: 17_100, mid: 17_100, high: 17_100, floor: 3_000 },
+    evidence: {
+      matched: { title: "같은 상품", price: 17_100, url: null, basis: "title", priceEvidence: "listed", reviewCount: 0 },
+    } as Partial<DraftEvidence> as DraftEvidence,
+  });
+  const r = await reviewDraft(d, deps({ fetchSupply: async () => ({ alive: true, price: 2_200, shipFee: 0, shipBearer: "S" }) }));
+  const f = r.findings.find((x) => /아무도 그 값에 사지 않았습니다/.test(x.says))!;
+  assert.equal(f.severity, "warning");
+  assert.equal(r.verdict, "fix", "막지는 않되 사람이 반드시 본다");
+});
+
+test("리뷰가 있는 확정 짝은 그대로 둔다 — 실제로 팔린 값이다", async () => {
+  const d = draft({
+    priceBasis: "confirmed",
+    evidence: {
+      matched: { title: "같은 상품", price: 10_000, url: null, basis: "title", priceEvidence: "sold", reviewCount: 1_377 },
+    } as Partial<DraftEvidence> as DraftEvidence,
+  });
+  const r = await reviewDraft(d, deps());
+  assert.ok(!r.findings.some((x) => /아무도 그 값에/.test(x.says)));
+});
+
+test("리뷰 수를 못 받았으면 트집잡지 않는다 — 모름은 나쁨이 아니다", async () => {
+  const d = draft({
+    priceBasis: "confirmed",
+    evidence: {
+      matched: { title: "같은 상품", price: 10_000, url: null, basis: "title", priceEvidence: "unknown", reviewCount: null },
+    } as Partial<DraftEvidence> as DraftEvidence,
+  });
+  const r = await reviewDraft(d, deps());
+  assert.ok(!r.findings.some((x) => /아무도 그 값에/.test(x.says)));
+});

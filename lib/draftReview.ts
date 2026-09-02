@@ -312,6 +312,27 @@ export async function reviewDraft(draft: ProductDraft, deps: ReviewDeps): Promis
     }
   }
 
+  // ── 확정 짝이 실제로 팔린 값인가 ──────────────────────────────────
+  /**
+   * 🔴 **"짝을 찾았다"와 "그 값에 팔린다"는 다른 말이다.**
+   *    실측(2026-09-03, 네이버 배선 후 3키워드 18건): 확정 짝이 2/18 → 18/18 로 뛰었는데
+   *    **리뷰가 붙은 것은 1건뿐**이었다. 도매 상품 제목으로 검색하면 **같은 도매 상품을 올린
+   *    다른 위탁셀러**가 잡히고, 그들도 안 팔린다. 배수가 0.4배(역마진)부터
+   *    7.8배(아무도 안 사는 값)까지 흩어진 것이 그 증거다.
+   *    7.8배는 마진이 커 보여서 **역마진 가드에도 안 걸린다** — 여기서 잡아야 한다.
+   */
+  const matched = draft.evidence.matched;
+  if (draft.priceBasis === "confirmed" && matched?.priceEvidence === "listed") {
+    findings.push({
+      severity: "warning",
+      field: "evidence",
+      says:
+        "같은 상품을 찾았지만 그 상품은 리뷰가 0건입니다 — 올라와 있을 뿐 아무도 그 값에 사지 않았습니다. " +
+        "판매가가 아니라 그 셀러의 추측입니다",
+      compared: { then: `확정가 ${won(draft.price.mid)}`, now: "판매 흔적 없음" },
+    });
+  }
+
   // ── 근거가 약한 채로 남아 있나 ────────────────────────────────────
   if (draft.priceBasis === "floor" && revisedPrice == null) {
     findings.push({

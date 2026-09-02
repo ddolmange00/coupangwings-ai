@@ -117,6 +117,19 @@ export interface ProductCandidate {
      */
     rating: number | null;
     reviewCount: number | null;
+    /**
+     * 이 가격이 **실제로 팔린 값인가**.
+     *   sold   = 리뷰가 있다 → 누군가 그 값에 샀다. 진짜 시장가다.
+     *   listed = 리뷰가 0이다 → **올라와 있을 뿐 아무도 안 샀다.** 그 셀러도 추측한 값이다.
+     *   unknown = 리뷰 수를 못 받았다(다나와 등).
+     *
+     * 🔴 실측(2026-09-03, 3키워드 18건): 네이버로 확정 짝이 2/18 → **18/18** 로 뛰었는데
+     *    그중 **리뷰가 붙은 것은 1건뿐**이었다. 도매 상품 제목 그대로 검색하면
+     *    **같은 도매 상품을 올린 다른 위탁셀러**가 잡히고, 그들도 안 팔린다.
+     *    배수도 0.4배(역마진)부터 7.8배(아무도 안 사는 값)까지 흩어졌다.
+     *    "짝을 찾았다"와 "그 값에 팔린다"는 다른 말이다 — 섞으면 없는 이익이 만들어진다.
+     */
+    priceEvidence: "sold" | "listed" | "unknown";
   } | null;
 
   /**
@@ -832,6 +845,8 @@ function buildCandidate(
           imageMatch: ctx.imageMatch ?? null,
           rating: paired.row.rating ?? null,
           reviewCount: paired.row.reviewCount ?? null,
+          priceEvidence:
+            paired.row.reviewCount == null ? "unknown" : paired.row.reviewCount > 0 ? "sold" : "listed",
         }
       : null,
     band: ctx.band,

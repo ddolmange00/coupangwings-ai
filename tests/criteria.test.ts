@@ -24,6 +24,7 @@ function candidate(over: Partial<ProductCandidate> = {}): ProductCandidate {
       imageMatch: { distance: 1, verdict: "same", reason: null },
       rating: null,
       reviewCount: null,
+      priceEvidence: "unknown" as const,
     },
     band: null,
     competition: null,
@@ -93,6 +94,7 @@ test("사진을 못 대조한 것은 탈락이 아니라 판정 불가다", () =
       imageMatch: { distance: Number.NaN, verdict: "unclear", reason: "시장 상품에 대표이미지가 없습니다" },
       rating: null,
       reviewCount: null,
+      priceEvidence: "unknown" as const,
     },
   });
   const v = judge(noPhoto, AUTO_CRITERIA);

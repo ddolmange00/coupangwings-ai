@@ -50,7 +50,7 @@ function detail(over: Partial<ProductDetail> = {}): ProductDetail {
 test("동일 상품이 확인되면 그 가격에 맞춘다 — 경쟁 상대가 정확히 그 값이다", () => {
   // 대표님 지침(2026-09-03): "동일상품 있으면 그거로 가고".
   const d = draftFrom(detail({
-    sale: { source: "danawa_live", title: "같은 것", price: 7_920, url: "u", similarity: 0.95, basis: "image", confidence: "same", via: "live", ratio: 1.3, imageMatch: { distance: 1, verdict: "same", reason: null }, rating: 4.7, reviewCount: 312 },
+    sale: { source: "danawa_live", title: "같은 것", price: 7_920, url: "u", similarity: 0.95, basis: "image", confidence: "same", via: "live", ratio: 1.3, imageMatch: { distance: 1, verdict: "same", reason: null }, rating: 4.7, reviewCount: 312, priceEvidence: "sold" },
     margin: { rate: 0.1, amount: 800, breakEven: 6_000, effectiveFeeRate: 0.1518 },
     suggested: null,
   }), "수저통", AT)!;

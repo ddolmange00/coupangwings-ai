@@ -60,7 +60,15 @@ export interface DraftSection {
 /** 판정 당시의 근거. 나중에 지금과 대조해 "아직 타당한가"를 본다. */
 export interface DraftEvidence {
   /** 같은 상품으로 확인된 시장 상품(있을 때만) */
-  matched: { title: string; price: number; url: string | null; basis: "image" | "title" } | null;
+  matched: {
+    title: string;
+    price: number;
+    url: string | null;
+    basis: "image" | "title";
+    /** 이 가격에 실제로 팔린 흔적이 있나. listed = 올라와 있을 뿐 아무도 안 샀다. */
+    priceEvidence: "sold" | "listed" | "unknown";
+    reviewCount: number | null;
+  } | null;
   /** 비슷한 상품들이 팔리던 값 */
   band: {
     low: number;
@@ -191,7 +199,14 @@ export function draftFrom(
     marginRate: detail.margin?.rate ?? detail.suggested?.marginRate ?? null,
     evidence: {
       matched: detail.sale
-        ? { title: detail.sale.title, price: detail.sale.price, url: detail.sale.url, basis: detail.sale.basis }
+        ? {
+            title: detail.sale.title,
+            price: detail.sale.price,
+            url: detail.sale.url,
+            basis: detail.sale.basis,
+            priceEvidence: detail.sale.priceEvidence,
+            reviewCount: detail.sale.reviewCount,
+          }
         : null,
       band: detail.band
         ? {
