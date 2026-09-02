@@ -1,0 +1,88 @@
+// resolveProducts 의 실제 의존 묶음 — 탐침 스크립트와 목업 생성기가 같이 쓴다.
+// 프로덕션 배선(app/api/…)이 생기면 그쪽도 이 모양을 그대로 쓴다.
+export async function realProductDeps() {
+  const dome = await import("../lib/domeggook.ts");
+  const marketSearch = await import("../lib/marketSearch.ts");
+  const exa = await import("../lib/exa.ts");
+  const fx = await import("../lib/fx.ts");
+  const importCost = await import("../lib/importCost.ts");
+
+  return {
+    searchSupply: async (keyword, market, size) => {
+      const r = await dome.searchSupply(keyword, market, size);
+      if (!r.ok) return r;
+      return {
+        ok: true,
+        data: {
+          totalCount: r.data.totalCount,
+          items: r.data.items.map((i) => ({
+            no: String(i.no),
+            title: i.title,
+            price: i.price,
+            moq: i.unitQty ?? null,
+            shipFee: i.shippingFee ?? null,
+            shipBearer: i.shippingBearer ?? null,
+            url: i.url ?? null,
+          })),
+        },
+      };
+    },
+
+    // 🔴 키워드를 앵커로 넘긴다 — 검색어 사다리가 내려가도 상품 명사를 잃지 않게.
+    searchMarket: async (title, anchor) => {
+      const r = await marketSearch.shopItemsForProduct(title, 20, undefined, anchor);
+      if (!r.ok) return { ok: false, reason: r.reason };
+      return {
+        ok: true,
+        data: {
+          source: r.data.source,
+          items: r.data.items.map((i) => ({
+            title: i.title,
+            price: i.lowestPrice,
+            link: i.link ?? null,
+            // 다나와 pcode — 이게 있어야 판매처 목록을 부를 수 있다.
+            productId: i.productId ?? null,
+          })),
+        },
+      };
+    },
+
+    // 짝지은 상품을 누가 얼마에 파는지 — 쿠팡 실판매가와 경쟁 판매처 수가 여기서 나온다.
+    fetchOffers: async (productId) => {
+      const r = await marketSearch.productOffers(productId);
+      if (!r.ok) return { ok: false, reason: r.reason };
+      return { ok: true, data: r.data };
+    },
+
+    searchOverseas: async (keyword) => {
+      const found = await exa.searchGlobal(keyword);
+      if (!found.ok) return { ok: false, reason: found.reason };
+      const table = await fx.fxTable();
+      const rate = table.ok ? table.data : null;
+      return {
+        ok: true,
+        data: found.data.items.slice(0, 6).map((item) => {
+          const converted =
+            rate && item.priceValue != null && item.currency
+              ? fx.toKrw(item.priceValue, item.currency, rate)
+              : null;
+          // 🔴 국제배송비는 알리·테무 모두 미공표라 null 로 넘긴다 — 0 으로 두면 원가가 낮게 보인다.
+          const landed =
+            converted == null
+              ? null
+              : importCost.landedCost({ priceKrw: converted.krw, shippingKrw: null, hint: keyword });
+          return {
+            title: item.name,
+            site: item.site ?? "해외",
+            url: item.url ?? "",
+            priceKrw: converted?.krw ?? null,
+            landedKrw: landed?.ok ? landed.cost : null,
+            shippingMissing: landed?.ok ? landed.shippingMissing : true,
+          };
+        }),
+      };
+    },
+
+    now: () => new Date(),
+  };
+}

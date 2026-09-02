@@ -609,6 +609,135 @@ async function danawaSearch(query: string, limit: number, fetchImpl: typeof fetc
   });
 }
 
+// ─────────────────────────────────────────────────────────────────────────
+// 상품 단위 판매처 목록 — "구글 쇼핑탭"에 해당하는 자리
+// ─────────────────────────────────────────────────────────────────────────
+
+export interface MallOffer {
+  /** 판매처 이름 — 데몬하우스·11번가 등 */
+  mall: string;
+  price: number;
+  /** 배송비. 무료면 0, 표기가 없으면 null(모름) */
+  shippingFee: number | null;
+  /** 그 판매처가 붙인 상품명 — 같은 상품인지 눈으로 확인할 수 있게 */
+  title: string | null;
+}
+
+export interface ProductOffers {
+  pcode: string;
+  offers: MallOffer[];
+  /** 배송비까지 더한 실부담 최저가 */
+  lowestTotal: number | null;
+  /** 판매처 수 = 이 상품의 직접 경쟁자 수. 상한에 걸리면 offers.length 보다 크다. */
+  sellerCount: number;
+  /**
+   * 쿠팡에 걸린 판매가 — 우리가 파는 곳이라 별도로 뽑는다.
+   * 같은 상품을 쿠팡에서 얼마에 파는지가 우리 진입가의 직접 기준이다.
+   */
+  coupang: { lowest: number; listings: number } | null;
+}
+
+/** 한 상품에 판매처가 1,000곳까지 붙는다(실측: 계산기). 화면에 쓸 만큼만 판다. */
+export const MAX_OFFERS = 60;
+
+/**
+ * 다나와 상품 페이지의 **판매처 목록**을 파싱한다.
+ *
+ * 검색 결과는 상품당 대표가 하나뿐이라 "누가 얼마에 파는지"를 모른다. 상품 페이지의
+ * 가격비교 목록이 그걸 준다 — 대표님 표현으로 "구글 검색 쇼핑탭에 판매하는 사이트랑
+ * 가격이 다 나오는" 그 화면이다. 검색으로 pcode 를 얻은 뒤 이 함수로 실판매가를 확정한다.
+ *
+ * 실측 구조(2026-09-02, pcode=30983516):
+ *   <span class="txt_logo">데몬하우스</span> … <em class="prc_c">9,900</em>원 …
+ *   <span class="ship">(배송비 3,000원)</span> … <a class="link priceCompareBuyLink">상품명
+ */
+export function parseDanawaOffers(html: string, pcode: string): ProductOffers {
+  const offers: MallOffer[] = [];
+  // diff_item 하나가 판매처 하나다.
+  for (const block of html.split(/<div class="diff_item/).slice(1)) {
+    // 🔴 판매처 이름이 두 가지로 온다: 작은 몰은 텍스트, 쿠팡·롯데ON 같은 큰 몰은 로고 이미지다.
+    //    텍스트만 읽으면 4곳 중 1곳만 잡힌다(실측 2026-09-02) — 쿠팡 실판매가를 놓친다.
+    const mall =
+      /<span class="txt_logo"[^>]*>([^<]+)</.exec(block)?.[1]?.trim() ??
+      /<img[^>]+alt=["']([^"']{1,30})["']/.exec(block)?.[1]?.trim();
+    const priceText = /<em class="prc_c"[^>]*>([\d,]+)</.exec(block)?.[1];
+    if (!mall || !priceText) continue;
+    const price = Number(priceText.replace(/,/g, ""));
+    if (!Number.isFinite(price) || price <= 0) continue;
+
+    const shipText = /<span class="ship"[^>]*>\(?([^<)]*)\)?</.exec(block)?.[1] ?? "";
+    // "무료배송"과 "표기 없음"은 다르다 — 후자를 0 으로 적으면 원가가 낮게 보인다.
+    const shipNumber = /([\d,]+)\s*원/.exec(shipText)?.[1];
+    const shippingFee = shipNumber
+      ? Number(shipNumber.replace(/,/g, ""))
+      : /무료/.test(shipText)
+        ? 0
+        : null;
+
+    // 상품명은 info_line 안의 링크에 있다. 위쪽 로고 링크에도 같은 class 가 붙으므로
+    // info_line 뒤로 잘라낸 다음 찾는다.
+    const infoLine = block.slice(block.indexOf("info_line"));
+    const title = /priceCompareBuyLink"[^>]*>\s*([^<]{4,})/.exec(infoLine)?.[1]?.trim() ?? null;
+    offers.push({ mall, price, shippingFee, title });
+  }
+
+  const totals = offers.map((o) => o.price + (o.shippingFee ?? 0));
+  const sorted = offers.sort((a, b) => a.price - b.price);
+  const coupangRows = sorted.filter((o) => /쿠팡/.test(o.mall));
+  return {
+    pcode,
+    // 판매처 수는 자르기 **전** 개수를 유지한다 — 경쟁 강도를 60 으로 축소하면 안 된다.
+    offers: sorted.slice(0, MAX_OFFERS),
+    lowestTotal: totals.length ? Math.min(...totals) : null,
+    sellerCount: offers.length,
+    coupang: coupangRows.length
+      ? { lowest: coupangRows[0].price, listings: coupangRows.length }
+      : null,
+  };
+}
+
+const DANAWA_OFFERS_ENDPOINT = "https://prod.danawa.com/info/ajax/getAllPriceCompareMallList.ajax.php";
+
+/** 상품 하나의 판매처 목록을 가져온다. 검색과 같은 robots·간격 규칙을 지킨다. */
+export async function productOffers(
+  pcode: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<MarketResult<ProductOffers>> {
+  if (!/^\d{4,}$/.test(pcode)) {
+    return { ok: false, status: null, reason: `다나와 상품번호가 아닙니다 — "${pcode}"` };
+  }
+  const robots = await fetchDanawaRobots(fetchImpl);
+  if (!robots.ok) return robots;
+  return danawaThrottle.schedule(async () => {
+    try {
+      const response = await fetchImpl(DANAWA_OFFERS_ENDPOINT, {
+        method: "POST",
+        headers: {
+          "User-Agent": HONEST_USER_AGENT,
+          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+          "Accept-Language": "ko-KR,ko;q=0.9",
+          Referer: `https://prod.danawa.com/info/?pcode=${pcode}`,
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        body: `pcode=${encodeURIComponent(pcode)}&pcodeGroup=&isOverseas=0`,
+        cache: "no-store",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      const html = await response.text();
+      if (!response.ok) {
+        return { ok: false, status: response.status, reason: `판매처 목록 조회 실패 (${response.status})`, terminal: response.status === 403 };
+      }
+      const parsed = parseDanawaOffers(html, pcode);
+      if (!parsed.offers.length) {
+        return { ok: false, status: 200, reason: "이 상품에 등록된 판매처가 없습니다" };
+      }
+      return { ok: true, data: parsed };
+    } catch (error) {
+      return { ok: false, status: null, reason: `판매처 목록 요청 실패 — ${reasonOf(error)}` };
+    }
+  });
+}
+
 /** 시장가 단일 진입점: Bright Data 파일럿 → SerpApi → robots 준수 다나와 조회. */
 export async function shopItems(query: string, display = 20): Promise<MarketResult<ShopSearchData>> {
   const settings = env();
@@ -646,7 +775,7 @@ export async function shopItems(query: string, display = 20): Promise<MarketResu
  */
 const PROMO_TOKEN =
   /^(특가|초특가|최저가|무료배송|무배|당일발송|당일출고|국내발송|사은품|증정|이벤트|세일|할인|정품|신상|신상품|신제품|묶음|도매|대박|인기|추천|핫딜|본사|공식|한정|리뉴얼|업그레이드)$/;
-export function productSearchQueries(title: string): string[] {
+export function productSearchQueries(title: string, anchor?: string): string[] {
   const tokens = title
     .replace(/[\[\](){}【】〈〉<>「」『』]/g, " ")
     .replace(/\d+\s*\+\s*\d+/g, " ") // 1+1, 2+1 …
@@ -658,11 +787,22 @@ export function productSearchQueries(title: string): string[] {
   //    "모서리보호대 코너가드 캡"은 0건. 도매꾹 제목은 동의어를 나열하는 관행이라
   //    3토큰 AND 조차 과제약이 잦다. 첫 성공에서 멈추므로 보통은 1~2회로 끝난다.
   const core = tokens.filter((t) => !/\d/.test(t));
+
+  // 🔴 앞 토큰만 잘라 내려가면 **상품 명사를 잃는다**. 실측(2026-09-02):
+  //    "모던 안심 위생 칼블럭 블랙 칼꽂이 …" 의 3토큰 사다리가 "모던 안심 위생"이 되어
+  //    다나와에서 "모던 하우스 안심 계란보관함"(유사도 0.23)을 물어 왔다.
+  //    무엇을 찾는지 아는 경우(= 이 상품이 속한 키워드)에는 그 말을 모든 단에 남긴다.
+  const keep = anchor?.replace(/\s+/g, "") ?? "";
+  const anchored =
+    keep.length >= 2 && title.replace(/\s+/g, "").includes(keep)
+      ? (list: string[]) => (list.some((t) => t.replace(/\s+/g, "") === keep) ? list : [...list, keep])
+      : (list: string[]) => list;
+
   const ladder = [
-    tokens.slice(0, 6).join(" "),
-    core.slice(0, 3).join(" "),
-    core.slice(0, 2).join(" "),
-    core.slice(0, 1).join(" "),
+    anchored(tokens.slice(0, 6)).join(" "),
+    anchored(core.slice(0, 3)).join(" "),
+    anchored(core.slice(0, 2)).join(" "),
+    anchored(core.slice(0, 1)).join(" "),
   ].map((q) => q.trim());
   return [...new Set(ladder.filter((q) => q.length >= 2))];
 }
@@ -675,8 +815,9 @@ export async function shopItemsForProduct(
   title: string,
   display = 20,
   search: (query: string, display?: number) => Promise<MarketResult<ShopSearchData>> = shopItems,
+  anchor?: string,
 ): Promise<MarketResult<ShopSearchData>> {
-  const queries = productSearchQueries(title);
+  const queries = productSearchQueries(title, anchor);
   if (queries.length === 0) {
     return { ok: false, status: null, reason: `제목에서 검색어를 만들지 못했습니다 — "${title}"` };
   }

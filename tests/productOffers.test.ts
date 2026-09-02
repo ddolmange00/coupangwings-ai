@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { parseDanawaOffers, MAX_OFFERS } from "../lib/marketSearch.ts";
+
+/**
+ * 실측 구조(2026-09-02, pcode=30983516)를 그대로 축약한 것.
+ * 🔴 판매처 이름이 두 형태로 온다 — 작은 몰은 <span class="txt_logo">텍스트,
+ *    쿠팡·롯데ON 같은 큰 몰은 <img alt="쿠팡"> 로고다. 하나만 읽으면 4곳 중 1곳만 잡힌다.
+ */
+const HTML = `
+<div class="diff_item " data-linkProduct="TT4499_1">
+  <div class="d_mall"><a class="link priceCompareBuyLink"><span class="txt_logo">데몬하우스</span></a></div>
+  <div class="d_dsc"><div class="prc_line"><a class="priceCompareBuyLink">
+    <span class="price lowest"><em class="prc_c">9,900</em>원</span></a>
+    <span class="ship">(배송비 3,000원)</span></div>
+  <div class="info_line"><a class="link priceCompareBuyLink">모벵스턴 스텐 수저통 키친 커트러리 홀더</a></div></div>
+</div>
+<div class="diff_item " data-linkProduct="TP40F_2">
+  <div class="d_mall"><a class="link priceCompareBuyLink"><img src="//img.danawa.com/x.gif" alt="쿠팡"></a></div>
+  <div class="d_dsc"><div class="prc_line"><a class="priceCompareBuyLink">
+    <span class="price "><em class="prc_c">11,860</em>원</span></a>
+    <span class="ship">(배송비 3,000원)</span></div>
+  <div class="info_line"><a class="link priceCompareBuyLink">조리도구통 모벵스턴 스텐레스 수저통</a></div></div>
+</div>
+<div class="diff_item " data-linkProduct="LOTTE_3">
+  <div class="d_mall"><a class="link priceCompareBuyLink"><img src="//img.danawa.com/y.gif" alt="롯데ON"></a></div>
+  <div class="d_dsc"><div class="prc_line"><a class="priceCompareBuyLink">
+    <span class="price "><em class="prc_c">10,900</em>원</span></a>
+    <span class="ship">무료배송</span></div>
+  <div class="info_line"><a class="link priceCompareBuyLink">모벵스턴 스텐 수저통</a></div></div>
+</div>`;
+
+test("판매처가 로고 이미지로 오든 텍스트로 오든 전부 읽는다", () => {
+  const parsed = parseDanawaOffers(HTML, "30983516");
+  assert.equal(parsed.sellerCount, 3, "텍스트만 읽으면 1곳만 잡힌다(실사고)");
+  assert.deepEqual(
+    parsed.offers.map((o) => o.mall),
+    ["데몬하우스", "롯데ON", "쿠팡"],
+    "가격 오름차순",
+  );
+});
+
+test("쿠팡 실판매가를 따로 뽑는다 — 우리가 파는 곳이라 진입가의 기준이다", () => {
+  const parsed = parseDanawaOffers(HTML, "30983516");
+  assert.equal(parsed.coupang?.lowest, 11_860);
+  assert.equal(parsed.coupang?.listings, 1);
+  // 검색 대표가는 9,900원이지만 우리 기준은 쿠팡의 11,860원이다.
+  assert.notEqual(parsed.coupang?.lowest, parsed.offers[0].price);
+});
+
+test("무료배송과 배송비 미표기를 구별한다 — 후자를 0으로 적으면 원가가 낮게 보인다", () => {
+  const parsed = parseDanawaOffers(HTML, "30983516");
+  assert.equal(parsed.offers.find((o) => o.mall === "롯데ON")!.shippingFee, 0, "무료배송은 0");
+  assert.equal(parsed.offers.find((o) => o.mall === "데몬하우스")!.shippingFee, 3_000);
+
+  const noShip = parseDanawaOffers(
+    `<div class="diff_item "><div class="d_mall"><span class="txt_logo">몰</span></div>
+     <div class="prc_line"><em class="prc_c">5,000</em>원</div></div>`,
+    "1",
+  );
+  assert.equal(noShip.offers[0].shippingFee, null, "표기가 없으면 모름이지 0이 아니다");
+});
+
+test("실부담 최저가는 배송비를 더해서 고른다", () => {
+  const parsed = parseDanawaOffers(HTML, "30983516");
+  // 데몬하우스 9,900+3,000=12,900 · 롯데ON 10,900+0=10,900 · 쿠팡 11,860+3,000=14,860
+  assert.equal(parsed.lowestTotal, 10_900, "표시가 최저(9,900)가 아니라 실부담 최저다");
+});
+
+test("판매처 수는 자르기 전 개수를 유지한다 — 경쟁 강도를 축소하지 않는다", () => {
+  const many = Array.from({ length: 120 }, (_, i) =>
+    `<div class="diff_item "><div class="d_mall"><span class="txt_logo">몰${i}</span></div>
+     <div class="prc_line"><em class="prc_c">${1_000 + i}</em>원</div></div>`,
+  ).join("");
+  const parsed = parseDanawaOffers(many, "1");
+  assert.equal(parsed.sellerCount, 120, "실측에서 한 상품에 1,000곳까지 붙었다");
+  assert.equal(parsed.offers.length, MAX_OFFERS, "표시는 상한까지만");
+});
+
+test("상품명은 판매처 링크가 아니라 info_line 에서 읽는다", () => {
+  const parsed = parseDanawaOffers(HTML, "30983516");
+  assert.match(parsed.offers.find((o) => o.mall === "쿠팡")!.title ?? "", /수저통/);
+});
