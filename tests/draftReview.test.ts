@@ -13,6 +13,7 @@ function draft(over: Partial<ProductDraft> = {}): ProductDraft {
     competition: null,
     alternatives: [],
     quality: null,
+    marketQuality: null,
     collectedAt: "2026-09-01T00:00:00.000Z",
     ...(over.evidence ?? {}),
   };
@@ -230,4 +231,42 @@ test("🔴 오래된 표본으로 가격을 옮기라 하지 않는다 — 앞�
       assert.ok(r.findings.some((f) => /지금 시세가 아닙니다/.test(f.says)), "대신 사람에게 알린다");
       assert.equal(r.verdict, "fix", "그래도 사람이 볼 일이다");
     });
+});
+
+test("🔴 별점이 낮으면 막는다 — 싸게 사도 반품으로 마진이 사라진다", async () => {
+  // 대표님 2026-09-03: "싸다고 샀다가 상품이 개판이면 걍 무조건 반품이잖아."
+  const r = await reviewDraft(
+    draft({ evidence: { marketQuality: { rating: 3.2, reviewCount: 480 } } as Partial<DraftEvidence> as DraftEvidence }),
+    deps(),
+  );
+  const f = r.findings.find((x) => x.field === "quality")!;
+  assert.equal(f.severity, "blocker");
+  assert.match(f.says, /별점 3\.2점/);
+  assert.match(f.says, /480건/);
+  assert.equal(r.verdict, "drop");
+});
+
+test("리뷰가 적으면 낮은 별점도 단정하지 않는다 — 3명 의견과 500명 의견은 다르다", async () => {
+  const r = await reviewDraft(
+    draft({ evidence: { marketQuality: { rating: 3.2, reviewCount: 4 } } as Partial<DraftEvidence> as DraftEvidence }),
+    deps(),
+  );
+  assert.equal(r.findings.find((x) => x.field === "quality")?.severity, "warning");
+  assert.notEqual(r.verdict, "drop");
+});
+
+test("별점이 좋으면 아무 말도 하지 않는다", async () => {
+  const r = await reviewDraft(
+    draft({ evidence: { marketQuality: { rating: 4.8, reviewCount: 9_112 } } as Partial<DraftEvidence> as DraftEvidence }),
+    deps(),
+  );
+  assert.ok(!r.findings.some((x) => x.field === "quality"));
+});
+
+test("별점을 못 구했으면 나쁘다고 하지 않는다 — 다나와는 안 준다", async () => {
+  const r = await reviewDraft(
+    draft({ evidence: { marketQuality: null } as Partial<DraftEvidence> as DraftEvidence }),
+    deps(),
+  );
+  assert.ok(!r.findings.some((x) => x.field === "quality"));
 });

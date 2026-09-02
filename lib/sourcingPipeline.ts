@@ -772,6 +772,10 @@ async function runMatchStage(
             source: market.data.source,
             link: x.link ?? null,
             productId: x.productId ?? null,
+            // 🔴 별점·리뷰를 여기서 버리면 자동화만 품질을 못 본다. 화면과 같은 것을 본다
+            //    (대표님 지시: "과정 정밀화 되는거도 자동화할때 적용해야해").
+            rating: x.rating ?? null,
+            reviewCount: x.reviewCount ?? null,
           }));
         const split = classifyMarket(item.title, rows, item.price, target.keyword);
         let confirmed = split.confirmed;

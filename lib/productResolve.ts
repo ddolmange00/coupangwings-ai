@@ -108,6 +108,15 @@ export interface ProductCandidate {
     via: "live" | "pool";
     /** 시장가 ÷ 매입가. 같은 상품이면 유통 구조 안에 있어야 한다 — 밖이면 화면이 경고한다. */
     ratio: number;
+    /**
+     * 이 시장 상품의 별점·리뷰 수. **null 은 나쁨이 아니라 모름**이다.
+     *
+     * 🔴 이게 있으면 "이 값에 실제로 팔리고 있다"는 증거가 된다 — 리뷰 9,112건짜리 가격은
+     *    실측된 시장가이고, 리뷰 0건짜리는 아직 아무도 안 산 희망가다.
+     *    다나와는 안 주고 네이버 공급자(SerpApi·Bright Data)만 준다(실측 2026-09-03).
+     */
+    rating: number | null;
+    reviewCount: number | null;
   } | null;
 
   /**
@@ -118,7 +127,15 @@ export interface ProductCandidate {
    * "정확한 매칭이 없으면 없는대로 최적의 가격을 세팅".
    */
   band: {
-    samples: { title: string; price: number; similarity: number; link: string | null }[];
+    samples: {
+      title: string;
+      price: number;
+      similarity: number;
+      link: string | null;
+      /** 별점·리뷰. null 은 모름 — 네이버 공급자만 준다. */
+      rating?: number | null;
+      reviewCount?: number | null;
+    }[];
     low: number;
     median: number;
     high: number;
@@ -245,7 +262,15 @@ export interface ResolveProductsDeps {
   ) => Promise<
     Result<{
       source: string;
-      items: { title: string; price: number; link: string | null; productId?: string | null }[];
+      items: {
+        title: string;
+        price: number;
+        link: string | null;
+        productId?: string | null;
+        /** 공급자가 줄 때만. null 은 모름이다 — 별점 0점·리뷰 0건과 구별한다. */
+        rating?: number | null;
+        reviewCount?: number | null;
+      }[];
     }>
   >;
   /**
@@ -318,6 +343,16 @@ export interface MarketRow {
   link: string | null;
   /** 다나와 pcode — 이게 있어야 판매처 목록을 부를 수 있다. */
   productId?: string | null;
+  /**
+   * 별점·리뷰 수. 공급자가 줄 때만 채운다 — **null 은 "나쁨"이 아니라 "모름"**이다.
+   *
+   * 🔴 대표님 지시(2026-09-03): "무조건 싸다고 좋은게 아니라 후기나 품질도 봐야해.
+   *    싸다고 샀다가 상품이 개판이면 걍 무조건 반품이잖아."
+   *    다나와·Exa 는 이 값을 안 준다(실측 2026-09-03: 다나와 상품페이지에 별점 마크업 없음 ·
+   *    Exa 칼꽂이 11건 중 0건). 네이버 공급자(SerpApi·Bright Data)만 준다.
+   */
+  rating?: number | null;
+  reviewCount?: number | null;
 }
 
 /** 이 키워드로 수집해 둔 **실제 시장 상품**들. 마진의 판매가는 여기서만 나온다. */
@@ -425,6 +460,10 @@ export function classifyMarket(
           price: x.row.price,
           similarity: x.m.similarity,
           link: x.row.link,
+          // 🔴 표본마다 "이 값이 실제로 팔린 값인가"를 남긴다. 리뷰가 많은 표본이 붙어 있는
+          //    밴드는 희망가가 아니라 실측 시세다. null 은 모름(다나와는 안 준다).
+          rating: x.row.rating ?? null,
+          reviewCount: x.row.reviewCount ?? null,
         })),
       low: prices[0],
       median: prices[Math.floor(prices.length / 2)],
@@ -791,6 +830,8 @@ function buildCandidate(
           via,
           ratio: price > 0 ? sellPrice / price : 0,
           imageMatch: ctx.imageMatch ?? null,
+          rating: paired.row.rating ?? null,
+          reviewCount: paired.row.reviewCount ?? null,
         }
       : null,
     band: ctx.band,
@@ -974,6 +1015,8 @@ export async function resolveProductDetail(
         source: found.data.source,
         link: i.link,
         productId: i.productId ?? null,
+        rating: i.rating ?? null,
+        reviewCount: i.reviewCount ?? null,
       }));
     // 확정 짝과 시세 밴드를 함께 받는다 — 어중간한 후보를 "그 상품"이라 부르지 않는다.
     const split = classifyMarket(d.title, rows, price, keyword);

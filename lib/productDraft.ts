@@ -77,8 +77,17 @@ export interface DraftEvidence {
   competition: { sellerCount: number; coupangLowest: number | null } | null;
   /** 매입처 비교에서 진 후보들. 최선이 품절나면 여기서 고른다. */
   alternatives: { source: string; landedCost: number; url: string }[];
-  /** 품질 신호(없으면 null). 지금은 대부분 null 이다 — 소스가 없다(실측 2026-09-03). */
+  /** **매입처**의 품질 신호(없으면 null). 해외 매입 별점은 아직 소스가 없다(실측 2026-09-03). */
   quality: { rating: number | null; reviewCount: number | null } | null;
+  /**
+   * **시장에서 확인된 같은 상품**의 별점·리뷰. 짝이 확정됐을 때만 채운다.
+   *
+   * 🔴 quality(매입처)와 다른 축이다. 이건 **우리가 팔 바로 그 상품이 시장에서 어떻게 받아들여지나**다 —
+   *    별점이 낮으면 싸게 사도 반품으로 돌아온다(대표님 2026-09-03: "싸다고 샀다가 상품이
+   *    개판이면 걍 무조건 반품이잖아"). 리뷰 수는 그 가격이 실제로 팔린 값이라는 증거이기도 하다.
+   *    네이버 공급자(SerpApi·Bright Data)만 준다 — 다나와는 안 준다.
+   */
+  marketQuality: { rating: number | null; reviewCount: number | null } | null;
   /** 이 근거를 언제 모았나. 재검증이 "며칠 전 값"인지 알아야 한다. */
   collectedAt: string;
 }
@@ -203,6 +212,12 @@ export function draftFrom(
         .slice(0, 5)
         .map((o) => ({ source: o.source, landedCost: o.landedCost, url: o.url })),
       quality: best ? { rating: best.rating, reviewCount: best.reviewCount } : null,
+      // 🔴 별점·리뷰가 **둘 다 없으면** 담지 않는다. 빈 껍데기를 담으면 검수가
+      //    "품질 확인함"으로 오해한다 — 없는 것은 없다고 남긴다.
+      marketQuality:
+        detail.sale && (detail.sale.rating != null || detail.sale.reviewCount != null)
+          ? { rating: detail.sale.rating, reviewCount: detail.sale.reviewCount }
+          : null,
       collectedAt: at,
     },
     sections: null,

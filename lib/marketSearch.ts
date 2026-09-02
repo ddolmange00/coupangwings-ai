@@ -35,6 +35,16 @@ export interface ShopItem {
   channel?: ShopChannel;
   /** 공급자가 줄 때만 채운다. 미수집은 0이 아니라 NULL(모름) — 신규 상품(리뷰 0)과 다른 정보다. */
   reviewCount?: number | null;
+  /**
+   * 별점(5점 만점). 🔴 **이번 세션에서 "어느 소스에서도 못 구한다"고 실측한 품질 신호가 이것이다**
+   * (2026-09-03: 다나와 상품페이지에 별점 마크업 없음 · Exa 구조화 추출 칼꽂이 11건 중 0건 ·
+   * 보냉가방 19건 중 1건). SerpApi 네이버 shopping_results 는 rating·reviews 를 준다
+   * (1차 문서 serpapi.com/naver-shopping-results 확인).
+   * 대표님 지시(2026-09-03): "무조건 싸다고 좋은게 아니라 후기나 품질도 봐야해."
+   */
+  rating?: number | null;
+  /** 배송비. free_shipping 이면 0. 모르면 null — 0(무료)과 구별한다. */
+  shippingFee?: number | null;
 }
 
 export interface ProviderAttempt {
@@ -208,6 +218,9 @@ function assignedObject(html: string, marker: string): unknown | null {
 function normalizeNaverProduct(value: Record<string, unknown>): ShopItem | null {
   const title = cleanText(value.productName ?? value.title);
   const lowestPrice = [
+    // 🔴 coupon_price 는 SerpApi 가 주는 **실제 지불가**다(1차 문서 예시: price 69,900 ·
+    //    coupon_price 68,900). 이걸 안 보면 경쟁 가격을 실제보다 높게 잡는다.
+    value.coupon_price,
     value.discountedSalePrice,
     value.couponDiscountedPrice,
     value.discountedKRWSalePrice,
@@ -226,18 +239,36 @@ function normalizeNaverProduct(value: Record<string, unknown>): ShopItem | null 
     nestedString(images[0], "imageUrl") ||
     String(value.thumbnail ?? value.image ?? value.imageUrl ?? "");
   const productId = String(value.nvMid ?? value.productId ?? value.product_id ?? "");
+  // 🔴 `??` 를 쓰면 안 된다. nestedString 은 못 찾을 때 **빈 문자열**을 주는데 그건 nullish 가
+  //    아니라서 체인이 거기서 끊긴다 — 그래서 SerpApi 의 `stores`(판매처명)가 한 번도
+  //    읽히지 않았다(실측 2026-09-03: mallName 이 항상 ""). 빈 값은 건너뛰어야 한다.
   const mallName = cleanText(
-    value.mallName ??
-      nestedString(value.channel, "channelName") ??
-      value.stores ??
-      value.seller ??
+    [
+      value.mallName,
+      nestedString(value.channel, "channelName"),
+      value.stores,
+      value.seller,
       value.source,
+    ]
+      .map((c) => (typeof c === "string" ? c.trim() : c))
+      .find((c) => c != null && c !== ""),
   );
   const channelHint = [link, String(value.mallProductUrl ?? ""), mallName].filter(Boolean).join("\n");
   const inferredChannel = classifyShopChannel({ mallName, link: channelHint });
-  const reviewCount = [value.reviewCount, value.reviewTotal, value.ratingReviewCount]
-    .map((candidate) => (typeof candidate === "number" && Number.isFinite(candidate) ? candidate : null))
-    .find((candidate) => candidate != null) ?? null;
+  const num = (...candidates: unknown[]): number | null =>
+    candidates
+      .map((c) => (typeof c === "number" && Number.isFinite(c) ? c : null))
+      .find((c) => c != null) ?? null;
+
+  // 🔴 SerpApi 는 `reviews`·`rating` 이라 부른다. reviewCount 계열만 보면 **리뷰 수가 통째로 버려진다**
+  //    (1차 문서 serpapi.com/naver-shopping-results). 네이버 내부 JSON 은 reviewCount 계열을 쓰므로
+  //    양쪽 이름을 다 받는다.
+  const reviewCount = num(value.reviewCount, value.reviewTotal, value.ratingReviewCount, value.reviews);
+  const rawRating = num(value.rating, value.averageReviewScore, value.reviewScore);
+  // 5점 만점 밖의 값은 다른 척도(100점 등)라 그대로 못 쓴다 — 지어내느니 모른다고 한다.
+  const rating = rawRating != null && rawRating > 0 && rawRating <= 5 ? rawRating : null;
+  const shippingFee = value.free_shipping === true ? 0 : num(value.shipping, value.deliveryFee);
+
   return {
     title,
     link,
@@ -248,6 +279,8 @@ function normalizeNaverProduct(value: Record<string, unknown>): ShopItem | null 
     // 이 파서는 네이버 공급자 응답만 받는다. 링크 근거가 없을 때도 출처는 네이버다.
     channel: inferredChannel === "other" ? "naver" : inferredChannel,
     reviewCount,
+    rating,
+    shippingFee,
   };
 }
 

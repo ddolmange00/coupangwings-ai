@@ -95,6 +95,14 @@ export const MATERIAL_SHIFT = 0.1;
 export const MIN_MARGIN_RATE = 0.1;
 /** 저장된 표본이 이보다 오래되면 경고한다. 그 아래는 참고로만 남긴다. */
 export const STALE_DAYS = 7;
+/**
+ * 이 아래 별점이면 팔지 않는다. 쿠팡 반품은 대부분 판매자 부담이라 **마진을 통째로 먹는다**.
+ * 🔴 4.0 은 온라인 쇼핑에서 낮은 축이다 — 대부분의 상품이 4.5 위에 몰려 있어서
+ *    4.0 미만은 실제로 문제가 있다는 신호로 읽힌다.
+ */
+export const POOR_RATING = 4.0;
+/** 별점을 믿으려면 필요한 리뷰 수. 3명이 준 2점과 500명이 준 2점은 다른 정보다. */
+export const QUALITY_MIN_REVIEWS = 30;
 
 /**
  * 카피가 쓰면 안 되는 말. 🔴 확인되지 않은 표현은 표시광고법 문제이고 쿠팡에서는 제재다.
@@ -282,6 +290,25 @@ export async function reviewDraft(draft: ProductDraft, deps: ReviewDeps): Promis
       failures.push(...doubt.failures.map((f) => `밴드 검사 — ${f}`));
     } catch (error) {
       failures.push(`밴드 검사 실패 — ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  // ── 품질 신호가 나쁜가 ────────────────────────────────────────────
+  // 🔴 대표님 2026-09-03: "싸다고 샀다가 상품이 개판이면 걍 무조건 반품이잖아."
+  //    마진이 남아도 별점이 낮으면 반품으로 다 토해낸다.
+  const mq = draft.evidence.marketQuality;
+  if (mq?.rating != null) {
+    // 리뷰가 적으면 별점 자체를 못 믿는다 — 낮은 별점도 몇 명 의견인지에 따라 무게가 다르다.
+    const trusted = (mq.reviewCount ?? 0) >= QUALITY_MIN_REVIEWS;
+    if (mq.rating < POOR_RATING) {
+      findings.push({
+        severity: trusted ? "blocker" : "warning",
+        field: "quality",
+        says:
+          `시장에서 별점 ${mq.rating.toFixed(1)}점입니다(리뷰 ${(mq.reviewCount ?? 0).toLocaleString("ko-KR")}건)` +
+          (trusted ? " — 반품으로 마진이 사라집니다" : " — 리뷰가 적어 단정은 못 하지만 확인이 필요합니다"),
+        compared: null,
+      });
     }
   }
 

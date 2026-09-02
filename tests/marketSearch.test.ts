@@ -50,6 +50,8 @@ test("Bright Data raw 네이버 응답의 INITIAL_STATE를 안전하게 정규�
     productId: "123456",
     channel: "naver",
     reviewCount: null,
+    rating: null,
+    shippingFee: null,
   });
 });
 
@@ -230,4 +232,81 @@ test("shopItemsForProduct: 첫 검색어가 0건이면 짧은 검색어로 내�
   });
   assert.equal(stopped.ok, false);
   assert.equal(terminalTried.length, 1, "terminal 실패는 재시도해도 같으므로 사다리를 멈춘다");
+});
+
+test("🔴 SerpApi 실제 응답 형태 그대로 — rating·reviews·shipping·coupon_price 를 버리지 않는다", () => {
+  // 1차 문서(serpapi.com/naver-shopping-results)의 예시 페이로드 그대로다.
+  // 🔴 SerpApi 는 리뷰 수를 `reviews` 라 부르는데 파서가 reviewCount 계열만 봐서 통째로 버리고 있었다.
+  //    rating 은 받을 자리조차 없었다 — 이번 세션에서 "어느 소스에서도 못 구한다"고 실측한
+  //    바로 그 품질 신호다(다나와 별점 마크업 없음 · Exa 칼꽂이 11건 중 0건).
+  const items = parseSerpApiResponse({
+    shopping_results: [
+      {
+        position: 1,
+        title: "네스카페 돌체구스토 캡슐커피 아메리카노 12개입 외 5종",
+        link: "https://cr3.shopping.naver.com/v2/bridge/searchGate?nv_mid=88048418020",
+        thumbnail: "https://shopping-phinf.pstatic.net/x.jpg",
+        old_price: 8_490,
+        price: 7_990,
+        shipping: 3_000,
+        rating: 4.86,
+        reviews: 9_112,
+        stores: "네슬레공식몰",
+      },
+      {
+        position: 2,
+        title: "스타벅스 네스프레소 캡슐 대표5종2세트",
+        price: 69_900,
+        coupon_price: 68_900,
+        free_shipping: true,
+        rating: 4.92,
+        reviews: 50_000,
+        stores: "네슬레공식몰",
+      },
+      { position: 3, title: "달구네커피 오달구 블렌드 1Kg", price: 22_000, shipping: 3_000, stores: "달구네커피" },
+    ],
+  });
+  assert.equal(items.length, 3);
+
+  assert.equal(items[0].rating, 4.86);
+  assert.equal(items[0].reviewCount, 9_112);
+  assert.equal(items[0].shippingFee, 3_000);
+  assert.equal(items[0].mallName, "네슬레공식몰");
+
+  // 🔴 쿠폰가가 실제 지불가다. 안 보면 경쟁 가격을 실제보다 높게 잡는다.
+  assert.equal(items[1].lowestPrice, 68_900, "coupon_price 를 쓴다");
+  assert.equal(items[1].shippingFee, 0, "free_shipping 은 0원이다");
+
+  // 별점·리뷰가 없는 상품은 0이 아니라 모름이다 — 신규 상품(리뷰 0)과 구별해야 한다.
+  assert.equal(items[2].rating, null);
+  assert.equal(items[2].reviewCount, null);
+  assert.equal(items[2].shippingFee, 3_000);
+});
+
+test("5점 척도 밖의 별점은 버린다 — 다른 척도를 5점처럼 쓰지 않는다", () => {
+  const items = parseSerpApiResponse({
+    shopping_results: [
+      { title: "100점 척도", price: 1_000, rating: 92 },
+      { title: "정상", price: 1_000, rating: 4.3 },
+      { title: "0점", price: 1_000, rating: 0 },
+    ],
+  });
+  assert.equal(items[0].rating, null, "92 를 별점 5점 만점으로 읽으면 안 된다");
+  assert.equal(items[1].rating, 4.3);
+  assert.equal(items[2].rating, null, "0 은 '별점 없음'이지 최악이 아니다");
+});
+
+test("🔴 판매처명을 읽는다 — 빈 문자열이 nullish 체인을 끊고 있었다", () => {
+  // nestedString 은 못 찾으면 "" 를 주는데 그건 nullish 가 아니라서 `??` 가 거기서 멈췄다.
+  // 그래서 SerpApi 의 `stores` 가 한 번도 안 읽혔다(mallName 이 항상 "").
+  const [item] = parseSerpApiResponse({
+    shopping_results: [{ title: "상품", price: 1_000, stores: "네슬레공식몰" }],
+  });
+  assert.equal(item.mallName, "네슬레공식몰");
+
+  // mallName 이 있으면 그쪽이 우선이다.
+  const [naver] = parseSerpApiResponse({
+    shopping_results: [{ title: "상품", price: 1_000, mallName: "공식몰", stores: "무시됨" }],
+  });
+  assert.equal(naver.mallName, "공식몰");
 });

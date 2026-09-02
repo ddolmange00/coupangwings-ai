@@ -52,6 +52,9 @@ ${title}`,
             link: i.link ?? null,
             // 다나와 pcode — 이게 있어야 판매처 목록을 부를 수 있다.
             productId: i.productId ?? null,
+            // 별점·리뷰는 네이버 공급자만 준다. 없으면 null(모름)로 그대로 넘긴다.
+            rating: i.rating ?? null,
+            reviewCount: i.reviewCount ?? null,
           })),
         },
       };

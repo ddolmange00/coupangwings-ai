@@ -15,7 +15,7 @@ const draft = (over: Partial<ProductDraft> = {}): ProductDraft => ({
   priceBasis: "band",
   price: { low: 1_900, mid: 2_000, high: 2_100, floor: 1_400 },
   marginRate: 0.2,
-  evidence: { matched: null, band: null, competition: null, alternatives: [], quality: null, collectedAt: "2026-09-03" },
+  evidence: { matched: null, band: null, competition: null, alternatives: [], quality: null, marketQuality: null, collectedAt: "2026-09-03" },
   sections: null,
   status: "draft",
   reviewNotes: null,

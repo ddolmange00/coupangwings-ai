@@ -71,6 +71,9 @@ function deps(): ProductDetailDeps {
             price: i.lowestPrice,
             link: i.link ?? null,
             productId: i.productId ?? null,
+            // 별점·리뷰는 네이버 공급자만 준다. 없으면 null(모름)로 그대로 넘긴다.
+            rating: i.rating ?? null,
+            reviewCount: i.reviewCount ?? null,
           })),
         },
       };
