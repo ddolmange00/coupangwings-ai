@@ -162,3 +162,51 @@ test("🔴 검수가 '확인 못 함'으로 남긴 것이 러너 요약에 올�
   );
   database.close();
 });
+
+test("🔴 LLM 이 한 번 죽으면 그 실행에서는 다시 부르지 않는다", async () => {
+  // 실측(2026-09-03): Ollama 무응답 상태에서 카피 180초 + 밴드검사 180초씩 기다렸다 —
+  // 상품 한 건에 6분이 날아간다. 죽은 줄 알면서 계속 부르는 것은 "매끄럽게"의 반대다.
+  const database = db();
+  let calls = 0;
+  const r = await runSourcing(database, { keyword: "수저통", take: 2 }, deps({
+    searchSupply: async () => ({
+      ok: true,
+      data: { totalCount: 2, items: [SUPPLY as never, { ...SUPPLY, no: "2" } as never] },
+    }),
+    write: async () => { calls += 1; throw new Error("Ollama 타임아웃"); },
+  }));
+  assert.equal(r.drafted, 2, "초안은 둘 다 나온다");
+  assert.equal(calls, 1, `죽은 뒤에도 ${calls}번 불렀다 — 한 번이어야 한다`);
+  assert.ok(r.failures.some((f) => /건너뜁니다/.test(f)), JSON.stringify(r.failures));
+  database.close();
+});
+
+test("밴드 검사가 전부 실패해도 같은 회로 차단기를 탄다", async () => {
+  const database = db();
+  let asked = 0;
+  await runSourcing(database, { keyword: "수저통", take: 2 }, deps({
+    searchSupply: async () => ({
+      ok: true,
+      data: { totalCount: 2, items: [SUPPLY as never, { ...SUPPLY, no: "2" } as never] },
+    }),
+    // 확정 짝 없이 **밴드만** 서게 한다 — doubtBand 는 밴드가 있어야 불린다.
+    searchMarket: async () => ({
+      ok: true,
+      data: {
+        source: "brightdata_naver",
+        items: [
+          { title: "스텐 수저통 물빠짐 2구형", price: 11_000, link: null, reviewCount: 120 },
+          { title: "스텐 수저통 걸이형 대형", price: 13_000, link: null, reviewCount: 90 },
+          { title: "스텐 수저통 사각 물빠짐", price: 12_500, link: null, reviewCount: 200 },
+          { title: "스텐 수저통 원형 보관", price: 12_000, link: null, reviewCount: 60 },
+        ],
+      },
+    }),
+    doubtBand: async () => {
+      asked += 1;
+      return { suspect: [], failures: ["Ollama 타임아웃"] };
+    },
+  }));
+  assert.equal(asked, 1, `죽은 뒤에도 ${asked}번 물었다`);
+  database.close();
+});

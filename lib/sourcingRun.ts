@@ -104,6 +104,32 @@ export async function runSourcing(
   const steps: RunStep[] = [];
   const failures: string[] = [];
 
+  /**
+   * 🔴 **LLM 이 한 번 죽으면 그 실행에서는 다시 부르지 않는다.**
+   *    실측(2026-09-03): Ollama 가 `/api/chat` 에 무응답이라 카피 180초 + 밴드검사 180초씩
+   *    타임아웃을 기다렸다 — 상품 한 건에 6분이 그냥 날아간다. 죽은 줄 아는데 계속 부르는 것은
+   *    "매끄럽게"의 반대다. 한 번 실패하면 그 사실을 한 줄로 남기고 건너뛴다.
+   */
+  let llmDead: string | null = null;
+  const guardedWrite: CopyDeps["write"] = async (system, user) => {
+    if (llmDead) throw new Error(`LLM 을 건너뜁니다 — ${llmDead}`);
+    try {
+      return await deps.write(system, user);
+    } catch (error) {
+      llmDead = error instanceof Error ? error.message : String(error);
+      throw error;
+    }
+  };
+  const guardedDoubt: RunDeps["doubtBand"] = deps.doubtBand
+    ? async (title, samples) => {
+        if (llmDead) return { suspect: [], failures: [`LLM 을 건너뜁니다 — ${llmDead}`] };
+        const r = await deps.doubtBand!(title, samples);
+        // doubtBand 는 던지지 않고 failures 로 알린다 — 전부 실패면 LLM 이 죽은 것이다.
+        if (r.suspect.length === 0 && r.failures.length > 0) llmDead = r.failures[0];
+        return r;
+      }
+    : undefined;
+
   const list = await resolveProducts(
     db,
     { keyword, limit: 60, minMarginRate: input.minMarginRate ?? 0 },
@@ -165,7 +191,9 @@ export async function runSourcing(
     }
 
     // 🔴 카피가 실패해도 초안은 산다. 사실 조각만으로도 사람이 검토하고 손으로 쓸 수 있다.
-    const built = await buildSections(draft, factsFrom(detail.data, { main, detail: pictures }), deps);
+    const built = await buildSections(draft, factsFrom(detail.data, { main, detail: pictures }), {
+      write: guardedWrite,
+    });
     if (built.sections.length) saveSections(db, draft.id, built.sections);
     if (built.reason) failures.push(`${row.title.slice(0, 20)} — ${built.reason}`);
 
@@ -207,7 +235,7 @@ export async function runSourcing(
           if (confirmed) return { median: confirmed.row.price, sampleN: 1 };
           return band ? { median: band.median, sampleN: band.samples.length } : null;
         },
-        doubtBand: deps.doubtBand,
+        doubtBand: guardedDoubt,
         now: deps.now,
       });
       step.review = review;

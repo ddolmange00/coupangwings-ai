@@ -35,13 +35,13 @@ const deps = {
     return r.data;
   },
   write: async (system, user) => {
-    const r = await llmChat(system, [{ role: "user", content: user }], { numPredict: 300, temperature: 0.2 });
+    const r = await llmChat(system, [{ role: "user", content: user }], { numPredict: 300, temperature: 0.2, timeoutMs: 45_000 });
     return r.text;
   },
   doubtBand: async (title, samples) => {
     const d = await doubtBand(title, samples, {
       ask: async (system, user) => {
-        const r = await llmChat(system, [{ role: "user", content: user }], { numPredict: 120, temperature: 0 });
+        const r = await llmChat(system, [{ role: "user", content: user }], { numPredict: 120, temperature: 0, timeoutMs: 30_000 });
         return r.text;
       },
     });
