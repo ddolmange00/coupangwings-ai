@@ -7,7 +7,8 @@ process.env.KAIBRA_CONFIG_DIR = root;
 process.env.KAIBRA_DATA_DIR = path.join(root, "data");
 
 const { resolveProducts, resolveProductDetail } = await import("../lib/productResolve.ts");
-const { AUTO_CRITERIA, extractTopProducts, loadCriteria } = await import("../lib/criteria.ts");
+const { AUTO_CRITERIA, extractTopProducts } = await import("../lib/criteria.ts");
+const { loadCriteria } = await import("../lib/criteriaStore.ts");
 const { realProductDeps } = await import("./productDeps.mjs");
 
 const db = new DatabaseSync(path.join(root, "data", "sourcing.db"), { readOnly: true });
@@ -15,7 +16,7 @@ const deps = await realProductDeps();
 const keyword = process.argv[2] ?? "칼꽂이";
 const maxOpen = Number(process.argv[3] ?? 3);
 
-const criteria = await loadCriteria("auto");
+const criteria = loadCriteria("auto");
 console.log(`조건(auto): 마진 ${(criteria.minMarginRate*100).toFixed(0)}%↑ · 매입 ${criteria.cost.min?.toLocaleString()}~${criteria.cost.max?.toLocaleString()} · 근거 ${criteria.evidence} · 등급 ${criteria.minGrade}↑ · MOQ ${criteria.maxMoq}↓`);
 
 const t0 = Date.now();

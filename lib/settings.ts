@@ -113,6 +113,11 @@ export function readSettings(): Settings {
       sourcingFocus: normalizedFocus(j),
       llmClassifyLimit: normalizedClassifyLimit(j),
       adCvr: normalizedAdCvr(j),
+      // 🔴 여기 안 적으면 저장은 되는데 되읽을 때 사라진다. readSettings 는 아는 필드만
+      //    골라 새 객체를 만들기 때문이다 — 실사고(2026-09-02): 조건을 저장하고 새로고침하면
+      //    기본값으로 돌아갔다. 필드를 늘릴 때 **쓰기와 읽기를 같이** 고쳐야 한다.
+      autoCriteria: j.autoCriteria,
+      searchCriteria: j.searchCriteria,
     };
   } catch {
     // 파일이 없거나 깨졌다 — 기본값으로 가되 updatedAt=null 로 "미설정"임을 알린다

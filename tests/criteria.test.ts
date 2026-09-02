@@ -229,3 +229,57 @@ test("여는 건수 상한에 걸린 것을 침묵하지 않는다 — 전부 �
     "자른 것을 말하지 않으면 '후보가 2건뿐'으로 오독된다",
   );
 });
+
+test("조건 화면과 자동화가 같은 judge 를 부른다 — 규칙을 옮겨 적으면 갈라진다", async () => {
+  // 🔴 이 세션의 실사고: 화면만 고치고 자동화는 옛 매처를 쓰고 있었다.
+  //    lib/criteria.ts 가 **타입 import 만** 갖는 것이 클라이언트에서 그대로 쓰이는 조건이다 —
+  //    node 전용 모듈이 정적으로 딸려 오면 번들이 깨지고, 그러면 화면이 규칙을 베끼게 된다.
+  const fs = await import("node:fs");
+  const source = fs.readFileSync(new URL("../lib/criteria.ts", import.meta.url), "utf-8");
+  const staticImports = [...source.matchAll(/^import\s+(?!type\b)[^;]+from\s+["']([^"']+)["']/gm)].map((m) => m[1]);
+  assert.deepEqual(staticImports, [], `값 import 가 있으면 클라이언트에서 못 쓴다 — ${staticImports.join(", ")}`);
+
+  // 🔴 동적 import 로 감추는 것도 안 된다. Turbopack 은 `await import()` 도 추적해 번들에 끌어온다 —
+  //    실사고(2026-09-02): settings.ts 를 동적으로 부르던 것 때문에 조건 화면이
+  //    "the chunking context does not support external modules (request: node:fs)" 로 500 이 났다.
+  //    감추는 것으로는 안 되고 **파일을 나눠야** 한다(lib/criteriaStore.ts 로 분리).
+  const dynamicImports = [...source.matchAll(/await import\(["']([^"']+)["']\)/g)].map((m) => m[1]);
+  assert.deepEqual(dynamicImports, [], `동적 import 도 번들에 딸려 온다 — ${dynamicImports.join(", ")}`);
+  assert.doesNotMatch(source, /node:(fs|sqlite|path)/, "node 전용 모듈이 보이면 안 된다");
+
+  // 저장소는 서버 전용 파일에 있고, 거기서는 settings 를 정적으로 부른다.
+  const store = fs.readFileSync(new URL("../lib/criteriaStore.ts", import.meta.url), "utf-8");
+  assert.match(store, /from "\.\/settings\.ts"/, "저장소가 조건에서 갈라져 있어야 한다");
+});
+
+test("한계 이득이 0이면 그 조건만 풀어선 소용없다 — 화면이 그걸 말해야 한다", () => {
+  // 두 조건에 동시에 걸린 상품: 등급도 낮고 매입가도 비싸다.
+  const both = candidate({
+    grade: "D",
+    score: 20,
+    supply: { no: "1", price: 900_000, moq: 1, shipFee: 0, shipBearer: "P", url: "u" },
+  });
+  const base = applyCriteria([both], AUTO_CRITERIA).passed.length;
+  const onlyGrade = applyCriteria([both], { ...AUTO_CRITERIA, minGrade: null }).passed.length;
+  const onlyCost = applyCriteria([both], { ...AUTO_CRITERIA, cost: { min: null, max: null } }).passed.length;
+  assert.equal(base, 0);
+  assert.equal(onlyGrade - base, 0, "등급만 풀어도 매입가에 걸려 안 는다");
+  assert.equal(onlyCost - base, 0, "매입가만 풀어도 등급에 걸려 안 는다");
+
+  // 둘 다 풀어야 통과한다 — 차단 건수만 보면 이걸 모른다.
+  const bothRelaxed = applyCriteria([both], { ...AUTO_CRITERIA, minGrade: null, cost: { min: null, max: null } });
+  assert.equal(bothRelaxed.passed.length, 1);
+});
+
+test("저장한 조건이 되읽힌다 — 계약에 넣고 쓰기만 배선하면 조용히 사라진다", async () => {
+  // 🔴 실사고(2026-09-02): Settings 에 autoCriteria 를 넣고 writeCriteria 도 만들었는데
+  //    readSettings 가 **아는 필드만 골라 새 객체를 만드는** 구조라 되읽을 때 사라졌다.
+  //    저장은 ok:true 를 내는데 새로고침하면 기본값으로 돌아갔다 —
+  //    필드를 늘릴 때 쓰기와 읽기를 같이 고쳐야 한다.
+  const fs = await import("node:fs");
+  const source = fs.readFileSync(new URL("../lib/settings.ts", import.meta.url), "utf-8");
+  const returned = source.slice(source.indexOf("export function readSettings"), source.indexOf("export function writeSettings"));
+  for (const field of ["autoCriteria", "searchCriteria"]) {
+    assert.ok(returned.includes(field), `readSettings 가 ${field} 를 돌려주지 않으면 저장이 무의미하다`);
+  }
+});

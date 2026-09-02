@@ -277,22 +277,6 @@ export function normalizeCriteria(raw: unknown, base: SourcingCriteria): Sourcin
   };
 }
 
-/**
- * 저장된 조건을 읽는다. 없거나 깨졌으면 기본값 — 조건이 없어서 조회가 죽지는 않는다.
- * 🔴 자동화와 검색이 **다른 기본값**을 갖는다: 자동은 조이고(잘못 뽑는 비용이 크다)
- *    검색은 푼다(사람이 보면서 고른다). 계약은 하나, 값은 두 벌이다.
- */
-export async function loadCriteria(which: "auto" | "search"): Promise<SourcingCriteria> {
-  const base = which === "auto" ? AUTO_CRITERIA : SEARCH_CRITERIA;
-  try {
-    const { readSettings } = await import("./settings.ts");
-    const saved = readSettings();
-    return normalizeCriteria(which === "auto" ? saved.autoCriteria : saved.searchCriteria, base);
-  } catch {
-    return base;
-  }
-}
-
 // ─────────────────────────────────────────────────────────────────────────
 // S급 추출 — 자동화의 실체
 // ─────────────────────────────────────────────────────────────────────────
@@ -315,7 +299,7 @@ export interface ExtractionResult<T> {
  *
  * 🔴 2단인 이유: 목록은 싸고(2초/60건) 상세는 비싸다(50초/건, robots 간격이 지배).
  *    전건을 열면 60건 × 50초 = 50분이다. 그래서 **목록에서 조건으로 좁히고
- *    남은 것만 연다.** 실측(2026-09-02, 칼꽂이): 60건 → 조건 통과 5건 → 상세 5건.
+ *    남은 것만 연다.** 실측(2026-09-02, 칼꽂이): 60건 → 조건 통과 5건 → 상세 3건 열어 S급 0건.
  *
  * 🔴 목록 단계의 "판정 불가"를 통과로 세지 않는다. 사진·판매처·운영부담은 상세에만 있고,
  *    자동 추출은 그것까지 확인한 것만 S급이라 부른다 — 안 본 것을 좋다고 하면 안 된다.
@@ -356,10 +340,7 @@ export async function extractTopProducts<C extends ProductCandidate, D extends P
     for (const failure of verdict.failures) {
       blockedBy[failure.field] = (blockedBy[failure.field] ?? 0) + 1;
     }
-    rejected.push({
-      title: candidate.title,
-      why: verdict.failures.map((f) => f.why).join(" · "),
-    });
+    rejected.push({ title: candidate.title, why: verdict.failures.map((f) => f.why).join(" · ") });
   }
 
   if (first.passed.length > maxOpen) {
