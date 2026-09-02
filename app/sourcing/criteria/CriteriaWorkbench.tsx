@@ -8,6 +8,7 @@ import {
   judge,
   type SourcingCriteria,
 } from "@/lib/criteria";
+import type { ExtractionProgress } from "@/lib/extractionRun";
 import type { Grade } from "@/lib/grade";
 import type { ProductCandidate } from "@/lib/productResolve";
 
@@ -120,6 +121,7 @@ export default function CriteriaWorkbench({ keywords }: { keywords: string[] }) 
   const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
   const [reason, setReason] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
+  const [run, setRun] = useState<ExtractionProgress | null>(null);
 
   const current = criteria[profile];
 
@@ -200,6 +202,38 @@ export default function CriteriaWorkbench({ keywords }: { keywords: string[] }) 
       setSaved(`저장 실패 — ${j.reason ?? "알 수 없는 오류"}`);
     }
   };
+
+  /**
+   * 저장된 **자동 조건**으로 S급 추출을 돌린다.
+   *
+   * 🔴 화면에서 만지던 값이 아니라 **저장된 값**으로 돈다. 자동화는 무인으로도 같은 조건으로
+   *    돌아야 하므로, 만지다 만 값으로 돌리면 "화면에서 본 것과 자동화가 뽑은 것"이 갈라진다.
+   *    그래서 저장하지 않은 변경이 있으면 먼저 저장하라고 말한다.
+   */
+  const startExtraction = async () => {
+    setRun(null);
+    const r = await fetch(`/api/products/extract?keyword=${encodeURIComponent(keyword)}&maxOpen=5`, {
+      method: "POST",
+    });
+    const j = (await r.json()) as { ok: boolean; started?: boolean; reason?: string; progress?: ExtractionProgress };
+    if (j.progress) setRun(j.progress);
+    if (!j.ok) setSaved(`추출 실패 — ${j.reason ?? "알 수 없는 오류"}`);
+  };
+
+  // 돌고 있는 동안만 폴링한다 — 끝나면 멈춘다(빈 요청을 계속 쏘지 않게).
+  useEffect(() => {
+    if (!run?.running) return;
+    const timer = setInterval(async () => {
+      try {
+        const r = await fetch(`/api/products/extract?keyword=${encodeURIComponent(run.keyword)}`, { cache: "no-store" });
+        const j = (await r.json()) as { ok: boolean; progress: ExtractionProgress | null };
+        if (j.progress) setRun(j.progress);
+      } catch {
+        // 폴링 실패는 실행 실패가 아니다 — 다음 주기에 다시 본다.
+      }
+    }, 2_000);
+    return () => clearInterval(timer);
+  }, [run?.running, run?.keyword]);
 
   /** 가장 많이 막는 조건 하나를 한 단계 푼다 — "왜 없나"에서 "이러면 되나"로. */
   const loosen = () => {
@@ -427,11 +461,110 @@ export default function CriteriaWorkbench({ keywords }: { keywords: string[] }) 
           >
             막힌 조건 풀기
           </button>
-          {saved && <span className="text-[11px] text-[var(--text-secondary)]">{saved}</span>}
+          <button
+            type="button"
+            onClick={startExtraction}
+            disabled={run?.running || !keyword}
+            className="ml-auto rounded-md border border-[var(--accent)] bg-[var(--accent-soft)] px-3 py-1.5 text-[11.5px] font-semibold text-[var(--accent)] transition disabled:opacity-40"
+            title="저장된 자동 조건으로 S급을 뽑습니다 — 조건을 만졌다면 먼저 저장하십시오"
+          >
+            {run?.running ? "추출 중…" : "자동 추출 실행"}
+          </button>
+          {saved && <span className="w-full text-[11px] text-[var(--text-secondary)]">{saved}</span>}
         </div>
       </div>
 
       {/* 결과 */}
+      <div className="space-y-2">
+      {run && (
+        <div className="overflow-hidden rounded-lg border border-[var(--accent)] bg-[var(--surface)]">
+          <div className="flex flex-wrap items-baseline gap-2 border-b border-[var(--border-subtle)] bg-[var(--accent-soft)] px-3 py-2">
+            <b className="text-xs text-[var(--accent)]">자동 추출 · {run.keyword}</b>
+            <span className="text-[11px] text-[var(--text-secondary)]">
+              {run.phase}
+              {run.running && run.current ? ` — ${run.current.slice(0, 28)}` : ""}
+            </span>
+            <span className="ml-auto text-[11px] tabular-nums text-[var(--text-secondary)]">
+              훑음 {run.scanned} · 염 {run.opened} · S급 <b className="text-[var(--foreground)]">{run.picked}</b>
+              {run.result ? ` · ${(run.result.tookMs / 1000).toFixed(1)}초` : ""}
+            </span>
+          </div>
+
+          {run.running && (
+            <p className="m-0 px-3 py-2 text-[11px] text-[var(--text-secondary)]">
+              상세 한 건에 약 50초가 듭니다(다나와 요청 간격이 robots 규칙이라 줄일 수 없습니다).
+              같은 상품을 다시 보면 캐시로 즉시입니다.
+            </p>
+          )}
+
+          {run.reason && (
+            <p className="m-0 px-3 py-2 text-[11px] text-[var(--status-error)]">{run.reason}</p>
+          )}
+
+          {run.result && (
+            <>
+              {run.result.picked.length === 0 ? (
+                <p className="m-0 px-3 py-3 text-xs">
+                  <b className="text-[var(--status-error)]">S급이 없습니다.</b>{" "}
+                  <span className="text-[var(--text-secondary)]">
+                    {Object.entries(run.result.blockedBy)
+                      .sort((a, b) => b[1] - a[1])
+                      .map(([f, n]) => `${FIELD_LABEL[f] ?? f} ${n}건`)
+                      .join(" · ")}
+                    {" — 조건을 풀거나 다른 키워드를 보십시오."}
+                  </span>
+                </p>
+              ) : (
+                <div className="grid gap-2 p-2.5 sm:grid-cols-2">
+                  {run.result.picked.map((p) => (
+                    <div key={p.id} className="flex gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--background)] p-2">
+                      {p.image ? (
+                        <img src={p.image} alt="" className="h-14 w-14 shrink-0 rounded border border-[var(--border-subtle)] bg-white object-contain" />
+                      ) : (
+                        <div className="h-14 w-14 shrink-0 rounded bg-[var(--border-subtle)]" />
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex items-baseline gap-1.5">
+                          <span className={`rounded-full border px-1.5 text-[11px] font-bold ${GRADE_CHIP[p.grade ?? "D"]}`}>
+                            {p.grade ?? "—"}
+                          </span>
+                          <span className="text-[11px] tabular-nums text-[var(--text-secondary)]">{p.score}</span>
+                          {p.basis === "image" && (
+                            <span className="rounded-full border border-[#a9d8c4] bg-[#e8f6ef] px-1.5 text-[10px] text-[var(--status-success)]">
+                              사진 확인
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 truncate text-[11.5px] font-semibold">{p.title}</div>
+                        <div className="text-[11px] tabular-nums text-[var(--text-secondary)]">
+                          매입 {won(p.cost)} → {won(p.sellPrice)} · 마진{" "}
+                          <b className="text-[var(--status-success)]">{pct(p.marginRate)}</b>
+                          {p.sellerCount != null ? ` · 판매처 ${p.sellerCount}곳` : ""}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {run.result.rejected.length > 0 && (
+                <details className="border-t border-[var(--border-subtle)]">
+                  <summary className="cursor-pointer px-3 py-1.5 text-[11px] text-[var(--text-secondary)]">
+                    열어보고 떨어진 것 {run.result.rejected.length}건 — 사유 보기
+                  </summary>
+                  <ul className="m-0 list-none space-y-0.5 px-3 pb-2 text-[10.5px] text-[var(--text-secondary)]">
+                    {run.result.rejected.slice(0, 12).map((r, i) => (
+                      <li key={`${r.title}-${i}`}>
+                        <b>{r.title.slice(0, 24)}</b> — {r.why}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
       <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)]">
         <div className="flex flex-wrap items-baseline gap-2.5 border-b border-[var(--border-subtle)] px-3 py-2">
           <span className="text-3xl font-bold leading-none tracking-tight tabular-nums">{passed.length}</span>
@@ -557,6 +690,7 @@ export default function CriteriaWorkbench({ keywords }: { keywords: string[] }) 
             </>
           )}
         </p>
+      </div>
       </div>
     </div>
   );
