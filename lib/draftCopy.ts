@@ -101,14 +101,25 @@ export function factSections(draft: ProductDraft, facts: CopyFacts): DraftSectio
 
   // 🔴 남의 분류는 싣지 않는다. 빼는 것으로 끝내지 않고 buildSections 가 사유를 올린다.
   const fits = categoryFits(facts.categoryPath, draft.title, draft.keyword, facts.marketTitles);
-  const specLines = [
-    facts.categoryPath.length && fits ? `분류 · ${facts.categoryPath.join(" > ")}` : null,
-    real(facts.country) ? `원산지 · ${facts.country}` : null,
-    real(facts.manufacturer) ? `제조 · ${facts.manufacturer}` : null,
-    real(facts.model) ? `모델 · ${facts.model}` : null,
-  ].filter(Boolean) as string[];
+  /**
+   * 🔴 표시용 문자열과 **구조를 함께** 담는다. 등록(쿠팡 ProductSpec)이 구조를 필요로 하는데
+   *    body 만 남기면 "원산지 · 중국 / 제조 · 데몬하우스" 를 다시 쪼개야 하고 그건 취약하다.
+   *    조각이 곧 소스여야 초안에서 등록까지 한 줄로 흐른다(lib/draftRender.ts 가 이걸 읽는다).
+   */
+  const specData: Record<string, string> = {};
+  if (facts.categoryPath.length && fits) specData["분류"] = facts.categoryPath.join(" > ");
+  if (real(facts.country)) specData["원산지"] = facts.country;
+  if (real(facts.manufacturer)) specData["제조"] = facts.manufacturer;
+  if (real(facts.model)) specData["모델"] = facts.model!;
+  const specLines = Object.entries(specData).map(([k, v]) => `${k} · ${v}`);
   if (specLines.length) {
-    sections.push({ kind: "spec", heading: "상품 정보", body: specLines.join("\n"), from: "supply" });
+    sections.push({
+      kind: "spec",
+      heading: "상품 정보",
+      body: specLines.join("\n"),
+      from: "supply",
+      data: specData,
+    });
   }
 
   if (facts.optionCount > 1) {

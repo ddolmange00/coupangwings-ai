@@ -1,0 +1,71 @@
+// 키워드 → 상품 → 초안 → 등록 직전까지 **한 번에**.
+//
+// 대표님 목표(2026-09-03): "키워드 발굴 + 상품 발굴(예상판매가격 + 상세페이지생성)까지 자동화
+// → 상세페이지 등록까지 매끄럽게". 조각은 다 있었는데 이어져 있지 않았다 — 이게 그 한 줄이다.
+//
+// 사용: node --experimental-strip-types scripts/run-sourcing.mjs 키워드1 키워드2 ... [--take 3]
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+const root = path.join(process.env.APPDATA, "카이브라 AI");
+process.env.KAIBRA_CONFIG_DIR = root;
+process.env.KAIBRA_DATA_DIR = path.join(root, "data");
+
+const { runSourcing } = await import("../lib/sourcingRun.ts");
+const { ensureSourcingSchema } = await import("../lib/sourcingSchema.ts");
+const { realProductDeps } = await import("./productDeps.mjs");
+const dome = await import("../lib/domeggook.ts");
+const { llmChat } = await import("../lib/llm.ts");
+
+const args = process.argv.slice(2);
+const takeAt = args.indexOf("--take");
+const take = takeAt >= 0 ? Number(args[takeAt + 1]) || 3 : 3;
+const keywords = args.filter((a, i) => !a.startsWith("--") && i !== takeAt + 1);
+if (!keywords.length) { console.log("키워드를 하나 이상 주십시오."); process.exit(1); }
+
+const db = new DatabaseSync(path.join(root, "data", "sourcing.db"));
+ensureSourcingSchema(db);
+
+const deps = {
+  ...(await realProductDeps()),
+  detailImages: async (no, market) => {
+    const r = await dome.detailImages(no, market);
+    if (!r.ok) throw new Error(r.reason);
+    return r.data;
+  },
+  write: async (system, user) => {
+    const r = await llmChat(system, [{ role: "user", content: user }], { numPredict: 300, temperature: 0.2 });
+    return r.text;
+  },
+};
+
+/** 같은 공급사의 공통 배너를 가리려면 키워드를 넘어 누적해야 한다. */
+const seenImages = [];
+let totals = { scanned: 0, opened: 0, drafted: 0, ready: 0 };
+
+for (const keyword of keywords) {
+  const started = Date.now();
+  const r = await runSourcing(db, { keyword, take, seenImages }, deps);
+  for (const s of r.steps) if (s.draft) seenImages.push({ no: s.no, urls: [] });
+  totals = {
+    scanned: totals.scanned + r.scanned, opened: totals.opened + r.opened,
+    drafted: totals.drafted + r.drafted, ready: totals.ready + r.ready,
+  };
+  console.log(`\n${"=".repeat(76)}`);
+  console.log(`■ ${keyword} — 목록 ${r.scanned}건 · 상세 ${r.opened}건 · 초안 ${r.drafted}건 · 등록준비 ${r.ready}건 · ${((Date.now() - started) / 1000).toFixed(0)}초`);
+  for (const s of r.steps) {
+    console.log(`\n  ${s.ok ? "✅" : "△"} ${s.title.slice(0, 46)}`);
+    console.log(`     ${s.note}`);
+    if (s.draft) {
+      const p = s.draft.price;
+      console.log(`     매입 ${s.draft.supplyCost.toLocaleString("ko-KR")}원 → 판매 ${p.low.toLocaleString("ko-KR")}~${p.high.toLocaleString("ko-KR")}원 (권장 ${p.mid.toLocaleString("ko-KR")}) · 마진 ${s.draft.marginRate == null ? "—" : (s.draft.marginRate * 100).toFixed(1) + "%"}`);
+    }
+    for (const m of s.missing) console.log(`     🔴 ${m}`);
+  }
+  for (const f of r.failures) console.log(`\n  ? ${f.slice(0, 140)}`);
+}
+
+console.log(`\n${"─".repeat(76)}`);
+console.log(`합계 — 목록 ${totals.scanned}건 · 상세 ${totals.opened}건 · 초안 ${totals.drafted}건 · **등록 준비 ${totals.ready}건**`);
+console.log("등록은 사람이 승인한 뒤입니다 — 여기까지가 자동입니다.");
+db.close();
