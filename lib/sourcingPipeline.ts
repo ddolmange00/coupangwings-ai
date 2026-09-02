@@ -52,6 +52,17 @@ export interface SourcingPipelineDeps {
     query: string,
     display?: number,
   ) => Promise<MarketResult<ShopSearchData>>;
+  /**
+   * 확정 짝의 사진을 대조한다. 없으면 대조를 건너뛴다(제목·브랜드까지가 근거로 남는다).
+   *
+   * 🔴 확정 짝에만 걸리도록 호출부가 보장한다. 실측 비용(2026-09-02):
+   *    해시 0.07초/장 · 시장 사진을 얻는 다나와 상품페이지 10초(robots crawl-delay).
+   *    밴드·미지는 마진을 안 내므로 사진이 불필요하다.
+   */
+  confirmWithImage?: (
+    supply: SupplyItem,
+    market: MarketRow,
+  ) => Promise<"same" | "unclear" | "different">;
   delay: (milliseconds: number) => Promise<void>;
   now: () => Date;
 }
@@ -67,6 +78,18 @@ export interface SourcingPipelineOptions {
 export const defaultSourcingPipelineDeps: SourcingPipelineDeps = {
   searchSupply,
   shopItems,
+  // 확정 짝 한 건당 다나와 상품페이지 1회(10초)가 든다 — 확정은 드물어 배치 증가가 제한적이다.
+  confirmWithImage: async (supply, market) => {
+    if (!market.productId) return "unclear";
+    const [{ productOffers }, { compareProductImages }] = await Promise.all([
+      import("./marketSearch.ts"),
+      import("./imageMatch.ts"),
+    ]);
+    const offers = await productOffers(String(market.productId));
+    const marketImage = offers.ok ? offers.data.image : null;
+    const verdict = await compareProductImages(supply.thumb || null, marketImage);
+    return verdict?.verdict ?? "unclear";
+  },
   delay: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
   now: () => new Date(),
 };
@@ -750,7 +773,23 @@ async function runMatchStage(
             link: x.link ?? null,
             productId: x.productId ?? null,
           }));
-        const { confirmed, band } = classifyMarket(item.title, rows, item.price, target.keyword);
+        const split = classifyMarket(item.title, rows, item.price, target.keyword);
+        let confirmed = split.confirmed;
+        const band = split.band;
+
+        // 🔴 사진 대조는 **확정 짝이 났을 때만** 건다. 실측(2026-09-02) 비용 분해:
+        //    해시 자체는 장당 0.07초로 사실상 공짜지만, 시장 사진을 얻으려면
+        //    다나와 상품페이지를 한 번 더 불러야 하고 그게 robots crawl-delay 10초다.
+        //    밴드·미지는 어차피 마진을 안 내므로 사진이 필요 없다 —
+        //    확정 짝만 거르면 배치 증가가 확정 건수만큼으로 묶인다.
+        if (confirmed && deps.confirmWithImage) {
+          const verdict = await deps.confirmWithImage(item, confirmed.row);
+          if (verdict === "different") {
+            // 제목·브랜드가 맞아도 규격이 다른 제품이다(실측: 로에드 스테인레스 vs 원목 거리 25).
+            confirmed = null;
+          }
+        }
+
         const evaluation = summarizeAutoMatch(confirmed, band, {
           cost: item.price,
           shippingFee: item.shippingFee,

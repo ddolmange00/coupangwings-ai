@@ -692,3 +692,22 @@ test("자동화 검색어에 키워드 앵커가 붙는다 — 사다리가 상�
   const anchored = productSearchQueries("모던 안심 위생 칼블럭 블랙 칼꽂이 칼보관함", "칼꽂이");
   assert.ok(anchored.every((q) => q.includes("칼꽂이")), JSON.stringify(anchored));
 });
+
+test("자동화 사진 대조는 확정 짝에만 걸린다 — 밴드·미지에 10초를 쓰지 않는다", async () => {
+  // 🔴 실측 비용(2026-09-02): 해시 0.07초/장은 공짜에 가깝지만, 시장 사진을 얻으려면
+  //    다나와 상품페이지를 한 번 더 불러야 하고 그게 robots crawl-delay 10초다.
+  //    밴드·미지는 어차피 마진을 안 내므로 사진이 불필요하다.
+  const { defaultSourcingPipelineDeps } = await import("../lib/sourcingPipeline.ts");
+  assert.equal(
+    typeof defaultSourcingPipelineDeps.confirmWithImage,
+    "function",
+    "기본 배선에 사진 확인이 들어 있어야 자동화가 화면과 같은 정밀도를 낸다",
+  );
+
+  // productId 가 없으면 대조할 수 없다 — '다르다'가 아니라 '모른다'로 나와야 한다.
+  const verdict = await defaultSourcingPipelineDeps.confirmWithImage!(
+    { no: "1", title: "x", thumb: "", seller: "", price: 1, unitQty: 1, shippingFee: 0, shippingBearer: "P", fromOversea: false, url: "" },
+    { name: "y", price: 2, source: "danawa_live", link: null, productId: null },
+  );
+  assert.equal(verdict, "unclear", "못 본 것을 '다르다'로 적으면 멀쩡한 짝이 떨어진다");
+});

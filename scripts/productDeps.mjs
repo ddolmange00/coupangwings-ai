@@ -2,6 +2,10 @@
 // 프로덕션 배선(app/api/…)이 생기면 그쪽도 이 모양을 그대로 쓴다.
 export async function realProductDeps() {
   const dome = await import("../lib/domeggook.ts");
+  // 🔴 캐시가 없으면 같은 상품을 두 번 볼 때마다 52초를 다시 쓴다.
+  //    다나와 요청 간격 10초는 robots 가 요구하는 것이라 줄일 수 없다 —
+  //    다시 안 부르는 것만이 답이다.
+  const { withCache, TTL } = await import("../lib/cache.ts");
   const marketSearch = await import("../lib/marketSearch.ts");
   const exa = await import("../lib/exa.ts");
   const fx = await import("../lib/fx.ts");
@@ -30,7 +34,13 @@ export async function realProductDeps() {
 
     // 🔴 키워드를 앵커로 넘긴다 — 검색어 사다리가 내려가도 상품 명사를 잃지 않게.
     searchMarket: async (title, anchor) => {
-      const r = await marketSearch.shopItemsForProduct(title, 20, undefined, anchor);
+      const { value: r } = await withCache(
+        "market-search",
+        `${anchor}
+${title}`,
+        TTL.marketSearch,
+        () => marketSearch.shopItemsForProduct(title, 20, undefined, anchor),
+      );
       if (!r.ok) return { ok: false, reason: r.reason };
       return {
         ok: true,
@@ -49,13 +59,17 @@ export async function realProductDeps() {
 
     // 짝지은 상품을 누가 얼마에 파는지 — 쿠팡 실판매가와 경쟁 판매처 수가 여기서 나온다.
     fetchOffers: async (productId) => {
-      const r = await marketSearch.productOffers(productId);
+      const { value: r } = await withCache("offers", productId, TTL.offers, () =>
+        marketSearch.productOffers(productId),
+      );
       if (!r.ok) return { ok: false, reason: r.reason };
       return { ok: true, data: r.data };
     },
 
     searchOverseas: async (keyword) => {
-      const found = await exa.searchGlobal(keyword);
+      const { value: found } = await withCache("overseas", keyword, TTL.overseas, () =>
+        exa.searchGlobal(keyword),
+      );
       if (!found.ok) return { ok: false, reason: found.reason };
       const table = await fx.fxTable();
       const rate = table.ok ? table.data : null;
@@ -102,7 +116,9 @@ export async function realProductDeps() {
 
     // 도매꾹 상세 — 상세페이지 재료(옵션·원산지·이미지 사용권)와 운영 부담(계단가·재고·MOQ)
     supplyDetail: async (no, market) => {
-      const r = await dome.supplyDetail(no, market);
+      const { value: r } = await withCache("supply-detail", `${market}:${no}`, TTL.supplyDetail, () =>
+        dome.supplyDetail(no, market),
+      );
       if (!r.ok) return { ok: false, reason: r.reason };
       return { ok: true, data: r.data };
     },

@@ -1,4 +1,5 @@
 import { Jimp } from "jimp";
+import { readCache, writeCache, TTL } from "./cache.ts";
 
 /**
  * 대표이미지 대조 — 같은 상품인지를 **제목이 아니라 그림으로** 판정한다.
@@ -55,11 +56,34 @@ export async function hashImage(bytes: Buffer | Uint8Array): Promise<HashResult>
   }
 }
 
-/** URL 에서 받아 해시까지. 실패는 사유로 남긴다 — 사진이 없다고 상세가 죽지는 않는다. */
+/**
+ * URL 에서 받아 해시까지. 실패는 사유로 남긴다 — 사진이 없다고 상세가 죽지는 않는다.
+ *
+ * 🔴 같은 URL 이면 같은 그림이므로 해시를 오래 캐시한다. 상세를 다시 열 때
+ *    사진 두 장을 다시 내려받을 이유가 없다(장당 16~65KB · 왕복 0.5초).
+ */
 export async function hashImageUrl(
   url: string,
   fetchImpl: typeof fetch = fetch,
+  cache: { read: (key: string) => HashResult | null; write: (key: string, value: HashResult) => void } | null = defaultHashCache(),
 ): Promise<HashResult> {
+  const hit = cache?.read(url);
+  if (hit) return hit;
+  const fresh = await fetchAndHash(url, fetchImpl);
+  // 실패는 캐시하지 않는다 — 일시적 404 가 30일 굳으면 안 된다.
+  if (fresh.ok) cache?.write(url, fresh);
+  return fresh;
+}
+
+/** 기본 캐시는 sqlite. 테스트는 null 을 넘겨 끈다. */
+function defaultHashCache() {
+  return {
+    read: (key: string): HashResult | null => readCache<HashResult>("image-hash", key),
+    write: (key: string, value: HashResult) => writeCache("image-hash", key, value, TTL.imageHash),
+  };
+}
+
+async function fetchAndHash(url: string, fetchImpl: typeof fetch): Promise<HashResult> {
   if (!url) return { ok: false, reason: "이미지 주소가 없습니다" };
   // 다나와가 프로토콜 없는 주소를 준다(//img.danawa.com/…).
   const absolute = url.startsWith("//") ? `https:${url}` : url;
