@@ -19,6 +19,14 @@ class ExtendedDataCrawler:
     def get_naver_search_volume(self, keyword: str) -> Dict:
         """
         네이버 검색 결과 수 + 쇼핑 결과 수
+
+        🔴 이 값은 **믿을 수 없다**(실측 2026-09-02, 키워드 4종 전건):
+           통합검색 HTML 에서 `쇼핑.*?(\\d+)\\s*개` 로 뽑는 방식인데 실제 상품수가 아니라
+           상품 옵션 문자열("4개(1,600매)") 같은 잡음을 물어 **항상 1** 이 나오고,
+           `전체_검색결과` 는 패턴 자체가 안 맞아 **항상 0** 이다.
+           네이버 쇼핑 API 는 418(teapot)로 막혀 이 크롤러도 뚫지 못한다.
+           소비 측(app/sourcing/[keyword]/MultiSourceSourcing.tsx searchCount)이 1 이하를
+           미확인으로 되돌린다 — 파싱을 고치기 전까지 이 필드로 경쟁 지표를 만들지 말 것.
         """
         result = {
             "키워드": keyword,

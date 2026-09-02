@@ -40,6 +40,17 @@ function numeric(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+/**
+ * 🔴 수집기의 검색결과 카운트는 **파싱 실패를 0·1 로 돌려준다**(실측 2026-09-02:
+ *    네이버 통합검색이 418 로 막혀 전 키워드가 `쇼핑_검색결과: 1`, `전체_검색결과: 0`).
+ *    그 값이 화면에 "1"로 찍히면 셀러는 "경쟁 상품 1개"로 읽는다 — 실패를 정상으로 둔갑시키는
+ *    조용한 폴백이라 여기서 끊는다. 검색결과 수가 1 이하일 수 없으므로 미확인으로 돌린다.
+ */
+function searchCount(value: unknown): number | null {
+  const parsed = numeric(value);
+  return parsed != null && parsed > 1 ? parsed : null;
+}
+
 function SourceStatus({ attempt }: { attempt: SourceAttempt }) {
   return (
     <div
@@ -213,8 +224,8 @@ function Analytics({ data }: { data: MultiSourcePayload }) {
     ? data.analytics.relatedKeywords.filter((value): value is string => typeof value === "string")
     : [];
   const metrics = [
-    ["전체 검색결과", numeric(search?.["전체_검색결과"])],
-    ["쇼핑 검색결과", numeric(search?.["쇼핑_검색결과"])],
+    ["전체 검색결과", searchCount(search?.["전체_검색결과"])],
+    ["쇼핑 검색결과", searchCount(search?.["쇼핑_검색결과"])],
     ["가격 중위값", numeric(priceDistribution?.["중위값"]), "KRW"],
     ["무료배송", numeric(shipping?.["무료배송_비율"]), "%"],
     ["판매자 수", numeric(sellers?.["총_셀러수"])],
