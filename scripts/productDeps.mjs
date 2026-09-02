@@ -63,9 +63,14 @@ export async function realProductDeps() {
         ok: true,
         data: {
           // 🔴 실제로 쓴 검색어를 그대로 올린다 — 오역이면 화면에서 바로 보여야 한다.
-          query: found.data.query,
+          // 두 트랙을 다 보여준다 — 어느 검색어로 뭘 찾았는지가 오역 판별의 핵심이다.
+          query: found.data.chinaQuery
+            ? `${found.data.query} · ${found.data.chinaQuery}`
+            : found.data.query,
           translated: found.data.translated,
-          translateNote: found.data.translateNote ?? null,
+          translateNote: [found.data.translateNote, ...(found.data.trackNotes ?? [])]
+            .filter(Boolean)
+            .join(" · ") || null,
           items: found.data.items.slice(0, 6).map((item) => {
           const converted =
             rate && item.priceValue != null && item.currency

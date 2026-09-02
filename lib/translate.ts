@@ -57,11 +57,18 @@ interface GlossaryEntry {
  * 새 항목은 화면의 "용어 고치기"로 쌓인다(사용자 파일이 우선).
  */
 const SEED_GLOSSARY: Record<string, GlossaryEntry> = {
-  칼꽂이: { en: "knife block", "zh-CN": "刀架", why: "실측: LLM 이 knife sharpener(칼갈이)로 오역" },
-  칼블럭: { en: "knife block", "zh-CN": "刀架" },
+  // 🔴 중국어는 **동음이의를 피하도록 분류어를 붙여** 확정한다.
+  //    실측(2026-09-02): "刀架" 만으로 1688 을 치면 주방 칼꽂이와 **선반 공구홀더**
+  //    (899 CNY 공업용 tool holder)가 섞여 나온다. "厨房"(주방)을 붙이면 갈린다.
+  칼꽂이: {
+    en: "knife block",
+    "zh-CN": "厨房刀架",
+    why: "실측: LLM 이 knife sharpener(칼갈이)로 오역 · 중국어 刀架 는 공업용 툴홀더와 겹쳐 厨房 을 붙임",
+  },
+  칼블럭: { en: "knife block", "zh-CN": "厨房刀架" },
   칼갈이: { en: "knife sharpener", "zh-CN": "磨刀器" },
-  수저통: { en: "cutlery holder", "zh-CN": "筷子筒" },
-  핀뱃지: { en: "enamel pin badge", "zh-CN": "胸章" },
+  수저통: { en: "cutlery holder", "zh-CN": "厨房筷子筒" },
+  핀뱃지: { en: "enamel pin badge", "zh-CN": "金属胸章" },
 };
 
 const USER_GLOSSARY_FILE = () => dataPath("product-terms.json");
@@ -95,7 +102,12 @@ export function saveTerm(korean: string, entry: GlossaryEntry): void {
 // 파파고 — 한국어 상용 번역 전용 NMT
 // ─────────────────────────────────────────────────────────────────────────
 
-const PAPAGO_ENDPOINT = "https://naveropenapi.apigw.ntruss.com/nmt/v1/translation";
+/**
+ * 🔴 호스트가 `papago.apigw.ntruss.com` 이다.
+ *    문서·블로그에 널리 퍼진 `naveropenapi.apigw.ntruss.com/nmt/v1/translation` 은
+ *    실측(2026-09-02) 같은 키로 **403** 을 낸다. 그쪽을 쓰면 "키가 틀렸나" 하고 헤맨다.
+ */
+const PAPAGO_ENDPOINT = "https://papago.apigw.ntruss.com/nmt/v1/translation";
 
 export type PapagoResult =
   | { ok: true; text: string }
@@ -104,9 +116,11 @@ export type PapagoResult =
 /**
  * 파파고 번역 1회.
  *
- * 실측(2026-09-02): 기존 NCP_APIGW 키로 호출하면 **401 errorCode 210 —
- * "A subscription to the API is required"** 가 온다. 인증은 통과하고 구독만 없다는 뜻이라,
- * 콘솔에서 Papago Translation 을 신청하면 키 추가 없이 바로 켜진다.
+ * 🔴 키가 **검색용 API HUB 앱과 별개**다. 실측(2026-09-02):
+ *    검색용 NCP_APIGW 키 → 401 errorCode 210(미구독).
+ *    파파고 전용 앱 키(PAPAGO_CLIENT_*) → 200. 콘솔에서 앱을 따로 만들어야 한다.
+ * 실측 품질: "칼꽂이" → en "Knife holder" · zh-CN "刀架".
+ *    같은 말을 LLM 은 "knife sharpener"(칼갈이)로 틀렸다 — 파파고가 그 오역을 고친다.
  */
 export async function papagoTranslate(
   text: string,
@@ -116,10 +130,14 @@ export async function papagoTranslate(
   creds?: { id: string; secret: string },
 ): Promise<PapagoResult> {
   const e = creds ? null : env();
-  const id = creds?.id ?? e?.NCP_APIGW_API_KEY_ID;
-  const secret = creds?.secret ?? e?.NCP_APIGW_API_KEY;
+  const id = creds?.id ?? e?.PAPAGO_CLIENT_ID;
+  const secret = creds?.secret ?? e?.PAPAGO_CLIENT_SECRET;
   if (!id || !secret) {
-    return { ok: false, reason: "NCP_APIGW_API_KEY_ID / NCP_APIGW_API_KEY 가 .env 에 없습니다", needsSubscription: false };
+    return {
+      ok: false,
+      reason: "PAPAGO_CLIENT_ID / PAPAGO_CLIENT_SECRET 가 .env 에 없습니다 — 네이버 클라우드에서 파파고 전용 앱을 만들어 발급받습니다",
+      needsSubscription: false,
+    };
   }
   try {
     const response = await fetchImpl(PAPAGO_ENDPOINT, {
@@ -144,7 +162,7 @@ export async function papagoTranslate(
         ok: false,
         needsSubscription,
         reason: needsSubscription
-          ? "파파고 미구독 — 네이버 클라우드 콘솔에서 Papago Translation 을 신청하면 지금 키로 바로 켜집니다"
+          ? "파파고 미구독 — 콘솔에서 이 앱에 Papago Translation 을 추가해야 합니다"
           : `파파고 호출 실패 (${code}) ${body.error?.message ?? ""}`.trim(),
       };
     }

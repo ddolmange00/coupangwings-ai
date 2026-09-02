@@ -22,12 +22,24 @@ import { llmChat } from "./llm.ts";
 
 const ENDPOINT = "https://api.exa.ai/search";
 
+/**
+ * 🔴 소싱처를 **언어로 갈라야** 한다. 실측(2026-09-02):
+ *    영어("knife block")로 1688 을 치면 안 나오고, 중국어("刀架 厨房 批发")로 치면
+ *    304 스테인리스 칼꽂이가 **5.36 CNY(약 1,050원)** 에 MOQ 1000件으로 잡힌다.
+ *    같은 상품의 국내 시세가 12,370원이다 — 진짜 공장가는 중국어로만 열린다.
+ *    업계 표준 동선(아이템스카우트 등)이 "키워드 → 1688"인 이유가 이것이다.
+ */
 export const SOURCING_DOMAINS = [
   "aliexpress.com",
   "temu.com",
-  "1688.com",
   "alibaba.com",
 ] as const;
+
+/** 중국어로만 열리는 도매처. 영어 질의로는 결과가 안 나온다. */
+export const CHINA_DOMAINS = ["1688.com", "taobao.com"] as const;
+
+/** 중국 도매 검색에 붙이는 말 — 소매 페이지가 아니라 도매 목록을 잡기 위한 것. */
+const CHINA_QUERY_SUFFIX = " 批发";
 
 export type ExaResult<T> = { ok: true; data: T } | { ok: false; reason: string };
 
@@ -50,6 +62,10 @@ export interface GlobalSearch {
   translated: boolean;
   translateNote: string | null;
   tookMs: number;
+  /** 중국 도매(1688·타오바오) 트랙에 쓴 중국어 질의. 못 만들었으면 null */
+  chinaQuery: string | null;
+  /** 트랙별 실패 사유 — 한쪽이 죽어도 다른 쪽 결과를 살리되 이유는 남긴다 */
+  trackNotes: string[];
 }
 
 /** 프로퍼티 10개 제한: items(1) + 하위 7개 = 8 */
@@ -161,6 +177,65 @@ function str(v: unknown): string | null {
   return s || null;
 }
 
+/** Exa 검색 1회 — 도메인 묶음 하나를 친다. 트랙별로 따로 부른다. */
+async function exaTrack(
+  key: string,
+  query: string,
+  domains: readonly string[],
+  numResults: number,
+): Promise<{ ok: true; items: GlobalItem[] } | { ok: false; reason: string }> {
+  try {
+    const res = await fetch(ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": key },
+      body: JSON.stringify({
+        query,
+        numResults,
+        // deep + livecrawl 이라야 가격이 잡힌다(위 실측표). 1일 캐시 뒤라 지연은 감춰진다.
+        type: "deep",
+        includeDomains: [...domains],
+        outputSchema: OUTPUT_SCHEMA,
+        systemPrompt: SYSTEM_PROMPT,
+        contents: { text: { maxCharacters: 4000 }, maxAgeHours: 0 },
+      }),
+      signal: AbortSignal.timeout(150_000),
+      cache: "no-store",
+    });
+    const text = await res.text();
+    if (!res.ok) return { ok: false, reason: `Exa 조회 실패 (${res.status}) — ${text.slice(0, 200)}` };
+
+    const json = JSON.parse(text) as ExaRaw;
+    const content = json.output?.content;
+    const raw = typeof content === "object" && content ? (content.items ?? []) : [];
+    return {
+      ok: true,
+      items: raw.map((r) => {
+        const p = Number(r.price_value);
+        return {
+          name: str(r.name) ?? "(이름 없음)",
+          priceValue: Number.isFinite(p) && p > 0 ? p : null,
+          currency: str(r.currency)?.toUpperCase() ?? null,
+          url: str(r.url),
+          site: str(r.site),
+          shippingNote: str(r.shipping_note),
+          moq: str(r.moq),
+        };
+      }),
+    };
+  } catch (e) {
+    return { ok: false, reason: `Exa 호출 실패 — ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
+/**
+ * 해외 매입 후보 — **영어 트랙과 중국어 트랙을 함께** 돈다.
+ *
+ * 🔴 한 언어로는 반쪽이다. 실측(2026-09-02, 칼꽂이):
+ *    영어 "knife block" → AliExpress 목판 칼꽂이 4.5~13 USD(소매가에 가깝다)
+ *    중국어 "刀架 批发" → 1688 304 스테인리스 칼꽂이 **5.36 CNY(약 1,050원)** MOQ 1000件
+ *    진짜 공장가는 중국어로만 열리고, 그게 마진의 실체다.
+ * 두 트랙은 병렬로 돌고, 한쪽이 죽어도 다른 쪽 결과를 살리되 사유는 trackNotes 에 남긴다.
+ */
 export async function searchGlobal(
   keyword: string,
   numResults = 10,
@@ -175,54 +250,57 @@ export async function searchGlobal(
   }
 
   const t0 = Date.now();
-  const { query, translated, note } = await toEnglish(keyword);
+  const { translateProductTerm, papagoTranslate } = await import("./translate.ts");
 
-  try {
-    const res = await fetch(ENDPOINT, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-api-key": key },
-      body: JSON.stringify({
-        query,
-        numResults,
-        // deep + livecrawl 이라야 가격이 잡힌다(위 실측표). 1일 캐시 뒤라 지연은 감춰진다.
-        type: "deep",
-        includeDomains: [...SOURCING_DOMAINS],
-        outputSchema: OUTPUT_SCHEMA,
-        systemPrompt: SYSTEM_PROMPT,
-        contents: { text: { maxCharacters: 4000 }, maxAgeHours: 0 },
-      }),
-      signal: AbortSignal.timeout(120_000),
-      cache: "no-store",
-    });
-    const text = await res.text();
-    if (!res.ok) {
-      return { ok: false, reason: `Exa 조회 실패 (${res.status}) — ${text.slice(0, 300)}` };
-    }
 
-    const json = JSON.parse(text) as ExaRaw;
-    const content = json.output?.content;
-    const raw = typeof content === "object" && content ? (content.items ?? []) : [];
+  const [en, zh] = await Promise.all([
+    toEnglish(keyword),
+    // 중국어는 LLM 폴백을 두지 않는다 — 중국어 상품명을 LLM 이 지어내면 검색이 통째로 어긋난다.
+    translateProductTerm(keyword, "zh-CN", {
+      llm: async () => {
+        throw new Error("중국어는 용어집·파파고로만 만든다");
+      },
+      papago: (text, target) => papagoTranslate(text, target),
+    }).catch(() => null),
+  ]);
 
-    const items: GlobalItem[] = raw.map((r) => {
-      const p = Number(r.price_value);
-      return {
-        name: str(r.name) ?? "(이름 없음)",
-        priceValue: Number.isFinite(p) && p > 0 ? p : null,
-        currency: str(r.currency)?.toUpperCase() ?? null,
-        url: str(r.url),
-        site: str(r.site),
-        shippingNote: str(r.shipping_note),
-        moq: str(r.moq),
-      };
-    });
 
-    return {
-      ok: true,
-      data: { items, query, translated, translateNote: note, tookMs: Date.now() - t0 },
-    };
-  } catch (e) {
-    return { ok: false, reason: `Exa 호출 실패 — ${e instanceof Error ? e.message : String(e)}` };
+  const chinaQuery = zh && zh.lang === "zh-CN" ? `${zh.query}${CHINA_QUERY_SUFFIX}` : null;
+  const trackNotes: string[] = [];
+  if (!chinaQuery) {
+    trackNotes.push(
+      `중국 도매(1688·타오바오)를 건너뜁니다 — 중국어 검색어를 못 만들었습니다${zh?.note ? ` (${zh.note})` : ""}`,
+    );
   }
+
+  const [enTrack, zhTrack] = await Promise.all([
+    exaTrack(key, en.query, SOURCING_DOMAINS, numResults),
+    chinaQuery ? exaTrack(key, chinaQuery, CHINA_DOMAINS, numResults) : Promise.resolve(null),
+  ]);
+
+  if (!enTrack.ok) trackNotes.push(`해외몰 트랙 실패 — ${enTrack.reason}`);
+  if (zhTrack && !zhTrack.ok) trackNotes.push(`중국 도매 트랙 실패 — ${zhTrack.reason}`);
+
+  const items = [
+    ...(enTrack.ok ? enTrack.items : []),
+    ...(zhTrack?.ok ? zhTrack.items : []),
+  ];
+  if (!items.length) {
+    return { ok: false, reason: trackNotes.join(" · ") || "해외 후보를 찾지 못했습니다" };
+  }
+
+  return {
+    ok: true,
+    data: {
+      items,
+      query: en.query,
+      translated: en.translated,
+      translateNote: en.note,
+      chinaQuery,
+      trackNotes,
+      tookMs: Date.now() - t0,
+    },
+  };
 }
 
 // ─────────────────────────────────────────────────────────────────────────

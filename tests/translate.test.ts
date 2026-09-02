@@ -23,7 +23,8 @@ test("용어집에 있으면 LLM 을 부르지 않는다 — 한 번 고친 오�
 
 test("1688·타오바오용 중국어도 용어집에서 나온다 — 영어로는 중국 사이트를 못 찾는다", async () => {
   const r = await translateProductTerm("칼꽂이", "zh-CN", { llm: never });
-  assert.equal(r.query, "刀架");
+  // 🔴 "刀架" 만 쓰면 1688 에서 공업용 툴홀더가 섞인다 — 분류어를 붙여 확정한다.
+  assert.equal(r.query, "厨房刀架");
   assert.equal(r.source, "glossary");
 });
 
@@ -96,7 +97,7 @@ test("파파고 미구독은 키 문제와 구분해 알린다 — 신청만 하
   assert.equal(r.ok, false);
   if (r.ok) return;
   assert.equal(r.needsSubscription, true);
-  assert.match(r.reason, /신청하면 지금 키로 바로 켜집니다/);
+  assert.match(r.reason, /미구독/);
 });
 
 test("씨앗 용어집은 실측에서 틀렸던 것만 담는다 — 추측 사전을 만들지 않는다", () => {
