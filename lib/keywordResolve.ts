@@ -1,0 +1,411 @@
+import type { DatabaseSync } from "node:sqlite";
+import {
+  DEFAULT_CUTOFFS,
+  GRADE_ACTION,
+  gradeByPercentile,
+  gradeByReference,
+  gradeKeyword,
+  type Grade,
+  type Scored,
+} from "./grade.ts";
+
+/**
+ * 키워드 결과의 **단일 계약**.
+ *
+ * 직접 검색·분야 드릴다운·스냅샷 목록은 지금 각자 다른 API 를 불러 서로 다른 모양을 만든다
+ * (실사 2026-09-02: 키워드 화면 4개가 keyword-preview / keyword-bids / datalab-rank /
+ * keyword-products 를 제각각 사용). 화면부터 통일하면 데이터가 안 맞아 다시 갈라지므로,
+ * **무엇을 담는지**를 먼저 못 박고 공급을 한 곳으로 모은다.
+ *
+ * 🔴 어떤 경로로 왔든 이 모양이다. 화면은 출처를 알 필요가 없다.
+ */
+
+export interface KeywordEvidence {
+  monthlyQc: number | null;
+  pcQc: number | null;
+  mobileQc: number | null;
+  /** 파워링크 광고 깊이 0~10 */
+  adDepth: number | null;
+  monthlyClicks: number | null;
+  compIdx: string | null;
+  bid1: number | null;
+  bid3: number | null;
+  /** 도매 매물 수 */
+  supplyCount: number | null;
+  /** 네이버 등록 상품수 — 확보 경로가 아직 없어 대개 null */
+  productCount: number | null;
+  trendRatio: number | null;
+  newsShare: number | null;
+  adult: boolean | null;
+  sourcingFit: boolean | null;
+}
+
+export const EMPTY_EVIDENCE: KeywordEvidence = {
+  monthlyQc: null,
+  pcQc: null,
+  mobileQc: null,
+  adDepth: null,
+  monthlyClicks: null,
+  compIdx: null,
+  bid1: null,
+  bid3: null,
+  supplyCount: null,
+  productCount: null,
+  trendRatio: null,
+  newsShare: null,
+  adult: null,
+  sourcingFit: null,
+};
+
+export interface KeywordCandidate {
+  keyword: string;
+  /** snapshot=수집 배치가 쌓아둔 것 · category=분야 랭킹 · live=이 자리에서 조회 */
+  origin: "snapshot" | "category" | "live";
+  /** 분야 소속. 분야 발굴로 왔으면 확정, 그 외에는 분류 결과나 null */
+  category: { cid: string | null; path: string | null; rank: number | null } | null;
+  score: number;
+  /** 모집단이 얇으면 참조 컷오프로 매긴다. 그래도 못 매기면 null */
+  grade: Grade | null;
+  action: string | null;
+  /** 성분·가중치·원본 수치·출처·산출식 전량 — 화면이 "왜 이 등급인지"를 그대로 설명한다 */
+  scored: Scored;
+  evidence: KeywordEvidence;
+  /** 이 값들이 확인된 시각 */
+  collectedAt: string;
+  /** 못 채운 항목과 이유. 조용히 비우지 않는다. */
+  missing: { field: string; reason: string }[];
+}
+
+type Result<T> = { ok: true; data: T } | { ok: false; reason: string };
+
+export type ResolveInput =
+  /** 사용자가 직접 친 검색어. DB 에 없으면 그 자리에서 수집한다. */
+  | { mode: "search"; query: string }
+  /** 분야 랭킹에서 내려온 키워드들. 소속이 확정돼 있다. */
+  | { mode: "category"; cid: string; snapshotDate: string; limit?: number }
+  /** 최신 스냅샷의 후보 목록. */
+  | { mode: "list"; snapshotDate: string; keywords?: string[]; limit?: number };
+
+export interface ResolveDeps {
+  /** 검색광고 키워드도구 — 검색량·광고 깊이·클릭의 유일한 출처 */
+  keywordTool: (hints: string[]) => Promise<
+    | { ok: true; data: { relKeyword: string; monthlyPcQcCnt: number | string; monthlyMobileQcCnt: number | string; compIdx?: string | null; plAvgDepth?: number | null; monthlyAvePcClkCnt?: number | string; monthlyAveMobileClkCnt?: number | string }[] }
+    | { ok: false; reason: string }
+  >;
+  averagePositionBid: (
+    keywords: string[],
+    positions: number[],
+  ) => Promise<{ ok: true; data: { keyword: string; position: number; bid: number | null }[] } | { ok: false; reason: string }>;
+  keywordFingerprint: (keyword: string) => Promise<Result<{ newsShare: number }>>;
+  isAdultKeyword: (keyword: string) => Promise<Result<boolean>>;
+  searchSupply: (
+    keyword: string,
+  ) => Promise<{ ok: true; data: { totalCount: number } } | { ok: false; reason: string }>;
+  now: () => Date;
+}
+
+const toInt = (value: unknown): number => {
+  const n = Number(String(value ?? "").replace(/[^0-9.-]/g, ""));
+  return Number.isFinite(n) ? n : 0;
+};
+
+export async function defaultResolveDeps(): Promise<ResolveDeps> {
+  const [naver, hub, dome] = await Promise.all([
+    import("./naver.ts"),
+    import("./naverApiHub.ts"),
+    import("./domeggook.ts"),
+  ]);
+  return {
+    keywordTool: naver.keywordTool as ResolveDeps["keywordTool"],
+    averagePositionBid: naver.averagePositionBid as ResolveDeps["averagePositionBid"],
+    keywordFingerprint: async (keyword) => {
+      const r = await hub.keywordFingerprint(keyword);
+      return r.ok ? { ok: true, data: { newsShare: r.data.newsShare } } : r;
+    },
+    isAdultKeyword: hub.isAdultKeyword,
+    searchSupply: (keyword) => dome.searchSupply(keyword, "supply", 1),
+    now: () => new Date(),
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// DB 읽기 — 이미 아는 것은 다시 부르지 않는다
+// ─────────────────────────────────────────────────────────────────────────
+
+interface StoredRow {
+  keyword: string;
+  total_qc: number | null;
+  pc_qc: number | null;
+  mobile_qc: number | null;
+  pl_avg_depth: number | null;
+  mobile_clk: number | null;
+  pc_clk: number | null;
+  comp_idx: string | null;
+  news_share: number | null;
+  adult: number | null;
+  sourcing_fit: number | null;
+  cat_path: string | null;
+}
+
+function readStored(db: DatabaseSync, snapshotDate: string, keywords: string[]): Map<string, StoredRow> {
+  const out = new Map<string, StoredRow>();
+  if (!keywords.length) return out;
+  const rows = db
+    .prepare(
+      `SELECT k.keyword, k.total_qc, k.pc_qc, k.mobile_qc, k.pl_avg_depth,
+              k.mobile_clk, k.pc_clk, k.comp_idx,
+              c.news_share, c.adult, c.sourcing_fit, c.cat_path
+       FROM keyword_daily k
+       LEFT JOIN keyword_category c ON c.keyword = k.keyword
+       WHERE k.snapshot_date = ? AND k.keyword IN (${keywords.map(() => "?").join(",")})`,
+    )
+    .all(snapshotDate, ...keywords) as unknown as StoredRow[];
+  for (const row of rows) out.set(row.keyword, row);
+  return out;
+}
+
+function evidenceFromStored(row: StoredRow): KeywordEvidence {
+  return {
+    ...EMPTY_EVIDENCE,
+    monthlyQc: row.total_qc ?? null,
+    pcQc: row.pc_qc ?? null,
+    mobileQc: row.mobile_qc ?? null,
+    adDepth: row.pl_avg_depth ?? null,
+    monthlyClicks: (row.mobile_clk ?? 0) + (row.pc_clk ?? 0),
+    compIdx: row.comp_idx ?? null,
+    newsShare: typeof row.news_share === "number" ? row.news_share : null,
+    adult: row.adult == null ? null : row.adult === 1,
+    sourcingFit: row.sourcing_fit == null ? null : row.sourcing_fit === 1,
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// 온디맨드 수집 — DB 에 없는 검색어도 결과가 나와야 한다
+// ─────────────────────────────────────────────────────────────────────────
+
+/**
+ * 🔴 대표님 요구: "데이터베이스에 없다고 안 뜨는 게 아니라, 생뚱맞은 걸 검색해도
+ *    실제 검색 결과가 나와야 한다." 그 자리에서 필요한 것만 병렬로 긁는다.
+ *    실패한 축은 0 으로 때우지 않고 missing 에 사유를 남긴다 — 등급 산식이 미확인을
+ *    분모에서 빼고 근거 비율을 낮추므로, 화면이 "근거 기초"라고 정직하게 말할 수 있다.
+ */
+export async function collectLive(
+  keyword: string,
+  deps: ResolveDeps,
+): Promise<{ evidence: KeywordEvidence; missing: { field: string; reason: string }[] }> {
+  const missing: { field: string; reason: string }[] = [];
+  const evidence: KeywordEvidence = { ...EMPTY_EVIDENCE };
+
+  const [tool, bids, fingerprint, adult, supply] = await Promise.all([
+    deps.keywordTool([keyword]),
+    deps.averagePositionBid([keyword], [1, 3]),
+    deps.keywordFingerprint(keyword),
+    deps.isAdultKeyword(keyword),
+    deps.searchSupply(keyword),
+  ]);
+
+  if (tool.ok) {
+    const exact =
+      tool.data.find((row) => row.relKeyword?.replace(/\s+/g, "") === keyword.replace(/\s+/g, "")) ??
+      tool.data[0];
+    if (exact) {
+      const pc = toInt(exact.monthlyPcQcCnt);
+      const mobile = toInt(exact.monthlyMobileQcCnt);
+      // 검색광고는 소수 노출을 음수로 준다 — 더하면 왜곡되므로 큰 쪽만 쓴다.
+      evidence.monthlyQc = pc < 0 || mobile < 0 ? Math.max(pc, mobile) : pc + mobile;
+      evidence.pcQc = pc;
+      evidence.mobileQc = mobile;
+      evidence.adDepth = typeof exact.plAvgDepth === "number" ? exact.plAvgDepth : null;
+      evidence.compIdx = exact.compIdx ?? null;
+      evidence.monthlyClicks =
+        toInt(exact.monthlyAvePcClkCnt) + toInt(exact.monthlyAveMobileClkCnt);
+    } else {
+      missing.push({ field: "monthlyQc", reason: "검색광고 키워드도구에 이 검색어 통계가 없습니다" });
+    }
+  } else {
+    missing.push({ field: "monthlyQc", reason: tool.reason });
+  }
+
+  if (bids.ok) {
+    evidence.bid1 = bids.data.find((row) => row.position === 1)?.bid ?? null;
+    evidence.bid3 = bids.data.find((row) => row.position === 3)?.bid ?? null;
+  } else {
+    missing.push({ field: "bid", reason: bids.reason });
+  }
+
+  if (fingerprint.ok) evidence.newsShare = fingerprint.data.newsShare;
+  else missing.push({ field: "newsShare", reason: fingerprint.reason });
+
+  if (adult.ok) evidence.adult = adult.data;
+  else missing.push({ field: "adult", reason: adult.reason });
+
+  if (supply.ok) evidence.supplyCount = supply.data.totalCount;
+  else missing.push({ field: "supplyCount", reason: supply.reason });
+
+  return { evidence, missing };
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// 채점 + 등급
+// ─────────────────────────────────────────────────────────────────────────
+
+export function scoreCandidate(
+  keyword: string,
+  evidence: KeywordEvidence,
+  origin: KeywordCandidate["origin"],
+  category: KeywordCandidate["category"],
+  collectedAt: string,
+  missing: { field: string; reason: string }[] = [],
+): Omit<KeywordCandidate, "grade" | "action"> {
+  const scored = gradeKeyword({
+    keyword,
+    monthlyQc: evidence.monthlyQc ?? 0,
+    adDepth: evidence.adDepth,
+    bid: evidence.bid3 ?? evidence.bid1,
+    productCount: evidence.productCount,
+    supplyCount: evidence.supplyCount,
+    monthlyClicks: evidence.monthlyClicks,
+    trendRatio: evidence.trendRatio,
+    adult: evidence.adult,
+    newsShare: evidence.newsShare,
+    sourcingFit: evidence.sourcingFit,
+  });
+  return { keyword, origin, category, score: scored.score, scored, evidence, collectedAt, missing };
+}
+
+/**
+ * 등급 — 모집단이 충분하면 그 안의 백분위, 얇으면 참조 컷오프.
+ * 어느 쪽을 썼는지는 화면이 알아야 하므로 결과에 함께 담지 않고 호출부가 판단한다.
+ */
+/** 채점의 최소 근거 — 검색량이 없으면 점수가 0 이 되는데, 그건 "나쁨"이 아니라 "모름"이다. */
+const gradable = (row: Omit<KeywordCandidate, "grade" | "action">) => row.evidence.monthlyQc != null;
+
+export function applyGrades(rows: Omit<KeywordCandidate, "grade" | "action">[]): KeywordCandidate[] {
+  const byPercentile = gradeByPercentile(
+    rows.filter((row) => gradable(row) && !row.scored.blocked).map((row) => row.score),
+    DEFAULT_CUTOFFS,
+  );
+  return rows.map((row) => {
+    if (row.scored.blocked) return { ...row, grade: "D" as Grade, action: GRADE_ACTION.D };
+    // 🔴 검색량을 아직 안 본 키워드에 D 를 주면 "나쁜 키워드"와 구별되지 않는다.
+    //    실측(2026-09-02)에서 분야 랭킹의 크록스·안전화가 차단된 밴드·추석과 똑같이
+    //    D 0점으로 나왔다. 등급은 근거가 있을 때만 만들고, 없으면 화면이 "미조회"로 낸다.
+    if (!gradable(row)) return { ...row, grade: null, action: null };
+    const grade = byPercentile(row.score) ?? gradeByReference(row.score);
+    return { ...row, grade, action: GRADE_ACTION[grade] };
+  });
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// 공급 함수 — 진입점이 무엇이든 같은 계약을 낸다
+// ─────────────────────────────────────────────────────────────────────────
+
+export async function resolveKeywords(
+  db: DatabaseSync,
+  input: ResolveInput,
+  deps: ResolveDeps,
+): Promise<Result<KeywordCandidate[]>> {
+  const collectedAt = deps.now().toISOString();
+
+  if (input.mode === "search") {
+    const keyword = input.query.trim();
+    if (!keyword) return { ok: false, reason: "검색어가 비어 있습니다" };
+
+    // 오늘 스냅샷에 이미 있으면 그것부터 쓰고, 비어 있는 축만 실시간으로 채운다.
+    const snapshot = latestSnapshot(db);
+    const stored = snapshot ? readStored(db, snapshot, [keyword]).get(keyword) : undefined;
+    const live = await collectLive(keyword, deps);
+    const evidence: KeywordEvidence = stored
+      ? mergeEvidence(evidenceFromStored(stored), live.evidence)
+      : live.evidence;
+    if (evidence.monthlyQc == null) {
+      return {
+        ok: false,
+        reason: live.missing.find((m) => m.field === "monthlyQc")?.reason ?? "검색량을 확인하지 못했습니다",
+      };
+    }
+    const row = scoreCandidate(
+      keyword,
+      evidence,
+      stored ? "snapshot" : "live",
+      stored?.cat_path ? { cid: null, path: stored.cat_path, rank: null } : null,
+      collectedAt,
+      live.missing,
+    );
+    return { ok: true, data: applyGrades([row]) };
+  }
+
+  if (input.mode === "category") {
+    const ranks = db
+      .prepare(
+        `SELECT keyword, category, rank FROM datalab_rank
+         WHERE cid = ? AND snapshot_date = ? ORDER BY rank ASC LIMIT ?`,
+      )
+      .all(input.cid, input.snapshotDate, input.limit ?? 100) as unknown as {
+      keyword: string;
+      category: string;
+      rank: number;
+    }[];
+    if (!ranks.length) {
+      return { ok: false, reason: "이 분야의 인기검색어가 아직 수집되지 않았습니다" };
+    }
+    const stored = readStored(db, input.snapshotDate, ranks.map((r) => r.keyword));
+    const rows = ranks.map((rank) => {
+      const hit = stored.get(rank.keyword);
+      return scoreCandidate(
+        rank.keyword,
+        hit ? evidenceFromStored(hit) : { ...EMPTY_EVIDENCE },
+        "category",
+        { cid: input.cid, path: rank.category, rank: rank.rank },
+        collectedAt,
+        hit ? [] : [{ field: "monthlyQc", reason: "이 키워드는 아직 검색량을 수집하지 않았습니다" }],
+      );
+    });
+    return { ok: true, data: applyGrades(rows) };
+  }
+
+  const keywords = input.keywords?.length
+    ? input.keywords
+    : (
+        db
+          .prepare(
+            `SELECT keyword FROM keyword_daily WHERE snapshot_date = ?
+             ORDER BY total_qc DESC LIMIT ?`,
+          )
+          .all(input.snapshotDate, input.limit ?? 200) as unknown as { keyword: string }[]
+      ).map((row) => row.keyword);
+  if (!keywords.length) return { ok: false, reason: "이 스냅샷에 키워드가 없습니다" };
+
+  const stored = readStored(db, input.snapshotDate, keywords);
+  const rows = keywords
+    .map((keyword) => {
+      const hit = stored.get(keyword);
+      if (!hit) return null;
+      return scoreCandidate(
+        keyword,
+        evidenceFromStored(hit),
+        "snapshot",
+        hit.cat_path ? { cid: null, path: hit.cat_path, rank: null } : null,
+        collectedAt,
+      );
+    })
+    .filter((row): row is NonNullable<typeof row> => row !== null);
+  return { ok: true, data: applyGrades(rows) };
+}
+
+/** 저장값을 바탕으로 하되, 실시간으로 새로 확인한 값이 있으면 그것을 우선한다. */
+export function mergeEvidence(base: KeywordEvidence, fresh: KeywordEvidence): KeywordEvidence {
+  const out = { ...base };
+  for (const key of Object.keys(fresh) as (keyof KeywordEvidence)[]) {
+    const value = fresh[key];
+    if (value !== null && value !== undefined) (out as Record<string, unknown>)[key] = value;
+  }
+  return out;
+}
+
+export function latestSnapshot(db: DatabaseSync): string | null {
+  const row = db.prepare("SELECT MAX(snapshot_date) AS d FROM keyword_daily").get() as
+    | { d: string | null }
+    | undefined;
+  return row?.d ?? null;
+}
