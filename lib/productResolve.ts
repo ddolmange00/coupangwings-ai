@@ -34,14 +34,20 @@ import {
 export type ProductOrigin = "supply" | "dome" | "overseas";
 
 /** 도매·시장 어디에 있는가 — 대표님이 말한 네 갈래를 그대로 판정한다. */
+/**
+ * 상품이 놓인 네 자리. 화면은 이 값에 따라 **다른 것을 보여준다**.
+ *
+ * 대표님 지시: "도매매에 있고 네이버/쿠팡에도 있는거, 네이버/쿠팡에 있고 도매매 없고,
+ * 해외에 있는거, 해외에 있는데 좋은 상품들" — 그 네 갈래를 그대로 판정한다.
+ */
 export type Quadrant =
-  /** 도매에 있고 시장에도 있다 — 마진이 확정된다. 1순위. */
-  | "both"
-  /** 시장에는 있는데 도매에 없다 — 해외에서 찾거나 포기한다. */
-  | "market-only"
-  /** 도매에 있는데 시장에 없다 — 아무도 안 파는 것이라 판매가가 미지수다. */
-  | "supply-only"
-  /** 해외 매입 후보 — 통관비까지 얹어야 원가가 나온다. */
+  /** ① 도매에 있고 **같은 상품이 시장에서 확인됨** → 마진이 확정된다. 유일하게 숫자를 믿을 수 있는 자리. */
+  | "confirmed"
+  /** ② 도매에 있고 같은 상품은 없지만 **비슷한 상품들이 팔린다** → 시세 밴드로 판매가를 정한다. */
+  | "band"
+  /** ③ 도매에 있는데 시장에서 비슷한 것조차 못 찾음 → 아무도 안 파는 물건. 선점이거나 수요가 없거나. */
+  | "unknown"
+  /** ④ 해외에 싸게 있음 → 국내에서 얼마에 팔리는지 역으로 확인해야 기회인지 안다. */
   | "overseas";
 
 export interface ProductCandidate {
@@ -59,7 +65,14 @@ export interface ProductCandidate {
     shipBearer: string | null;
     url: string;
   } | null;
-  /** 판매 — 짝지어진 **실제** 시장 상품. 카테고리 평균이 아니다. */
+  /**
+   * 판매 — **같은 상품이라고 판정된** 시장 상품. 확정 짝만 여기 들어온다.
+   *
+   * 🔴 유사도가 어중간한(0.45~0.7) 후보는 여기 넣지 않는다. 실사고(2026-09-02):
+   *    매입 3,500원짜리 도매 상품에 16,700원짜리 시장 상품(유사도 0.46)이 붙어
+   *    "마진 48.9%"로 표시됐다. 4.8배 차이는 같은 상품일 수 없다 —
+   *    그건 짝이 아니라 **그 근처에서 팔리는 다른 물건**이고, band 로 간다.
+   */
   sale: {
     source: string;
     title: string;
@@ -79,6 +92,24 @@ export interface ProductCandidate {
     confidence: "same" | "comparable";
     /** 이 짝을 어디서 찾았나 — live = 이 상품 제목으로 직접 검색 · pool = 키워드 표본 안 */
     via: "live" | "pool";
+    /** 시장가 ÷ 매입가. 같은 상품이면 유통 구조 안에 있어야 한다 — 밖이면 화면이 경고한다. */
+    ratio: number;
+  } | null;
+
+  /**
+   * 같은 상품은 못 찾았지만 **비슷한 상품들이 이 값에 팔리고 있다**는 실측 밴드.
+   *
+   * 하나를 골라 "이게 그 상품이다"라고 하지 않는다 — 여러 건을 그대로 보여주고
+   * 그 분포에서 판매가를 정한다. 대표님 지시: "비슷한 상품중에서 골라서 확실한거",
+   * "정확한 매칭이 없으면 없는대로 최적의 가격을 세팅".
+   */
+  band: {
+    samples: { title: string; price: number; similarity: number; link: string | null }[];
+    low: number;
+    median: number;
+    high: number;
+    /** 매입가 대비 배수의 중앙값 — 이 상품군의 통상 유통 배수 */
+    ratioMedian: number;
   } | null;
   /**
    * 짝지은 상품을 **누가 얼마에 파는지**. 경쟁 상황이자 마진의 판매가 근거다.
@@ -111,6 +142,25 @@ export interface ProductCandidate {
     landedKrw: number | null;
     shippingMissing: boolean;
     note: string;
+    /**
+     * 이 물건이 **국내에서 얼마에 팔리는지**. 해외 원가만 보면 싸다는 것밖에 모른다 —
+     * 국내 시세를 붙여야 기회인지가 나온다(대표님 지시).
+     * 🔴 상품명이 아니라 키워드로 잡은 값이라 "이 상품군의 국내 시세"이지 동일 상품가가 아니다.
+     */
+    domestic: {
+      entryPrice: number;
+      sampleN: number;
+      low: number;
+      high: number;
+      marginRate: number;
+      margin: number;
+      /** 국내 시세 ÷ 해외 원가 */
+      ratio: number;
+      /** 배수가 비현실적이라 같은 물건인지 의심스러운가 */
+      implausible: boolean;
+      /** 최소 마진을 넘기고 배수도 현실적인가 — 둘 다여야 해외 매입이 답이다. */
+      worth: boolean;
+    } | null;
   }[];
   /**
    * sale 이 있을 때만 계산한다. 없으면 null — 짐작으로 채우지 않는다.
@@ -179,20 +229,31 @@ export interface ResolveProductsDeps {
       coupang: { lowest: number; listings: number } | null;
     }>
   >;
-  /** 해외 매입 후보 — 국내에 없거나 더 싼 길이 있는지. 없으면 빈 배열을 돌려주면 된다. */
+  /**
+   * 해외 매입 후보 — 국내에 없거나 더 싼 길이 있는지.
+   *
+   * 🔴 반드시 **실제로 쓴 검색어**를 함께 돌려준다. 해외 검색은 한국어를 영어로 번역해
+   *    질의하는데 그 번역이 틀리면 아래 전부가 다른 상품이 된다.
+   *    실측(2026-09-02): "칼꽂이" → "knife sharpener"(칼갈이) 로 오역돼 칼갈이 목록이
+   *    칼꽂이 시세와 비교되며 "마진 76.7% 해볼 만함"으로 표시됐다.
+   *    검색어를 화면에 내면 사람이 그 자리에서 알아본다.
+   */
   searchOverseas: (
     keyword: string,
   ) => Promise<
-    Result<
-      {
+    Result<{
+      query: string;
+      translated: boolean;
+      translateNote: string | null;
+      items: {
         title: string;
         site: string;
         url: string;
         priceKrw: number | null;
         landedKrw: number | null;
         shippingMissing: boolean;
-      }[]
-    >
+      }[];
+    }>
   >;
   now: () => Date;
 }
@@ -253,17 +314,74 @@ export function pairWithMarket(
   market: MarketRow[],
   anchor?: string,
 ): { row: MarketRow; similarity: number; confidence: "same" | "comparable" } | null {
-  if (!market.length) return null;
+  const { confirmed } = classifyMarket(supplyTitle, market, 0, anchor);
+  return confirmed ? { row: confirmed.row, similarity: confirmed.similarity, confidence: "same" } : null;
+}
+
+/**
+ * 검색 결과를 **확정 짝 하나**와 **시세 밴드**로 가른다.
+ *
+ * 🔴 어중간하게 닮은 것을 "그 상품"이라고 부르지 않는다. 실사고(2026-09-02):
+ *    매입 3,500원 상품에 16,700원(유사도 0.46)이 붙어 마진 48.9% 로 표시됐다.
+ *    4.8배는 같은 물건의 유통 배수가 아니다 — 그건 근처에서 팔리는 다른 물건이다.
+ *    그런 후보는 하나만 골라 정답인 척하지 말고 **전부 모아 시세 밴드**로 쓴다.
+ *
+ * 확정(confirmed)의 조건은 두 가지 중 하나다:
+ *   ① 브랜드가 같고 유사도 0.5 이상  ② 유사도 0.7 이상
+ * 둘 다 matchSignal 이 판정하며, 여기서는 그 결과를 자리에 나눠 담기만 한다.
+ */
+export function classifyMarket(
+  supplyTitle: string,
+  market: MarketRow[],
+  cost: number,
+  anchor?: string,
+): {
+  confirmed: { row: MarketRow; similarity: number } | null;
+  band: NonNullable<ProductCandidate["band"]> | null;
+} {
+  if (!market.length) return { confirmed: null, band: null };
   const corpus = market.map((row) => row.name);
-  const scored = market
-    .map((row) => ({ row, m: matchSignal(supplyTitle, row.name, anchor, corpus) }))
-    .filter((x) => x.m.confidence != null)
+  const scored = market.map((row) => ({ row, m: matchSignal(supplyTitle, row.name, anchor, corpus) }));
+
+  const sames = scored
+    .filter((x) => x.m.confidence === "same")
     // 브랜드가 같으면 유사도가 조금 낮아도 그쪽이 진짜다(실측: 로에드 0.95 vs 제우스원목 0.50).
     .sort((a, b) => Number(b.m.brandHit) - Number(a.m.brandHit) || b.m.similarity - a.m.similarity);
-  const best = scored[0];
-  if (!best) return null;
-  return { row: best.row, similarity: best.m.similarity, confidence: best.m.confidence! };
+  const confirmed = sames[0] ? { row: sames[0].row, similarity: sames[0].m.similarity } : null;
+
+  // 🔴 밴드의 문턱은 짝짓기보다 낮다. 이 목록은 **이 상품 제목으로 검색한 결과**라
+  //    이미 주제가 좁혀져 있다 — 유사도는 명백한 오답만 걸러내면 된다
+  //    (실측: "모던 안심 위생 칼블럭…" 검색에 딸려온 "계란보관함"이 0.23).
+  //    짝짓기 문턱(0.45)을 밴드에도 쓰면 표본이 말라 시세를 못 낸다.
+  const others = scored.filter((x) => x !== sames[0] && x.m.similarity >= BAND_FLOOR);
+  if (others.length < MIN_BAND_SAMPLES) return { confirmed, band: null };
+
+  const prices = others.map((x) => x.row.price).sort((a, b) => a - b);
+  const ratios = cost > 0 ? prices.map((p) => p / cost).sort((a, b) => a - b) : [];
+  return {
+    confirmed,
+    band: {
+      samples: others
+        .sort((a, b) => b.m.similarity - a.m.similarity)
+        .slice(0, 8)
+        .map((x) => ({
+          title: x.row.name,
+          price: x.row.price,
+          similarity: x.m.similarity,
+          link: x.row.link,
+        })),
+      low: prices[0],
+      median: prices[Math.floor(prices.length / 2)],
+      high: prices[prices.length - 1],
+      ratioMedian: ratios.length ? ratios[Math.floor(ratios.length / 2)] : 0,
+    },
+  };
 }
+
+/** 밴드로 인정하는 최소 표본 수. 1~2건은 분포가 아니라 우연이다. */
+export const MIN_BAND_SAMPLES = 3;
+/** 시세 밴드에 넣을 최소 유사도 — 검색이 이미 주제를 좁혔으므로 오답만 걸러낸다. */
+export const BAND_FLOOR = 0.25;
 
 /**
  * 아무도 안 파는(=짝이 없는) 상품에 매길 **추천 판매가**.
@@ -370,6 +488,7 @@ export async function resolveProducts(
   const built = raws.map(({ origin, raw }) =>
     buildCandidate(origin, raw, market, minMarginRate, {
       live: null,
+      band: null,
       searched: false,
       searchFailure: null,
       competition: null,
@@ -415,8 +534,10 @@ export function applyProductGrades(
 }
 
 interface BuildContext {
-  /** 이 상품 제목으로 직접 검색해 찾은 짝. 검색을 안 돌린 상품이면 null. */
-  live: { row: MarketRow; similarity: number; confidence: "same" | "comparable" } | null;
+  /** 이 상품 제목으로 직접 검색해 찾은 **확정** 짝. 어중간한 후보는 여기 안 온다. */
+  live: { row: MarketRow; similarity: number } | null;
+  /** 확정은 아니지만 비슷한 것들 — 시세 밴드. 판매가를 정하는 근거가 된다. */
+  band: ProductCandidate["band"];
   /** 직접 검색을 실제로 돌렸는가 — 안 돌린 것과 돌렸는데 없는 것은 다르다. */
   searched: boolean;
   /** 돌렸는데 조회 자체가 실패한 사유. 실패를 "없음"으로 삼키지 않는다. */
@@ -487,7 +608,13 @@ function buildCandidate(
     : null;
 
   // 짝이 없으면 비워 두지 않는다 — 얼마에 걸면 되는지를 낸다(대표님 지침: "추천 판매 가격").
-  const hint = paired ? null : suggestedPrice(price, shipFee, shipBearer, market, minMarginRate);
+  // 🔴 근거의 우선순위가 있다: ① 이 상품을 검색해 나온 **비슷한 상품들의 실제 가격**(밴드)
+  //    ② 그것도 없으면 키워드 전체 시장 표본. ①이 훨씬 가깝다 — 같은 검색어로 나온 것들이라.
+  const bandRows: MarketRow[] =
+    ctx.band?.samples.map((x: { title: string; price: number; link: string | null }) => ({ name: x.title, price: x.price, source: "band", link: x.link })) ?? [];
+  const hint = paired
+    ? null
+    : suggestedPrice(price, shipFee, shipBearer, bandRows.length >= MIN_BAND_SAMPLES ? bandRows : market, minMarginRate);
   const hintMargin = hint
     ? calcMargin({
         sellPrice: hint.price,
@@ -501,7 +628,9 @@ function buildCandidate(
   if (raw.shipFee == null) missing.push({ field: "shipFee", reason: "배송비가 매물에 없습니다 — 0으로 두고 계산했습니다" });
   if (ctx.overseasReason) missing.push({ field: "overseas", reason: ctx.overseasReason });
 
-  const quadrant: Quadrant = origin === "overseas" ? "overseas" : paired ? "both" : "supply-only";
+  // 네 갈래 판정 — 화면은 이 값으로 보여줄 것을 바꾼다.
+  const quadrant: Quadrant =
+    origin === "overseas" ? "overseas" : paired ? "confirmed" : ctx.band ? "band" : "unknown";
 
   // 🔴 목록 단계에는 짝이 없다(정밀 조회는 클릭 시점). 그렇다고 등급을 다 비우면
   //    목록에서 아무것도 못 고른다 — **추천가 기준 마진**으로 매긴다.
@@ -516,7 +645,8 @@ function buildCandidate(
     marginAmount: gradeMarginAmount,
     matchBasis: paired ? "title" : null,
     // 브랜드까지 맞은 짝(confidence=same)은 제목만 닮은 것보다 확실하다.
-    matchConfidence: paired ? (paired.confidence === "same" ? Math.max(paired.similarity, 0.9) : paired.similarity) : null,
+    // 확정 짝만 여기 오므로 유사도를 그대로 쓴다(브랜드 일치는 이미 판정에 반영됐다).
+    matchConfidence: paired ? Math.max(paired.similarity, 0.9) : null,
     supplierCount: 1 + ctx.overseas.length,
     moq: raw.moq ?? null,
     pricePosition: paired ? pricePosition(sellPrice, market) : null,
@@ -543,14 +673,16 @@ function buildCandidate(
           source: paired.row.source,
           title: paired.row.name,
           // 마진에 쓴 값과 같은 값을 낸다 — 화면에서 둘이 어긋나면 계산이 틀려 보인다.
-          price: ctx.competition?.priceUsed ?? paired.row.price,
+          price: sellPrice,
           url: paired.row.link,
           similarity: paired.similarity,
           basis: "title",
-          confidence: paired.confidence,
+          confidence: "same",
           via,
+          ratio: price > 0 ? sellPrice / price : 0,
         }
       : null,
+    band: ctx.band,
     suggested:
       hint && hintMargin
         ? {
@@ -563,6 +695,7 @@ function buildCandidate(
         : null,
     overseas: ctx.overseas.map((o) => ({
       ...o,
+      domestic: null,
       note: o.shippingMissing
         ? "국제배송비 미반영 — 실제 원가는 이보다 높습니다"
         : "관세·부가세 반영 원가",
@@ -673,7 +806,8 @@ export async function resolveProductDetail(
   //    화면이 resolveOverseas 를 따로 불러 나중에 채운다(먼저 보여줄 것을 붙잡지 않는다).
   const found = await deps.searchMarket(d.title, keyword);
 
-  let pair: { row: MarketRow; similarity: number; confidence: "same" | "comparable" } | null = null;
+  let pair: { row: MarketRow; similarity: number } | null = null;
+  let band: ProductCandidate["band"] = null;
   let competition: ProductCandidate["competition"] = null;
   let searchFailure: string | null = null;
 
@@ -687,7 +821,10 @@ export async function resolveProductDetail(
         link: i.link,
         productId: i.productId ?? null,
       }));
-    pair = pairWithMarket(d.title, rows, keyword);
+    // 확정 짝과 시세 밴드를 함께 받는다 — 어중간한 후보를 "그 상품"이라 부르지 않는다.
+    const split = classifyMarket(d.title, rows, price, keyword);
+    pair = split.confirmed;
+    band = split.band;
     if (pair?.row.productId) {
       const offers = await deps.fetchOffers(pair.row.productId);
       if (offers.ok) {
@@ -727,6 +864,7 @@ export async function resolveProductDetail(
     minMarginRate,
     {
       live: pair,
+      band,
       searched: true,
       searchFailure,
       competition,
@@ -780,19 +918,99 @@ export async function resolveProductDetail(
  * 실측(2026-09-02): Exa 검색이 57.6초로 도매상세(1.0초)·시장검색(32.2초)·판매처목록(8.2초)과
  * 지연 급이 다르다. 상세에 묶어 두면 먼저 준비된 것까지 57초를 기다리게 되므로 분리했다.
  */
+export interface OverseasResult {
+  /** 해외에서 실제로 쓴 검색어. 오역이면 여기서 바로 보인다. */
+  query: string;
+  translated: boolean;
+  translateNote: string | null;
+  items: ProductCandidate["overseas"];
+}
+
 export async function resolveOverseas(
   keyword: string,
   deps: Pick<ResolveProductsDeps, "searchOverseas">,
-): Promise<Result<ProductCandidate["overseas"]>> {
+): Promise<Result<OverseasResult>> {
   const found = await deps.searchOverseas(keyword);
   if (!found.ok) return found;
   return {
     ok: true,
-    data: found.data.map((o) => ({
-      ...o,
-      note: o.shippingMissing
-        ? "국제배송비 미반영 — 실제 원가는 이보다 높습니다"
-        : "관세·부가세 반영 원가",
-    })),
+    data: {
+      query: found.data.query,
+      translated: found.data.translated,
+      translateNote: found.data.translateNote,
+      items: found.data.items.map((o) => ({
+        ...o,
+        domestic: null,
+        note: o.shippingMissing
+          ? "국제배송비 미반영 — 실제 원가는 이보다 높습니다"
+          : "관세·부가세 반영 원가",
+      })),
+    },
   };
 }
+
+/**
+ * 해외 후보를 **국내 시장에 역으로 조회**해 얼마에 팔리는지 본다.
+ *
+ * 대표님 지시: "인기많은데 해외에 싸게 파는게 있으면 그 물건을 국내 판매처 검색해서
+ * 얼마에 팔리는지 확인해서 보여준다던가". 해외 원가만 보면 싸다는 것밖에 모른다 —
+ * 국내에서 그게 얼마에 팔리는지를 붙여야 **기회인지**가 나온다.
+ *
+ * 🔴 해외 상품명은 영문·중문이라 국내 검색어로 못 쓴다. 그래서 상품명이 아니라
+ *    **키워드**로 국내 시세를 잡고, 해외 원가와 그 시세를 비교한다.
+ *    같은 상품인지까지는 확정 못 하므로 결과는 "이 상품군의 국내 시세"다.
+ */
+export async function attachDomesticPrice(
+  keyword: string,
+  overseas: ProductCandidate["overseas"],
+  deps: Pick<ResolveProductsDeps, "searchMarket">,
+  minMarginRate = DEFAULT_MIN_MARGIN,
+): Promise<ProductCandidate["overseas"]> {
+  if (!overseas.length) return overseas;
+  const found = await deps.searchMarket(keyword, keyword);
+  if (!found.ok) {
+    return overseas.map((o) => ({ ...o, domestic: null, note: `${o.note} · 국내 시세 조회 실패 — ${found.reason}` }));
+  }
+  const prices = found.data.items.map((i) => i.price).filter((p) => p > 0).sort((a, b) => a - b);
+  if (prices.length < MIN_BAND_SAMPLES) return overseas;
+
+  // 최저가 싸움을 피하는 자리(하위 25%)를 국내 판매가로 가정한다.
+  const entry = prices[Math.floor(prices.length * SUGGESTED_PRICE_PERCENTILE)];
+  return overseas.map((o) => {
+    if (o.landedKrw == null || o.landedKrw <= 0) return { ...o, domestic: null };
+    const m = calcMargin({
+      sellPrice: entry,
+      costPrice: o.landedKrw,
+      shippingFee: 0,
+      shippingBearer: "C",
+      categoryFeeRate: DEFAULT_CATEGORY_FEE,
+    });
+    // 🔴 국내 시세의 5% 도 안 되는 해외 원가는 **같은 물건이 아닐 가능성**이 크다.
+    //    실측: "칼꽂이"가 "knife sharpener"로 오역돼 831원짜리 숫돌이 12,370원짜리
+    //    칼꽂이 시세와 붙어 마진 78% 로 나왔다. 배수가 비현실적이면 그렇게 말한다.
+    const ratio = entry / o.landedKrw;
+    const implausible = ratio > IMPLAUSIBLE_RATIO;
+    return {
+      ...o,
+      domestic: {
+        entryPrice: entry,
+        sampleN: prices.length,
+        low: prices[0],
+        high: prices[prices.length - 1],
+        marginRate: m.marginRate,
+        margin: m.margin,
+        ratio,
+        implausible,
+        // 배수가 비현실적이면 "해볼 만함"이라 하지 않는다 — 먼저 같은 물건인지 봐야 한다.
+        worth: !implausible && m.marginRate >= minMarginRate,
+      },
+    };
+  });
+}
+
+/**
+ * 국내 시세 ÷ 해외 원가가 이 배수를 넘으면 같은 물건인지부터 의심한다.
+ * 실측 근거는 얇다(표본 7건, 동종 짝의 중앙 1.65배·p90 3.91배) — 그래서 "틀렸다"가 아니라
+ * "확인이 필요하다"는 신호로만 쓴다. 하드 게이트가 아니다.
+ */
+export const IMPLAUSIBLE_RATIO = 8;

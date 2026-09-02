@@ -3,6 +3,9 @@ import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 
 import {
+  attachDomesticPrice,
+  resolveOverseas,
+  classifyMarket,
   pairWithMarket,
   resolveProductDetail,
   resolveProducts,
@@ -60,7 +63,7 @@ function deps(over: Partial<ResolveProductsDeps> = {}): ResolveProductsDeps {
     }),
     // 판매처 목록을 안 주는 상황이 기본 — 검색 대표가로 계산한다.
     fetchOffers: async () => ({ ok: false, reason: "테스트에서는 판매처 목록을 부르지 않는다" }),
-    searchOverseas: async () => ({ ok: true, data: [] }),
+    searchOverseas: async () => ({ ok: true, data: { query: "", translated: false, translateNote: null, items: [] } }),
     now: () => new Date(DATE),
     ...over,
   };
@@ -455,4 +458,176 @@ test("이미지 사용 불가·재고 0 은 경고가 아니라 등록 게이트
   assert.equal(blockers.length, 3, `이미지 사용권·대표이미지·재고 — 실제: ${JSON.stringify(blockers)}`);
   assert.match(blockers[0], /이미지 외부 사용/);
   assert.equal(result.data.operations?.stockRisk, "미확인");
+});
+
+test("5배 차이 나는 후보는 짝이 아니라 시세 밴드로 간다", async () => {
+  // 🔴 실사고(2026-09-02): 매입 3,500원 도매 상품에 16,700원(유사도 0.46)이 붙어
+  //    "마진 48.9%"로 표시됐다. 4.8배는 같은 물건의 유통 배수가 아니다.
+  //    어중간하게 닮은 것을 하나 골라 "그 상품"이라 부르지 않는다 — 전부 모아 시세로 쓴다.
+  const rows: MarketRow[] = [
+    { name: "나인딜즈 쿠지나인 모던 칼 블럭 물빠짐 보관함", price: 16_700, source: "danawa_live", link: null },
+    { name: "웰굿즈 싱크대 칼 꽂이 칼 블럭 부착식", price: 8_400, source: "danawa_live", link: null },
+    { name: "키밍 싱크대 칼 꽂이 칼 블럭 걸이형", price: 9_900, source: "danawa_live", link: null },
+    { name: "우일 씽크대 위생 칼집 칼 꽂이 보관함", price: 11_200, source: "danawa_live", link: null },
+  ];
+  const { confirmed, band } = classifyMarket("모던 안심 위생 칼블럭 블랙 칼꽂이", rows, 3_500, "칼꽂이");
+
+  assert.equal(confirmed, null, "브랜드도 안 맞고 유사도도 낮으면 확정 짝이 아니다");
+  assert.ok(band, "대신 비슷한 상품들이 시세를 말한다");
+  assert.equal(band!.samples.length, 4);
+  assert.equal(band!.low, 8_400);
+  assert.equal(band!.high, 16_700);
+  // 매입 3,500 기준 배수의 중앙값 — 이 상품군의 통상 유통 배수
+  assert.ok(band!.ratioMedian > 2 && band!.ratioMedian < 4, `실제 ${band!.ratioMedian.toFixed(2)}배`);
+});
+
+test("확정 짝이 있으면 그것만 짝이고 나머지는 밴드다", () => {
+  const rows: MarketRow[] = [
+    { name: "로에드 스테인레스 칼 블럭 칼 꽂이 칼집", price: 7_920, source: "danawa_live", link: null },
+    { name: "제우스원목 칼 블럭 소나무칼집", price: 22_410, source: "danawa_live", link: null },
+    { name: "푸코 스텐 칼 꽂이 보관함", price: 18_490, source: "danawa_live", link: null },
+    { name: "살림마녀 스텐 칼 블럭 칼 꽂이 보관함", price: 31_800, source: "danawa_live", link: null },
+    { name: "웰굿즈 싱크대 칼 꽂이 칼 블럭 부착식", price: 8_400, source: "danawa_live", link: null },
+    { name: "키밍 스테인레스 칼 블럭 칼 꽂이", price: 9_900, source: "danawa_live", link: null },
+  ];
+  const { confirmed, band } = classifyMarket("로에드 스테인레스 칼블럭 칼꽂이 칼집", rows, 5_900, "칼꽂이");
+  assert.equal(confirmed?.row.price, 7_920, "브랜드가 같은 것이 확정 짝이다");
+  assert.ok(band, "나머지는 밴드");
+  assert.ok(!band!.samples.some((x) => x.price === 7_920), "확정 짝은 밴드에서 뺀다");
+});
+
+test("표본이 2건 이하면 밴드로 치지 않는다 — 분포가 아니라 우연이다", () => {
+  const rows: MarketRow[] = [
+    { name: "웰굿즈 싱크대 칼 꽂이 칼 블럭", price: 8_400, source: "danawa_live", link: null },
+    { name: "키밍 싱크대 칼 꽂이 칼 블럭", price: 9_900, source: "danawa_live", link: null },
+  ];
+  const { band } = classifyMarket("모던 안심 위생 칼블럭 칼꽂이", rows, 3_500, "칼꽂이");
+  assert.equal(band, null);
+});
+
+test("네 갈래 판정 — 확정 / 시세 / 미지", async () => {
+  const database = db();
+  const three = [
+    ["웰굿즈 싱크대 칼 꽂이 칼 블럭 부착식", 8_400],
+    ["키밍 싱크대 칼 꽂이 칼 블럭 걸이형", 9_900],
+    ["우일 씽크대 위생 칼집 칼 꽂이", 11_200],
+  ];
+
+  // ① 확정 — 브랜드가 같은 상품이 시장에 있다
+  const a = await resolveProductDetail(database, { keyword: "칼꽂이", origin: "supply", no: "1" }, detailDeps({
+    searchMarket: async () => ({ ok: true, data: { source: "danawa_live", items: [
+      { title: "로에드 스테인레스 칼 블럭 칼 꽂이 칼집", price: 7_920, link: null },
+      ...three.map(([title, price]) => ({ title: title as string, price: price as number, link: null })),
+    ] } }),
+  }));
+  assert.ok(a.ok && a.data.quadrant === "confirmed", `실제 ${a.ok ? a.data.quadrant : a.reason}`);
+
+  // ② 시세 — 같은 상품은 없고 비슷한 것만 있다
+  const b = await resolveProductDetail(database, { keyword: "칼꽂이", origin: "supply", no: "1" }, detailDeps({
+    searchMarket: async () => ({ ok: true, data: { source: "danawa_live", items:
+      three.map(([title, price]) => ({ title: title as string, price: price as number, link: null })) } }),
+  }));
+  assert.ok(b.ok && b.data.quadrant === "band", `실제 ${b.ok ? b.data.quadrant : b.reason}`);
+  assert.ok(b.ok && b.data.band, "밴드가 채워진다");
+  assert.ok(b.ok && b.data.suggested, "밴드에서 추천가가 나온다");
+  assert.equal(b.ok && b.data.sale, null, "확정 짝은 없다");
+
+  // ③ 미지 — 비슷한 것조차 없다
+  const c = await resolveProductDetail(database, { keyword: "칼꽂이", origin: "supply", no: "1" }, detailDeps({
+    searchMarket: async () => ({ ok: true, data: { source: "danawa_live", items: [
+      { title: "전혀 다른 물건 계란보관함", price: 1_387, link: null },
+    ] } }),
+  }));
+  assert.ok(c.ok && c.data.quadrant === "unknown", `실제 ${c.ok ? c.data.quadrant : c.reason}`);
+  database.close();
+});
+
+test("추천가는 키워드 표본보다 이 상품의 시세 밴드를 먼저 쓴다", async () => {
+  const database = db();
+  // 키워드 표본은 훨씬 비싼 물건들 — 이걸 쓰면 추천가가 부풀려진다.
+  seedMarket(database, "칼꽂이", [
+    ["비싼 칼블럭 A", 40_000], ["비싼 칼블럭 B", 50_000],
+    ["비싼 칼블럭 C", 60_000], ["비싼 칼블럭 D", 70_000],
+  ]);
+  const result = await resolveProductDetail(database, { keyword: "칼꽂이", origin: "supply", no: "1" }, detailDeps({
+    searchMarket: async () => ({ ok: true, data: { source: "danawa_live", items: [
+      { title: "웰굿즈 싱크대 칼 꽂이 칼 블럭", price: 8_400, link: null },
+      { title: "키밍 싱크대 칼 꽂이 칼 블럭", price: 9_900, link: null },
+      { title: "우일 씽크대 위생 칼집 칼 꽂이", price: 11_200, link: null },
+    ] } }),
+  }));
+  assert.ok(result.ok);
+  if (!result.ok) return;
+  // 밴드(8,400~11,200)에서 나와야지 키워드 표본(40,000~70,000)에서 나오면 안 된다.
+  assert.ok(result.data.suggested!.price < 20_000, `실제 ${result.data.suggested!.price.toLocaleString()}원`);
+  database.close();
+});
+
+test("해외 후보에 국내 시세를 붙여 기회인지 판정한다", async () => {
+  // 대표님 지시: "해외에 싸게 파는게 있으면 그 물건을 국내 판매처 검색해서 얼마에 팔리는지".
+  const overseas = [
+    { title: "Knife Block Holder", site: "aliexpress", url: "https://x", priceKrw: 3_000,
+      landedKrw: 3_560, shippingMissing: true, note: "국제배송비 미반영", domestic: null },
+    { title: "Cheap Rack", site: "temu", url: "https://y", priceKrw: null,
+      landedKrw: null, shippingMissing: true, note: "국제배송비 미반영", domestic: null },
+  ];
+  const out = await attachDomesticPrice("칼꽂이", overseas, {
+    searchMarket: async () => ({ ok: true, data: { source: "danawa_live", items: [
+      { title: "칼블럭 A", price: 8_000, link: null },
+      { title: "칼블럭 B", price: 12_000, link: null },
+      { title: "칼블럭 C", price: 20_000, link: null },
+      { title: "칼블럭 D", price: 30_000, link: null },
+    ] } }),
+  });
+  assert.equal(out[0].domestic?.entryPrice, 12_000, "국내 하위 25% 지점에 건다고 본다");
+  assert.equal(out[0].domestic?.sampleN, 4);
+  assert.ok(out[0].domestic!.marginRate > 0.5, `해외 3,560 → 국내 12,000 = ${(out[0].domestic!.marginRate*100).toFixed(1)}%`);
+  assert.equal(out[0].domestic?.worth, true, "최소 마진을 넘기고 배수도 현실적이면 해외 매입이 답이다");
+  // 원가를 모르는 후보는 국내 시세를 붙여도 판정할 수 없다 — 지어내지 않는다.
+  assert.equal(out[1].domestic, null);
+});
+
+test("배수가 비현실적이면 '해볼 만함'이라 하지 않는다 — 다른 물건일 수 있다", async () => {
+  // 🔴 실사고(2026-09-02): "칼꽂이"가 Exa 번역에서 "knife sharpener"(칼갈이)로 오역돼
+  //    831원짜리 숫돌이 12,370원짜리 칼꽂이 시세와 붙어 "마진 78.1% 해볼 만함"으로 나왔다.
+  //    번역 오류는 여기서 못 잡지만, 비현실적인 배수는 잡아 판정을 보류할 수 있다.
+  const out = await attachDomesticPrice(
+    "칼꽂이",
+    [{ title: "Diamond Sharpening Stone", site: "aliexpress", url: "https://x", priceKrw: 700,
+       landedKrw: 831, shippingMissing: true, note: "", domestic: null }],
+    {
+      searchMarket: async () => ({ ok: true, data: { source: "danawa_live", items: [
+        { title: "칼꽂이 A", price: 9_000, link: null },
+        { title: "칼꽂이 B", price: 12_370, link: null },
+        { title: "칼꽂이 C", price: 20_000, link: null },
+        { title: "칼꽂이 D", price: 30_000, link: null },
+      ] } }),
+    },
+  );
+  const d = out[0].domestic!;
+  assert.ok(d.ratio > 8, `국내 12,370 ÷ 해외 831 = ${d.ratio.toFixed(1)}배`);
+  assert.equal(d.implausible, true);
+  assert.equal(d.worth, false, "마진율이 높아도 배수가 비현실적이면 보류한다");
+  // 마진 자체는 지우지 않는다 — 숫자는 보여주되 판정만 보류한다.
+  assert.ok(d.marginRate > 0.5);
+});
+
+test("해외 검색어를 그대로 올려 오역을 사람이 알아볼 수 있게 한다", async () => {
+  const r = await resolveOverseas("칼꽂이", {
+    searchOverseas: async () => ({
+      ok: true,
+      data: {
+        query: "knife sharpener",
+        translated: true,
+        translateNote: null,
+        items: [{ title: "Knife Sharpener", site: "aliexpress", url: "u",
+                  priceKrw: 1_000, landedKrw: 1_200, shippingMissing: true }],
+      },
+    }),
+  });
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  // "칼꽂이"를 "knife sharpener"(칼갈이)로 번역한 것이 화면에 그대로 보여야 한다.
+  assert.equal(r.data.query, "knife sharpener");
+  assert.equal(r.data.translated, true);
 });

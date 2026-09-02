@@ -8,7 +8,7 @@ const root = path.join(process.env.APPDATA, "카이브라 AI");
 process.env.KAIBRA_CONFIG_DIR = root;
 process.env.KAIBRA_DATA_DIR = path.join(root, "data");
 
-const { resolveProducts, resolveProductDetail, resolveOverseas, readMarketItems } =
+const { resolveProducts, resolveProductDetail, resolveOverseas, attachDomesticPrice, readMarketItems } =
   await import("../lib/productResolve.ts");
 const { realProductDeps } = await import("./productDeps.mjs");
 
@@ -24,7 +24,9 @@ const listMs = Date.now() - t0;
 console.log(`목록 ${(listMs / 1000).toFixed(1)}초 · ${list.data.length}건`);
 
 const slimRow = (r) => ({
-  id: r.id, title: r.title, origin: r.origin, grade: r.grade, score: r.score, action: r.action,
+  id: r.id, title: r.title, origin: r.origin, quadrant: r.quadrant,
+  grade: r.grade, score: r.score, action: r.action,
+  band: r.band ?? null, overseasQuery: r.overseasQuery ?? null, overseasTranslated: r.overseasTranslated ?? false,
   supply: r.supply, sale: r.sale, margin: r.margin, suggested: r.suggested,
   competition: r.competition, overseas: r.overseas, missing: r.missing,
   listing: r.listing ?? null, operations: r.operations ?? null,
@@ -41,8 +43,14 @@ for (const row of list.data.slice(0, count)) {
   if (!d.ok) { console.log(`  ${row.title.slice(0, 24)} — 실패 ${d.reason}`); continue; }
   const t2 = Date.now();
   const os = await resolveOverseas(keyword, deps);
+  const withDomestic = os.ok ? await attachDomesticPrice(keyword, os.data.items, deps) : [];
   const overseasMs = Date.now() - t2;
-  const full = { ...d.data, overseas: os.ok ? os.data : [] };
+  const full = {
+    ...d.data,
+    overseas: withDomestic,
+    overseasQuery: os.ok ? os.data.query : null,
+    overseasTranslated: os.ok ? os.data.translated : false,
+  };
   details[row.id] = { ...slimRow(full), _ms: { detailMs, overseasMs } };
   console.log(`  ${row.title.slice(0, 24)} — 상세 ${(detailMs / 1000).toFixed(1)}초 · 해외 ${(overseasMs / 1000).toFixed(1)}초`);
   timings.detailMs = detailMs;

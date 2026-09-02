@@ -61,7 +61,12 @@ export async function realProductDeps() {
       const rate = table.ok ? table.data : null;
       return {
         ok: true,
-        data: found.data.items.slice(0, 6).map((item) => {
+        data: {
+          // 🔴 실제로 쓴 검색어를 그대로 올린다 — 오역이면 화면에서 바로 보여야 한다.
+          query: found.data.query,
+          translated: found.data.translated,
+          translateNote: found.data.translateNote ?? null,
+          items: found.data.items.slice(0, 6).map((item) => {
           const converted =
             rate && item.priceValue != null && item.currency
               ? fx.toKrw(item.priceValue, item.currency, rate)
@@ -79,7 +84,8 @@ export async function realProductDeps() {
             landedKrw: landed?.ok ? landed.cost : null,
             shippingMissing: landed?.ok ? landed.shippingMissing : true,
           };
-        }),
+          }),
+        },
       };
     },
 
