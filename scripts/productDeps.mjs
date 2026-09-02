@@ -83,6 +83,13 @@ export async function realProductDeps() {
       };
     },
 
+    // 도매꾹 상세 — 상세페이지 재료(옵션·원산지·이미지 사용권)와 운영 부담(계단가·재고·MOQ)
+    supplyDetail: async (no, market) => {
+      const r = await dome.supplyDetail(no, market);
+      if (!r.ok) return { ok: false, reason: r.reason };
+      return { ok: true, data: r.data };
+    },
+
     now: () => new Date(),
   };
 }

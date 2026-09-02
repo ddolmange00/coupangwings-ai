@@ -138,12 +138,6 @@ export interface ResolveProductsInput {
   /** 이 아래로는 팔지 않는다는 사업 조건. 등급의 0점 기준이 된다. */
   minMarginRate?: number;
   limit?: number;
-  /**
-   * 상품별 시장 직접검색을 몇 건까지 돌릴 것인가.
-   * 매물 전건에 돌리면 호출이 폭주한다(다나와는 요청 간 10초 간격을 지킨다).
-   * 나머지는 키워드 표본으로 처리하고, 그 사실을 missing 에 적는다.
-   */
-  deepMatchLimit?: number;
 }
 
 export interface ResolveProductsDeps {
@@ -336,10 +330,11 @@ export async function resolveProducts(
   const limit = input.limit ?? 40;
 
   const market = readMarketItems(db, keyword);
-  const [consign, purchase, overseas] = await Promise.all([
+  // 🔴 해외 조회는 목록에서 하지 않는다. 키워드당 한 번이라 60행이 같은 값을 공유하는데,
+  //    실측(2026-09-02) 목록 22.3초 중 대부분이 이 호출이었다. 상세에서만 부른다.
+  const [consign, purchase] = await Promise.all([
     deps.searchSupply(keyword, "supply", limit),
     deps.searchSupply(keyword, "dome", limit),
-    deps.searchOverseas(keyword),
   ]);
 
   const raws: { origin: ProductOrigin; raw: SupplyRaw }[] = [];
@@ -368,75 +363,20 @@ export async function resolveProducts(
     return { ok: false, reason };
   }
 
-  // 🔴 상품마다 시장을 직접 검색한다. 키워드 표본 40건 안에서 고르면 후보가 아예 없다
-  //    (실측: 6건 중 4건). 다만 매물 전건에 대해 부르면 호출이 폭주하므로 상위 N 건만.
-  const deep = raws.slice(0, input.deepMatchLimit ?? 12);
-  const liveMatches = new Map<
-    string,
-    {
-      pair: { row: MarketRow; similarity: number; confidence: "same" | "comparable" } | null;
-      failure: string | null;
-      competition: ProductCandidate["competition"];
-    }
-  >();
-  for (const { origin, raw } of deep) {
-    const found = await deps.searchMarket(raw.title, keyword);
-    if (!found.ok) {
-      // 조회를 못 한 것과 조회했는데 없는 것은 다르다 — 실패를 "없음"으로 삼키지 않는다.
-      liveMatches.set(`${origin}:${raw.no}`, { pair: null, failure: found.reason, competition: null });
-      continue;
-    }
-    const rows: MarketRow[] = found.data.items
-      .filter((i) => i.price > 0)
-      .map((i) => ({
-        name: i.title,
-        price: i.price,
-        source: found.data.source,
-        link: i.link,
-        productId: i.productId ?? null,
-      }));
-    const pair = pairWithMarket(raw.title, rows, keyword);
-
-    // 짝을 찾았으면 그 상품의 **판매처 목록**까지 판다. 검색 대표가는 한 판매처의 값이라
-    // 우리가 파는 쿠팡의 실제 가격과 다르다 — 마진의 기준을 여기서 확정한다.
-    let competition: ProductCandidate["competition"] = null;
-    if (pair?.row.productId) {
-      const offers = await deps.fetchOffers(pair.row.productId);
-      if (offers.ok) {
-        const coupangLowest = offers.data.coupang?.lowest ?? null;
-        const priceUsed = coupangLowest ?? offers.data.lowestTotal ?? pair.row.price;
-        competition = {
-          sellerCount: offers.data.sellerCount,
-          lowestTotal: offers.data.lowestTotal,
-          coupangLowest,
-          coupangListings: offers.data.coupang?.listings ?? 0,
-          offers: offers.data.offers,
-          priceUsed,
-          priceSource: coupangLowest != null
-            ? "쿠팡 실판매가"
-            : offers.data.lowestTotal != null
-              ? "전 판매처 최저가"
-              : "검색 대표가",
-        };
-      }
-    }
-    liveMatches.set(`${origin}:${raw.no}`, { pair, failure: null, competition });
-  }
-
-  const overseasRows = overseas.ok ? overseas.data : [];
-  const overseasReason = overseas.ok ? null : overseas.reason;
-
-  const built = raws.map(({ origin, raw }) => {
-    const hit = liveMatches.get(`${origin}:${raw.no}`);
-    return buildCandidate(origin, raw, market, minMarginRate, {
-      live: hit?.pair ?? null,
-      searched: hit != null,
-      searchFailure: hit?.failure ?? null,
-      competition: hit?.competition ?? null,
-      overseas: overseasRows,
-      overseasReason,
-    });
-  });
+  // 🔴 목록에서는 시장을 조회하지 않는다.
+  //    다나와는 요청 간 10초를 지켜야 해서 매물 60건을 미리 조회하면 10분이 걸린다.
+  //    사람은 어차피 한 번에 한 상품만 클릭한다 — 정밀 조회는 resolveProductDetail 로 미룬다.
+  //    목록은 매입가·추천 판매가·운영 부담만으로 "볼 만한지"를 가른다.
+  const built = raws.map(({ origin, raw }) =>
+    buildCandidate(origin, raw, market, minMarginRate, {
+      live: null,
+      searched: false,
+      searchFailure: null,
+      competition: null,
+      overseas: [],
+      overseasReason: null,
+    }),
+  );
 
   // 🔴 점수만으로 정렬하면 안 된다. 채점 성분이 적을수록 점수가 쉽게 높아져서
   //    (관측된 성분만 평균 내므로) 마진을 모르는 행이 100점으로 맨 위에 온다 —
@@ -458,7 +398,10 @@ export async function resolveProducts(
 export function applyProductGrades(
   rows: Omit<ProductCandidate, "grade" | "action">[],
 ): ProductCandidate[] {
-  const gradable = (row: Omit<ProductCandidate, "grade" | "action">) => row.margin != null;
+  // 마진이든 추천가든 **돈 계산이 되는 행**만 등급을 만든다.
+  // 둘 다 없으면 "모름"이고, 그건 "나쁨"과 다르다.
+  const gradable = (row: Omit<ProductCandidate, "grade" | "action">) =>
+    row.margin != null || row.suggested != null;
   const byPercentile = gradeByPercentile(
     rows.filter((row) => gradable(row) && !row.scored.blocked).map((row) => row.score),
     DEFAULT_CUTOFFS,
@@ -560,10 +503,17 @@ function buildCandidate(
 
   const quadrant: Quadrant = origin === "overseas" ? "overseas" : paired ? "both" : "supply-only";
 
+  // 🔴 목록 단계에는 짝이 없다(정밀 조회는 클릭 시점). 그렇다고 등급을 다 비우면
+  //    목록에서 아무것도 못 고른다 — **추천가 기준 마진**으로 매긴다.
+  //    "이 매물을 시장 시세(하위 25%)에 걸면 얼마 남나"는 매입가만으로 계산되는 값이고,
+  //    상세에서 실제 짝을 찾으면 그 마진이 이 등급을 덮어쓴다.
+  const gradeMarginRate = margin?.marginRate ?? hintMargin?.marginRate ?? null;
+  const gradeMarginAmount = margin?.margin ?? hintMargin?.margin ?? null;
+
   const scored = gradeProduct({
     title: raw.title,
-    marginRate: margin?.marginRate ?? null,
-    marginAmount: margin?.margin ?? null,
+    marginRate: gradeMarginRate,
+    marginAmount: gradeMarginAmount,
     matchBasis: paired ? "title" : null,
     // 브랜드까지 맞은 짝(confidence=same)은 제목만 닮은 것보다 확실하다.
     matchConfidence: paired ? (paired.confidence === "same" ? Math.max(paired.similarity, 0.9) : paired.similarity) : null,
@@ -628,5 +578,221 @@ function buildCandidate(
     score: scored.score,
     scored,
     missing,
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// 상세 — 사람이 **하나를 클릭했을 때**만 도는 무거운 조회
+// ─────────────────────────────────────────────────────────────────────────
+
+/** 상세 조회에서 추가로 얻는 것. 목록에는 없다. */
+export interface ProductDetail extends ProductCandidate {
+  /** 상세페이지를 만들려면 있어야 하는 재료 */
+  listing: {
+    /** 쿠팡 등록용 대표이미지(원본). 목록 썸네일은 150px 라 최소요건 미달이다. */
+    image: string | null;
+    /** 공급사가 이미지 외부 사용을 허용했는가. false 면 등록을 막는다. */
+    imageReusable: boolean;
+    optionCount: number;
+    categoryPath: string[];
+    country: string;
+    manufacturer: string;
+    /** 대부분 '상세페이지 참조' 같은 자리표시자다 — 쓸 수 있을 때만 채운다. */
+    model: string | null;
+    /** 등록 전에 사람이 확인해야 하는 것들. 비어 있으면 바로 갈 수 있다. */
+    blockers: string[];
+  } | null;
+  /** 재고·운영 부담 — 위탁이냐 사입이냐로 갈린다. */
+  operations: {
+    /** 위탁(supply)은 재고를 안 갖는다. 사입(dome)은 초기 발주금이 묶인다. */
+    model: "위탁" | "사입";
+    moq: number;
+    /** 매입가 × 최소주문 — 사입일 때 실제로 묶이는 돈 */
+    initialCapital: number;
+    inventory: number;
+    /** 수량별 계단가. 많이 살수록 싸지는 구간을 보여준다. */
+    tiers: { qty: number; price: number }[];
+    returnShippingFee: number;
+    /** 재고가 적으면 품절 위험이 크다 */
+    stockRisk: "낮음" | "보통" | "높음" | "미확인";
+  } | null;
+}
+
+export interface ProductDetailDeps extends ResolveProductsDeps {
+  /** 도매꾹 상세 — 옵션·원산지·이미지 사용권·계단가·재고. 상세페이지 재료의 출처다. */
+  supplyDetail: (
+    no: string,
+    market: "supply" | "dome",
+  ) => Promise<
+    Result<{
+      title: string;
+      thumbOriginal: string;
+      imageReusable: boolean;
+      optionCount: number;
+      categoryPath: string[];
+      countryName: string;
+      manufacturer: string;
+      model: string;
+      inventory: number;
+      domeMoq: number;
+      returnShippingFee: number;
+      priceSupply: number;
+      priceDome: number;
+      priceSupplyTiers: { qty: number; price: number }[];
+      priceDomeTiers: { qty: number; price: number }[];
+      shippingFee: number;
+      shippingBearer: string;
+    }>
+  >;
+}
+
+/**
+ * 상품 하나의 전모 — 사람이 목록에서 클릭했을 때 부른다.
+ *
+ * 🔴 이 함수만 무겁다. 다나와는 요청 간 10초를 지켜야 해서 시장검색 1회 + 판매처목록 1회 =
+ *    약 20초가 든다. 목록 60건에 미리 돌리면 10분이지만, 사람은 한 번에 하나만 클릭하므로
+ *    클릭 시점으로 미루면 그 20초만 든다. 해외·도매상세는 별도 API 라 병렬로 함께 간다.
+ */
+export async function resolveProductDetail(
+  db: DatabaseSync,
+  input: { keyword: string; origin: "supply" | "dome"; no: string; minMarginRate?: number },
+  deps: ProductDetailDeps,
+): Promise<Result<ProductDetail>> {
+  const keyword = input.keyword.trim();
+  const minMarginRate = input.minMarginRate ?? DEFAULT_MIN_MARGIN;
+  const market = readMarketItems(db, keyword);
+
+  const detail = await deps.supplyDetail(input.no, input.origin);
+  if (!detail.ok) return { ok: false, reason: detail.reason };
+  const d = detail.data;
+  const price = input.origin === "supply" ? d.priceSupply : d.priceDome;
+  const tiers = input.origin === "supply" ? d.priceSupplyTiers : d.priceDomeTiers;
+
+  // 🔴 해외(Exa)는 여기서 기다리지 않는다 — 실측(2026-09-02) 57.6초로 상세 전체를 붙잡는다.
+  //    시장 32.2초 · 판매처 8.2초 · 도매상세 1.0초와 지연 급이 다르다.
+  //    화면이 resolveOverseas 를 따로 불러 나중에 채운다(먼저 보여줄 것을 붙잡지 않는다).
+  const found = await deps.searchMarket(d.title, keyword);
+
+  let pair: { row: MarketRow; similarity: number; confidence: "same" | "comparable" } | null = null;
+  let competition: ProductCandidate["competition"] = null;
+  let searchFailure: string | null = null;
+
+  if (found.ok) {
+    const rows: MarketRow[] = found.data.items
+      .filter((i) => i.price > 0)
+      .map((i) => ({
+        name: i.title,
+        price: i.price,
+        source: found.data.source,
+        link: i.link,
+        productId: i.productId ?? null,
+      }));
+    pair = pairWithMarket(d.title, rows, keyword);
+    if (pair?.row.productId) {
+      const offers = await deps.fetchOffers(pair.row.productId);
+      if (offers.ok) {
+        const coupangLowest = offers.data.coupang?.lowest ?? null;
+        competition = {
+          sellerCount: offers.data.sellerCount,
+          lowestTotal: offers.data.lowestTotal,
+          coupangLowest,
+          coupangListings: offers.data.coupang?.listings ?? 0,
+          offers: offers.data.offers,
+          priceUsed: coupangLowest ?? offers.data.lowestTotal ?? pair.row.price,
+          priceSource:
+            coupangLowest != null
+              ? "쿠팡 실판매가"
+              : offers.data.lowestTotal != null
+                ? "전 판매처 최저가"
+                : "검색 대표가",
+        };
+      }
+    }
+  } else {
+    searchFailure = found.reason;
+  }
+
+  const base = buildCandidate(
+    input.origin,
+    {
+      no: input.no,
+      title: d.title,
+      price,
+      moq: d.domeMoq,
+      shipFee: d.shippingFee,
+      shipBearer: d.shippingBearer,
+      url: `https://domeggook.com/${input.no}`,
+    },
+    market,
+    minMarginRate,
+    {
+      live: pair,
+      searched: true,
+      searchFailure,
+      competition,
+      overseas: [],
+      overseasReason: null,
+    },
+  );
+  const [graded] = applyProductGrades([base]);
+
+  // 등록을 막는 것은 경고가 아니라 게이트다 — 여기서 세워 둔다.
+  const blockers: string[] = [];
+  if (!d.imageReusable) blockers.push("공급사가 이미지 외부 사용을 허용하지 않았습니다 — 사진을 직접 찍거나 등록 불가");
+  if (!d.thumbOriginal) blockers.push("대표이미지 원본이 없습니다");
+  if (d.inventory <= 0) blockers.push("재고가 0 입니다");
+
+  const stockRisk: NonNullable<ProductDetail["operations"]>["stockRisk"] =
+    d.inventory <= 0 ? "미확인" : d.inventory < 30 ? "높음" : d.inventory < 200 ? "보통" : "낮음";
+
+  return {
+    ok: true,
+    data: {
+      ...graded,
+      listing: {
+        image: d.thumbOriginal || null,
+        imageReusable: d.imageReusable,
+        optionCount: d.optionCount,
+        categoryPath: d.categoryPath,
+        country: d.countryName,
+        manufacturer: d.manufacturer,
+        // 도매꾹 model 은 대부분 '상세페이지 참조' 같은 자리표시자다 — 그런 값은 없는 것으로 둔다.
+        model: d.model && !/참조|없음|해당없음/.test(d.model) ? d.model : null,
+        blockers,
+      },
+      operations: {
+        model: input.origin === "supply" ? "위탁" : "사입",
+        moq: d.domeMoq,
+        // 위탁은 재고를 안 갖는다 — 초기 발주금이 0 이다.
+        initialCapital: input.origin === "supply" ? 0 : price * Math.max(d.domeMoq, 1),
+        inventory: d.inventory,
+        tiers,
+        returnShippingFee: d.returnShippingFee,
+        stockRisk,
+      },
+    },
+  };
+}
+
+/**
+ * 해외 매입 대안 — 상세와 **따로** 부른다.
+ *
+ * 실측(2026-09-02): Exa 검색이 57.6초로 도매상세(1.0초)·시장검색(32.2초)·판매처목록(8.2초)과
+ * 지연 급이 다르다. 상세에 묶어 두면 먼저 준비된 것까지 57초를 기다리게 되므로 분리했다.
+ */
+export async function resolveOverseas(
+  keyword: string,
+  deps: Pick<ResolveProductsDeps, "searchOverseas">,
+): Promise<Result<ProductCandidate["overseas"]>> {
+  const found = await deps.searchOverseas(keyword);
+  if (!found.ok) return found;
+  return {
+    ok: true,
+    data: found.data.map((o) => ({
+      ...o,
+      note: o.shippingMissing
+        ? "국제배송비 미반영 — 실제 원가는 이보다 높습니다"
+        : "관세·부가세 반영 원가",
+    })),
   };
 }

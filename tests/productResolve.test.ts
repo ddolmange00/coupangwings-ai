@@ -4,9 +4,11 @@ import { DatabaseSync } from "node:sqlite";
 
 import {
   pairWithMarket,
+  resolveProductDetail,
   resolveProducts,
   suggestedPrice,
   type MarketRow,
+  type ProductDetailDeps,
   type ResolveProductsDeps,
 } from "../lib/productResolve.ts";
 import { headIsGeneric, leadBrand, matchSignal } from "../lib/productMatch.ts";
@@ -64,6 +66,35 @@ function deps(over: Partial<ResolveProductsDeps> = {}): ResolveProductsDeps {
   };
 }
 
+function detailDeps(over: Partial<ProductDetailDeps> = {}): ProductDetailDeps {
+  return {
+    ...deps(),
+    supplyDetail: async () => ({
+      ok: true,
+      data: {
+        title: "로에드 스테인레스 칼블럭 칼꽂이 칼집",
+        thumbOriginal: "https://cdn/x.jpg",
+        imageReusable: true,
+        optionCount: 3,
+        categoryPath: ["주방", "정리"],
+        countryName: "중국",
+        manufacturer: "로에드",
+        model: "상세페이지 참조",
+        inventory: 500,
+        domeMoq: 1,
+        returnShippingFee: 3_000,
+        priceSupply: 5_900,
+        priceDome: 5_500,
+        priceSupplyTiers: [],
+        priceDomeTiers: [{ qty: 1, price: 5_500 }, { qty: 50, price: 5_100 }],
+        shippingFee: 3_000,
+        shippingBearer: "P",
+      },
+    }),
+    ...over,
+  };
+}
+
 test("짝은 직접검색 결과에서만 만든다 — 키워드 표본의 '가장 닮은 남'을 쓰지 않는다", async () => {
   // 🔴 실사고(2026-09-02): 표본 40건에서 고르니 "로에드 스테인레스 칼블럭"(매입 5,900원)의
   //    1등이 "제우스원목 칼 블럭"(22,410원)이었다 — 브랜드도 재질도 다른데 유사도 0.50 으로
@@ -77,11 +108,15 @@ test("짝은 직접검색 결과에서만 만든다 — 키워드 표본의 '가
     ["도루코 마이셰프 세이프 항균 칼 블럭", 9_660],
   ]);
 
-  const result = await resolveProducts(database, { keyword: "칼꽂이" }, deps());
+  const result = await resolveProductDetail(
+    database,
+    { keyword: "칼꽂이", origin: "supply", no: "1" },
+    detailDeps(),
+  );
   assert.equal(result.ok, true);
   if (!result.ok) return;
 
-  const [row] = result.data;
+  const row = result.data;
   assert.equal(row.sale?.via, "live", "짝의 출처는 직접검색이어야 한다");
   assert.equal(row.sale?.price, 7_760, "같은 브랜드 상품을 골라야 한다");
   assert.equal(row.sale?.confidence, "same");
@@ -100,19 +135,18 @@ test("직접검색이 실패하면 표본으로 몰래 대체하지 않고 사�
     ["도루코 마이셰프 항균 칼 블럭", 9_660],
   ]);
 
-  const result = await resolveProducts(
+  const result = await resolveProductDetail(
     database,
-    { keyword: "칼꽂이" },
-    deps({ searchMarket: async () => ({ ok: false, reason: "다나와 403 — 요청 간격 초과" }) }),
+    { keyword: "칼꽂이", origin: "supply", no: "1" },
+    detailDeps({ searchMarket: async () => ({ ok: false, reason: "다나와 403 — 요청 간격 초과" }) }),
   );
   assert.equal(result.ok, true);
   if (!result.ok) return;
 
-  const [row] = result.data;
+  const row = result.data;
   assert.equal(row.sale, null, "조회 실패를 표본 짝으로 메우지 않는다");
   assert.equal(row.margin, null, "판매가를 모르면 마진을 만들지 않는다");
   assert.match(row.missing.find((m) => m.field === "sale")!.reason, /403/, "실패 사유가 그대로 남는다");
-  assert.equal(row.grade, null, "마진을 모르면 등급도 없다");
   database.close();
 });
 
@@ -143,8 +177,9 @@ test("짝이 없으면 비우지 않고 추천 판매가를 낸다", async () =>
   database.close();
 });
 
-test("판단 가능한 상품이 먼저 온다 — 성분이 적어 100점이 된 미확정이 위로 오지 않게", async () => {
-  // 채점은 관측된 성분만 평균 내므로, 마진을 모르는 행이 오히려 만점이 되기 쉽다.
+test("목록은 추천가 기준으로 등급을 매긴다 — 정밀 조회 전에도 고를 수 있어야 한다", async () => {
+  // 목록에서는 시장을 조회하지 않는다(10초 간격 × 60건 = 10분). 그래도 등급이 없으면
+  // 아무것도 못 고르므로 "시세대로 걸면 얼마 남나"로 매긴다. 상세가 실제 짝으로 덮어쓴다.
   const database = db();
   seedMarket(database, "칼꽂이", [
     ["칼블럭 A", 8_000],
@@ -154,7 +189,7 @@ test("판단 가능한 상품이 먼저 온다 — 성분이 적어 100점이 �
   ]);
   const result = await resolveProducts(
     database,
-    { keyword: "칼꽂이", deepMatchLimit: 1 },
+    { keyword: "칼꽂이" },
     deps({
       searchSupply: async (_k, market) =>
         market === "supply"
@@ -174,8 +209,11 @@ test("판단 가능한 상품이 먼저 온다 — 성분이 적어 100점이 �
   assert.equal(result.ok, true);
   if (!result.ok) return;
   assert.equal(result.data.length, 2);
-  assert.ok(result.data[0].grade != null, "등급이 있는 행이 먼저다");
-  assert.equal(result.data[1].grade, null);
+  assert.equal(result.data[0].sale, null, "목록에서는 시장을 조회하지 않는다");
+  assert.ok(result.data[0].suggested, "대신 추천가를 낸다");
+  assert.ok(result.data[0].grade != null, "추천가만으로도 등급이 나온다");
+  // 매입 3,000 이 5,900 보다 싸니 같은 시세에서 더 남는다 → 먼저 온다.
+  assert.equal(result.data[0].supply?.price, 3_000);
   database.close();
 });
 
@@ -261,22 +299,21 @@ test("판매가는 검색 대표가가 아니라 쿠팡 실판매가를 쓴다",
   //    (데몬하우스)인데 우리가 파는 쿠팡의 실판매가는 11,860원이다. 대표가로 마진을 내면
   //    우리 진입가와 무관한 숫자가 된다 — 판매처 목록에서 쿠팡 값을 뽑아 기준으로 삼는다.
   const database = db();
-  const result = await resolveProducts(
+  const result = await resolveProductDetail(
     database,
-    { keyword: "수저통" },
-    deps({
-      searchSupply: async (_k, market) =>
-        market === "supply"
-          ? {
-              ok: true,
-              data: {
-                totalCount: 1,
-                items: [
-                  { no: "9", title: "모벵스턴 스텐레스 수저통 조리도구 홀더", price: 6_000, moq: 1, shipFee: 0, shipBearer: "C", url: null },
-                ],
-              },
-            }
-          : { ok: true, data: { totalCount: 0, items: [] } },
+    { keyword: "수저통", origin: "supply", no: "9" },
+    detailDeps({
+      supplyDetail: async () => ({
+        ok: true,
+        data: {
+          title: "모벵스턴 스텐레스 수저통 조리도구 홀더",
+          thumbOriginal: "https://cdn/y.jpg", imageReusable: true, optionCount: 1,
+          categoryPath: ["주방"], countryName: "중국", manufacturer: "모벵스턴", model: "",
+          inventory: 300, domeMoq: 1, returnShippingFee: 3_000,
+          priceSupply: 6_000, priceDome: 6_000, priceSupplyTiers: [], priceDomeTiers: [],
+          shippingFee: 0, shippingBearer: "C",
+        },
+      }),
       searchMarket: async () => ({
         ok: true,
         data: {
@@ -305,7 +342,7 @@ test("판매가는 검색 대표가가 아니라 쿠팡 실판매가를 쓴다",
   assert.equal(result.ok, true);
   if (!result.ok) return;
 
-  const [row] = result.data;
+  const row = result.data;
   assert.equal(row.competition?.priceUsed, 11_860, "쿠팡 실판매가를 판매가로 쓴다");
   assert.equal(row.competition?.priceSource, "쿠팡 실판매가");
   assert.equal(row.competition?.sellerCount, 3, "판매처 수가 곧 경쟁 상황이다");
@@ -317,14 +354,21 @@ test("판매가는 검색 대표가가 아니라 쿠팡 실판매가를 쓴다",
 
 test("쿠팡에 안 걸린 상품은 전 판매처 최저가로 내리고 출처를 밝힌다", async () => {
   const database = db();
-  const result = await resolveProducts(
+  const result = await resolveProductDetail(
     database,
-    { keyword: "수저통" },
-    deps({
-      searchSupply: async (_k, market) =>
-        market === "supply"
-          ? { ok: true, data: { totalCount: 1, items: [{ no: "9", title: "모벵스턴 스텐레스 수저통", price: 6_000, moq: 1, shipFee: 0, shipBearer: "C", url: null }] } }
-          : { ok: true, data: { totalCount: 0, items: [] } },
+    { keyword: "수저통", origin: "supply", no: "9" },
+    detailDeps({
+      supplyDetail: async () => ({
+        ok: true,
+        data: {
+          title: "모벵스턴 스텐레스 수저통",
+          thumbOriginal: "https://cdn/y.jpg", imageReusable: true, optionCount: 1,
+          categoryPath: ["주방"], countryName: "중국", manufacturer: "모벵스턴", model: "",
+          inventory: 300, domeMoq: 1, returnShippingFee: 3_000,
+          priceSupply: 6_000, priceDome: 6_000, priceSupplyTiers: [], priceDomeTiers: [],
+          shippingFee: 0, shippingBearer: "C",
+        },
+      }),
       searchMarket: async () => ({
         ok: true,
         data: { source: "danawa_live", items: [{ title: "모벵스턴 스텐 수저통 홀더", price: 9_900, link: null, productId: "30983516" }] },
@@ -342,7 +386,73 @@ test("쿠팡에 안 걸린 상품은 전 판매처 최저가로 내리고 출처
   );
   assert.equal(result.ok, true);
   if (!result.ok) return;
-  assert.equal(result.data[0].competition?.priceSource, "전 판매처 최저가");
-  assert.equal(result.data[0].competition?.coupangLowest, null);
+  assert.equal(result.data.competition?.priceSource, "전 판매처 최저가");
+  assert.equal(result.data.competition?.coupangLowest, null);
   database.close();
+});
+
+test("상세는 상세페이지 재료와 운영 부담을 함께 낸다", async () => {
+  const database = db();
+  const result = await resolveProductDetail(
+    database,
+    { keyword: "칼꽂이", origin: "dome", no: "1" },
+    detailDeps(),
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const d = result.data;
+
+  // 상세페이지 재료
+  assert.equal(d.listing?.image, "https://cdn/x.jpg", "목록 썸네일(150px)이 아니라 원본이어야 등록된다");
+  assert.equal(d.listing?.optionCount, 3);
+  assert.equal(d.listing?.country, "중국");
+  // 🔴 도매꾹 model 은 대부분 '상세페이지 참조' 같은 자리표시자다 — 값이 있는 척하지 않는다.
+  assert.equal(d.listing?.model, null);
+  assert.deepEqual(d.listing?.blockers, [], "이미지 사용 허용·재고 있음이면 막을 게 없다");
+
+  // 운영 부담 — 사입은 초기 발주금이 묶인다
+  assert.equal(d.operations?.model, "사입");
+  assert.equal(d.operations?.initialCapital, 5_500, "매입가 × 최소주문");
+  assert.equal(d.operations?.stockRisk, "낮음", "재고 500");
+  assert.equal(d.operations?.tiers.length, 2, "많이 살수록 싸지는 구간");
+  database.close();
+});
+
+test("위탁은 초기 발주금이 0 이다 — 사입과 부담이 다르다", async () => {
+  const database = db();
+  const result = await resolveProductDetail(
+    database,
+    { keyword: "칼꽂이", origin: "supply", no: "1" },
+    detailDeps(),
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.data.operations?.model, "위탁");
+  assert.equal(result.data.operations?.initialCapital, 0, "위탁은 재고를 안 갖는다");
+});
+
+test("이미지 사용 불가·재고 0 은 경고가 아니라 등록 게이트다", async () => {
+  const database = db();
+  const result = await resolveProductDetail(
+    database,
+    { keyword: "칼꽂이", origin: "supply", no: "1" },
+    detailDeps({
+      supplyDetail: async () => ({
+        ok: true,
+        data: {
+          title: "로에드 스테인레스 칼블럭", thumbOriginal: "", imageReusable: false,
+          optionCount: 1, categoryPath: [], countryName: "중국", manufacturer: "", model: "",
+          inventory: 0, domeMoq: 1, returnShippingFee: 0,
+          priceSupply: 5_900, priceDome: 5_900, priceSupplyTiers: [], priceDomeTiers: [],
+          shippingFee: 3_000, shippingBearer: "P",
+        },
+      }),
+    }),
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const blockers = result.data.listing!.blockers;
+  assert.equal(blockers.length, 3, `이미지 사용권·대표이미지·재고 — 실제: ${JSON.stringify(blockers)}`);
+  assert.match(blockers[0], /이미지 외부 사용/);
+  assert.equal(result.data.operations?.stockRisk, "미확인");
 });
