@@ -372,13 +372,16 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
       },
       {
         key: "bidHeat",
-        label: "수익성",
+        // 🔴 "수익성"이라 부르면 상품 마진으로 읽힌다(대표님 오독 2026-09-02:
+        //    "종합비타민 8,030원 — 종류가 많은데 가격이 벌써 나오는 게 말이 되냐").
+        //    이 값은 광고 클릭 1회 단가이지 상품 가격이 아니다. 라벨에 단위를 박는다.
+        label: "광고 클릭단가",
         value: bidHeatScore(input.bid),
         weight: 25,
         raw:
           input.bid == null
             ? "입찰가 미확인"
-            : `상단 예상입찰 ${input.bid.toLocaleString()}원 — 광고주가 클릭당 이만큼 낸다`,
+            : `클릭 1회당 ${input.bid.toLocaleString()}원 — 광고주가 이만큼 내고 데려간다 (상품 가격 아님)`,
         source: "네이버 검색광고 순위별 예상 입찰가",
         formula: "실측 분포 백분위 (중앙 1,000원 · p95 7,312원 · 2026-09-01 5,917건)",
       },
