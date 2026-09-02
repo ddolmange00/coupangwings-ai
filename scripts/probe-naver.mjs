@@ -11,7 +11,7 @@ const root = path.join(process.env.APPDATA, "카이브라 AI");
 process.env.KAIBRA_CONFIG_DIR = root;
 process.env.KAIBRA_DATA_DIR = path.join(root, "data");
 
-const { shopItemsForProduct } = await import("../lib/marketSearch.ts");
+const { shopItemsForProduct, BrightDataPilotBudget } = await import("../lib/marketSearch.ts");
 const { marketSourceLabel } = await import("../lib/marketSources.ts");
 const { classifyMarket } = await import("../lib/productResolve.ts");
 const { env } = await import("../lib/env.ts");
@@ -23,6 +23,10 @@ const e = env();
 console.log("① 공급자 설정");
 const bright = Boolean(e.BRIGHTDATA_API_KEY && e.BRIGHTDATA_SERP_ZONE);
 console.log(`   Bright Data  ${bright ? "설정됨" : "미설정 (API_KEY / SERP_ZONE 둘 다 필요)"}`);
+// 무료 한도(월 5,000 크레딧)를 얼마나 썼나. peek 은 소모하지 않는다.
+const budget = new BrightDataPilotBudget().peek();
+console.log(`                이번 달 ${budget.used.toLocaleString("ko-KR")}/${budget.limit.toLocaleString("ko-KR")}건 사용 · ${budget.remaining.toLocaleString("ko-KR")}건 남음`);
+console.log(`                (무료 한도와 같은 상한이라 넘으면 코드가 먼저 멈춥니다 — 청구되지 않습니다)`);
 console.log(`   SerpApi      ${e.SERPAPI_API_KEY ? "설정됨" : "미설정"}`);
 if (!bright && !e.SERPAPI_API_KEY) {
   console.log("   → 네이버 공급자가 없어 사다리가 다나와로 내려갑니다. 별점·리뷰는 안 옵니다.");

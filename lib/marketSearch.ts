@@ -10,6 +10,18 @@ const BRIGHTDATA_ENDPOINT = "https://api.brightdata.com/request";
 const SERPAPI_ENDPOINT = "https://serpapi.com/search.json";
 const DANAWA_SEARCH_ENDPOINT = "https://search.danawa.com/dsearch.php";
 const DANAWA_ROBOTS_URL = "https://search.danawa.com/robots.txt";
+/**
+ * 월 요청 상한 — **Bright Data 무료 한도와 같은 숫자다. 함부로 올리면 유료 구간으로 넘어간다.**
+ *
+ * 근거(1차 문서, docs.brightdata.com/general/account/billing-and-pricing/free-tier, 2026-09-03):
+ *   · 신규 계정에 **매월 5,000 크레딧** 자동 지급 — 카드 등록·프로모코드·약정 없음
+ *   · SERP API 는 **요청 1건 = 1 크레딧**
+ *   · 선불 지갑 모델이라 크레딧이 떨어지면 **오류로 멈추지 청구되지 않는다**
+ *   · 매월 1일 갱신 (아래 장부도 달(YYYY-MM) 단위로 센다 — 갱신 주기가 맞다)
+ *
+ * 즉 이 상한이 곧 "무료로만 쓴다"는 보증이다. 올리려면 대표님이 지갑에 돈을 넣기로
+ * 결정한 뒤여야 한다.
+ */
 const BRIGHTDATA_PILOT_LIMIT = 5_000;
 const MIN_MARKET_SAMPLES = 3;
 /**
@@ -494,6 +506,25 @@ export class BrightDataPilotBudget {
     }
     return { ok: true, used: used + 1, remaining: this.limit - used - 1 };
   }
+
+  /**
+   * 이번 달 사용량을 **소모 없이** 읽는다. 화면·프로브가 남은 무료 크레딧을 보여줄 때 쓴다.
+   * 🔴 reserve() 를 대신 부르면 보기만 해도 1건이 깎인다.
+   */
+  peek(): { used: number; remaining: number; limit: number } {
+    const month = this.now().toISOString().slice(0, 7);
+    let used = 0;
+    try {
+      if (fs.existsSync(this.filename)) {
+        const parsed = JSON.parse(fs.readFileSync(this.filename, "utf-8")) as Partial<PilotUsageFile>;
+        used = Number(parsed.brightDataRequests?.[month]) || 0;
+      }
+    } catch {
+      // 장부를 못 읽는 것은 "안 썼다"가 아니다 — reserve() 가 그때 막는다. 여기선 모름을 0으로 둔다.
+      used = 0;
+    }
+    return { used, remaining: Math.max(0, this.limit - used), limit: this.limit };
+  }
 }
 
 export async function runMarketProviderWaterfall(
@@ -864,7 +895,7 @@ export async function shopItems(
     {
       source: "brightdata_naver",
       configured: brightConfigured,
-      skipReason: "BRIGHTDATA_API_KEY 또는 BRIGHTDATA_SERP_ZONE 미설정",
+      skipReason: "BRIGHTDATA_API_KEY 또는 BRIGHTDATA_SERP_ZONE 미설정 (무료 월 5,000건)",
       run: () => brightDataSearch(query, limit, fetch),
     },
     {

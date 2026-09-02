@@ -334,3 +334,23 @@ test("🔴 네이버 내부 JSON(Bright Data 경로)의 별점 필드는 `score`
   assert.equal(item.shippingFee, 3_000, "deliveryFee 는 네이버 내부 이름이다");
   assert.equal(item.mallName, "생활공작소");
 });
+
+test("🔴 peek 은 무료 크레딧을 소모하지 않는다 — 보기만 해도 깎이면 안 된다", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pilot-"));
+  const file = join(dir, "usage.json");
+  const at = () => new Date("2026-09-03T00:00:00.000Z");
+  const budget = new BrightDataPilotBudget(file, 5_000, at);
+
+  assert.deepEqual(budget.peek(), { used: 0, remaining: 5_000, limit: 5_000 });
+  budget.peek();
+  budget.peek();
+  assert.equal(budget.peek().used, 0, "세 번 봐도 0 이어야 한다");
+
+  budget.reserve();
+  assert.deepEqual(budget.peek(), { used: 1, remaining: 4_999, limit: 5_000 });
+
+  // 달이 바뀌면 무료 크레딧이 갱신된다 — Bright Data 도 매월 1일 갱신이다.
+  const next = new BrightDataPilotBudget(file, 5_000, () => new Date("2026-10-01T00:00:00.000Z"));
+  assert.equal(next.peek().used, 0, "달이 바뀌면 장부도 새로 센다");
+  rmSync(dir, { recursive: true, force: true });
+});
