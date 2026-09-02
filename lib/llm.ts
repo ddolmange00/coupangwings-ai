@@ -183,6 +183,11 @@ export interface LlmChatResult {
   provider: "ollama" | "anthropic";
   /** 실제로 답한 모델 — 기록·표시가 llmStatus 의 이름과 어긋나지 않게 그대로 돌려준다 */
   model: string;
+  /**
+   * 로컬이 실패해 클라우드로 넘어갔으면 그 사유. 정상이면 없다.
+   * 🔴 넘어간 사실을 남긴다 — 조용히 폴백하면 로컬이 죽은 줄 모르고 비용만 나간다.
+   */
+  fallbackReason?: string | null;
 }
 
 /**
@@ -215,16 +220,30 @@ export async function llmChat(
     throw new Error(status.reason ?? "사용할 수 있는 LLM이 없습니다");
   }
 
+  /**
+   * 🔴 **살아있음 판정과 실제 능력이 다르다.** llmStatus 는 `/api/tags` 로 판정하는데
+   *    실제 작업은 `/api/chat` 이다. 실측(2026-09-03): tags 는 모델 13개를 정상 응답하는데
+   *    chat 은 **어떤 모델로도 45초 타임아웃**이었다(qwen2.5:7b·14b·gemma4:12b·qwen3.5:9b 전부).
+   *    그 상태에서 상세페이지 카피 생성이 3건 연속 죽었고, 폴백은 **경로에 닿지도 못했다** —
+   *    provider 가 ollama 로 확정되면 아래 Anthropic 블록으로 내려오지 않기 때문이다.
+   *    로컬이 응답을 못 하면 클라우드로 넘어가야 한다. 갈 곳이 없으면 원래 오류를 그대로 던진다.
+   */
+  let localFailure: string | null = null;
   if (status.provider === "ollama") {
-    const res = await ollamaChat(system, messages, {
-      model: options?.model,
-      format: options?.schema,
-      timeoutMs: options?.timeoutMs,
-      numPredict: options?.numPredict,
-      temperature: options?.temperature,
-    });
-    const json = (await res.json()) as { message?: { content?: string } };
-    return { text: json.message?.content ?? "", provider: "ollama", model: status.model };
+    try {
+      const res = await ollamaChat(system, messages, {
+        model: options?.model,
+        format: options?.schema,
+        timeoutMs: options?.timeoutMs,
+        numPredict: options?.numPredict,
+        temperature: options?.temperature,
+      });
+      const json = (await res.json()) as { message?: { content?: string } };
+      return { text: json.message?.content ?? "", provider: "ollama", model: status.model };
+    } catch (error) {
+      localFailure = error instanceof Error ? error.message : String(error);
+      if (!env().ANTHROPIC_API_KEY) throw error;
+    }
   }
 
   const apiKey = env().ANTHROPIC_API_KEY;
@@ -245,7 +264,7 @@ export async function llmChat(
   );
   const block = res.content.find((b) => b.type === "text");
   if (!block || block.type !== "text") throw new Error("Claude가 텍스트를 반환하지 않았습니다");
-  return { text: block.text, provider: "anthropic", model };
+  return { text: block.text, provider: "anthropic", model, fallbackReason: localFailure };
 }
 
 /** Ollama NDJSON 스트림에서 실제 답변 텍스트만 꺼내 브라우저로 전달한다. */
