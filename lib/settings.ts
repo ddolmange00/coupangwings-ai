@@ -36,6 +36,14 @@ export interface Settings {
    * 부재·무효값은 0.02 [통설 하한]. 화면 입력으로 덮어 쓸 수 있다.
    */
   adCvr?: number;
+  /**
+   * 소싱 조건 — 자동 추출과 검색이 **같은 계약**을 쓴다(lib/criteria.ts).
+   * 두 벌로 저장하는 이유: 자동화는 조여야 하고 검색은 풀어야 하는데,
+   * 하나로 두면 자동화를 돌릴 때마다 조건을 다시 조여야 한다.
+   * 부재면 코드 기본값(AUTO_CRITERIA / SEARCH_CRITERIA)을 쓴다.
+   */
+  autoCriteria?: unknown;
+  searchCriteria?: unknown;
 }
 
 /** 목표를 아직 정하지 않았을 때의 출발점. 화면은 "설정 전"임을 함께 표시한다. */
@@ -187,5 +195,17 @@ export function writeAdCvr(cvr: number): Settings {
   const file = FILE();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, "utf-8");
+  return next;
+}
+
+/** 소싱 조건 저장 — which 로 자동/검색을 가른다. */
+export function writeCriteria(which: "auto" | "search", criteria: unknown): Settings {
+  const current = readSettings();
+  const next: Settings =
+    which === "auto" ? { ...current, autoCriteria: criteria } : { ...current, searchCriteria: criteria };
+  const file = FILE();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}
+`, "utf-8");
   return next;
 }

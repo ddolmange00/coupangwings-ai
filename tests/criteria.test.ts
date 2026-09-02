@@ -1,0 +1,231 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  AUTO_CRITERIA,
+  SEARCH_CRITERIA,
+  applyCriteria,
+  judge,
+  normalizeCriteria,
+  type SourcingCriteria,
+} from "../lib/criteria.ts";
+import type { ProductCandidate, ProductDetail } from "../lib/productResolve.ts";
+
+function candidate(over: Partial<ProductCandidate> = {}): ProductCandidate {
+  return {
+    id: "supply:1",
+    title: "테스트 상품",
+    origin: "supply",
+    quadrant: "confirmed",
+    supply: { no: "1", price: 5_000, moq: 1, shipFee: 3_000, shipBearer: "P", url: "u" },
+    sale: {
+      source: "danawa_live", title: "시장 상품", price: 15_000, url: null,
+      similarity: 0.95, basis: "image", confidence: "same", via: "live", ratio: 3,
+      imageMatch: { distance: 1, verdict: "same", reason: null },
+    },
+    band: null,
+    competition: null,
+    suggested: null,
+    overseas: [],
+    margin: { rate: 0.4, amount: 6_000, breakEven: 9_000, effectiveFeeRate: 0.1518 },
+    score: 90,
+    grade: "A",
+    action: "우선 검토",
+    scored: { score: 90, blocked: null, components: [], evidence: { observed: 4, total: 4, coverage: 1 } },
+    missing: [],
+    ...over,
+  } as ProductCandidate;
+}
+
+test("자동 추출 기본값은 조이고 검색 기본값은 푼다 — 목적이 다르다", () => {
+  // 자동은 무인이라 잘못 뽑는 비용이 크다. 검색은 사람이 보면서 고른다.
+  assert.ok(AUTO_CRITERIA.minMarginRate > SEARCH_CRITERIA.minMarginRate);
+  assert.equal(AUTO_CRITERIA.evidence, "image", "자동은 사진까지 요구한다");
+  assert.equal(SEARCH_CRITERIA.evidence, "any", "검색은 추천가만 있어도 본다");
+  assert.equal(AUTO_CRITERIA.minGrade, "A");
+  assert.equal(SEARCH_CRITERIA.minGrade, null);
+});
+
+test("조건에 맞으면 통과한다", () => {
+  const v = judge(candidate(), AUTO_CRITERIA);
+  assert.equal(v.pass, true, JSON.stringify(v.failures));
+});
+
+test("떨어진 이유를 숫자와 함께 낸다 — 조용히 사라지면 어디를 풀지 모른다", () => {
+  const v = judge(candidate({ supply: { no: "1", price: 500_000, moq: 1, shipFee: 0, shipBearer: "P", url: "u" } }), AUTO_CRITERIA);
+  assert.equal(v.pass, false);
+  const why = v.failures.find((f) => f.field === "cost")!.why;
+  assert.match(why, /500,000원/, "얼마여서 걸렸는지가 있어야 한다");
+  assert.match(why, /300,000원/, "상한이 얼마인지도 있어야 한다");
+});
+
+test("🔴 모르는 것을 탈락으로 세지 않는다 — 목록 단계는 아직 안 본 것이다", () => {
+  // 목록에는 사진도 판매처도 없다. 그걸 "조건 미달"로 적으면 안 본 것이 나쁜 것으로 둔갑한다.
+  const listRow = candidate({
+    sale: null,
+    margin: null,
+    suggested: { price: 13_200, basis: "시장 하위 25%", withinMarket: true, margin: 5_000, marginRate: 0.38 },
+    missing: [{ field: "sale", reason: "아직 정밀 조회하지 않았습니다 — 한 번에 조회하는 건수가 정해져 있어 상위부터 봅니다" }],
+  });
+  const v = judge(listRow, AUTO_CRITERIA);
+  assert.equal(v.failures.some((f) => f.field === "evidence"), false, "미조회를 탈락으로 세면 안 된다");
+  assert.ok(v.unknown.some((f) => f.field === "evidence"), "대신 판정 불가로 담는다");
+});
+
+test("조회했는데 못 찾은 것은 탈락이다 — 안 본 것과 다르다", () => {
+  const searched = candidate({
+    sale: null,
+    margin: null,
+    suggested: { price: 13_200, basis: "x", withinMarket: true, margin: 5_000, marginRate: 0.38 },
+    missing: [{ field: "sale", reason: "이 상품 제목으로 시장을 검색했지만 같은 상품이 없습니다" }],
+  });
+  const v = judge(searched, AUTO_CRITERIA);
+  assert.ok(v.failures.some((f) => f.field === "evidence"), "확인했는데 없으면 탈락이다");
+});
+
+test("사진을 못 대조한 것은 탈락이 아니라 판정 불가다", () => {
+  const noPhoto = candidate({
+    sale: {
+      source: "danawa_live", title: "시장 상품", price: 15_000, url: null,
+      similarity: 0.95, basis: "title", confidence: "same", via: "live", ratio: 3,
+      imageMatch: { distance: Number.NaN, verdict: "unclear", reason: "시장 상품에 대표이미지가 없습니다" },
+    },
+  });
+  const v = judge(noPhoto, AUTO_CRITERIA);
+  assert.equal(v.failures.some((f) => f.field === "evidence"), false);
+  assert.ok(v.unknown.some((f) => /대표이미지가 없습니다/.test(f.why)));
+});
+
+test("등록이 막힌 상품은 조건과 무관하게 탈락이다 — 조건이 아니라 사실이다", () => {
+  const blocked = {
+    ...candidate(),
+    listing: { image: null, imageReusable: false, optionCount: 1, categoryPath: [], country: "", manufacturer: "", model: null, blockers: ["공급사가 이미지 외부 사용을 허용하지 않았습니다"] },
+    operations: { model: "위탁" as const, moq: 1, initialCapital: 0, inventory: 500, tiers: [], returnShippingFee: 0, stockRisk: "낮음" as const },
+  } as ProductDetail;
+  const v = judge(blocked, SEARCH_CRITERIA);
+  assert.equal(v.pass, false, "가장 느슨한 조건에서도 막힌다");
+  assert.match(v.failures[0].why, /등록 불가/);
+});
+
+test("사입 초기 발주금 상한이 걸린다 — 위탁은 0이라 항상 통과", () => {
+  const base = { image: null, imageReusable: true, optionCount: 1, categoryPath: [], country: "", manufacturer: "", model: null, blockers: [] };
+  const 사입 = { ...candidate({ origin: "dome" }), listing: base,
+    operations: { model: "사입" as const, moq: 100, initialCapital: 500_000, inventory: 999, tiers: [], returnShippingFee: 0, stockRisk: "낮음" as const } } as ProductDetail;
+  const v = judge(사입, AUTO_CRITERIA);
+  assert.ok(v.failures.some((f) => f.field === "capital"), "50만원이 상한 30만원을 넘는다");
+  assert.ok(v.failures.some((f) => f.field === "moq"), "최소주문 100개가 상한 10개를 넘는다");
+
+  const 위탁 = { ...candidate(), listing: base,
+    operations: { model: "위탁" as const, moq: 1, initialCapital: 0, inventory: 999, tiers: [], returnShippingFee: 0, stockRisk: "낮음" as const } } as ProductDetail;
+  assert.equal(judge(위탁, AUTO_CRITERIA).pass, true);
+});
+
+test("걸러낸 것을 버리지 않고 사유와 집계를 함께 낸다", () => {
+  const rows = [
+    candidate({ id: "a" }),
+    candidate({ id: "b", supply: { no: "b", price: 900_000, moq: 1, shipFee: 0, shipBearer: "P", url: "u" } }),
+    candidate({ id: "c", grade: "C", score: 40 }),
+  ];
+  const { passed, rejected, blockedBy } = applyCriteria(rows, AUTO_CRITERIA);
+  assert.equal(passed.length, 1);
+  assert.equal(rejected.length, 2);
+  assert.equal(blockedBy.cost, 1);
+  assert.equal(blockedBy.minGrade, 1);
+  // "왜 후보가 없나"에 이 집계 하나로 답한다.
+  assert.ok(rejected.every((r) => r.verdict.failures.length > 0));
+});
+
+test("저장된 조건이 낡거나 깨져도 기본값으로 메운다", () => {
+  const partial = normalizeCriteria({ minMarginRate: 0.5, evidence: "이상한값" }, AUTO_CRITERIA);
+  assert.equal(partial.minMarginRate, 0.5, "준 값은 살린다");
+  assert.equal(partial.evidence, AUTO_CRITERIA.evidence, "이상한 값은 기본으로");
+  assert.deepEqual(partial.cost, AUTO_CRITERIA.cost, "없는 필드가 undefined 로 새면 판정이 조용히 어긋난다");
+
+  // null 은 "제한 없음"이라는 뜻이므로 기본값으로 덮지 않는다.
+  const unlimited = normalizeCriteria({ cost: { min: null, max: null } }, AUTO_CRITERIA);
+  assert.equal(unlimited.cost.max, null);
+
+  const insane = normalizeCriteria({ minMarginRate: 99, sellPricePercentile: -5 }, AUTO_CRITERIA);
+  assert.ok(insane.minMarginRate <= 0.95);
+  assert.ok(insane.sellPricePercentile >= 0);
+});
+
+test("조건 계약은 자동·검색이 같은 모양이다 — 잣대가 두 벌이면 비교가 안 된다", () => {
+  const keys = (c: SourcingCriteria) => Object.keys(c).sort();
+  assert.deepEqual(keys(AUTO_CRITERIA), keys(SEARCH_CRITERIA));
+});
+
+test("S급 추출은 2단이다 — 목록에서 좁히고 남은 것만 연다", async () => {
+  // 🔴 전건을 열면 60건 × 50초 = 50분이다. 목록은 2초, 상세는 50초 —
+  //    조건으로 좁힌 뒤에 여는 것이 자동화가 성립하는 유일한 방법이다.
+  const { extractTopProducts } = await import("../lib/criteria.ts");
+  const rows = [
+    candidate({ id: "a", title: "통과할 것" }),
+    candidate({ id: "b", title: "비싼 것", supply: { no: "b", price: 900_000, moq: 1, shipFee: 0, shipBearer: "P", url: "u" } }),
+    candidate({ id: "c", title: "등급 낮은 것", grade: "C", score: 30 }),
+  ];
+  const opened: string[] = [];
+  const result = await extractTopProducts(
+    rows,
+    AUTO_CRITERIA,
+    async (c) => {
+      opened.push(c.title);
+      return {
+        ...c,
+        listing: { image: "i", imageReusable: true, optionCount: 1, categoryPath: [], country: "중국", manufacturer: "", model: null, blockers: [] },
+        operations: { model: "위탁" as const, moq: 1, initialCapital: 0, inventory: 500, tiers: [], returnShippingFee: 0, stockRisk: "낮음" as const },
+      } as ProductDetail;
+    },
+    { now: () => 0 },
+  );
+  assert.deepEqual(opened, ["통과할 것"], "떨어진 것은 열지 않는다 — 그게 2단의 요점이다");
+  assert.equal(result.scanned, 3);
+  assert.equal(result.opened, 1);
+  assert.equal(result.picked.length, 1);
+  assert.equal(result.blockedBy.cost, 1);
+  assert.equal(result.blockedBy.minGrade, 1);
+  assert.equal(result.rejected.length, 2, "떨어진 것을 버리지 않고 사유와 함께 남긴다");
+});
+
+test("열어보고 떨어지는 것도 있다 — 사진이 다르면 S급이 아니다", async () => {
+  const { extractTopProducts } = await import("../lib/criteria.ts");
+  const result = await extractTopProducts(
+    [candidate({ title: "제목은 맞지만 사진이 다른 것" })],
+    AUTO_CRITERIA,
+    async (c) =>
+      ({
+        ...c,
+        sale: null,
+        margin: null,
+        suggested: { price: 15_000, basis: "x", withinMarket: true, margin: 5_000, marginRate: 0.35 },
+        missing: [{ field: "sale", reason: "제목은 닮았지만 대표이미지가 다릅니다(거리 25) — 같은 상품이 아닙니다" }],
+        listing: { image: "i", imageReusable: true, optionCount: 1, categoryPath: [], country: "", manufacturer: "", model: null, blockers: [] },
+        operations: { model: "위탁" as const, moq: 1, initialCapital: 0, inventory: 500, tiers: [], returnShippingFee: 0, stockRisk: "낮음" as const },
+      }) as ProductDetail,
+    { now: () => 0 },
+  );
+  assert.equal(result.picked.length, 0, "목록에서 통과해도 근거가 안 서면 S급이 아니다");
+  assert.equal(result.opened, 1);
+  assert.match(result.rejected[0].why, /확인하지 못했습니다/);
+});
+
+test("여는 건수 상한에 걸린 것을 침묵하지 않는다 — 전부 본 것처럼 읽히면 안 된다", async () => {
+  const { extractTopProducts } = await import("../lib/criteria.ts");
+  const rows = Array.from({ length: 5 }, (_, i) => candidate({ id: `x${i}`, title: `상품${i}` }));
+  const result = await extractTopProducts(
+    rows,
+    AUTO_CRITERIA,
+    async (c) =>
+      ({
+        ...c,
+        listing: { image: "i", imageReusable: true, optionCount: 1, categoryPath: [], country: "", manufacturer: "", model: null, blockers: [] },
+        operations: { model: "위탁" as const, moq: 1, initialCapital: 0, inventory: 500, tiers: [], returnShippingFee: 0, stockRisk: "낮음" as const },
+      }) as ProductDetail,
+    { maxOpen: 2, now: () => 0 },
+  );
+  assert.equal(result.opened, 2);
+  assert.ok(
+    result.rejected.some((r) => /상한\(2건\)에 걸려 확인하지 않았습니다/.test(r.why)),
+    "자른 것을 말하지 않으면 '후보가 2건뿐'으로 오독된다",
+  );
+});

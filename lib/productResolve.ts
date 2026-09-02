@@ -201,6 +201,8 @@ export interface ResolveProductsInput {
   keyword: string;
   /** 이 아래로는 팔지 않는다는 사업 조건. 등급의 0점 기준이 된다. */
   minMarginRate?: number;
+  /** 추천 판매가를 시장 분포 어디에 둘 것인가. 조건이 정한다(기본 하위 25%). */
+  sellPricePercentile?: number;
   limit?: number;
 }
 
@@ -412,6 +414,8 @@ export function suggestedPrice(
   shipBearer: string,
   market: MarketRow[],
   minMarginRate: number,
+  /** 시장 분포의 어디에 걸 것인가. 조건(SourcingCriteria.sellPricePercentile)이 정한다. */
+  percentile: number = SUGGESTED_PRICE_PERCENTILE,
 ): { price: number; basis: string; withinMarket: boolean } | null {
   if (cost <= 0) return null;
   // 최소 마진을 만족하는 하한: sell·(1−수수료) − 원가 ≥ sell·최소마진
@@ -433,14 +437,14 @@ export function suggestedPrice(
     };
   }
   const sorted = [...market].map((m) => m.price).sort((a, b) => a - b);
-  const target = sorted[Math.floor(sorted.length * SUGGESTED_PRICE_PERCENTILE)];
+  const target = sorted[Math.floor(sorted.length * percentile)];
   const price = Math.max(floor, target);
   return {
     price: Math.ceil(price / 100) * 100,
     basis:
       price > target
-        ? `최소 마진 ${(minMarginRate * 100).toFixed(0)}% 하한이 시장 하위 25%(${target.toLocaleString()}원)보다 높습니다 — 가격 경쟁이 어렵습니다`
-        : `시장 ${market.length}건의 하위 25% 지점 — 최저가 싸움은 피하면서 진입 가능한 자리입니다`,
+        ? `최소 마진 ${(minMarginRate * 100).toFixed(0)}% 하한이 시장 하위 ${(percentile * 100).toFixed(0)}%(${target.toLocaleString()}원)보다 높습니다 — 가격 경쟁이 어렵습니다`
+        : `시장 ${market.length}건의 하위 ${(percentile * 100).toFixed(0)}% 지점 — 최저가 싸움은 피하면서 진입 가능한 자리입니다`,
     withinMarket: price <= sorted[sorted.length - 1],
   };
 }
@@ -460,6 +464,7 @@ export async function resolveProducts(
   const keyword = input.keyword.trim();
   if (!keyword) return { ok: false, reason: "키워드가 비어 있습니다" };
   const minMarginRate = input.minMarginRate ?? DEFAULT_MIN_MARGIN;
+  const percentile = input.sellPricePercentile ?? SUGGESTED_PRICE_PERCENTILE;
   const limit = input.limit ?? 40;
 
   const market = readMarketItems(db, keyword);
@@ -501,7 +506,7 @@ export async function resolveProducts(
   //    사람은 어차피 한 번에 한 상품만 클릭한다 — 정밀 조회는 resolveProductDetail 로 미룬다.
   //    목록은 매입가·추천 판매가·운영 부담만으로 "볼 만한지"를 가른다.
   const built = raws.map(({ origin, raw }) =>
-    buildCandidate(origin, raw, market, minMarginRate, {
+    buildCandidate(origin, raw, market, minMarginRate, percentile, {
       live: null,
       band: null,
       searched: false,
@@ -576,6 +581,7 @@ function buildCandidate(
   raw: SupplyRaw,
   market: MarketRow[],
   minMarginRate: number,
+  percentile: number,
   ctx: BuildContext,
 ): Omit<ProductCandidate, "grade" | "action"> {
   const missing: { field: string; reason: string }[] = [];
@@ -631,7 +637,7 @@ function buildCandidate(
     ctx.band?.samples.map((x: { title: string; price: number; link: string | null }) => ({ name: x.title, price: x.price, source: "band", link: x.link })) ?? [];
   const hint = paired
     ? null
-    : suggestedPrice(price, shipFee, shipBearer, bandRows.length >= MIN_BAND_SAMPLES ? bandRows : market, minMarginRate);
+    : suggestedPrice(price, shipFee, shipBearer, bandRows.length >= MIN_BAND_SAMPLES ? bandRows : market, minMarginRate, percentile);
   const hintMargin = hint
     ? calcMargin({
         sellPrice: hint.price,
@@ -814,11 +820,18 @@ export interface ProductDetailDeps extends ResolveProductsDeps {
  */
 export async function resolveProductDetail(
   db: DatabaseSync,
-  input: { keyword: string; origin: "supply" | "dome"; no: string; minMarginRate?: number },
+  input: {
+    keyword: string;
+    origin: "supply" | "dome";
+    no: string;
+    minMarginRate?: number;
+    sellPricePercentile?: number;
+  },
   deps: ProductDetailDeps,
 ): Promise<Result<ProductDetail>> {
   const keyword = input.keyword.trim();
   const minMarginRate = input.minMarginRate ?? DEFAULT_MIN_MARGIN;
+  const percentile = input.sellPricePercentile ?? SUGGESTED_PRICE_PERCENTILE;
   const market = readMarketItems(db, keyword);
 
   const detail = await deps.supplyDetail(input.no, input.origin);
@@ -909,6 +922,7 @@ export async function resolveProductDetail(
     },
     market,
     minMarginRate,
+    percentile,
     {
       live: pair,
       band,
