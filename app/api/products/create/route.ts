@@ -30,6 +30,14 @@ interface Body {
   noticeGroup: string;
   /** 🔴 true 면 승인요청까지 간다 = 실제 판매 노출. 기본 false(임시저장) */
   requestApproval?: boolean;
+  /**
+   * 검수를 거친 **초안 id**. 주면 상세페이지·사양·사진을 그 초안에서 가져온다.
+   *
+   * 🔴 이게 없으면 파이프라인이 끊긴다. 지금까지 이 라우트는 초안을 안 거치고 스스로
+   *    상세를 만들었다 — 사람과 AI 가 검수한 내용과 실제로 올라가는 내용이 **다른 것**이었다.
+   *    검수의 의미는 "검수한 것이 나간다"에 있다.
+   */
+  draftId?: string;
 }
 
 interface Place {
@@ -78,6 +86,21 @@ const HTTP_URL = /^https?:\/\//i;
 export async function POST(req: Request) {
   const b = (await req.json()) as Body;
   const e = env();
+
+  /** 조용히 넘어가면 안 되는 사실들 — 응답 note 로 승격한다 */
+  const notes: string[] = [];
+
+  /**
+   * 초안에서 온 것 — draftId 가 있으면 채워진다.
+   * 🔴 초안이 있으면 **초안이 진실**이다. 라우트가 다시 만들면 검수한 것과 달라진다.
+   */
+  let fromDraft: {
+    html: string;
+    heroImage: string | null;
+    detailImages: string[];
+    spec: ProductSpec;
+    summary: string | null;
+  } | null = null;
   const vendorId = e.COUPANG_VENDOR_ID;
   const vendorUserId = e.COUPANG_VENDOR_USER_ID;
   if (!vendorId || !vendorUserId) {
@@ -86,15 +109,46 @@ export async function POST(req: Request) {
       { status: 400 },
     );
   }
-  if (!b.spec?.modelNo) {
+  /**
+   * 🔴 **초안이 있으면 초안이 진실이다.** 검수를 통과한 내용이 그대로 나가야 한다.
+   *    상태가 dropped 면 검수가 "팔지 말라"고 한 것이므로 등록을 거부한다 —
+   *    그걸 올리면 검수를 한 이유가 없어진다.
+   */
+  if (b.draftId) {
+    const { DatabaseSync } = await import("node:sqlite");
+    const { dataPath } = await import("@/lib/paths");
+    const { readDraft } = await import("@/lib/productDraft");
+    const { renderDraft } = await import("@/lib/draftRender");
+    const database = new DatabaseSync(dataPath("sourcing.db"));
+    try {
+      const draft = readDraft(database, b.draftId);
+      if (!draft) return Response.json({ error: `초안을 찾을 수 없습니다 — ${b.draftId}` }, { status: 404 });
+      if (draft.status === "dropped") {
+        return Response.json(
+          { error: `검수에서 접은 초안입니다 — ${draft.reviewNotes?.split("\n")[0] ?? "사유 없음"}` },
+          { status: 409 },
+        );
+      }
+      const r = renderDraft(draft);
+      if (r.missing.length) {
+        return Response.json({ error: `초안에 없는 것이 있습니다 — ${r.missing.join(" / ")}` }, { status: 409 });
+      }
+      fromDraft = { html: r.html, heroImage: r.heroImage, detailImages: r.detailImages, spec: r.spec, summary: r.summary };
+      if (draft.status !== "approved") {
+        notes.push(`초안 상태가 '${draft.status}' 입니다 — 사람이 승인한 것이 아닙니다`);
+      }
+    } finally {
+      database.close();
+    }
+  }
+
+  const specIn: ProductSpec = fromDraft?.spec ?? b.spec;
+  if (!specIn?.modelNo) {
     return Response.json(
       { error: "모델명이 없습니다. 쿠팡 필수 항목이라 등록할 수 없습니다." },
       { status: 400 },
     );
   }
-
-  /** 조용히 넘어가면 안 되는 사실들 — 응답 note 로 승격한다 */
-  const notes: string[] = [];
 
   // --- 재료 수집 -------------------------------------------------------------
   // ⚠️ 자기 상품번호로 다시 검색(searchSupply)하지 않는다 — 제목·배송비는 상세가 이미 준다
@@ -208,7 +262,7 @@ export async function POST(req: Request) {
   );
   const missingMandatory = mandatoryNames.filter(
     (name) =>
-      !(name === "모델명/품번" ? b.spec.modelNo?.trim() : givenAttrs.get(name)),
+      !(name === "모델명/품번" ? specIn.modelNo?.trim() : givenAttrs.get(name)),
   );
   if (missingMandatory.length > 0) {
     return Response.json(
@@ -226,7 +280,7 @@ export async function POST(req: Request) {
   const PLACEHOLDER = /상세\s*페이지\s*참조|상세정보\s*별도\s*표시|별도\s*표기|해당\s*없음/;
 
   // ① 인증/허가에 "상세페이지 참조"류 금지 — 상품정보제공고시 Ⅳ.2 위반
-  if (b.spec.kcCert && PLACEHOLDER.test(b.spec.kcCert)) {
+  if (specIn.kcCert && PLACEHOLDER.test(specIn.kcCert)) {
     return Response.json(
       {
         error:
@@ -239,7 +293,7 @@ export async function POST(req: Request) {
 
   // ② 원산지 필수 — 도매처 표기를 복붙해도 책임은 판매자에게 있다
   //    (대외무역법 — 5년 이하 징역 또는 1억원 이하 벌금 + 과징금 3억, RESEARCH·레포트 §4-7)
-  const madeIn = (b.spec.madeIn ?? "").trim();
+  const madeIn = (specIn.madeIn ?? "").trim();
   if (!madeIn || PLACEHOLDER.test(madeIn)) {
     return Response.json(
       {
@@ -254,7 +308,7 @@ export async function POST(req: Request) {
   // ③ 🔴 KC 인증 유형 — 인증번호를 입력했는데 유형이 없으면 "인증대상 아님"으로 나간다.
   //    그건 사용자의 입력을 버리는 동시에 허위 신고가 된다. 유형을 고르게 막는다.
   const certType = (b.certificationType ?? "").trim();
-  const certCode = (b.spec.kcCert ?? "").trim();
+  const certCode = (specIn.kcCert ?? "").trim();
   if (certCode && (!certType || certType === "NOT_REQUIRED")) {
     return Response.json(
       {
@@ -283,18 +337,18 @@ export async function POST(req: Request) {
   // ⚠️ `??` 가 아니라 `||` 다 — 화면에서 지운 필드는 ""(빈 문자열)로 오므로
   //    `??` 로는 폴백이 걸리지 않고 빈 고시가 그대로 전송된다.
   const noticeValue: Record<string, string> = {
-    "품명 및 모델명": `${title.slice(0, 40)} (모델명 ${b.spec.modelNo})`,
+    "품명 및 모델명": `${title.slice(0, 40)} (모델명 ${specIn.modelNo})`,
     "인증/허가 사항": certCode || "인증대상 아님",
     "KC 인증정보": certCode || "인증대상 아님",
     "제조국(원산지)": madeIn,
     제조국: madeIn,
-    "제조자(수입자)": b.spec.maker?.trim() || "상세페이지 참조",
+    "제조자(수입자)": specIn.maker?.trim() || "상세페이지 참조",
     "소비자상담 관련 전화번호": addr.companyContactNumber ?? "",
     "A/S 책임자와 전화번호": addr.companyContactNumber ?? "",
-    "정격전압, 소비전력": b.spec.power?.trim() || "상세페이지 참조",
-    "크기,용량,형태": b.spec.size?.trim() || "상세페이지 참조",
-    크기: b.spec.size?.trim() || "상세페이지 참조",
-    무게: b.spec.weight?.trim() || "상세페이지 참조",
+    "정격전압, 소비전력": specIn.power?.trim() || "상세페이지 참조",
+    "크기,용량,형태": specIn.size?.trim() || "상세페이지 참조",
+    크기: specIn.size?.trim() || "상세페이지 참조",
+    무게: specIn.weight?.trim() || "상세페이지 참조",
   };
   const notices = (group.noticeCategoryDetailNames ?? []).map((d) => ({
     noticeCategoryName: b.noticeGroup,
@@ -319,7 +373,10 @@ export async function POST(req: Request) {
 
   // 🔴 미리보기 = 실전송. 화면이 쓴 이미지 목록을 그대로 쓴다(같은 입력 → 같은 순수함수).
   let gallery: string[];
-  if (Array.isArray(b.images)) {
+  if (fromDraft) {
+    // 초안이 이미 배너를 걸러 고른 것이다. 다시 고르면 검수한 것과 달라진다.
+    gallery = fromDraft.detailImages;
+  } else if (Array.isArray(b.images)) {
     // ⚠️ 문자열을 다듬지 않는다 — 다듬으면 화면이 만든 HTML 과 한 글자라도 달라질 수 있다.
     //    http(s) 로 시작하지 않는 것은 통과시키지 않고 제외 건수를 note 로 올린다.
     gallery = b.images.filter((u): u is string => typeof u === "string" && HTTP_URL.test(u));
@@ -335,18 +392,25 @@ export async function POST(req: Request) {
     );
   }
 
-  const html = buildDetailHtml({
-    title,
-    heroImage: detail.data.thumbOriginal,
-    detailImages: gallery,
-    spec: b.spec,
-    summary: b.summary,
-    highlights: b.highlights,
-  });
+  /**
+   * 🔴 **초안이 있으면 초안이 만든 HTML 을 그대로 쓴다.** 여기서 다시 만들면
+   *    검수한 것과 올라가는 것이 달라진다 — 검수의 의미가 사라진다.
+   *    초안이 없을 때만(수동 등록) 예전처럼 이 자리에서 만든다.
+   */
+  const html =
+    fromDraft?.html ??
+    buildDetailHtml({
+      title,
+      heroImage: detail.data.thumbOriginal,
+      detailImages: gallery,
+      spec: specIn,
+      summary: b.summary,
+      highlights: b.highlights,
+    });
 
   // 필수 구매옵션 — 화면에서 받은 값을 전부 싣는다. 비면 MOTA_V2(노출제한)가 된다.
   const attributes = [
-    { attributeTypeName: "모델명/품번", attributeValueName: b.spec.modelNo },
+    { attributeTypeName: "모델명/품번", attributeValueName: specIn.modelNo },
     ...(b.attributes ?? [])
       .filter(
         (a) =>
@@ -369,7 +433,7 @@ export async function POST(req: Request) {
     saleEndedAt: "2099-12-31T23:59:59",
     displayProductName: title.slice(0, 100),
     // 브랜드는 화면에서 필수가 아니다 — 비어 오면 여기서 "노브랜드"로 채운다(`??` 는 ""를 못 잡는다)
-    brand: b.spec.brand?.trim() || "노브랜드",
+    brand: specIn.brand?.trim() || "노브랜드",
     deliveryMethod: "SEQUENCIAL",
     deliveryCompanyCode: "CJGLS",
     deliveryChargeType: "NOT_FREE",
@@ -390,7 +454,7 @@ export async function POST(req: Request) {
     requested: Boolean(b.requestApproval),
     items: [
       {
-        itemName: b.spec.color?.trim() || "1개",
+        itemName: specIn.color?.trim() || "1개",
         originalPrice: b.sellPrice,
         salePrice: b.sellPrice,
         maximumBuyCount: Math.min(detail.data.inventory, 999),
@@ -406,7 +470,7 @@ export async function POST(req: Request) {
         externalVendorSku: `DOMEGGOOK-${b.no}`,
         emptyBarcode: true,
         emptyBarcodeReason: "바코드 없음",
-        modelNo: b.spec.modelNo,
+        modelNo: specIn.modelNo,
         certifications,
         // 🔴 반드시 thumb.original — 리스트 썸네일(150px)은 최소요건 미달로 반려된다
         images: [
