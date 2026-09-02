@@ -46,6 +46,16 @@ if (!r.ok) {
 const items = r.data.items;
 console.log(`   출처 ${marketSourceLabel(r.data.source)} · ${items.length}건 · ${took}초`);
 
+// 🔴 **성공했어도 사다리 전 칸을 보여준다.** 상위 공급자가 조용히 실패하고 다나와로 내려가면
+//    "출처 다나와"만 보이고 왜 내려갔는지가 안 보인다 — 그게 거짓 정상이다(실측 2026-09-03:
+//    Bright Data 를 "설정됨"으로 띄워 놓고 결과는 다나와였는데 사유가 어디에도 없었다).
+console.log("   사다리:");
+for (const a of r.data.attempts) {
+  const mark = { success: "✅", failed: "🔴", skipped: "—" }[a.outcome] ?? "?";
+  const detail = [a.status ? `HTTP ${a.status}` : null, a.reason].filter(Boolean).join(" · ");
+  console.log(`     ${mark} ${marketSourceLabel(a.source).padEnd(16)} ${a.outcome}${detail ? ` — ${detail.slice(0, 200)}` : ""}`);
+}
+
 console.log("\n③ 필드 대조 — 문서가 약속한 것이 실제로 오나");
 /** 문서 근거를 함께 적는다. 안 오면 어디를 다시 봐야 하는지가 바로 나온다. */
 const FIELDS = [

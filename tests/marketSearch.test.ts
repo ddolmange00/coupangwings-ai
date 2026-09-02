@@ -354,3 +354,75 @@ test("🔴 peek 은 무료 크레딧을 소모하지 않는다 — 보기만 해
   assert.equal(next.peek().used, 0, "달이 바뀌면 장부도 새로 센다");
   rmSync(dir, { recursive: true, force: true });
 });
+
+test("🔴 실호출 확정 — 네이버 검색 HTML 의 실제 형태를 읽는다", () => {
+  // 2026-09-03 Bright Data 첫 실호출에서 그대로 가져온 구조다. 세 가지가 한꺼번에 걸려 있었다.
+  //  ① `new Date(...)` 때문에 JSON.parse 가 통째로 실패 → 네이버 공급자가 아예 무용지물
+  //  ② `_INITIAL_STATE` 가 두 번 나오는데 첫 것만 읽음 → 별점이 있는 nstore 블록을 통째로 놓침
+  //  ③ 별점은 `averageReviewScore`, 배송비는 `productDeliveryInfo.deliveryFee` 로 중첩
+  const html = `<script>
+    naver.search.ext.newshopping["shopping"]._INITIAL_STATE={
+      "initProps":{"pagedSlot":[{"slots":[{"data":{
+        "cardType":"AD_CARD",
+        "productName":"델리팬 올 \u003Cmark\u003E스텐 수저통\u003C\u002Fmark\u003E DEL-DSC304",
+        "discountedSalePrice":26000,
+        "nvMid":91242519659,
+        "mallName":"델리팬공인몰",
+        "mallDescription":undefined,
+        "totalReviewCount":0,
+        "regDate":new Date("2026-08-01T00:00:00.000Z")
+      }}]}]}
+    };
+    naver.search.ext.newshopping["nstore"]._INITIAL_STATE={
+      "initProps":{"products":[{
+        "nStoreExtraInfo":{"totalReviewCount6Month":11,"averageReviewScore6Month":4.55},
+        "productName":"스테인레스 물빠짐 수저통 수저 조리도구 꽂이 거치대",
+        "salePrice":16500,
+        "discountedSalePrice":16500,
+        "nvMid":89456537166,
+        "mallName":"맬브라운",
+        "averageReviewScore":4.55,
+        "totalReviewCount":11,
+        "productDeliveryInfo":{"deliveryFee":3500,"deliveryFeeTypes":["PAID"]},
+        "shippedAt":new Date("2026-09-01T09:00:00.000Z")
+      }]}
+    };
+  </script>`;
+  const items = parseBrightDataResponse(html);
+
+  // ①②: 두 블록 모두 읽혀야 2건이다. new Date 를 못 넘기면 0건이 된다.
+  assert.equal(items.length, 2, `두 _INITIAL_STATE 블록을 다 읽어야 한다 — 실제 ${items.length}건`);
+
+  const ad = items.find((x) => x.title.startsWith("델리팬"))!;
+  assert.equal(ad.lowestPrice, 26_000);
+  assert.equal(ad.reviewCount, 0, "리뷰 0건은 '모름'이 아니라 진짜 0이다");
+  assert.equal(ad.rating, null, "리뷰가 없으면 별점도 없다");
+
+  const store = items.find((x) => x.title.startsWith("스테인레스"))!;
+  assert.equal(store.rating, 4.55, "별점은 averageReviewScore 다 — score 가 아니다");
+  assert.equal(store.reviewCount, 11);
+  assert.equal(store.shippingFee, 3_500, "배송비는 productDeliveryInfo 안에 중첩돼 있다");
+  assert.equal(store.mallName, "맬브라운");
+  assert.equal(store.productId, "89456537166");
+});
+
+test("무료배송은 deliveryFeeTypes 로 판정한다 — 금액이 없을 수 있다", () => {
+  const html = `<script>x._INITIAL_STATE={"initProps":{"products":[{
+    "productName":"무료배송 상품","discountedSalePrice":9900,
+    "productDeliveryInfo":{"deliveryFeeTypes":["FREE"]}
+  }]}};</script>`;
+  assert.equal(parseBrightDataResponse(html)[0].shippingFee, 0);
+});
+
+test("JS 전용 리터럴이 JSON 파싱을 죽이지 않는다", () => {
+  // undefined·new Date 와 같은 클래스다. 실측에선 0회였지만 함께 막는다.
+  const html = `<script>x._INITIAL_STATE={"initProps":{"products":[{
+    "productName":"상품","discountedSalePrice":1000,
+    "a":NaN,"b":Infinity,"c":-Infinity,"d":undefined,"e":new Date(),
+    "f":"문자열 안의 new Date(1) 과 undefined 는 건드리지 않는다"
+  }]}};</script>`;
+  const [item] = parseBrightDataResponse(html);
+  assert.equal(item.title, "상품");
+  assert.match(item.title, /상품/);
+  assert.equal(parseBrightDataResponse(html).length, 1);
+});

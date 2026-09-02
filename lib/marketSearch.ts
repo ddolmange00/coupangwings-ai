@@ -183,17 +183,67 @@ function sanitizeJavascriptJson(raw: string): string {
       index += 1;
       continue;
     }
-    if (
-      raw.startsWith("undefined", index) &&
-      !/[A-Za-z0-9_$]/.test(raw[index - 1] ?? "") &&
-      !/[A-Za-z0-9_$]/.test(raw[index + 9] ?? "")
-    ) {
+    // 🔴 `new Date("2026-09-03T…")` — **실호출로 잡은 진짜 원인이다.**
+    //    실측(2026-09-03, Bright Data 첫 호출): 네이버 _INITIAL_STATE 블록에 8회 나왔고
+    //    JSON.parse 가 통째로 실패해 **네이버 공급자가 아예 무용지물**이었다.
+    //    사다리는 "가격 표본 0건"이라고만 말해서 원인이 안 보였다.
+    //    값은 버리지 않는다 — 괄호 안(문자열 또는 숫자)이 그대로 유효한 JSON 이다.
+    if (raw.startsWith("new Date(", index) && !/[A-Za-z0-9_$]/.test(raw[index - 1] ?? "")) {
+      const argStart = index + "new Date(".length;
+      let cursor = argStart;
+      let argQuote = "";
+      let argEscaped = false;
+      while (cursor < raw.length) {
+        const c = raw[cursor];
+        if (argQuote) {
+          if (argEscaped) argEscaped = false;
+          else if (c === "\\") argEscaped = true;
+          else if (c === argQuote) argQuote = "";
+        } else if (c === '"' || c === "'") argQuote = c;
+        else if (c === ")") break;
+        cursor += 1;
+      }
+      const arg = raw.slice(argStart, cursor).trim();
+      out += arg.length ? arg : "null";
+      index = cursor + 1;
+      continue;
+    }
+    // JS 에만 있는 나머지 리터럴. 값을 못 살리므로 null 로 둔다 — 파싱 전체를 죽이는 것보다 낫다.
+    // (실측에선 0회였지만 undefined·new Date 와 같은 클래스라 함께 막는다.)
+    const literal = ["undefined", "NaN", "-Infinity", "Infinity"].find(
+      (word) =>
+        raw.startsWith(word, index) &&
+        !/[A-Za-z0-9_$]/.test(raw[index - 1] ?? "") &&
+        !/[A-Za-z0-9_$]/.test(raw[index + word.length] ?? ""),
+    );
+    if (literal) {
       out += "null";
-      index += 9;
+      index += literal.length;
       continue;
     }
     out += char;
     index += 1;
+  }
+  return out;
+}
+
+/**
+ * `…marker={…}` 형태의 JS 객체를 모두 뽑는다.
+ *
+ * 🔴 **하나만 뽑으면 안 된다.** 실측(2026-09-03, Bright Data 실호출): 네이버 검색 페이지에
+ *    `_INITIAL_STATE` 가 **두 번** 나온다 — `newshopping["shopping"]`(광고 카드 8건)과
+ *    `newshopping["nstore"]`(스토어 상품 4건). 첫 것만 읽으면 4건을 통째로 놓치고,
+ *    **별점·리뷰가 있는 쪽이 하필 두 번째**다.
+ */
+function assignedObjects(html: string, marker: string): unknown[] {
+  const out: unknown[] = [];
+  let from = 0;
+  for (;;) {
+    const at = html.indexOf(marker, from);
+    if (at < 0) break;
+    from = at + marker.length;
+    const one = assignedObject(html.slice(at), marker);
+    if (one) out.push(one);
   }
   return out;
 }
@@ -275,16 +325,40 @@ function normalizeNaverProduct(value: Record<string, unknown>): ShopItem | null 
   // 🔴 SerpApi 는 `reviews`·`rating` 이라 부른다. reviewCount 계열만 보면 **리뷰 수가 통째로 버려진다**
   //    (1차 문서 serpapi.com/naver-shopping-results). 네이버 내부 JSON 은 reviewCount 계열을 쓰므로
   //    양쪽 이름을 다 받는다.
-  const reviewCount = num(value.reviewCount, value.reviewTotal, value.ratingReviewCount, value.reviews);
-  // 🔴 네이버 내부 JSON(Bright Data 경로)의 별점 필드는 **`score`** 다.
-  //    incoming_crawlers/naver_shop.py:74 에서 확인 — 같은 shoppingResult.products 를 읽는
-  //    기존 크롤러가 `p.get("score")` 를 쓴다. `rating` 은 SerpApi 이름이다(1차 문서 확인).
-  //    추측한 이름(averageReviewScore·reviewScore)은 근거가 없어 빼고, 확인된 둘만 둔다.
-  const rawRating = num(value.rating, value.score);
+  const reviewCount = num(
+    value.totalReviewCount, // 실호출 확정 — 네이버 검색 HTML
+    value.reviewCount,
+    value.reviewTotal,
+    value.ratingReviewCount,
+    value.reviews, // SerpApi
+  );
+  /**
+   * 🔴 **실호출로 확정한 이름이다**(2026-09-03, Bright Data → 네이버 검색 HTML).
+   *    `newshopping["nstore"]._INITIAL_STATE.initProps.products[]` 최상위에 평면으로 있다:
+   *      averageReviewScore: 4.55 · totalReviewCount: 11
+   *    (같은 값이 nStoreExtraInfo.averageReviewScore6Month 로도 중첩돼 있지만 평면 쪽이 정본이다)
+   *
+   * 🔴 앞선 커밋에서 나는 이 이름을 "추측"으로 보고 지운 뒤 `score` 를 넣었다 — **틀렸다.**
+   *    incoming_crawlers/naver_shop.py 의 `score` 는 shopping.naver.com **JSON API** 의
+   *    필드이고, 검색 페이지 HTML 은 이름이 다르다. 같은 "네이버"라도 경로가 다르면 계약이 다르다.
+   *    `score` 는 그 경로를 위해 남겨 두되 순서는 실측된 이름이 앞선다.
+   *    `rating` 은 SerpApi 이름이다(1차 문서 serpapi.com/naver-shopping-results).
+   */
+  const rawRating = num(value.averageReviewScore, value.rating, value.score);
   // 5점 만점 밖의 값은 다른 척도(100점 등)라 그대로 못 쓴다 — 지어내느니 모른다고 한다.
   const rating = rawRating != null && rawRating > 0 && rawRating <= 5 ? rawRating : null;
-  // free_shipping·shipping 은 SerpApi 이름 · deliveryFee 는 네이버 내부 이름(naver_shop.py:77).
-  const shippingFee = value.free_shipping === true ? 0 : num(value.shipping, value.deliveryFee);
+  /**
+   * 배송비. 🔴 네이버 검색 HTML 에서는 **중첩**돼 있다(실호출 확정 2026-09-03):
+   *   productDeliveryInfo: { deliveryFee: 3500, deliveryFeeTypes: ["PAID"] }
+   * 평면 `deliveryFee` 만 보면 0% 로 잡힌다 — 실제로 그랬다.
+   * FREE 면 값이 없을 수 있으므로 타입을 먼저 본다. free_shipping·shipping 은 SerpApi 이름이다.
+   */
+  const delivery = record(value.productDeliveryInfo);
+  const feeTypes = Array.isArray(delivery?.deliveryFeeTypes) ? delivery.deliveryFeeTypes : [];
+  const shippingFee =
+    value.free_shipping === true || feeTypes.includes("FREE")
+      ? 0
+      : num(delivery?.deliveryFee, value.shipping, value.deliveryFee);
 
   return {
     title,
@@ -342,8 +416,10 @@ export function parseBrightDataResponse(raw: string, limit = 40): ShopItem[] {
     const body = record(parsed)?.body;
     if (typeof body === "string") return parseBrightDataResponse(body, limit);
   }
-  const initial = assignedObject(raw, "._INITIAL_STATE=");
-  return uniqueItems(collectNaverProducts(initial), limit);
+  return uniqueItems(
+    assignedObjects(raw, "._INITIAL_STATE=").flatMap((block) => collectNaverProducts(block)),
+    limit,
+  );
 }
 
 /** SerpApi Naver API의 shopping_results만 받아 광고·일반 상품을 같은 형태로 만든다. */
