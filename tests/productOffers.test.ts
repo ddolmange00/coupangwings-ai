@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseDanawaOffers, MAX_OFFERS } from "../lib/marketSearch.ts";
+import { parseDanawaImage, parseDanawaOffers, MAX_OFFERS } from "../lib/marketSearch.ts";
 
 /**
  * 실측 구조(2026-09-02, pcode=30983516)를 그대로 축약한 것.
@@ -81,4 +81,31 @@ test("판매처 수는 자르기 전 개수를 유지한다 — 경쟁 강도를
 test("상품명은 판매처 링크가 아니라 info_line 에서 읽는다", () => {
   const parsed = parseDanawaOffers(HTML, "30983516");
   assert.match(parsed.offers.find((o) => o.mall === "쿠팡")!.title ?? "", /수저통/);
+});
+
+test("상품 사진은 상품 페이지에서만 나온다 — 검색·판매처목록에는 없다", () => {
+  // 🔴 실측(2026-09-02): 검색 결과는 noImg_160.gif 자리표시자, 판매처 목록 AJAX 는
+  //    판매처 로고(cmpny_info/images/*_logo.gif)만 준다. 실사진은 상품 페이지의 og:image 다.
+  const page = `<meta property="og:image" content="https://img.danuri.io/catalog-image/516/983/030/x.jpg?shrink=160:160&_v=1">`;
+  assert.equal(
+    parseDanawaImage(page),
+    "https://img.danuri.io/catalog-image/516/983/030/x.jpg?shrink=500:*&_v=1",
+    "160px 로는 눈으로 대조가 안 된다 — 더 큰 판으로 바꿔 받는다",
+  );
+
+  const offersHtml = `<img src="//img.danawa.com/cmpny_info/images/TP40F_logo.gif" alt="쿠팡">`;
+  assert.equal(parseDanawaImage(offersHtml), null, "판매처 로고를 상품 사진으로 착각하면 안 된다");
+});
+
+test("og:image 가 없으면 카탈로그 이미지에서 줍되 배너·아이콘은 거른다", () => {
+  const html = `
+    <img src="//img.danawa.com/img/prod/ajungdang_banner/blog_top.jpg">
+    <img src="//img.danuri.io/catalog-image/1/2/3/real.jpg?shrink=80:80&_v=9">`;
+  assert.equal(parseDanawaImage(html), "https://img.danuri.io/catalog-image/1/2/3/real.jpg?shrink=500:*&_v=9");
+});
+
+test("사진이 없어도 판매처 목록은 살아 있어야 한다", () => {
+  const parsed = parseDanawaOffers(HTML, "30983516");
+  assert.equal(parsed.image, null, "이 조각에는 og:image 가 없다");
+  assert.equal(parsed.sellerCount, 3, "그래도 판매처는 다 읽힌다");
 });

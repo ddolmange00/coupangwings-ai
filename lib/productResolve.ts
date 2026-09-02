@@ -121,6 +121,12 @@ export interface ProductCandidate {
     coupangLowest: number | null;
     coupangListings: number;
     offers: { mall: string; price: number; shippingFee: number | null; title: string | null }[];
+    /**
+     * 짝지은 시장 상품의 대표 사진.
+     * 🔴 이게 화면의 최종 판별 장치다 — 제목 유사도 0.46 이 같은 물건인지 숫자로는 못 가르지만
+     *    도매 사진과 나란히 놓으면 사람이 1초에 안다. 자동 이미지 대조는 아직 없다.
+     */
+    image: string | null;
     /** 마진의 판매가로 실제 쓴 값과 그 출처 */
     priceUsed: number;
     priceSource: "쿠팡 실판매가" | "전 판매처 최저가" | "검색 대표가";
@@ -227,6 +233,7 @@ export interface ResolveProductsDeps {
       lowestTotal: number | null;
       sellerCount: number;
       coupang: { lowest: number; listings: number } | null;
+      image: string | null;
     }>
   >;
   /**
@@ -835,6 +842,7 @@ export async function resolveProductDetail(
           coupangLowest,
           coupangListings: offers.data.coupang?.listings ?? 0,
           offers: offers.data.offers,
+          image: offers.data.image,
           priceUsed: coupangLowest ?? offers.data.lowestTotal ?? pair.row.price,
           priceSource:
             coupangLowest != null

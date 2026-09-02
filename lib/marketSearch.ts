@@ -625,6 +625,16 @@ export interface MallOffer {
 
 export interface ProductOffers {
   pcode: string;
+  /**
+   * 상품 대표 이미지.
+   *
+   * 🔴 검색 결과에는 없다 — 다나와 검색은 `noImg_160.gif` 자리표시자를 준다(실측 2026-09-02).
+   *    **상품 페이지**에는 실사진이 있고(`img.danuri.io/catalog-image/...`), 판매처 목록을
+   *    가져오려고 어차피 그 페이지를 부르므로 추가 비용 없이 함께 뽑는다.
+   *    도매꾹은 thumbOriginal 을 주므로 이걸로 **두 상품을 눈으로 대조**할 수 있게 된다 —
+   *    제목 유사도 0.46 짜리 짝이 같은 물건인지 사람이 1초에 판별한다.
+   */
+  image: string | null;
   offers: MallOffer[];
   /** 배송비까지 더한 실부담 최저가 */
   lowestTotal: number | null;
@@ -651,6 +661,22 @@ export const MAX_OFFERS = 60;
  *   <span class="txt_logo">데몬하우스</span> … <em class="prc_c">9,900</em>원 …
  *   <span class="ship">(배송비 3,000원)</span> … <a class="link priceCompareBuyLink">상품명
  */
+/** 다나와 상품 페이지에서 대표 이미지 URL 을 뽑는다. 없으면 null. */
+export function parseDanawaImage(html: string): string | null {
+  const og =
+    /property=["']og:image["'][^>]*content=["']([^"']+)/i.exec(html)?.[1] ??
+    /content=["']([^"']+)["'][^>]*property=["']og:image["']/i.exec(html)?.[1] ??
+    // og 가 없으면 카탈로그 이미지 중 첫 장. 배너·아이콘은 걸러낸다.
+    [...html.matchAll(/["'](https?:)?\/\/img\.danuri\.io\/catalog-image\/[^"']+/gi)]
+      .map((m) => m[0].slice(1))
+      .find((u) => !/noImg|blank|icon|logo|banner/i.test(u)) ??
+    null;
+  if (!og) return null;
+  const url = og.startsWith("//") ? `https:${og}` : og;
+  // shrink 파라미터가 붙어 오면 더 큰 판으로 바꿔 받는다 — 160px 로는 대조가 어렵다.
+  return url.replace(/shrink=\d+:[\d*]+/, "shrink=500:*");
+}
+
 export function parseDanawaOffers(html: string, pcode: string): ProductOffers {
   const offers: MallOffer[] = [];
   // diff_item 하나가 판매처 하나다.
@@ -686,6 +712,7 @@ export function parseDanawaOffers(html: string, pcode: string): ProductOffers {
   const coupangRows = sorted.filter((o) => /쿠팡/.test(o.mall));
   return {
     pcode,
+    image: parseDanawaImage(html),
     // 판매처 수는 자르기 **전** 개수를 유지한다 — 경쟁 강도를 60 으로 축소하면 안 된다.
     offers: sorted.slice(0, MAX_OFFERS),
     lowestTotal: totals.length ? Math.min(...totals) : null,
@@ -698,17 +725,25 @@ export function parseDanawaOffers(html: string, pcode: string): ProductOffers {
 
 const DANAWA_OFFERS_ENDPOINT = "https://prod.danawa.com/info/ajax/getAllPriceCompareMallList.ajax.php";
 
-/** 상품 하나의 판매처 목록을 가져온다. 검색과 같은 robots·간격 규칙을 지킨다. */
+/**
+ * 상품 하나의 판매처 목록을 가져온다. 검색과 같은 robots·간격 규칙을 지킨다.
+ *
+ * `withImage` 를 켜면 상품 페이지를 **한 번 더** 불러 대표 사진을 가져온다.
+ * 🔴 공짜가 아니다 — 다나와 요청 간격 10초가 그대로 더 붙는다(실측: 상세 40초 → 50초).
+ *    그래도 켤 값어치가 있다: 제목 유사도 0.46 짜리 짝이 같은 물건인지
+ *    숫자로는 못 가르는데 사진 두 장을 나란히 놓으면 사람이 1초에 판별한다.
+ */
 export async function productOffers(
   pcode: string,
   fetchImpl: typeof fetch = fetch,
+  withImage = true,
 ): Promise<MarketResult<ProductOffers>> {
   if (!/^\d{4,}$/.test(pcode)) {
     return { ok: false, status: null, reason: `다나와 상품번호가 아닙니다 — "${pcode}"` };
   }
   const robots = await fetchDanawaRobots(fetchImpl);
   if (!robots.ok) return robots;
-  return danawaThrottle.schedule(async () => {
+  const offers = await danawaThrottle.schedule<MarketResult<ProductOffers>>(async () => {
     try {
       const response = await fetchImpl(DANAWA_OFFERS_ENDPOINT, {
         method: "POST",
@@ -734,6 +769,31 @@ export async function productOffers(
       return { ok: true, data: parsed };
     } catch (error) {
       return { ok: false, status: null, reason: `판매처 목록 요청 실패 — ${reasonOf(error)}` };
+    }
+  });
+  if (!offers.ok || !withImage) return offers;
+
+  // 사진은 상품 페이지에만 있다 — 판매처 목록 AJAX 응답에는 판매처 로고뿐이다(실측).
+  const image = await productImage(pcode, fetchImpl);
+  return { ok: true, data: { ...offers.data, image } };
+}
+
+/** 다나와 상품 페이지에서 대표 사진만 가져온다. 실패하면 null — 사진이 없다고 상세가 죽지는 않는다. */
+export async function productImage(
+  pcode: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string | null> {
+  return danawaThrottle.schedule(async () => {
+    try {
+      const response = await fetchImpl(`https://prod.danawa.com/info/?pcode=${encodeURIComponent(pcode)}`, {
+        headers: { "User-Agent": HONEST_USER_AGENT, "Accept-Language": "ko-KR,ko;q=0.9" },
+        cache: "no-store",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (!response.ok) return null;
+      return parseDanawaImage(await response.text());
+    } catch {
+      return null;
     }
   });
 }
