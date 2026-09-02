@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { keywordOpportunity } from "@/lib/keywordScore";
+import { GRADE_ACTION, gradeByReference, gradeKeyword, summarize } from "@/lib/grade";
 import { keywordTrendState } from "@/lib/keywordTrend";
 
 export interface KeywordOpportunityCandidate {
@@ -97,15 +97,13 @@ export default function KeywordOpportunityList({ candidates }: { candidates: Key
           trendState: keywordTrendState(row.totalQc, trendRatio),
           bid1: bid?.bid1 ?? null,
           bid3: bid?.bid3 ?? null,
-          opportunity: keywordOpportunity({
-            totalQc: row.totalQc,
-            plAvgDepth: row.plAvgDepth,
-            compIdx: row.compIdx,
-            mobileClk: row.mobileClk,
-            pcClk: row.pcClk,
+          opportunity: gradeKeyword({
+            keyword: row.keyword,
+            monthlyQc: row.totalQc,
+            adDepth: row.plAvgDepth,
+            bid: bid?.bid3 ?? bid?.bid1 ?? null,
+            monthlyClicks: row.mobileClk + row.pcClk,
             trendRatio,
-            bid1: bid?.bid1,
-            bid3: bid?.bid3,
           }),
         };
       })
@@ -150,7 +148,7 @@ export default function KeywordOpportunityList({ candidates }: { candidates: Key
               <tr key={row.keyword} className="group hover:bg-[var(--accent-soft)]">
                 <td className="px-3 py-3 text-right tabular-nums text-[var(--text-secondary)]">{index + 1}</td>
                 <th scope="row" className="max-w-72 px-3 py-3 text-left font-medium">
-                  <Link href={row.href} title={row.opportunity.note} className="block truncate group-hover:text-[var(--accent-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]">
+                  <Link href={row.href} title={summarize(row.opportunity)} className="block truncate group-hover:text-[var(--accent-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]">
                     {row.keyword}
                   </Link>
                   <span className="mt-1 flex flex-wrap gap-1 text-xs font-normal">
@@ -162,7 +160,7 @@ export default function KeywordOpportunityList({ candidates }: { candidates: Key
                 </th>
                 <td className="px-3 py-3 text-center">
                   <span className="inline-flex rounded-md border border-[var(--border-subtle)] bg-white px-2 py-1 font-semibold tabular-nums text-[var(--accent-hover)]">
-                    {row.opportunity.grade} · {row.opportunity.score}
+                    {gradeByReference(row.opportunity.score)} · {row.opportunity.score}
                   </span>
                 </td>
                 <td className="px-3 py-3 text-right tabular-nums">
@@ -178,8 +176,8 @@ export default function KeywordOpportunityList({ candidates }: { candidates: Key
                   <span className="mt-1 block text-xs text-[var(--text-secondary)]">1위 {won(row.bid1)}</span>
                 </td>
                 <td className="px-3 py-3">
-                  <span className="font-medium">{row.opportunity.action}</span>
-                  <span className="mt-1 block text-xs text-[var(--text-secondary)]">근거 {row.opportunity.evidence.observed}/5</span>
+                  <span className="font-medium">{GRADE_ACTION[gradeByReference(row.opportunity.score)]}</span>
+                  <span className="mt-1 block text-xs text-[var(--text-secondary)]">근거 {row.opportunity.evidence.observed}/{row.opportunity.evidence.total}</span>
                 </td>
               </tr>
             ))}

@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  adDensityScore,
   applyFloor,
+  bidHeatScore,
   combine,
   competitionScore,
   gradeByPercentile,
@@ -28,22 +30,51 @@ test("경쟁강도는 상품수÷검색량이 낮을수록 높다 — 아이템�
   assert.equal(competitionScore(100, 0), null);
 });
 
-test("광고를 집행하지 않는 셀러는 검색량보다 공급측 성분이 무겁다", () => {
-  const base = { keyword: "x", monthlyQc: 10_000, monthlyClicks: 100, supplyCount: 50 };
+test("광고를 집행하지 않는 셀러는 검색량보다 공급·경쟁측 성분이 무겁다", () => {
   const weightOf = (key: string) =>
-    gradeKeyword({ ...base, productCount: 1_000 }).components.find((c) => c.key === key)!.weight;
+    gradeKeyword({ keyword: "x", monthlyQc: 10_000, monthlyClicks: 100, supplyCount: 50, productCount: 1_000 })
+      .components.find((c) => c.key === key)!.weight;
 
-  const supplySide = weightOf("competition") + weightOf("supplyDensity");
+  const supplySide = weightOf("adDensity") + weightOf("bidHeat") + weightOf("competition");
   assert.ok(
     supplySide > weightOf("demand"),
-    `공급측(경쟁강도+경쟁사수 ${supplySide}) > 수요(${weightOf("demand")}) 여야 한다 — 1차 출처: 광고 없이 팔면 낮은 상품수가 더 중요`,
+    `경쟁측(밀도+과열+상품수 ${supplySide}) > 수요(${weightOf("demand")}) 여야 한다 — 1차 출처: 광고 없이 팔면 공급측이 더 중요`,
   );
+});
+
+test("광고 깊이는 역U자 — 광고주가 없는 비상업 검색어가 만점을 받으면 안 된다", () => {
+  // 실사고(2026-09-02): "낮을수록 좋음"으로 두었더니 상위 8건이 추석·고양이의날·데블스플랜으로 찼다.
+  assert.ok(adDensityScore(0)! < adDensityScore(4)!, "광고주 0은 경쟁 없음이 아니라 수익성 미확인이다");
+  assert.ok(adDensityScore(10)! < adDensityScore(4)!, "포화도 감점이다");
+  assert.equal(adDensityScore(4), 1);
+  assert.equal(adDensityScore(null), null);
+});
+
+test("입찰가는 역U자 — 너무 싸도 너무 비싸도 좋지 않다", () => {
+  const cheap = bidHeatScore(80)!;
+  const sweet = bidHeatScore(2_000)!;
+  const overheated = bidHeatScore(30_000)!;
+  assert.equal(sweet, 1, "2,000원 근처가 최적 — 돈은 되는데 아직 과열 전");
+  assert.ok(cheap < sweet, "70원대는 아무도 돈이 안 된다고 본 것");
+  assert.ok(overheated < sweet, "3만원대는 대형 셀러 각축장");
+  assert.equal(bidHeatScore(0), null);
+});
+
+test("소싱 대상 아님으로 분류된 키워드는 채점 전에 차단된다", () => {
+  const blocked = gradeKeyword({ keyword: "추석", monthlyQc: 454_200, adDepth: 3, sourcingFit: false });
+  assert.equal(blocked.score, 0);
+  assert.match(blocked.blocked ?? "", /소싱 대상 아님/);
+
+  // 미분류(null)는 차단하지 않는다 — 판정이 없는 것과 부적합은 다르다.
+  assert.equal(gradeKeyword({ keyword: "주방장갑", monthlyQc: 8_200, sourcingFit: null }).blocked, null);
 });
 
 test("미확인 성분은 0이 아니라 분모에서 빠지고 근거 비율로 공개된다", () => {
   const full = gradeKeyword({
     keyword: "주방장갑",
     monthlyQc: 10_000,
+    adDepth: 4,
+    bid: 1_800,
     productCount: 9_400,
     supplyCount: 260,
     monthlyClicks: 320,

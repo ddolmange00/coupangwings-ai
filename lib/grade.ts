@@ -103,6 +103,48 @@ export function gradeByPercentile(
 }
 
 /**
+ * 참조 컷오프 — 단건 조회처럼 **모집단이 없을 때만** 쓴다.
+ * 가정값이 아니라 실측이다: 2026-09-01 스냅샷의 월검색 500+ 키워드 5,896건을 이 산식으로
+ * 채점해 얻은 백분위(상위 10% ≥ 62 · 30% ≥ 48 · 60% ≥ 37, 중앙 40).
+ * 모집단이 있으면 언제나 gradeByPercentile 이 우선이다.
+ */
+export const REFERENCE_CUTOFFS = { a: 62, b: 48, c: 37 };
+
+export function gradeByReference(score: number): Grade {
+  return score >= REFERENCE_CUTOFFS.a
+    ? "A"
+    : score >= REFERENCE_CUTOFFS.b
+      ? "B"
+      : score >= REFERENCE_CUTOFFS.c
+        ? "C"
+        : "D";
+}
+
+/** 등급별 접근 — 등급은 라벨이 아니라 다음 행동을 정한다(analyze §1 분기). */
+export const GRADE_ACTION: Record<Grade, string> = {
+  A: "우선 검토",
+  B: "후보 비교",
+  C: "조건 확인",
+  D: "보류",
+};
+
+/** 화면 툴팁용 한 줄 요약 — 확인된 성분의 원본 수치를 그대로 잇는다. */
+export function summarize(scored: Scored): string {
+  if (scored.blocked) return scored.blocked;
+  const parts = scored.components
+    .filter((c) => c.value !== null)
+    .map((c) => `${c.label} ${Math.round((c.value ?? 0) * 100)} (${c.raw})`);
+  const missing = scored.components.filter((c) => c.value === null).map((c) => c.label);
+  return [
+    ...parts,
+    missing.length ? `미확인: ${missing.join("·")}` : null,
+    `근거 ${scored.evidence.observed}/${scored.evidence.total} (${Math.round(scored.evidence.coverage * 100)}%)`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/**
  * 백분위만 쓰면 **모집단이 전부 나빠도 상위 10%가 A** 가 된다.
  * 통과 못 하면 등급과 무관하게 D 로 눌러 그 함정을 막는다.
  */
@@ -156,6 +198,44 @@ export function trendScore(ratio: number | null | undefined): number | null {
   return clamp01((Math.log2(ratio) + 1) / 2);
 }
 
+/**
+ * 광고 밀도 — 파워링크 깊이(0~10). **등록 상품수를 못 얻는 동안의 경쟁자 수 대리 지표**다.
+ *
+ * 상품수 확보 경로가 전부 막혀 있다(실측 2026-09-02: API HUB 미제공 · 웹은 418 →
+ * 브라우저 자동화까지 가면 CAPTCHA · 쿠팡 403 · 다나와 값 신뢰 불가). 광고 깊이는
+ * "그 키워드에 돈을 걸고 있는 셀러 수"라 경쟁 밀도의 정직한 대리다.
+ *
+ * 🔴 **역U자여야 한다.** "낮을수록 좋음"으로 두면 광고주가 아예 없는 비상업 검색어가
+ *    만점을 받는다(실측 2026-09-02: 그렇게 짰더니 상위 8건이 추석·고양이의날·데블스플랜
+ *    ·사랑이라말해요로 채워졌다). 광고가 0~1 인 것은 경쟁이 없는 게 아니라
+ *    **아무도 여기서 돈이 안 된다고 판단한 것**이다.
+ */
+const AD_DEPTH_PEAK = 4;
+
+export function adDensityScore(depth: number | null | undefined): number | null {
+  if (typeof depth !== "number" || !Number.isFinite(depth) || depth < 0) return null;
+  return clamp01(1 - Math.abs(depth - AD_DEPTH_PEAK) / 6);
+}
+
+/** 입찰가 최적점 — 이 근처가 "돈은 되는데 아직 과열되지 않은" 구간이다. */
+const BID_PEAK = 2_000;
+const BID_FLOOR = 70;
+const BID_CEIL = 30_000;
+
+/**
+ * 입찰가 — **역U자**. 두 뜻이 겹치기 때문이다.
+ *  - 너무 싸다(70원대): 광고주가 붙지 않는다 = 그 키워드로 돈이 안 된다
+ *  - 적당하다(2,000원): 클릭 하나에 2,000원을 낸다 = 그만큼 남는다는 시장의 실측 증언
+ *  - 너무 비싸다(3만원): 대형 셀러 각축장 = 신규가 비집을 틈이 없다
+ * 🔴 이 값은 "우리가 광고비를 얼마 낼지"가 아니라 **경쟁·수익성 신호**로만 쓴다.
+ */
+export function bidHeatScore(bid: number | null | undefined): number | null {
+  if (typeof bid !== "number" || !Number.isFinite(bid) || bid <= 0) return null;
+  const peak = Math.log10(BID_PEAK);
+  const span = Math.max(peak - Math.log10(BID_FLOOR), Math.log10(BID_CEIL) - peak);
+  return clamp01(1 - Math.abs(Math.log10(bid) - peak) / span);
+}
+
 // ─────────────────────────────────────────────────────────────────────────
 // 1) 키워드 등급
 // ─────────────────────────────────────────────────────────────────────────
@@ -163,7 +243,11 @@ export function trendScore(ratio: number | null | undefined): number | null {
 export interface KeywordGradeInput {
   keyword: string;
   monthlyQc: number;
-  /** 네이버 등록 상품수. 미수집이면 null — 0 으로 넣지 않는다. */
+  /** 파워링크 광고 깊이 0~10 — 상품수 대신 쓰는 경쟁 밀도 */
+  adDepth?: number | null;
+  /** 순위별 예상 입찰가. 3위 값을 우선하고 없으면 1위 값을 넘긴다. */
+  bid?: number | null;
+  /** 네이버 등록 상품수. 확보 경로가 아직 없어 대개 null 이다. */
   productCount?: number | null;
   /** 도매매·도매꾹 매물 수 */
   supplyCount?: number | null;
@@ -174,17 +258,30 @@ export interface KeywordGradeInput {
   adult?: boolean | null;
   /** 검색 지문의 뉴스 비중 — 이슈어 강등용 */
   newsShare?: number | null;
+  /**
+   * 이미 분류기가 "소싱 대상 아님"으로 판정한 키워드(keyword_category.sourcing_fit=0).
+   * 절기·방송·인물처럼 검색량은 크지만 팔 상품이 없는 것들이라 채점 전에 차단한다.
+   */
+  sourcingFit?: boolean | null;
 }
 
 /** 뉴스 비중 임계 — 표본 8건 실측(적합 ≤0.9% · 부적합 ≥1.5%) 기준의 **잠정** 값. */
 export const NEWS_SHARE_LIMIT = 0.015;
 
 export function gradeKeyword(input: KeywordGradeInput): Scored {
-  const blocked = input.adult === true ? "성인 검색어 — 취급 대상이 아닙니다" : null;
+  const blocked =
+    input.adult === true
+      ? "성인 검색어 — 취급 대상이 아닙니다"
+      : input.sourcingFit === false
+        ? "소싱 대상 아님 — 팔 상품을 특정할 수 없는 검색어입니다"
+        : null;
 
   const product = input.productCount ?? null;
   const competition = product == null ? null : competitionScore(product, input.monthlyQc);
+  // 상품수를 확보하면 경쟁강도(비율)와 경쟁사 수(절댓값)의 평균으로 쓴다.
   const density = product == null ? null : supplyDensityScore(product);
+  const productSignal =
+    competition == null || density == null ? null : (competition + density) / 2;
   const supply = input.supplyCount == null ? null : sourceabilityScore(input.supplyCount);
   const clicks = input.monthlyClicks ?? null;
   const trend = trendScore(input.trendRatio);
@@ -196,22 +293,42 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
   return combine(
     [
       {
-        key: "competition",
-        label: "경쟁강도",
-        value: competition,
-        weight: 30,
-        raw: product == null ? "상품수 미수집" : `${product.toLocaleString()}개 ÷ 월 ${input.monthlyQc.toLocaleString()}회 = ${(product / Math.max(1, input.monthlyQc)).toFixed(2)}`,
-        source: "네이버 등록 상품수 ÷ 검색광고 월 검색량",
-        formula: "1 − (log₁₀(상품수÷검색량) + 1) ÷ 3",
+        key: "adDensity",
+        label: "경쟁 밀도",
+        value: adDensityScore(input.adDepth),
+        weight: 20,
+        raw:
+          input.adDepth == null
+            ? "광고 깊이 미수집"
+            : input.adDepth === 0
+              ? "광고주 0 — 경쟁 없음이자 수익성 미확인"
+              : `파워링크 깊이 ${input.adDepth}`,
+        source: "네이버 검색광고 plAvgDepth (등록 상품수 대리)",
+        formula: "깊이 0 → 0.3 · 그 외 (10 − 깊이) ÷ 6",
       },
       {
-        key: "supplyDensity",
-        label: "경쟁사 수",
-        value: density,
+        key: "bidHeat",
+        label: "수익성·과열",
+        value: bidHeatScore(input.bid),
         weight: 15,
-        raw: product == null ? "상품수 미수집" : `${product.toLocaleString()}개`,
-        source: "네이버 등록 상품수",
-        formula: "1 − (log₁₀(max(100, 상품수)) − 2) ÷ 3",
+        raw:
+          input.bid == null
+            ? "입찰가 미확인"
+            : `상단 예상입찰 ${input.bid.toLocaleString()}원 — 광고주가 클릭당 이만큼 낸다`,
+        source: "네이버 검색광고 순위별 예상 입찰가",
+        formula: `1 − |log₁₀(입찰가) − log₁₀(${BID_PEAK.toLocaleString()})| ÷ span  (역U자: ${BID_FLOOR}원 이하도 ${BID_CEIL.toLocaleString()}원 이상도 감점)`,
+      },
+      {
+        key: "competition",
+        label: "경쟁강도",
+        value: productSignal,
+        weight: 10,
+        raw:
+          product == null
+            ? "등록 상품수 미확보 — 수집 경로가 전부 막혀 있습니다"
+            : `${product.toLocaleString()}개 ÷ 월 ${input.monthlyQc.toLocaleString()}회 = ${(product / Math.max(1, input.monthlyQc)).toFixed(2)}`,
+        source: "네이버 등록 상품수 ÷ 검색광고 월 검색량",
+        formula: "1 − (log₁₀(상품수÷검색량) + 1) ÷ 3",
       },
       {
         key: "demand",

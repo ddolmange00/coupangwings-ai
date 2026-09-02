@@ -12,7 +12,7 @@ import {
   type SourceItem,
 } from "@/lib/multiSource";
 import type { ProductInterpretation } from "@/lib/productInterpretation";
-import { keywordOpportunity } from "@/lib/keywordScore";
+import { GRADE_ACTION, gradeByReference, gradeKeyword } from "@/lib/grade";
 import { keywordTrendState } from "@/lib/keywordTrend";
 import { productAnalysisHref, retrievalChannelLabel } from "@/lib/sourcingLinks";
 
@@ -337,15 +337,13 @@ export default function DirectPreviewCard({ q, context }: { q: string; context: 
   const bid1 = demandData?.bids?.find((row) => row.position === 1)?.bid ?? null;
   const bid3 = demandData?.bids?.find((row) => row.position === 3)?.bid ?? null;
   const opportunity = stats
-    ? keywordOpportunity({
-        totalQc: stats.totalQc,
-        plAvgDepth: stats.depth,
-        compIdx: stats.compIdx,
-        mobileClk: "monthlyClicks" in stats ? stats.monthlyClicks : 0,
-        pcClk: 0,
+    ? gradeKeyword({
+        keyword: q,
+        monthlyQc: stats.totalQc,
+        adDepth: stats.depth,
+        bid: bid3 ?? bid1,
+        monthlyClicks: "monthlyClicks" in stats ? stats.monthlyClicks : 0,
         trendRatio,
-        bid1,
-        bid3,
       })
     : null;
   const performance = demandData?.performance ?? [];
@@ -431,10 +429,10 @@ export default function DirectPreviewCard({ q, context }: { q: string; context: 
                     <div className="flex items-center justify-between gap-3">
                       <div>
                         <span className="text-[var(--text-secondary)]">키워드 탐색 우선도</span>
-                        <strong className="mt-1 block text-base">{opportunity.action}</strong>
+                        <strong className="mt-1 block text-base">{GRADE_ACTION[gradeByReference(opportunity.score)]}</strong>
                       </div>
                       <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--accent-soft)] px-2.5 py-1.5 font-semibold tabular-nums text-[var(--accent-hover)]">
-                        {opportunity.grade} · {opportunity.score}
+                        {gradeByReference(opportunity.score)} · {opportunity.score}
                       </span>
                     </div>
                     <div className="mt-3 flex flex-wrap gap-2 text-xs font-medium">
@@ -460,7 +458,7 @@ export default function DirectPreviewCard({ q, context }: { q: string; context: 
                       <div><dt className="text-[var(--text-secondary)]">예상 광고비</dt><dd className="font-semibold tabular-nums">{performance.length ? `${number(performanceTotal.cost)}원` : "미확인"}</dd></div>
                     </dl>
                     <p className="mt-3 text-xs leading-5 text-[var(--text-secondary)]">
-                      근거 {opportunity.evidence.observed}/5 · {demandData?.collectedAt ? `${new Date(demandData.collectedAt).toLocaleString("ko-KR")} 확인 · ` : ""}입찰가·노출·광고비는 검색광고 API 예상값이며 실제 집행 실적이 아닙니다.
+                      근거 {opportunity.evidence.observed}/{opportunity.evidence.total} · {demandData?.collectedAt ? `${new Date(demandData.collectedAt).toLocaleString("ko-KR")} 확인 · ` : ""}입찰가·노출·광고비는 검색광고 API 예상값이며 실제 집행 실적이 아닙니다.
                     </p>
                   </div>
                 )}
