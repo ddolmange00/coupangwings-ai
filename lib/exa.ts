@@ -1,5 +1,5 @@
-import { env } from "./env";
-import { llmChat } from "./llm";
+import { env } from "./env.ts";
+import { llmChat } from "./llm.ts";
 
 /**
  * Exa 검색 — 해외 소싱(알리·테무·1688) **참고** 채널.

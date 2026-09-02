@@ -11,7 +11,7 @@ import {
   VAT_RATE,
   MONTHLY_SERVICE_FEE,
   SERVICE_FEE_THRESHOLD,
-} from "./margin";
+} from "./margin.ts";
 
 /**
  * 월매출 목표의 **기본값**(원).

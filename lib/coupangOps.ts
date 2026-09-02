@@ -1,5 +1,5 @@
-import { coupangGet, coupangWrite, type CoupangResult } from "./coupang";
-import { env } from "./env";
+import { coupangGet, coupangWrite, type CoupangResult } from "./coupang.ts";
+import { env } from "./env.ts";
 
 /**
  * 쿠팡 운영 API 모음 — 주문·반품·문의·상품·정산.

@@ -1,11 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { DB_PATH } from "./db";
-import { classifyKeywords, llmStatus } from "./llm";
-import { keywordTool, toInt, type KeywordRow } from "./naver";
-import { readSettings, DEFAULT_LLM_CLASSIFY_LIMIT } from "./settings";
-import { loadCoupangCategoryTree } from "./sourcingCategoryTree";
+import { DB_PATH } from "./db.ts";
+import { classifyKeywords, llmStatus } from "./llm.ts";
+import { keywordTool, toInt, type KeywordRow } from "./naver.ts";
+import { readSettings, DEFAULT_LLM_CLASSIFY_LIMIT } from "./settings.ts";
+import { loadCoupangCategoryTree } from "./sourcingCategoryTree.ts";
 import {
   assignTopicSeed,
   prepareTopicIndex,
@@ -14,14 +14,14 @@ import {
   filterSeedsByFocus,
   mergeCustomSeeds,
   type SourcingSeed,
-} from "./sourcingSeeds";
-import { closeInterruptedRuns, ensureSourcingSchema } from "./sourcingSchema";
-import { runListingWatch } from "./watch";
+} from "./sourcingSeeds.ts";
+import { closeInterruptedRuns, ensureSourcingSchema } from "./sourcingSchema.ts";
+import { runListingWatch } from "./watch.ts";
 import {
   runSourcingPipeline,
   type DownstreamPhase,
   type StageProgress,
-} from "./sourcingPipeline";
+} from "./sourcingPipeline.ts";
 
 const THROTTLE_MS = 1_200;
 const MAX_ATTEMPTS = 3;
@@ -144,6 +144,10 @@ export function ensureSourcingDb(): void {
     addColumn("keyword_category", "sourcing_fit", "INTEGER");
     addColumn("keyword_category", "topic_seed", "TEXT");
     addColumn("keyword_category", "classified_at", "TEXT NOT NULL DEFAULT ''");
+    // 비상품 1차 선별(검색 지문) — LLM 앞에 서는 싼 필터. 값 뜻은 screenKeywords 참조.
+    addColumn("keyword_category", "news_share", "REAL");
+    addColumn("keyword_category", "adult", "INTEGER");
+    addColumn("keyword_category", "screened_at", "TEXT");
     addColumn("seed_universe", "cat1", "TEXT");
     addColumn("seed_universe", "cat2", "TEXT");
     addColumn("seed_universe", "active", "INTEGER NOT NULL DEFAULT 1");
@@ -335,19 +339,119 @@ function assignTopicsForSnapshot(db: DatabaseSync, snapshotDate: string): number
   return assigned;
 }
 
+/**
+ * 비상품 1차 선별 — 검색 지문 + 성인 판별.
+ *
+ * LLM 앞에 세우는 **싼 필터**다. 여기서 이슈어를 쳐내면 LLM 분류 대상이 줄어 같은 예산으로
+ * 더 많은 키워드를 판정할 수 있다. 키워드당 5회(4채널 지문 + 성인) 호출한다.
+ *
+ * 실측 범위(2026-09-02): 이슈어는 잘 잡는다(미세먼지 10.5% · 데블스플랜 19.6% ·
+ * 곤충박물관 4.5%). 반면 기념일·서비스·장소는 못 잡는다(고양이의날 1.0% ·
+ * 강아지무료분양 0.07% · 서울찜질방추천 0.4%) — 그건 의미 판정이라 2단 LLM 이 맡는다.
+ * 커블체어가 1.33%로 임계에 근접하므로 임계를 더 낮추면 진짜 상품이 걸린다.
+ */
+const SCREEN_LIMIT = 800;
+
+export async function screenKeywords(
+  db: DatabaseSync,
+  snapshotDate: string,
+  onBatch?: (done: number, total: number) => void,
+  limit = SCREEN_LIMIT,
+): Promise<{ screened: number; blocked: number; note: string | null }> {
+  const rows = db
+    .prepare(
+      `SELECT k.keyword FROM keyword_daily k
+       LEFT JOIN keyword_category c ON c.keyword = k.keyword
+       WHERE k.snapshot_date=? AND k.total_qc>=3000 AND c.screened_at IS NULL
+       ORDER BY k.total_qc DESC LIMIT ?`,
+    )
+    .all(snapshotDate, limit) as { keyword: string }[];
+  if (rows.length === 0) return { screened: 0, blocked: 0, note: null };
+  onBatch?.(0, rows.length);
+
+  const { keywordFingerprint, isAdultKeyword } = await import("./naverApiHub.ts");
+  const { NEWS_SHARE_LIMIT } = await import("./grade.ts");
+  // 🔴 **판정이 아니라 원자료를 저장한다.** 뉴스 비중 임계는 표본이 쌓이면 바뀌는 값이라
+  //    sourcing_fit 으로 굳혀 두면 임계를 고칠 때마다 전량 재수집해야 한다(실측으로 겪었다:
+  //    1.5% 로 두었더니 닭가슴살 1.58% · 커블체어 1.33% 같은 진짜 상품이 걸렸다).
+  //    news_share 만 남기고 판정은 읽는 쪽(lib/grade.ts)이 매번 한다.
+  //    성인 판정만은 네이버가 내린 확정 사실이라 sourcing_fit 에 굳힌다.
+  const upsert = db.prepare(`
+    INSERT INTO keyword_category(keyword, cat1, news_share, adult, sourcing_fit, screened_at, classified_at)
+    VALUES(@keyword, '', @newsShare, @adult, @sourcingFit, @at, '')
+    ON CONFLICT(keyword) DO UPDATE SET
+      news_share=excluded.news_share, adult=excluded.adult, screened_at=excluded.screened_at,
+      sourcing_fit=CASE WHEN excluded.sourcing_fit = 0 THEN 0 ELSE keyword_category.sourcing_fit END
+  `);
+
+  let screened = 0;
+  let blocked = 0;
+  let firstFailure: string | null = null;
+  const at = new Date().toISOString();
+
+  for (const { keyword } of rows) {
+    const [adult, fingerprint] = await Promise.all([
+      isAdultKeyword(keyword),
+      keywordFingerprint(keyword),
+    ]);
+    if (!adult.ok && !fingerprint.ok) {
+      // 한도 소진·네트워크 장애면 남은 키워드도 같은 이유로 실패한다 — 헛돌지 않고 멈춘다.
+      firstFailure = adult.ok ? "" : adult.reason;
+      break;
+    }
+    const isAdult = adult.ok ? adult.data : null;
+    const newsShare = fingerprint.ok ? fingerprint.data.newsShare : null;
+    // 굳히는 것은 성인 판정뿐. 뉴스 비중은 집계용으로만 세고 저장은 원자료로 한다.
+    const issue = newsShare != null && newsShare > NEWS_SHARE_LIMIT;
+    const unfit = isAdult === true;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      upsert.run({
+        keyword,
+        newsShare,
+        adult: isAdult == null ? null : isAdult ? 1 : 0,
+        sourcingFit: unfit ? 0 : null,
+        at,
+      });
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+    screened += 1;
+    if (unfit || issue) blocked += 1;
+    onBatch?.(screened, rows.length);
+  }
+
+  return {
+    screened,
+    blocked,
+    note:
+      `비상품 1차 선별 — ${screened.toLocaleString("ko-KR")}건 확인, ${blocked.toLocaleString("ko-KR")}건 제외` +
+      (firstFailure ? ` · 중단: ${firstFailure}` : ""),
+  };
+}
+
 async function classifyTopKeywords(
   db: DatabaseSync,
   snapshotDate: string,
   onBatch?: (classified: number, total: number) => void,
 ): Promise<number> {
   const limit = readSettings().llmClassifyLimit ?? DEFAULT_LLM_CLASSIFY_LIMIT;
+  const { NEWS_SHARE_LIMIT } = await import("./grade.ts");
+  // 🔴 1차 선별(screenKeywords)에서 이미 부적합 판정된 것과 이미 분류된 것은 제외한다.
+  //    LLM 이 가장 비싼 단계라 같은 예산을 아직 판정 안 된 키워드에 쓴다.
   const rows = db
     .prepare(
-      `SELECT keyword FROM keyword_daily
-       WHERE snapshot_date=? AND total_qc>=3000 AND (mobile_clk>0 OR pc_clk>0)
-       ORDER BY total_qc DESC LIMIT ?`,
+      `SELECT k.keyword FROM keyword_daily k
+       LEFT JOIN keyword_category c ON c.keyword = k.keyword
+       WHERE k.snapshot_date=? AND k.total_qc>=3000 AND (k.mobile_clk>0 OR k.pc_clk>0)
+         AND COALESCE(c.sourcing_fit, 1) <> 0
+         AND COALESCE(c.news_share, 0) <= ?
+         AND COALESCE(c.classified_at, '') = ''
+       ORDER BY k.total_qc DESC LIMIT ?`,
     )
-    .all(snapshotDate, limit) as { keyword: string }[];
+    .all(snapshotDate, NEWS_SHARE_LIMIT, limit) as { keyword: string }[];
   if (rows.length === 0) return 0;
   onBatch?.(0, rows.length);
 
@@ -504,6 +608,19 @@ export async function runSourcingCollection(onProgress?: ProgressListener): Prom
     // 소주제 재배정 — 발굴 시드가 아니라 이름을 품은 시드로(말랑이키링→키링).
     // LLM 없이 결정적이라 수집마다 같은 결과다. 못 찾은 키워드는 발굴 시드 폴백(소비처 COALESCE).
     assignTopicsForSnapshot(db, snapshotDate);
+
+    // 🔴 순서가 중요하다. 싼 필터(검색 지문)를 LLM 앞에 세워야 비싼 판정을 아낀다.
+    try {
+      emit("category");
+      const screen = await screenKeywords(db, snapshotDate, (done, total) => {
+        classified = done;
+        classificationTotal = total;
+        emit("category");
+      });
+      if (screen.note) notes.push(screen.note);
+    } catch (error) {
+      notes.push(`비상품 1차 선별 생략: ${error instanceof Error ? error.message : String(error)}`);
+    }
 
     try {
       emit("category");

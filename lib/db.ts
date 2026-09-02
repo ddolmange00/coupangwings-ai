@@ -1,7 +1,7 @@
 import path from "node:path";
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { dataPath } from "./paths";
+import { dataPath } from "./paths.ts";
 
 // ⚠️ 파이프라인(scripts/pipeline.py)이 쓰는 저장소와 **반드시 같아야 한다.**
 //    2026-08-03 까지 이 화면은 구 `keywords.db`(5,664개·1일치)를 읽고 있었고
@@ -1463,6 +1463,52 @@ export function keywordCategory(
       .prepare("SELECT cat1, cat2, cat_path FROM keyword_category WHERE keyword = ?")
       .get(keyword) as { cat1: string; cat2: string | null; cat_path: string | null } | undefined;
     return r ?? null;
+  });
+}
+
+export interface KeywordScreening {
+  /** 검색 지문의 뉴스 비중. null = 아직 안 찍음 */
+  newsShare: number | null;
+  /** 네이버 성인 검색어 판정. null = 아직 안 물어봄 */
+  adult: boolean | null;
+  /** 소싱 대상 판정. null = 미판정(부적합과 다르다) */
+  sourcingFit: boolean | null;
+}
+
+/**
+ * 채점에 필요한 선별 신호 — 등급 산식(lib/grade.ts)이 하드 게이트로 쓴다.
+ * 🔴 컬럼이 아직 없는 예전 설치본에서도 죽지 않아야 한다(전부 null 로 떨어진다).
+ */
+export function keywordScreening(keywords: string[]): DbResult<Map<string, KeywordScreening>> {
+  return withDb((db) => {
+    const out = new Map<string, KeywordScreening>();
+    if (!keywords.length || !tableExists(db, "keyword_category")) return out;
+    const hasNews = columnExists(db, "keyword_category", "news_share");
+    const hasAdult = columnExists(db, "keyword_category", "adult");
+    const hasFit = columnExists(db, "keyword_category", "sourcing_fit");
+    const placeholders = keywords.map(() => "?").join(",");
+    const rows = db
+      .prepare(
+        `SELECT keyword,
+                ${hasNews ? "news_share" : "NULL"} AS news_share,
+                ${hasAdult ? "adult" : "NULL"} AS adult,
+                ${hasFit ? "sourcing_fit" : "NULL"} AS sourcing_fit
+         FROM keyword_category WHERE keyword IN (${placeholders})`,
+      )
+      .all(...keywords) as {
+      keyword: string;
+      news_share: number | null;
+      adult: number | null;
+      sourcing_fit: number | null;
+    }[];
+    for (const row of rows) {
+      out.set(row.keyword, {
+        newsShare: typeof row.news_share === "number" ? row.news_share : null,
+        adult: row.adult == null ? null : row.adult === 1,
+        sourcingFit: row.sourcing_fit == null ? null : row.sourcing_fit === 1,
+      });
+    }
+    return out;
   });
 }
 

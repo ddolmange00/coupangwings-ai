@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { readableDataPath } from "./paths";
+import { readableDataPath } from "./paths.ts";
 
 /**
  * 쿠팡 카테고리별 판매수수료율 — 공식 표(2019-11-25) 125행.

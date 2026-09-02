@@ -1,15 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { dataPath } from "./paths";
-import { ensureSourcingSchema } from "./sourcingSchema";
+import { dataPath } from "./paths.ts";
+import { ensureSourcingSchema } from "./sourcingSchema.ts";
 import {
   isDatalabCid,
   parseDatalabCategoryNode,
   type DatalabCategoryContext,
   type DatalabCategoryNode,
-} from "./datalabCategories";
-export { DATALAB_CATEGORIES } from "./datalabCategories";
+} from "./datalabCategories.ts";
+export { DATALAB_CATEGORIES } from "./datalabCategories.ts";
 
 /**
  * 네이버 데이터랩 쇼핑인사이트 **인기검색어 랭킹** — 유행 신호의 출처.

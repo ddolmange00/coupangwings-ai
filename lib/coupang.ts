@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { env } from "./env";
+import { env } from "./env.ts";
 
 const BASE = "https://api-gateway.coupang.com";
 

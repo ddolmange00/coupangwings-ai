@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { env } from "./env";
+import { env } from "./env.ts";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:11434";
 /**

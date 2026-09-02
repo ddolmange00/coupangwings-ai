@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { dataPath } from "./paths";
+import { dataPath } from "./paths.ts";
 
 /**
  * 상품별 매입원가 장부 — `data/costs.json`.

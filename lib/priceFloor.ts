@@ -1,5 +1,5 @@
-import { calcMargin } from "./margin";
-import { readCosts } from "./costs";
+import { calcMargin } from "./margin.ts";
+import { readCosts } from "./costs.ts";
 
 /**
  * 가격 하한 경보 — "가격조정 버튼이 자동으로 눌려 멋대로 하향"(SOURCING-REPORT §4-5, 민변 1차 신고).

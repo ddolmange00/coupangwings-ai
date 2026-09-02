@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { dataPath } from "./paths";
+import { dataPath } from "./paths.ts";
 
 /**
  * 등록 상품 장부 — `data/listings.json`.

@@ -96,6 +96,21 @@ test("성인 검색어는 채점 이전에 차단되고 사유가 남는다", ()
   assert.match(blocked.blocked ?? "", /성인 검색어/);
 });
 
+test("뉴스 비중 임계는 실측 상품군을 통과시킨다 — 과차단보다 과통과", () => {
+  // 라이브 상위 20건 실측(2026-09-02). 임계 1.5% 로는 닭가슴살·커블체어가 걸렸다.
+  const commercial = (newsShare: number) =>
+    gradeKeyword({ keyword: "x", monthlyQc: 50_000, monthlyClicks: 100, newsShare }).components.find(
+      (c) => c.key === "commercial",
+    )!.value;
+
+  for (const [name, share] of [["베개", 0.0109], ["커블체어", 0.0133], ["키보드", 0.0145], ["닭가슴살", 0.0158]] as const) {
+    assert.equal(commercial(share), 1, `${name}(${(share * 100).toFixed(2)}%)은 상품이라 통과해야 한다`);
+  }
+  for (const [name, share] of [["사우나", 0.0215], ["밴드", 0.0333], ["동물병원", 0.0412], ["추석", 0.1112]] as const) {
+    assert.equal(commercial(share), 0, `${name}(${(share * 100).toFixed(2)}%)은 이슈·서비스라 걸려야 한다`);
+  }
+});
+
 test("이슈성 검색어는 제외가 아니라 상업성 성분이 깎인다", () => {
   const common = { keyword: "말복", monthlyQc: 450_000, monthlyClicks: 500 };
   const issue = gradeKeyword({ ...common, newsShare: 0.052 });

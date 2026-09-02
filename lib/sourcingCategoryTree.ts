@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { coupangGet, PATHS } from "./coupang";
-import { dataPath } from "./paths";
-import { parseCategoryTree, type CoupangCategoryNode } from "./sourcingSeeds";
+import { coupangGet, PATHS } from "./coupang.ts";
+import { dataPath } from "./paths.ts";
+import { parseCategoryTree, type CoupangCategoryNode } from "./sourcingSeeds.ts";
 
 const CACHE_PATH = () => dataPath("coupang_categories.json");
 

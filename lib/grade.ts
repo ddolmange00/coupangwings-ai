@@ -265,8 +265,17 @@ export interface KeywordGradeInput {
   sourcingFit?: boolean | null;
 }
 
-/** 뉴스 비중 임계 — 표본 8건 실측(적합 ≤0.9% · 부적합 ≥1.5%) 기준의 **잠정** 값. */
-export const NEWS_SHARE_LIMIT = 0.015;
+/**
+ * 뉴스 비중 임계 — 이 위면 이슈성 검색어로 본다.
+ *
+ * 실측으로 조정한 값이다(2026-09-02, 라이브 상위 20건):
+ *   통과해야 할 상품  베개 1.09% · 커블체어 1.33% · 키보드 1.45% · 닭가슴살 1.58%
+ *   걸러야 할 비상품  사우나 2.15% · 밴드 3.33% · 목욕탕 3.49% · 동물병원 4.12% ·
+ *                    미세먼지 10.48% · 추석 11.12%
+ * 1.5% 로 두었더니 닭가슴살·커블체어 같은 진짜 상품이 걸렸다. 2.0% 가 두 무리를 가른다.
+ * 🔴 과차단보다 과통과 쪽으로 둔다 — 좋은 키워드를 놓치는 비용이 훨씬 크다.
+ */
+export const NEWS_SHARE_LIMIT = 0.02;
 
 export function gradeKeyword(input: KeywordGradeInput): Scored {
   const blocked =

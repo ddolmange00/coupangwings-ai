@@ -1,4 +1,4 @@
-import type { CollectionProgress } from "./sourcingCollector";
+import type { CollectionProgress } from "./sourcingCollector.ts";
 
 export interface WorkerEvent {
   at: string;

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { dataPath } from "./paths";
-import { RECOMMENDED_FOCUS } from "./sourcingSeeds";
+import { dataPath } from "./paths.ts";
+import { RECOMMENDED_FOCUS } from "./sourcingSeeds.ts";
 
 /**
  * 사용자 설정 저장소 — `data/settings.json`.
@@ -69,8 +69,13 @@ function normalizedFocus(j: Partial<Settings>): string[] {
   )].slice(0, 30);
 }
 
-/** LLM 분류 상한 기본값 — sourcingCollector 하드코딩 60을 설정화한 것(동일 동작). */
-export const DEFAULT_LLM_CLASSIFY_LIMIT = 60;
+/**
+ * 한 번의 수집에서 LLM 이 분류할 키워드 수.
+ * 60 이던 동안 누적 분류가 504건에 그쳐 sourcing_fit 게이트가 5,917건 중 21건밖에 막지
+ * 못했다(실측 2026-09-02). 검색 지문이 앞에서 이슈어를 쳐낸 뒤라 같은 예산의 실효가
+ * 올라간 것을 반영해 상향한다. 로컬 LLM 이 느리면 설정에서 낮출 수 있다.
+ */
+export const DEFAULT_LLM_CLASSIFY_LIMIT = 300;
 
 /** 광고 전환율 가정 기본값 — 네이버 쇼핑광고 업종 평균 목표 2~5% 의 하한 [통설]. */
 export const DEFAULT_AD_CVR = 0.02;

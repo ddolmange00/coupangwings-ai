@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
-import { env } from "./env";
-import { listOllamaModels, matchModelName, type OllamaModelInfo } from "./llm";
-import type { ProductSpec } from "./detailPage";
+import { env } from "./env.ts";
+import { listOllamaModels, matchModelName, type OllamaModelInfo } from "./llm.ts";
+import type { ProductSpec } from "./detailPage.ts";
 
 /**
  * 상세페이지 이미지에서 제품 사양을 추출한다.

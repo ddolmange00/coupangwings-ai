@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { dataDir, readableDataPath } from "./paths";
+import { dataDir, readableDataPath } from "./paths.ts";
 
 /**
  * 성장 로드맵 상태 + 메모 + 플레이북 — **AI 상담 컨텍스트의 원본**.
