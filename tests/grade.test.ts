@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  ANCHORS,
   adDensityScore,
   applyFloor,
   bidHeatScore,
@@ -10,6 +11,7 @@ import {
   gradeCategory,
   gradeKeyword,
   gradeProduct,
+  percentileOf,
   productFloors,
   sourceabilityScore,
   supplyDensityScore,
@@ -42,22 +44,48 @@ test("광고를 집행하지 않는 셀러는 검색량보다 공급·경쟁측 
   );
 });
 
-test("광고 깊이는 역U자 — 광고주가 없는 비상업 검색어가 만점을 받으면 안 된다", () => {
-  // 실사고(2026-09-02): "낮을수록 좋음"으로 두었더니 상위 8건이 추석·고양이의날·데블스플랜으로 찼다.
+test("광고 깊이는 비상업 배제용 — 하위 5%만 감점하고 그 위는 평평하다", () => {
+  // 실측(2026-09-02, 5,917건): 깊이 8 이 46.5% · 10 이 35.2% 로 82%가 두 값에 몰려 변별력이 없다.
+  // p05 가 이미 4 이므로 그 아래(광고주가 거의 없음 = 아무도 돈이 안 된다고 판단)만 감점한다.
   assert.ok(adDensityScore(0)! < adDensityScore(4)!, "광고주 0은 경쟁 없음이 아니라 수익성 미확인이다");
-  assert.ok(adDensityScore(10)! < adDensityScore(4)!, "포화도 감점이다");
   assert.equal(adDensityScore(4), 1);
+  assert.equal(adDensityScore(8), 1, "82%가 몰린 구간을 서로 다르게 채점해봐야 잡음이다");
+  assert.equal(adDensityScore(10), 1);
   assert.equal(adDensityScore(null), null);
 });
 
-test("입찰가는 역U자 — 너무 싸도 너무 비싸도 좋지 않다", () => {
-  const cheap = bidHeatScore(80)!;
-  const sweet = bidHeatScore(2_000)!;
-  const overheated = bidHeatScore(30_000)!;
-  assert.equal(sweet, 1, "2,000원 근처가 최적 — 돈은 되는데 아직 과열 전");
-  assert.ok(cheap < sweet, "70원대는 아무도 돈이 안 된다고 본 것");
-  assert.ok(overheated < sweet, "3만원대는 대형 셀러 각축장");
+test("입찰가는 실측 분포 백분위 — 단조 증가다", () => {
+  // 광고를 집행하지 않으므로 입찰가는 비용이 아니라 "그 키워드에서 돈이 도는 정도"의 증언이다.
+  // 과열 페널티는 성과 라벨로 불리함이 확인된 뒤에 넣는다(지금 넣으면 근거 없는 감점).
+  const p05 = bidHeatScore(180)!, median = bidHeatScore(1_000)!, p95 = bidHeatScore(7_312)!;
+  assert.ok(Math.abs(p05 - 0.05) < 0.01, `p05 앵커(180원)는 0.05 근처여야 한다 — ${p05}`);
+  assert.ok(Math.abs(median - 0.5) < 0.01, `중앙(1,000원)은 0.5 근처여야 한다 — ${median}`);
+  assert.ok(Math.abs(p95 - 0.95) < 0.01, `p95(7,312원)는 0.95 근처여야 한다 — ${p95}`);
+  assert.ok(median > p05 && p95 > median, "단조 증가");
   assert.equal(bidHeatScore(0), null);
+});
+
+test("정규화 앵커는 실측 백분위를 그대로 재현한다", () => {
+  // 앵커가 흐트러지면 모든 점수가 조용히 어긋난다 — 값 자체를 고정한다.
+  assert.equal(percentileOf(ANCHORS.monthlyQc, 1_310), 0.5, "월검색 중앙 1,310회");
+  assert.equal(percentileOf(ANCHORS.monthlyQc, 13_502), 0.95, "월검색 p95 13,502회");
+  assert.equal(percentileOf(ANCHORS.bid, 570), 0.25, "입찰가 p25 570원");
+  // 범위 밖은 양끝으로 잘린다.
+  assert.equal(percentileOf(ANCHORS.monthlyQc, 10), 0);
+  assert.equal(percentileOf(ANCHORS.monthlyQc, 9_999_999), 1);
+  // 앵커 사이는 선형보간.
+  const mid = percentileOf(ANCHORS.bid, (570 + 1_000) / 2);
+  assert.ok(mid > 0.25 && mid < 0.5, `p25~p50 사이여야 한다 — ${mid}`);
+});
+
+test("경쟁·수익 축의 가중이 실측 변별력을 따른다", () => {
+  const w = (key: string) =>
+    gradeKeyword({ keyword: "x", monthlyQc: 10_000, adDepth: 8, bid: 1_000, supplyCount: 50, monthlyClicks: 20 })
+      .components.find((c) => c.key === key)!.weight;
+  // 입찰가는 33배 폭 · 깊이는 1.3배 폭(82%가 두 값에 몰림) — 가중이 그 차이를 반영해야 한다.
+  assert.ok(w("bidHeat") > w("adDensity") * 3, `입찰가 ${w("bidHeat")} vs 깊이 ${w("adDensity")}`);
+  // 깊이와 입찰가는 r=0.54 로 겹친다 — 둘을 합쳐도 수요를 압도하지 않아야 한다.
+  assert.ok(w("adDensity") + w("bidHeat") <= w("demand") + w("sourceability"));
 });
 
 test("소싱 대상 아님으로 분류된 키워드는 채점 전에 차단된다", () => {

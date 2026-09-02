@@ -104,11 +104,14 @@ export function gradeByPercentile(
 
 /**
  * 참조 컷오프 — 단건 조회처럼 **모집단이 없을 때만** 쓴다.
- * 가정값이 아니라 실측이다: 2026-09-01 스냅샷의 월검색 500+ 키워드 5,896건을 이 산식으로
- * 채점해 얻은 백분위(상위 10% ≥ 62 · 30% ≥ 48 · 60% ≥ 37, 중앙 40).
+ * 가정값이 아니라 실측이다: 2026-09-01 스냅샷의 월검색 500+ 키워드를 이 산식으로 채점해
+ * 얻은 백분위. 산식이 바뀌면 이 값도 다시 뽑아야 한다 — 안 하면 단건 조회의 등급만 조용히
+ * 어긋난다.
+ *   2026-09-02 재측정(백분위 정규화 도입 후, 유효 5,791건):
+ *     상위 10% ≥ 82 · 30% ≥ 69 · 60% ≥ 55 · 중앙 60
  * 모집단이 있으면 언제나 gradeByPercentile 이 우선이다.
  */
-export const REFERENCE_CUTOFFS = { a: 62, b: 48, c: 37 };
+export const REFERENCE_CUTOFFS = { a: 82, b: 69, c: 55 };
 
 export function gradeByReference(score: number): Grade {
   return score >= REFERENCE_CUTOFFS.a
@@ -160,15 +163,65 @@ export function applyFloor(grade: Grade | null, floors: { ok: boolean; reason: s
 // 정규화 조각 — 산출식을 화면과 공유하기 위해 문자열로도 남긴다
 // ─────────────────────────────────────────────────────────────────────────
 
-const DEMAND_MIN = 500;
-const DEMAND_CAP = 20_000;
+// ─────────────────────────────────────────────────────────────────────────
+// 정규화 앵커 — 임의 상수가 아니라 **실측 분포의 백분위**로 0~1 을 만든다
+// ─────────────────────────────────────────────────────────────────────────
 
-/** 수요 — 로그 스케일 + 상한 캡. 대형 키워드는 신규 진입이 어려워 추가 가점이 없다. */
+/**
+ * 왜 백분위인가.
+ *
+ * 처음에는 로그 스케일에 추정 상수를 박았다(수요 캡 20,000 · 입찰가 최적 2,000원 ·
+ * 광고 깊이 최적 4). 라이브 5,917건을 재보니 그 상수들이 실제 분포와 크게 어긋나 있었다:
+ *   월 검색량   중앙 1,310  p95 13,502   → 캡 20,000 은 p95 보다 높아 대부분이 하위에 눌렸다
+ *   3위 입찰가  중앙 1,000  p95  7,312   → 최적 2,000 은 p60 근처라 절반이 "너무 싸다"로 감점
+ *   광고 깊이   p05 = 4                  → 최적 4 로 두어 표본의 95% 가 감점받았다
+ * 백분위로 매기면 "이 키워드는 검색량 상위 12%"처럼 뜻이 분명해지고, 시장이 통째로
+ * 움직여도 기준이 따라간다.
+ *
+ * 앵커 출처: 2026-09-01 스냅샷, 월검색 500+ 이고 입찰가를 확보한 5,917건.
+ * 표본이 바뀌면 이 값도 다시 뽑아야 한다(측정 없이 손대지 말 것).
+ */
+export interface Anchors {
+  /** 오름차순 백분위 0~1 */
+  p: number[];
+  /** 같은 길이의 값 — p[i] 백분위에 해당하는 실측치 */
+  v: number[];
+}
+
+export const ANCHORS = {
+  monthlyQc: {
+    p: [0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 1],
+    v: [500, 540, 590, 780, 1_310, 2_980, 7_338, 13_502, 481_800],
+  },
+  bid: {
+    p: [0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 1],
+    v: [70, 180, 320, 570, 1_000, 1_900, 4_254, 7_312, 83_240],
+  },
+  clicks: {
+    p: [0, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 1],
+    v: [0, 2, 3, 8, 19, 45, 110, 189, 6_434],
+  },
+} as const satisfies Record<string, Anchors>;
+
+/** 값이 실측 분포에서 차지하는 위치(0~1). 앵커 사이는 선형보간한다. */
+export function percentileOf(anchors: Anchors, value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  const { p, v } = anchors;
+  if (value <= v[0]) return p[0];
+  if (value >= v[v.length - 1]) return p[p.length - 1];
+  for (let i = 1; i < v.length; i += 1) {
+    if (value <= v[i]) {
+      const span = v[i] - v[i - 1];
+      const ratio = span === 0 ? 0 : (value - v[i - 1]) / span;
+      return clamp01(p[i - 1] + (p[i] - p[i - 1]) * ratio);
+    }
+  }
+  return 1;
+}
+
+/** 수요 — 실측 검색량 분포에서의 위치. */
 export function demandScore(monthlyQc: number): number {
-  return clamp01(
-    (Math.log10(Math.max(1, monthlyQc)) - Math.log10(DEMAND_MIN)) /
-      (Math.log10(DEMAND_CAP) - Math.log10(DEMAND_MIN)),
-  );
+  return percentileOf(ANCHORS.monthlyQc, monthlyQc);
 }
 
 /** 경쟁강도 = 상품수 ÷ 검색량. 0.1 이하 만점, 1 에서 0.67, 100 이상 0점. */
@@ -205,35 +258,37 @@ export function trendScore(ratio: number | null | undefined): number | null {
  * 브라우저 자동화까지 가면 CAPTCHA · 쿠팡 403 · 다나와 값 신뢰 불가). 광고 깊이는
  * "그 키워드에 돈을 걸고 있는 셀러 수"라 경쟁 밀도의 정직한 대리다.
  *
- * 🔴 **역U자여야 한다.** "낮을수록 좋음"으로 두면 광고주가 아예 없는 비상업 검색어가
- *    만점을 받는다(실측 2026-09-02: 그렇게 짰더니 상위 8건이 추석·고양이의날·데블스플랜
- *    ·사랑이라말해요로 채워졌다). 광고가 0~1 인 것은 경쟁이 없는 게 아니라
- *    **아무도 여기서 돈이 안 된다고 판단한 것**이다.
+ * 🔴 **변별력이 거의 없다**(실측 2026-09-02, 5,917건):
+ *      깊이 8 = 46.5% · 깊이 10 = 35.2% — **82% 가 두 값에 몰려 있다**
+ *      p05 가 이미 4 이고, 검색량과의 상관도 r=0.096 로 없다
+ *      입찰가와는 r=0.540 으로 겹친다(같은 신호를 두 번 세면 안 된다)
+ *    그래서 점수 기여를 크게 낮추고 **비상업 배제** 용도로만 쓴다.
+ *    광고주가 거의 없는 하위 5%(깊이 0~3)는 "경쟁 없음"이 아니라
+ *    "아무도 여기서 돈이 안 된다고 판단한 것"이라 감점한다. 그 위는 평평하다.
  */
-const AD_DEPTH_PEAK = 4;
+const AD_DEPTH_FLOOR = 4;
 
 export function adDensityScore(depth: number | null | undefined): number | null {
   if (typeof depth !== "number" || !Number.isFinite(depth) || depth < 0) return null;
-  return clamp01(1 - Math.abs(depth - AD_DEPTH_PEAK) / 6);
+  return depth >= AD_DEPTH_FLOOR ? 1 : clamp01(depth / AD_DEPTH_FLOOR);
 }
 
-/** 입찰가 최적점 — 이 근처가 "돈은 되는데 아직 과열되지 않은" 구간이다. */
-const BID_PEAK = 2_000;
-const BID_FLOOR = 70;
-const BID_CEIL = 30_000;
-
 /**
- * 입찰가 — **역U자**. 두 뜻이 겹치기 때문이다.
- *  - 너무 싸다(70원대): 광고주가 붙지 않는다 = 그 키워드로 돈이 안 된다
- *  - 적당하다(2,000원): 클릭 하나에 2,000원을 낸다 = 그만큼 남는다는 시장의 실측 증언
- *  - 너무 비싸다(3만원): 대형 셀러 각축장 = 신규가 비집을 틈이 없다
- * 🔴 이 값은 "우리가 광고비를 얼마 낼지"가 아니라 **경쟁·수익성 신호**로만 쓴다.
+ * 입찰가 — 실측 분포에서의 위치. **단조 증가**다.
+ *
+ * 처음에는 역U자(최적 2,000원)로 두었다. 근거가 "너무 비싸면 대형 셀러 각축"이었는데,
+ * 그건 **광고를 집행할 때** 이야기다. 이 앱의 사용자는 광고를 하지 않으므로 입찰가는
+ * 비용이 아니라 **그 키워드에서 돈이 도는 정도의 증언**으로만 읽힌다 —
+ * 광고주가 클릭당 7,000원을 낸다면 그만큼 남는다는 뜻이다.
+ * 오가닉 경쟁과 광고 경쟁은 다른 축이고, 과열 페널티는 성과 라벨이 쌓여
+ * 실제로 불리하다는 것이 확인된 뒤에 넣는다(지금 넣으면 근거 없는 감점이다).
+ *
+ * 실측 근거: 같은 표본에서 깊이는 1.3배 폭인데 입찰가는 33배였다
+ * (턱관절병원 15,930원 vs 강아지치즈 480원). 검색량과 독립이다(r=0.109).
  */
 export function bidHeatScore(bid: number | null | undefined): number | null {
   if (typeof bid !== "number" || !Number.isFinite(bid) || bid <= 0) return null;
-  const peak = Math.log10(BID_PEAK);
-  const span = Math.max(peak - Math.log10(BID_FLOOR), Math.log10(BID_CEIL) - peak);
-  return clamp01(1 - Math.abs(Math.log10(bid) - peak) / span);
+  return percentileOf(ANCHORS.bid, bid);
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -303,29 +358,29 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
     [
       {
         key: "adDensity",
-        label: "경쟁 밀도",
+        label: "광고 유입",
         value: adDensityScore(input.adDepth),
-        weight: 20,
+        weight: 5,
         raw:
           input.adDepth == null
             ? "광고 깊이 미수집"
             : input.adDepth === 0
               ? "광고주 0 — 경쟁 없음이자 수익성 미확인"
               : `파워링크 깊이 ${input.adDepth}`,
-        source: "네이버 검색광고 plAvgDepth (등록 상품수 대리)",
-        formula: "깊이 0 → 0.3 · 그 외 (10 − 깊이) ÷ 6",
+        source: "네이버 검색광고 plAvgDepth",
+        formula: "깊이 ≥ 4 이면 1 · 미만이면 깊이 ÷ 4 (하위 5%만 감점)",
       },
       {
         key: "bidHeat",
-        label: "수익성·과열",
+        label: "수익성",
         value: bidHeatScore(input.bid),
-        weight: 15,
+        weight: 25,
         raw:
           input.bid == null
             ? "입찰가 미확인"
             : `상단 예상입찰 ${input.bid.toLocaleString()}원 — 광고주가 클릭당 이만큼 낸다`,
         source: "네이버 검색광고 순위별 예상 입찰가",
-        formula: `1 − |log₁₀(입찰가) − log₁₀(${BID_PEAK.toLocaleString()})| ÷ span  (역U자: ${BID_FLOOR}원 이하도 ${BID_CEIL.toLocaleString()}원 이상도 감점)`,
+        formula: "실측 분포 백분위 (중앙 1,000원 · p95 7,312원 · 2026-09-01 5,917건)",
       },
       {
         key: "competition",
@@ -346,13 +401,13 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
         weight: 25,
         raw: `월 ${input.monthlyQc.toLocaleString()}회`,
         source: "네이버 검색광고 키워드도구",
-        formula: `(log₁₀(검색량) − log₁₀(${DEMAND_MIN})) ÷ (log₁₀(${DEMAND_CAP.toLocaleString()}) − log₁₀(${DEMAND_MIN}))`,
+        formula: "실측 분포 백분위 (중앙 1,310회 · p95 13,502회 · 2026-09-01 5,917건)",
       },
       {
         key: "sourceability",
         label: "매입 가능성",
         value: supply,
-        weight: 15,
+        weight: 20,
         raw: input.supplyCount == null ? "도매 조회 안 함" : `도매 매물 ${input.supplyCount.toLocaleString()}건`,
         source: "도매꾹 getItemList totalCount",
         formula: "log₁₀(매물수) ÷ log₁₀(50)",

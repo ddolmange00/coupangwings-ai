@@ -148,6 +148,10 @@ export function ensureSourcingDb(): void {
     addColumn("keyword_category", "news_share", "REAL");
     addColumn("keyword_category", "adult", "INTEGER");
     addColumn("keyword_category", "screened_at", "TEXT");
+    // 순위별 예상 입찰가 — 등급 산식의 경쟁·수익성 축. 스냅샷 단위 값이라 여기에 둔다.
+    addColumn("keyword_daily", "bid1", "INTEGER");
+    addColumn("keyword_daily", "bid3", "INTEGER");
+    addColumn("keyword_daily", "bid_at", "TEXT");
     addColumn("seed_universe", "cat1", "TEXT");
     addColumn("seed_universe", "cat2", "TEXT");
     addColumn("seed_universe", "active", "INTEGER NOT NULL DEFAULT 1");
@@ -432,23 +436,103 @@ export async function screenKeywords(
   };
 }
 
-async function classifyTopKeywords(
+/**
+ * 순위별 예상 입찰가 수집.
+ *
+ * 실측(2026-09-02)으로 광고 깊이가 사실상 변별력이 없다는 것이 드러났다 — 월검색 500+ 인
+ * 5,917건 중 **82%가 깊이 8·10 에 몰려 있고**, 검색량과의 상관도 r=0.096 로 거의 없다.
+ * 같은 표본에서 깊이는 1.3배 폭인데 입찰가는 33배였다(턱관절병원 15,930원 vs 강아지치즈 480원).
+ * 경쟁·수익성 축을 입찰가로 옮기려면 먼저 실제 분포가 있어야 하므로 대량 수집한다.
+ *
+ * 한 요청에 keywords × positions 조합이 items 로 들어가므로 배치를 크게 잡지 않는다.
+ */
+const BID_BATCH = 20;
+
+export async function collectBids(
+  db: DatabaseSync,
+  snapshotDate: string,
+  limit = 500,
+  onProgress?: (done: number, total: number) => void,
+): Promise<{ collected: number; failed: number; note: string }> {
+  const rows = db
+    .prepare(
+      `SELECT keyword FROM keyword_daily
+       WHERE snapshot_date=? AND total_qc>=500 AND bid_at IS NULL
+       ORDER BY total_qc DESC LIMIT ?`,
+    )
+    .all(snapshotDate, limit) as { keyword: string }[];
+  if (!rows.length) return { collected: 0, failed: 0, note: "입찰가를 채울 키워드가 없습니다" };
+
+  const { averagePositionBid } = await import("./naver.ts");
+  const upsert = db.prepare(
+    `UPDATE keyword_daily SET bid1=?, bid3=?, bid_at=? WHERE snapshot_date=? AND keyword=?`,
+  );
+  const at = new Date().toISOString();
+  let collected = 0;
+  let failed = 0;
+  let firstFailure: string | null = null;
+
+  for (let index = 0; index < rows.length; index += BID_BATCH) {
+    const batch = rows.slice(index, index + BID_BATCH).map((row) => row.keyword);
+    const result = await averagePositionBid(batch, [1, 3]);
+    if (!result.ok) {
+      failed += batch.length;
+      firstFailure ??= result.reason;
+      // 키 문제·한도면 다음 배치도 같은 이유로 실패한다 — 헛돌지 않는다.
+      if (/키가|한도|권한/.test(result.reason)) break;
+      continue;
+    }
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const keyword of batch) {
+        const rowsFor = result.data.filter((row) => row.keyword === keyword);
+        upsert.run(
+          rowsFor.find((row) => row.position === 1)?.bid ?? null,
+          rowsFor.find((row) => row.position === 3)?.bid ?? null,
+          at,
+          snapshotDate,
+          keyword,
+        );
+        collected += 1;
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+    onProgress?.(collected, rows.length);
+  }
+
+  return {
+    collected,
+    failed,
+    note:
+      `입찰가 — ${collected.toLocaleString("ko-KR")}건 수집` +
+      (failed ? ` · 실패 ${failed.toLocaleString("ko-KR")}건` : "") +
+      (firstFailure ? ` · 첫 실패: ${firstFailure}` : ""),
+  };
+}
+
+export async function classifyTopKeywords(
   db: DatabaseSync,
   snapshotDate: string,
   onBatch?: (classified: number, total: number) => void,
 ): Promise<number> {
   const limit = readSettings().llmClassifyLimit ?? DEFAULT_LLM_CLASSIFY_LIMIT;
   const { NEWS_SHARE_LIMIT } = await import("./grade.ts");
-  // 🔴 1차 선별(screenKeywords)에서 이미 부적합 판정된 것과 이미 분류된 것은 제외한다.
-  //    LLM 이 가장 비싼 단계라 같은 예산을 아직 판정 안 된 키워드에 쓴다.
+  // 🔴 "이미 분류됨"의 기준은 classified_at 이 아니라 **sourcing_fit 의 유무**다.
+  //    writeRows 의 시드 분류(classifyFromSeed)가 모든 키워드에 classified_at 을 먼저 채우므로,
+  //    classified_at 으로 거르면 LLM 대상이 사실상 항상 0건이 된다 —
+  //    실측(2026-09-02): 배치를 돌려도 18건만 처리하고 "대상 소진"으로 끝났고,
+  //    누적 라벨이 403건에서 멈춰 있던 원인이 이것이었다.
+  //    시드 분류는 cat1 만 채우고 sourcing_fit 은 NULL 로 두므로 그걸 미판정 신호로 쓴다.
   const rows = db
     .prepare(
       `SELECT k.keyword FROM keyword_daily k
        LEFT JOIN keyword_category c ON c.keyword = k.keyword
        WHERE k.snapshot_date=? AND k.total_qc>=3000 AND (k.mobile_clk>0 OR k.pc_clk>0)
-         AND COALESCE(c.sourcing_fit, 1) <> 0
+         AND c.sourcing_fit IS NULL
          AND COALESCE(c.news_share, 0) <= ?
-         AND COALESCE(c.classified_at, '') = ''
        ORDER BY k.total_qc DESC LIMIT ?`,
     )
     .all(snapshotDate, NEWS_SHARE_LIMIT, limit) as { keyword: string }[];
