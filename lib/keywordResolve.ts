@@ -162,6 +162,8 @@ interface StoredRow {
   mobile_clk: number | null;
   pc_clk: number | null;
   comp_idx: string | null;
+  bid1: number | null;
+  bid3: number | null;
   news_share: number | null;
   adult: number | null;
   sourcing_fit: number | null;
@@ -174,7 +176,7 @@ function readStored(db: DatabaseSync, snapshotDate: string, keywords: string[]):
   const rows = db
     .prepare(
       `SELECT k.keyword, k.total_qc, k.pc_qc, k.mobile_qc, k.pl_avg_depth,
-              k.mobile_clk, k.pc_clk, k.comp_idx,
+              k.mobile_clk, k.pc_clk, k.comp_idx, k.bid1, k.bid3,
               c.news_share, c.adult, c.sourcing_fit, c.cat_path
        FROM keyword_daily k
        LEFT JOIN keyword_category c ON c.keyword = k.keyword
@@ -194,6 +196,9 @@ function evidenceFromStored(row: StoredRow): KeywordEvidence {
     adDepth: row.pl_avg_depth ?? null,
     monthlyClicks: (row.mobile_clk ?? 0) + (row.pc_clk ?? 0),
     compIdx: row.comp_idx ?? null,
+    // 🔴 collectBids 가 채우는 축이다. 이 두 줄이 없어 입찰가(가중 25)가 늘 미확인이었다.
+    bid1: row.bid1 ?? null,
+    bid3: row.bid3 ?? null,
     newsShare: typeof row.news_share === "number" ? row.news_share : null,
     adult: row.adult == null ? null : row.adult === 1,
     sourcingFit: row.sourcing_fit == null ? null : row.sourcing_fit === 1,

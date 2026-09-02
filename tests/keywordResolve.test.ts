@@ -17,15 +17,19 @@ const AT = new Date("2026-09-02T09:00:00.000Z");
 
 function db(): DatabaseSync {
   const database = new DatabaseSync(":memory:");
+  // 🔴 실제 스키마는 ensureSourcingDb 의 addColumn 들이 만든다. 여기 정의가 그것과 갈라지면
+  //    "라이브에서는 되는데 테스트에서만 깨지거나" 그 반대가 된다 — 컬럼을 늘릴 때 양쪽을 같이 본다.
+  //    (실측 2026-09-02: bid1/bid3 를 여기에 안 넣어 읽기 배선 테스트가 no such column 으로 죽었다.)
   database.exec(`
     CREATE TABLE keyword_daily (
       snapshot_date TEXT NOT NULL, keyword TEXT NOT NULL,
       pc_qc INTEGER, mobile_qc INTEGER, total_qc INTEGER, comp_idx TEXT,
       pl_avg_depth REAL, mobile_clk REAL, pc_clk REAL, seed TEXT,
+      bid1 INTEGER, bid3 INTEGER, bid_at TEXT,
       PRIMARY KEY (snapshot_date, keyword));
     CREATE TABLE keyword_category (
       keyword TEXT PRIMARY KEY, cat1 TEXT, cat_path TEXT,
-      news_share REAL, adult INTEGER, sourcing_fit INTEGER);
+      news_share REAL, adult INTEGER, sourcing_fit INTEGER, screened_at TEXT);
   `);
   ensureSourcingSchema(database);
   return database;
@@ -332,4 +336,31 @@ test("추이 조회가 실패해도 나머지 축은 살고 사유만 남는다"
   assert.equal(row.evidence.monthlyQc, 12_500, "검색량은 그대로 살아 있다");
   assert.equal(row.evidence.trendRatio, null);
   assert.ok(row.missing.some((m) => m.field === "trendRatio" && /한도/.test(m.reason)));
+});
+
+test("스냅샷의 입찰가를 읽어 온다 — 컬럼만 추가하고 SELECT 를 안 고치면 조용히 미확인이 된다", async () => {
+  const database = db();
+  database
+    .prepare(
+      `INSERT INTO keyword_daily(snapshot_date, keyword, pc_qc, mobile_qc, total_qc, comp_idx,
+        pl_avg_depth, mobile_clk, pc_clk, seed, bid1, bid3)
+       VALUES(?,?,?,?,?,?,?,?,?,'',?,?)`,
+    )
+    .run(DATE, "지퍼백", 5_000, 10_840, 15_840, "높음", 8, 300, 60, 24_100, 14_650);
+
+  const result = await resolveKeywords(
+    database,
+    { mode: "list", snapshotDate: DATE, keywords: ["지퍼백"] },
+    deps(),
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const [row] = result.data;
+  assert.equal(row.evidence.bid3, 14_650, "collectBids 가 채운 값이 그대로 읽혀야 한다");
+  assert.equal(row.evidence.bid1, 24_100);
+  // 입찰가는 가중 25 라 이게 빠지면 근거 비율이 크게 떨어진다.
+  const bidPart = row.scored.components.find((c) => c.key === "bidHeat")!;
+  assert.ok(bidPart.value !== null, "입찰가 성분이 채워져야 한다");
+  assert.match(bidPart.raw, /14,650원/);
+  database.close();
 });
