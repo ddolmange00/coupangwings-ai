@@ -23,6 +23,15 @@ export interface CopyFacts {
   returnShippingFee: number | null;
   /** 시장에서 잘 팔리는 상품들의 제목 — 검색어 뽑는 재료다(베끼는 게 아니다). */
   marketTitles: string[];
+  /**
+   * 쿠팡 등록용 **대표이미지**(공급사 원본). 목록 썸네일(150px)은 최소요건 미달이라 쓰면 안 된다.
+   */
+  mainImage: string | null;
+  /**
+   * 상세페이지에 실을 **상품 사진**. 공급사 상세설명에서 배너·공지를 걸러낸 것이다
+   * (lib/detailPage.ts classifyDetailImages). 🔴 사용권이 없으면 호출부가 빈 배열을 넘긴다 — 여기서 판단하지 않는다.
+   */
+  detailImages: string[];
 }
 
 export interface CopyDeps {
@@ -124,6 +133,23 @@ export function factSections(draft: ProductDraft, facts: CopyFacts): DraftSectio
   }
   if (shipLines.length) {
     sections.push({ kind: "shipping", heading: "배송·반품", body: shipLines.join("\n"), from: "supply" });
+  }
+
+  /**
+   * 🔴 **사진이 없으면 상세페이지가 아니다.** 쿠팡은 대표이미지가 없으면 등록 자체가 안 되고,
+   *    상세 사진이 없는 페이지는 글만 있어서 팔리지 않는다.
+   *    출처는 공급사 원본이라 사용권이 확인된 것만 들어온다(imageReusable).
+   */
+  if (facts.mainImage) {
+    sections.push({ kind: "image", heading: "대표이미지", body: facts.mainImage, from: "supply" });
+  }
+  if (facts.detailImages.length) {
+    sections.push({
+      kind: "image",
+      heading: "상품 사진",
+      body: facts.detailImages.join("\n"),
+      from: "supply",
+    });
   }
 
   // 🔴 해외 매입이면 리드타임과 통관을 반드시 적는다 — 안 적으면 배송 지연 클레임이 된다.

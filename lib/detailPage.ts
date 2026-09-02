@@ -149,6 +149,136 @@ export function buildDetailHtml(input: DetailPageInput): string {
  * 실측(RESEARCH §2.0.4): 31개 중 뒤쪽은 전혀 다른 상품 배너였고,
  * 파일 크기 상위가 실제 상세였다. 크기를 알 수 없는 단계에서는 순서로 근사한다.
  */
-export function pickDetailImages(urls: string[], limit = 8): string[] {
-  return urls.slice(0, limit);
+/**
+ * 상세 이미지 고르기.
+ *
+ * 🔴 예전 구현은 `urls.slice(0, limit)` 로 **아무것도 거르지 않았다.** 이 파일 머리말이
+ *    "공급사 추천상품 배너가 섞여 있어 필요한 것만 골라 재구성한다"고 적어 놓고,
+ *    DetailPageInput.detailImages 주석도 "공급사 배너를 걸러낸 것만"이라 했는데
+ *    걸러 주는 코드가 없었다 — 의도만 있고 구현이 없었다.
+ *    그래서 실제 등록 경로(/api/products/create)가 **남의 쇼핑몰 이벤트 배너·공지를
+ *    그대로 올리고 있었다**(실측 2026-09-03: event_01.jpg · cafe24_notice.jpg ·
+ *    common_down_01~04.jpg 가 157장 중 11장).
+ */
+export function pickDetailImages(urls: string[], limit = MAX_DETAIL_IMAGES): string[] {
+  return classifyDetailImages(urls).product.slice(0, limit);
 }
+
+/** 상품 이미지가 아닌 것 — 경로나 파일명에 이 말이 있으면 뺀다. */
+const NOT_PRODUCT =
+  /(^|[\/_\-])(event|notice|banner|logo|btn|button|icon|top|bottom|footer|header|common|guide|delivery|shipping|exchange|refund|as|cs|coupon|sns|blog|kakao|naver_?talk|공지|배너|이벤트|배송|교환|반품|쿠폰)([_\-.]|$)/i;
+
+/** 이미지 파일인가. 쿼리스트링이 붙어 있어도 본다. */
+const IMAGE_EXT = /\.(jpe?g|png|gif|webp|bmp)(\?|$)/i;
+
+export interface PickedImages {
+  /** 상세페이지에 실을 상품 이미지 */
+  product: string[];
+  /** 뺀 것과 이유 — 조용히 버리지 않는다. 필터가 과했는지 사람이 볼 수 있어야 한다. */
+  dropped: { url: string; why: string }[];
+}
+
+/** 상세페이지에 실을 최대 장수. 너무 많으면 로딩이 느려 이탈한다. */
+export const MAX_DETAIL_IMAGES = 12;
+
+function basename(url: string): string {
+  try {
+    return decodeURIComponent(new URL(url).pathname.split("/").pop() ?? "");
+  } catch {
+    return decodeURIComponent(url.split("?")[0].split("/").pop() ?? "");
+  }
+}
+
+function pathOf(url: string): string {
+  try {
+    return decodeURIComponent(new URL(url).pathname);
+  } catch {
+    return url;
+  }
+}
+
+/**
+ * 공급사 상세설명 이미지에서 **상품 사진만** 고른다.
+ *
+ * @param shared 여러 상품에 **공통으로** 등장한 URL 들. 같은 공급사의 상품마다 반복되는
+ *   이미지는 그 상품 사진이 아니라 그 쇼핑몰의 공통 배너다 — 이름 규칙이 못 잡는 것을 잡는다.
+ *   호출부가 모아서 넘긴다(한 상품만 보면 알 수 없는 정보다).
+ */
+export function classifyDetailImages(urls: string[], shared: Set<string> = new Set()): PickedImages {
+  const product: string[] = [];
+  const dropped: { url: string; why: string }[] = [];
+  const seen = new Set<string>();
+
+  for (const url of urls) {
+    if (seen.has(url)) continue;
+    seen.add(url);
+
+    if (!IMAGE_EXT.test(url)) {
+      dropped.push({ url, why: "이미지 파일이 아닙니다" });
+      continue;
+    }
+    if (shared.has(url)) {
+      dropped.push({ url, why: "같은 공급사의 다른 상품에도 쓰인 공통 이미지입니다" });
+      continue;
+    }
+    const name = basename(url);
+    const path = pathOf(url);
+    if (NOT_PRODUCT.test(name) || NOT_PRODUCT.test(path)) {
+      dropped.push({ url, why: "상품 사진이 아니라 배너·공지·안내입니다" });
+      continue;
+    }
+    product.push(url);
+  }
+
+  /**
+   * 🔴 **한 장도 안 남으면 필터를 접는다.** 이미지 없는 상세페이지는 등록이 안 되고,
+   *    배너가 섞인 상세페이지보다 나쁘다. 이름 규칙이 과했을 수 있으므로
+   *    (공통 판정으로 전멸한 경우 포함) 이름 규칙만 통과한 것으로 되살린다.
+   */
+  if (product.length === 0) {
+    const revived = urls.filter(
+      (u) => IMAGE_EXT.test(u) && !NOT_PRODUCT.test(basename(u)) && !NOT_PRODUCT.test(pathOf(u)),
+    );
+    if (revived.length) {
+      return {
+        product: revived.slice(0, MAX_DETAIL_IMAGES),
+        dropped: [{ url: "", why: "공통 이미지 판정으로 전멸해 이름 규칙만으로 되살렸습니다" }],
+      };
+    }
+  }
+
+  if (product.length > MAX_DETAIL_IMAGES) {
+    for (const url of product.slice(MAX_DETAIL_IMAGES)) {
+      dropped.push({ url, why: `${MAX_DETAIL_IMAGES}장을 넘어 뺐습니다` });
+    }
+  }
+  return { product: product.slice(0, MAX_DETAIL_IMAGES), dropped };
+}
+
+/**
+ * 여러 상품의 이미지 목록에서 **공통으로 쓰이는 URL** 을 찾는다.
+ *
+ * 🔴 같은 공급사가 상품마다 붙이는 배너는 파일명이 제각각이라 이름 규칙으로 못 잡는다.
+ *    "두 상품 이상에 똑같은 URL 이 나오면 그건 그 상품 사진이 아니다" 가 더 확실한 신호다.
+ *
+ * 🔴 **상품번호를 반드시 받는다.** 같은 상품이 여러 키워드에 잡히면 목록에 두 번 들어오는데,
+ *    번호 없이 세면 **자기 자신과 겹쳐 자기 사진을 공통 배너로 오판한다**
+ *    (실측 2026-09-03: "모벵스턴 …"이 수저통·칼꽂이 양쪽에 잡혀 19장 전부 탈락, 남은 것 0장).
+ */
+export function sharedImages(
+  perProduct: { no: string; urls: string[] }[],
+  minProducts = 2,
+): Set<string> {
+  const byProduct = new Map<string, Set<string>>();
+  for (const { no, urls } of perProduct) {
+    const bucket = byProduct.get(no) ?? new Set<string>();
+    for (const url of urls) bucket.add(url);
+    byProduct.set(no, bucket);
+  }
+  const count = new Map<string, number>();
+  for (const urls of byProduct.values()) {
+    for (const url of urls) count.set(url, (count.get(url) ?? 0) + 1);
+  }
+  return new Set([...count].filter(([, n]) => n >= minProducts).map(([url]) => url));
+}
+

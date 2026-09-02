@@ -46,8 +46,11 @@ export type DraftStatus =
 
 /** 상세페이지 한 조각. 통짜 HTML 이 아니라 조각이라 **부분 재생성**이 된다. */
 export interface DraftSection {
-  /** hero=대표 문구 · spec=규격 · option=옵션 · shipping=배송 · caution=주의 · seo=검색어 */
-  kind: "hero" | "spec" | "option" | "shipping" | "caution" | "seo";
+  /**
+   * hero=대표 문구 · spec=규격 · option=옵션 · shipping=배송 · caution=주의 · seo=검색어 ·
+   * image=상품 사진(body 에 URL 을 줄바꿈으로 나열)
+   */
+  kind: "hero" | "spec" | "option" | "shipping" | "caution" | "seo" | "image";
   heading: string;
   body: string;
   /**

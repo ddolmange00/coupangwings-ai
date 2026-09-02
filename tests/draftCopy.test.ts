@@ -36,6 +36,8 @@ const facts = (over: Partial<CopyFacts> = {}): CopyFacts => ({
   returnShippingFee: 3_000,
   // 실제 다나와 제목 그대로 — "주방"·"정리" 같은 말이 여기 들어 있어야 분류 판정이 현실과 맞는다.
   marketTitles: ["웰굿즈 싱크대 칼 꽂이 칼 블럭 주방 부착식 하부장", "로에드 원목 칼 블럭 칼 꽂이 정리대"],
+  mainImage: "https://img.domeggook.com/main/roed.jpg",
+  detailImages: ["https://img.domeggook.com/detail/roed_01.jpg", "https://img.domeggook.com/detail/roed_02.jpg"],
   ...over,
 });
 
@@ -107,7 +109,8 @@ test("LLM 이 죽어도 사실 조각은 살아남는다 — 문장이 없다고
 });
 
 test("🔴 사실이 하나도 없으면 카피만으로 상세페이지를 만들지 않는다", async () => {
-  const empty = facts({ optionCount: 1, country: "", manufacturer: "", model: null, categoryPath: [], shipFee: null, returnShippingFee: null });
+  // 사진도 사실이다 — 사진이 있으면 상세페이지가 성립하므로 여기선 함께 비운다.
+  const empty = facts({ optionCount: 1, country: "", manufacturer: "", model: null, categoryPath: [], shipFee: null, returnShippingFee: null, mainImage: null, detailImages: [] });
   const r = await buildSections(draft(), empty, { write: async () => "HERO: 좋은 상품\nSEO: a, b, c" });
   assert.equal(r.sections.length, 0);
   assert.match(r.reason ?? "", /카피만으로는 상세페이지를 만들지 않습니다/);
@@ -176,4 +179,29 @@ test("분류를 뺐으면 사유를 올린다 — 조용히 지우지 않는다"
   );
   assert.match(r.reason!, /분류가 상품과 맞지 않아 뺐습니다/);
   assert.match(r.reason!, /이어폰/);
+});
+
+test("🔴 사진이 없으면 상세페이지가 아니다 — 대표이미지와 상품 사진을 싣는다", () => {
+  // 쿠팡은 대표이미지가 없으면 등록 자체가 안 되고, 상세 사진이 없으면 글만 있어서 안 팔린다.
+  const s = factSections(draft(), facts());
+  const main = s.find((x) => x.kind === "image" && x.heading === "대표이미지")!;
+  const detail = s.find((x) => x.kind === "image" && x.heading === "상품 사진")!;
+  assert.equal(main.body, "https://img.domeggook.com/main/roed.jpg");
+  assert.equal(main.from, "supply", "사진은 공급사 원본이지 우리가 만든 것이 아니다");
+  assert.deepEqual(detail.body.split("\n"), [
+    "https://img.domeggook.com/detail/roed_01.jpg",
+    "https://img.domeggook.com/detail/roed_02.jpg",
+  ]);
+});
+
+test("사진이 없으면 그 조각을 만들지 않는다 — 빈 조각을 남기지 않는다", () => {
+  const s = factSections(draft(), facts({ mainImage: null, detailImages: [] }));
+  assert.ok(!s.some((x) => x.kind === "image"));
+});
+
+test("대표이미지만 있고 상세 사진이 없어도 대표는 싣는다", () => {
+  const s = factSections(draft(), facts({ detailImages: [] }));
+  const imgs = s.filter((x) => x.kind === "image");
+  assert.equal(imgs.length, 1);
+  assert.equal(imgs[0].heading, "대표이미지");
 });
