@@ -12,8 +12,9 @@ const { resolveProducts, resolveProductDetail, resolveOverseas, attachDomesticPr
   await import("../lib/productResolve.ts");
 const { realProductDeps } = await import("./productDeps.mjs");
 
-const [templatePath, outPath, keyword, countRaw] = process.argv.slice(2);
+const [templatePath, outPath, keyword, countRaw, ...pins] = process.argv.slice(2);
 const count = Number(countRaw ?? 3);
+// pins = "supply:27630743" 처럼 반드시 포함할 상품. 확정 짝 사례를 목업에 담기 위한 것.
 const db = new DatabaseSync(path.join(root, "data", "sourcing.db"), { readOnly: true });
 const deps = await realProductDeps();
 
@@ -26,7 +27,7 @@ console.log(`목록 ${(listMs / 1000).toFixed(1)}초 · ${list.data.length}건`)
 const slimRow = (r) => ({
   id: r.id, title: r.title, origin: r.origin, quadrant: r.quadrant,
   grade: r.grade, score: r.score, action: r.action,
-  band: r.band ?? null, overseasQuery: r.overseasQuery ?? null, overseasTranslated: r.overseasTranslated ?? false,
+  band: r.band ?? null, listingImage: r.listing?.image ?? null, overseasQuery: r.overseasQuery ?? null, overseasTranslated: r.overseasTranslated ?? false,
   supply: r.supply, sale: r.sale, margin: r.margin, suggested: r.suggested,
   competition: r.competition, overseas: r.overseas, missing: r.missing,
   listing: r.listing ?? null, operations: r.operations ?? null,
@@ -35,7 +36,9 @@ const slimRow = (r) => ({
 
 const details = {};
 const timings = { listMs };
-for (const row of list.data.slice(0, count)) {
+const pinned = pins.map((id) => list.data.find((r) => r.id === id)).filter(Boolean);
+const picks = [...pinned, ...list.data.filter((r) => !pins.includes(r.id)).slice(0, Math.max(0, count - pinned.length))];
+for (const row of picks) {
   const [origin, no] = row.id.split(":");
   const t1 = Date.now();
   const d = await resolveProductDetail(db, { keyword, origin, no }, deps);

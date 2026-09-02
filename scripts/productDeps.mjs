@@ -94,6 +94,12 @@ export async function realProductDeps() {
       };
     },
 
+    // 대표이미지 대조 — 제목·브랜드가 맞아도 규격이 다를 수 있다(로에드 스테인레스 vs 원목).
+    compareImages: async (supplyImage, marketImage) => {
+      const { compareProductImages } = await import("../lib/imageMatch.ts");
+      return compareProductImages(supplyImage, marketImage);
+    },
+
     // 도매꾹 상세 — 상세페이지 재료(옵션·원산지·이미지 사용권)와 운영 부담(계단가·재고·MOQ)
     supplyDetail: async (no, market) => {
       const r = await dome.supplyDetail(no, market);

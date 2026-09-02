@@ -79,8 +79,16 @@ export interface ProductCandidate {
     price: number;
     url: string | null;
     similarity: number;
-    /** image = 대표이미지 해시 일치(1급) · title = 제목 유사도(보조) */
+    /** image = 대표이미지 대조로 확인(1급) · title = 제목 유사도(보조) */
     basis: "image" | "title";
+    /**
+     * 대표이미지 대조 결과. 못 비교했으면 reason 이 채워진다.
+     * 🔴 실측(2026-09-02)에서 이것만이 **같은 브랜드의 다른 제품**을 갈랐다:
+     *    로에드 스테인레스 ↔ 로에드 스테인레스 거리 1(same) ·
+     *    로에드 스테인레스 ↔ 로에드 원목 거리 25 · ↔ 로에드 서랍형 거리 27(different).
+     *    제목으로는 셋 다 "로에드 칼블럭"이라 구별이 불가능하다.
+     */
+    imageMatch: { distance: number; verdict: "same" | "unclear" | "different"; reason: string | null } | null;
     /**
      * 이 짝이 얼마나 믿을 만한가. 화면은 이 값에 따라 마진의 **이름을 바꿔야 한다**.
      * - same       : 같은 상품으로 본다 → "예상 마진"
@@ -499,6 +507,7 @@ export async function resolveProducts(
       searched: false,
       searchFailure: null,
       competition: null,
+      imageMatch: null,
       overseas: [],
       overseasReason: null,
     }),
@@ -550,6 +559,7 @@ interface BuildContext {
   /** 돌렸는데 조회 자체가 실패한 사유. 실패를 "없음"으로 삼키지 않는다. */
   searchFailure: string | null;
   competition: ProductCandidate["competition"];
+  imageMatch: NonNullable<ProductCandidate["sale"]>["imageMatch"];
   overseas: {
     title: string;
     site: string;
@@ -650,10 +660,10 @@ function buildCandidate(
     title: raw.title,
     marginRate: gradeMarginRate,
     marginAmount: gradeMarginAmount,
-    matchBasis: paired ? "title" : null,
+    matchBasis: paired ? (ctx.imageMatch?.verdict === "same" ? "image" : "title") : null,
     // 브랜드까지 맞은 짝(confidence=same)은 제목만 닮은 것보다 확실하다.
-    // 확정 짝만 여기 오므로 유사도를 그대로 쓴다(브랜드 일치는 이미 판정에 반영됐다).
-    matchConfidence: paired ? Math.max(paired.similarity, 0.9) : null,
+    // 사진까지 맞았으면 1급 근거다. 제목만이면 브랜드 일치를 반영한 0.9 로 둔다.
+    matchConfidence: paired ? (ctx.imageMatch?.verdict === "same" ? 1 : Math.max(paired.similarity, 0.9)) : null,
     supplierCount: 1 + ctx.overseas.length,
     moq: raw.moq ?? null,
     pricePosition: paired ? pricePosition(sellPrice, market) : null,
@@ -683,10 +693,11 @@ function buildCandidate(
           price: sellPrice,
           url: paired.row.link,
           similarity: paired.similarity,
-          basis: "title",
+          basis: ctx.imageMatch?.verdict === "same" ? "image" : "title",
           confidence: "same",
           via,
           ratio: price > 0 ? sellPrice / price : 0,
+          imageMatch: ctx.imageMatch ?? null,
         }
       : null,
     band: ctx.band,
@@ -759,6 +770,14 @@ export interface ProductDetail extends ProductCandidate {
 }
 
 export interface ProductDetailDeps extends ResolveProductsDeps {
+  /**
+   * 두 상품의 대표이미지를 대조한다. 없으면 대조를 건너뛴다(그 사실은 sale.imageMatch=null 로 남는다).
+   * 못 읽은 것을 "다르다"로 적지 않는다 — 멀쩡한 짝이 떨어진다.
+   */
+  compareImages?: (
+    supplyImage: string | null,
+    marketImage: string | null,
+  ) => Promise<{ distance: number; verdict: "same" | "unclear" | "different"; reason: string | null } | null>;
   /** 도매꾹 상세 — 옵션·원산지·이미지 사용권·계단가·재고. 상세페이지 재료의 출처다. */
   supplyDetail: (
     no: string,
@@ -857,6 +876,26 @@ export async function resolveProductDetail(
     searchFailure = found.reason;
   }
 
+  // 🔴 확정 짝의 **최종 확인**은 사진이다. 제목·브랜드까지 맞아도 규격이 다른 제품이
+  //    같은 이름을 달고 있을 수 있다(실측: 로에드 스테인레스 vs 원목 vs 서랍형).
+  //    사진이 다르다고 나오면 확정을 거두고 시세 밴드로 내린다 — 틀린 마진을 내느니 모른다고 한다.
+  let imageMatch: NonNullable<ProductCandidate["sale"]>["imageMatch"] = null;
+  if (pair && deps.compareImages) {
+    imageMatch = await deps.compareImages(d.thumbOriginal || null, competition?.image ?? null);
+    if (imageMatch?.verdict === "different") {
+      band = band ?? {
+        samples: [{ title: pair.row.name, price: pair.row.price, similarity: pair.similarity, link: pair.row.link }],
+        low: pair.row.price,
+        median: pair.row.price,
+        high: pair.row.price,
+        ratioMedian: price > 0 ? pair.row.price / price : 0,
+      };
+      searchFailure = `제목은 닮았지만 대표이미지가 다릅니다(거리 ${imageMatch.distance}) — 같은 상품이 아닙니다`;
+      pair = null;
+      competition = null;
+    }
+  }
+
   const base = buildCandidate(
     input.origin,
     {
@@ -875,6 +914,7 @@ export async function resolveProductDetail(
       band,
       searched: true,
       searchFailure,
+      imageMatch,
       competition,
       overseas: [],
       overseasReason: null,

@@ -668,3 +668,27 @@ test("경쟁 강도는 출처 다양성·가격 분산·리뷰 규모로 계산�
   assert.match(row.note, /리뷰 중앙/);
   db.close();
 });
+
+test("자동화도 화면과 같은 판정기를 쓴다 — 확정 짝이 아니면 마진을 만들지 않는다", async () => {
+  // 🔴 실사고(2026-09-02): 화면 경로만 고치고 자동화는 옛 매처를 그대로 쓰고 있었다.
+  //    옛 매처는 후보 중 "가장 닮은 남"을 골라 마진을 냈고, 그래서 product_match 의
+  //    matched 29건 평균 마진율이 -43.5% 였다. 정밀화는 자동화까지 가야 완결이다.
+  const { classifyMarket } = await import("../lib/productResolve.ts");
+  const rows = [
+    { name: "제우스원목 칼 블럭 소나무칼집", price: 22_410, source: "danawa_live", link: null },
+    { name: "푸코 스텐 칼 꽂이 칼 블럭", price: 18_490, source: "danawa_live", link: null },
+    { name: "살림마녀 스텐 칼 블럭 보관함", price: 31_800, source: "danawa_live", link: null },
+    { name: "웰굿즈 싱크대 칼 꽂이 칼 블럭", price: 8_400, source: "danawa_live", link: null },
+  ];
+  // 브랜드가 하나도 안 맞으므로 확정 짝이 없어야 한다.
+  const { confirmed, band } = classifyMarket("로에드 스테인레스 칼블럭 칼꽂이", rows, 5_900, "칼꽂이");
+  assert.equal(confirmed, null, "가장 닮은 남을 정답으로 삼지 않는다");
+  assert.ok(band, "대신 시세 밴드로 남긴다");
+});
+
+test("자동화 검색어에 키워드 앵커가 붙는다 — 사다리가 상품 명사를 잃지 않게", async () => {
+  const { productSearchQueries } = await import("../lib/marketSearch.ts");
+  // 앵커 없이 내려가면 "모던 안심 위생"이 되어 계란보관함을 물어 온다(실측).
+  const anchored = productSearchQueries("모던 안심 위생 칼블럭 블랙 칼꽂이 칼보관함", "칼꽂이");
+  assert.ok(anchored.every((q) => q.includes("칼꽂이")), JSON.stringify(anchored));
+});

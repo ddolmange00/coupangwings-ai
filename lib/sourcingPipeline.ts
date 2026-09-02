@@ -2,7 +2,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { searchSupply, type Result as DomeResult, type SupplyItem } from "./domeggook.ts";
 import { shopItems, shopItemsForProduct, type MarketResult, type ShopItem, type ShopSearchData } from "./marketSearch.ts";
 import { classifyShopChannel } from "./priceCompare.ts";
-import { evaluateProductMatch } from "./productMatch.ts";
+import { classifyMarket, type MarketRow, type ProductCandidate } from "./productResolve.ts";
+import { calcMargin, DEFAULT_CATEGORY_FEE } from "./margin.ts";
 
 const SUPPLY_MIN = 200;
 const SUPPLY_THROTTLE_MS = 400;
@@ -717,7 +718,11 @@ async function runMatchStage(
       for (const item of candidates) {
         // 🔴 제목 원문 검색은 다나와에서 0건이 나기 쉽다(홍보 문구·괄호 — 실측 2026-08-17).
         //    검색어 사다리를 태우되 유사도 판정은 아래에서 원제목(item.title)으로 한다.
-        const market = await shopItemsForProduct(item.title, 30, deps.shopItems);
+        // 🔴 **키워드를 앵커로 넘긴다.** 안 넘기면 사다리가 내려가며 상품 명사를 잃는다 —
+        //    실측(2026-09-02): "모던 안심 위생 칼블럭 … 칼꽂이" → "모던 안심 위생" →
+        //    다나와가 "모던 하우스 안심 계란보관함"(유사도 0.23)을 물어 왔다.
+        //    화면 경로는 고쳤는데 자동화가 안 고쳐져 있었다(§ 소비자까지가 완결).
+        const market = await shopItemsForProduct(item.title, 30, deps.shopItems, target.keyword);
         if (!market.ok) {
           keywordFailed = true;
           recordError(db, runId, `${target.keyword}/${item.no}`, market.reason, deps.now());
@@ -731,7 +736,22 @@ async function runMatchStage(
           if (fatal) break;
           continue;
         }
-        const evaluation = evaluateProductMatch(item.title, market.data.items, {
+        // 🔴 옛 매처(evaluateProductMatch)는 후보 중 **가장 닮은 하나**를 골라 정답인 척했다.
+        //    실측(2026-09-02): 매입 5,900원 "로에드 스테인레스 칼블럭"에 22,410원
+        //    "제우스원목 칼 블럭"(유사도 0.50)이 붙어 마진 +45% 라는 없는 이익이 나왔다.
+        //    같은 제목으로 직접 검색하면 같은 상품이 7,760원이고 실제로는 적자다.
+        //    화면과 **같은 판정기**(classifyMarket)를 쓴다 — 확정 짝이 아니면 짝을 만들지 않는다.
+        const rows: MarketRow[] = market.data.items
+          .filter((x) => x.lowestPrice > 0)
+          .map((x) => ({
+            name: x.title,
+            price: x.lowestPrice,
+            source: market.data.source,
+            link: x.link ?? null,
+            productId: x.productId ?? null,
+          }));
+        const { confirmed, band } = classifyMarket(item.title, rows, item.price, target.keyword);
+        const evaluation = summarizeAutoMatch(confirmed, band, {
           cost: item.price,
           shippingFee: item.shippingFee,
           shippingBearer: item.shippingBearer,
@@ -768,6 +788,71 @@ async function runMatchStage(
     finishRun(db, runId, { done, failed, rowsWritten, notes }, deps.now());
   }
   return { phase: "match", total: targets.length, done, failed, rowsWritten, notes };
+}
+
+/**
+ * 자동 대조 1건의 결론 — 화면과 **같은 어휘**로 낸다.
+ *
+ * 🔴 확정 짝이 없으면 marketPrice 를 만들지 않는다. 옛 매처는 "가장 닮은 남"의 가격을
+ *    넣어 마진을 냈고, 그래서 product_match 테이블의 matched 29건 평균 마진율이
+ *    -43.5% 였다(실측 2026-09-02). 모르는 것을 숫자로 채우면 그 위의 판단이 전부 틀린다.
+ *    비슷한 것들이 있으면 시세 밴드로만 남기고 판정은 ambiguous 로 둔다.
+ */
+function summarizeAutoMatch(
+  confirmed: { row: MarketRow; similarity: number } | null,
+  band: ProductCandidate["band"],
+  input: { cost: number; shippingFee: number; shippingBearer: string },
+): {
+  verdict: "matched" | "ambiguous" | "no_match";
+  marketName: string | null;
+  marketPrice: number | null;
+  similarity: number;
+  margin: number | null;
+  marginRate: number | null;
+  breakeven: number | null;
+  note: string;
+} {
+  if (confirmed) {
+    const m = calcMargin({
+      sellPrice: confirmed.row.price,
+      costPrice: input.cost,
+      shippingFee: input.shippingFee,
+      shippingBearer: input.shippingBearer,
+      categoryFeeRate: DEFAULT_CATEGORY_FEE,
+    });
+    return {
+      verdict: "matched",
+      marketName: confirmed.row.name,
+      marketPrice: confirmed.row.price,
+      similarity: confirmed.similarity,
+      margin: m.margin,
+      marginRate: m.marginRate,
+      breakeven: m.breakEvenPrice,
+      note: `확정 짝(유사도 ${confirmed.similarity.toFixed(2)}) — 브랜드·제목이 일치합니다`,
+    };
+  }
+  if (band) {
+    return {
+      verdict: "ambiguous",
+      marketName: null,
+      marketPrice: null,
+      similarity: band.samples[0]?.similarity ?? 0,
+      margin: null,
+      marginRate: null,
+      breakeven: null,
+      note: `같은 상품은 못 찾았고 비슷한 ${band.samples.length}건이 ${band.low.toLocaleString()}~${band.high.toLocaleString()}원에 팔립니다 — 마진은 만들지 않습니다`,
+    };
+  }
+  return {
+    verdict: "no_match",
+    marketName: null,
+    marketPrice: null,
+    similarity: 0,
+    margin: null,
+    marginRate: null,
+    breakeven: null,
+    note: "시장에서 비슷한 상품조차 찾지 못했습니다",
+  };
 }
 
 /** 현재 격차와, 실제 이전 스냅샷이 있을 때만 수요·공급 변화율을 기록한다. */

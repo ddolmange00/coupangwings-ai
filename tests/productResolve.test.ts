@@ -633,3 +633,70 @@ test("해외 검색어를 그대로 올려 오역을 사람이 알아볼 수 있
   assert.equal(r.data.query, "knife sharpener");
   assert.equal(r.data.translated, true);
 });
+
+test("사진이 다르면 확정을 거두고 시세 밴드로 내린다 — 틀린 마진을 내느니 모른다고 한다", async () => {
+  // 🔴 실측(2026-09-02): 제목·브랜드가 다 맞아도 규격이 다를 수 있다.
+  //    로에드 스테인레스 ↔ 로에드 스테인레스 = 거리 1(same)
+  //    로에드 스테인레스 ↔ 로에드 원목 = 25 · ↔ 로에드 서랍형 = 27(different)
+  //    제목으로는 셋 다 "로에드 칼블럭"이라 구별이 불가능하다.
+  const database = db();
+  const result = await resolveProductDetail(
+    database,
+    { keyword: "칼꽂이", origin: "supply", no: "1" },
+    detailDeps({
+      searchMarket: async () => ({
+        ok: true,
+        data: {
+          source: "danawa_live",
+          items: [
+            { title: "로에드 스테인레스 칼 블럭 칼 꽂이 칼집", price: 7_760, link: null },
+            { title: "웰굿즈 싱크대 칼 꽂이 칼 블럭", price: 8_400, link: null },
+            { title: "키밍 스테인레스 칼 블럭 칼 꽂이", price: 9_900, link: null },
+            { title: "우일 씽크대 위생 칼집 칼 꽂이", price: 11_200, link: null },
+          ],
+        },
+      }),
+      compareImages: async () => ({ distance: 25, verdict: "different", reason: null }),
+    }),
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.data.sale, null, "사진이 다르면 짝이 아니다");
+  assert.equal(result.data.margin, null, "짝이 아니면 마진을 만들지 않는다");
+  assert.equal(result.data.quadrant, "band", "대신 시세로 내려간다");
+  assert.match(result.data.missing.find((m) => m.field === "sale")!.reason, /대표이미지가 다릅니다/);
+  database.close();
+});
+
+test("사진까지 맞으면 근거 등급이 image 로 올라간다", async () => {
+  const database = db();
+  const result = await resolveProductDetail(
+    database,
+    { keyword: "칼꽂이", origin: "supply", no: "1" },
+    detailDeps({ compareImages: async () => ({ distance: 1, verdict: "same", reason: null }) }),
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.data.sale?.basis, "image", "제목이 아니라 사진이 근거다");
+  assert.equal(result.data.sale?.imageMatch?.distance, 1);
+  const certainty = result.data.scored.components.find((c) => c.key === "certainty");
+  assert.equal(certainty?.value, 1, "1급 근거는 확실성 만점");
+  database.close();
+});
+
+test("사진을 못 읽었으면 확정을 거두지 않는다 — 못 본 것과 다른 것은 다르다", async () => {
+  const database = db();
+  const result = await resolveProductDetail(
+    database,
+    { keyword: "칼꽂이", origin: "supply", no: "1" },
+    detailDeps({
+      compareImages: async () => ({ distance: Number.NaN, verdict: "unclear", reason: "시장 상품에 대표이미지가 없습니다" }),
+    }),
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.ok(result.data.sale, "사진을 못 봤다고 짝을 버리면 멀쩡한 짝이 떨어진다");
+  assert.equal(result.data.sale?.basis, "title", "다만 근거는 제목까지다");
+  assert.match(result.data.sale?.imageMatch?.reason ?? "", /대표이미지가 없습니다/);
+  database.close();
+});
