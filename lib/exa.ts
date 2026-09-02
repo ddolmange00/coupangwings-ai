@@ -129,27 +129,24 @@ async function translateOnce(prompt: string, timeoutMs: number): Promise<string>
 export async function toEnglish(
   keyword: string,
 ): Promise<{ query: string; translated: boolean; note: string | null }> {
-  if (!/[가-힣]/.test(keyword)) return { query: keyword, translated: false, note: null };
+  // 🔴 번역은 lib/translate.ts 가 SSOT 다 — 용어집 → 파파고 → LLM 순으로 내려간다.
+  //    여기서 LLM 을 직접 부르던 것이 "칼꽂이 → knife sharpener" 오역의 자리였다.
+  const { translateProductTerm, papagoTranslate } = await import("./translate.ts");
+  const result = await translateProductTerm(keyword, "en", {
+    llm: (korean) => translateOnce(TRANSLATE_PROMPT(korean), 30_000),
+    // 역번역 대조 — 틀린 번역을 버리진 않지만 사람이 알아볼 수 있게 표시한다.
+    back: (foreign) =>
+      translateOnce(`Translate this product name to Korean. Answer with the Korean name only.
 
-  const hit = translateCache.get(keyword);
-  if (hit) return { query: hit, translated: true, note: null };
-
-  try {
-    const raw = await translateOnce(TRANSLATE_PROMPT(keyword), 30_000);
-    const out = raw.trim().split("\n")[0].replace(/^["']|["'.]$/g, "").trim();
-    if (!out || /[가-힣]/.test(out) || out.length > 60) {
-      throw new Error("번역 결과가 영어 상품명이 아님");
-    }
-
-    translateCache.set(keyword, out);
-    return { query: out, translated: true, note: null };
-  } catch (e) {
-    return {
-      query: keyword,
-      translated: false,
-      note: `영어 번역 실패로 한국어 원문으로 검색했습니다 — ${e instanceof Error ? e.message : String(e)}`,
-    };
-  }
+${foreign}`, 20_000),
+    papago: (text, target) => papagoTranslate(text, target),
+  });
+  if (result.source !== "original") translateCache.set(keyword, result.query);
+  return {
+    query: result.query,
+    translated: result.lang !== "ko",
+    note: result.note,
+  };
 }
 
 interface ExaRaw {
