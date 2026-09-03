@@ -7,6 +7,11 @@ status: 대표님 승인됨 (워크플로 변경)
 
 # 쿠팡 상세페이지 검수 워크플로 도입 — 전달
 
+> **상태 갱신 (2026-09-03)** — 아래 "왜 지금 이게 안 되는가" 전제는 **낡았다.**
+> 초안 저장 테이블(`product_draft`)과 status 게이트는 완료됐고(`lib/productDraft.ts`),
+> 등록 API 도 초안을 읽는다. 남은 것은 **승인 게이트 fail-closed**(승인 안 한 초안이 아직 통과한다)와
+> 검수 표면이다. 현행 인수인계 = [HANDOFF-sourcing-automation.md](HANDOFF-sourcing-automation.md).
+
 ## 대표님 결정 (승인됨)
 
 상품 등록 흐름을 바꾼다:
