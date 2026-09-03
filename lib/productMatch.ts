@@ -149,12 +149,21 @@ export function matchSignal(
   const b = leadBrand(candidate, anchor);
   const generic = a != null && corpus != null && headIsGeneric(a, corpus);
   const brandHit = !generic && a != null && b != null && a === b;
-  const confidence =
+  // 🔴 수량이 다르면 유사도가 아무리 높아도 짝이 아니다 — 30캔 값과 1캔 값을 비교하게 된다.
+  //    아래 quantityVerdict 주석에 실측 2건이 있다.
+  if (quantityVerdict(source, candidate) === "different") {
+    return { similarity, brandHit, confidence: null };
+  }
+  const raw =
     similarity >= SIMILARITY_SAME || (brandHit && similarity >= SIMILARITY_SAME_WITH_BRAND)
       ? "same"
       : similarity >= SIMILARITY_FLOOR
         ? "comparable"
         : null;
+  // 🔴 제목이 짧고 **브랜드도 안 맞으면** "같은 상품"까지는 못 간다 — 근처 시세로만 쓴다(band).
+  //    브랜드가 맞으면 짧아도 근거가 있다("모벵스턴 스텐레스 수저통" ↔ "모벵스턴 스텐 수저통 홀더").
+  const confidence =
+    raw === "same" && !brandHit && tooGenericToConfirm(source) ? "comparable" : raw;
   return { similarity, brandHit, confidence };
 }
 
@@ -184,8 +193,22 @@ export function evaluateProductMatch(
   const similarity = Math.round(best.similarity * 1000) / 1000;
   // 🔴 matched 문턱 0.58→0.75 상향(대표님 2026-08-26): 67% 유사도가 "같은 상품"으로
   //    통과해 아반떼 키워드에 쏘나타 쿠션 마진이 붙었다. 같은 상품 주장은 강한 근거에서만.
-  const verdict: MatchVerdict =
-    similarity >= 0.75 ? "matched" : similarity >= 0.5 ? "ambiguous" : "no_match";
+  //
+  // 🔴 유사도보다 먼저 보는 것이 두 가지 있다 — 수량과 제목 길이. 유사도는 이 둘을 못 본다.
+  //    "175ml x 30캔" 이 "175ml" 와 0.95 로 붙고, "남자 헬스장 신발" 이 브랜드 운동화와
+  //    1.0 으로 붙었다(실측, product_match). 둘 다 marketPrice 를 그대로 마진에 넣었다.
+  const quantityOff = quantityVerdict(sourceName, best.item.title) === "different";
+  // 머리 브랜드가 서로 같으면 짧은 제목도 근거가 된다 — 다르면 유사도만 남는데 그걸론 부족하다.
+  const lead = leadBrand(sourceName);
+  const brandHit = lead != null && lead === leadBrand(best.item.title);
+  const tooShort = !brandHit && tooGenericToConfirm(sourceName);
+  const verdict: MatchVerdict = quantityOff
+    ? "no_match"
+    : similarity >= 0.75 && !tooShort
+      ? "matched"
+      : similarity >= 0.5
+        ? "ambiguous"
+        : "no_match";
   const margin =
     verdict === "matched" && Number.isFinite(input.cost) && input.cost > 0
       ? calcMargin({
@@ -204,11 +227,95 @@ export function evaluateProductMatch(
     margin: margin?.margin ?? null,
     marginRate: margin?.marginRate ?? null,
     breakeven: margin?.breakEvenPrice ?? null,
-    note:
-      verdict === "matched"
+    note: quantityOff
+      ? `수량·용량이 다릅니다 — 내 상품 ${packSpec(sourceName).count}개, 후보 ${packSpec(best.item.title).count}개. 같은 값으로 비교할 수 없습니다`
+      : verdict === "matched"
         ? "상품명 유사도가 기준을 통과했습니다 — 최종 동일 상품 여부는 링크·규격을 확인하십시오"
         : verdict === "ambiguous"
-          ? "유사 후보는 있으나 동일 상품 확정 전 규격 확인이 필요합니다"
+          ? tooShort
+            ? "상품명이 일반명사뿐이라 유사도만으로는 같은 상품이라 할 수 없습니다 — 규격 확인이 필요합니다"
+            : "유사 후보는 있으나 동일 상품 확정 전 규격 확인이 필요합니다"
           : "검색 결과 중 동일 상품으로 볼 만한 후보가 없습니다",
   };
+}
+
+/**
+ * **수량·용량이 같은 것끼리만 값을 비교한다.**
+ *
+ * 🔴 이것이 없어서 가짜 흑자가 나왔다. 실측(product_match, 2026-09-03):
+ *    도매 "일화 프레주 스위트 복숭아 175ml **x 30캔**" 8,100원을
+ *    시장 "일화 프레주 스위트 복숭아 175ml"(수량 표기 없음) 26,750원에 짝지어
+ *    유사도 0.95·verdict=matched·마진율 **43.3%** 로 기록했다. 30캔 값과 1캔 값을 비교한 것이다.
+ *    "이레 복숭아 아이스티 100입" ↔ "이레 복숭아 아이스 티 **100T x8봉**" 도 같은 병이다(마진율 66.5%).
+ *
+ * 🔴 **수량 표기가 없으면 1개로 본다.** "말 안 했으니 모른다"로 두면 위 두 건이 그대로 통과한다.
+ *    반대 방향의 손해(진짜 같은 상품인데 짝이 아니게 되는 것)는 밴드로 떨어질 뿐이라 값이 죽지 않는다.
+ *    가짜 흑자를 사람 앞에 올리는 비용이 훨씬 크다.
+ */
+export interface PackSpec {
+  /** 몇 개 묶음인가. 표기가 없으면 1. */
+  count: number;
+  /** 용량 — 단위를 g·ml 로 통일한 값. 표기가 없으면 null. */
+  amount: { value: number; unit: "g" | "ml" } | null;
+}
+
+/** "x 30캔"·"100입"·"8봉"·"24개입" 처럼 **묶음 개수**로 읽히는 표기. */
+const COUNT_RE = /(\d{1,4})\s*(?:개입|개|입|캔|봉|팩|매|장|병|포|정|pcs|t|p)(?![a-z가-힣])/gi;
+/** "900g"·"2500ml"·"1.5l"·"2kg" */
+const AMOUNT_RE = /(\d+(?:\.\d+)?)\s*(kg|g|ml|l|리터)(?![a-z가-힣])/gi;
+
+export function packSpec(title: string): PackSpec {
+  const text = title.toLowerCase();
+  let count = 1;
+  for (const m of text.matchAll(COUNT_RE)) {
+    const n = Number(m[1]);
+    // 🔴 "100T x8봉" 은 100 과 8 을 **곱해야** 실제 개수가 된다. 큰 쪽만 보면 8봉을 놓친다.
+    if (Number.isFinite(n) && n > 0 && n <= 5000) count *= n;
+  }
+  let amount: PackSpec["amount"] = null;
+  for (const m of text.matchAll(AMOUNT_RE)) {
+    const raw = Number(m[1]);
+    if (!Number.isFinite(raw) || raw <= 0) continue;
+    const unit = m[2].toLowerCase();
+    const value = unit === "kg" ? raw * 1000 : unit === "l" || unit === "리터" ? raw * 1000 : raw;
+    const kind: "g" | "ml" = unit === "kg" || unit === "g" ? "g" : "ml";
+    // 첫 표기만 쓴다 — 뒤따르는 숫자는 대개 부속·옵션이다.
+    if (!amount) amount = { value, unit: kind };
+  }
+  return { count, amount };
+}
+
+/**
+ * 두 제목이 **같은 양을 파는가**. different 면 같은 값으로 비교하면 안 된다.
+ *
+ * 용량은 5% 오차까지 같다고 본다(반올림·표기 차이). 한쪽만 용량을 말하면 용량은 안 따진다 —
+ * 개수는 위 규칙대로 표기 없음을 1로 보므로 항상 비교된다.
+ */
+export function quantityVerdict(a: string, b: string): "same" | "different" {
+  const x = packSpec(a);
+  const y = packSpec(b);
+  if (x.count !== y.count) return "different";
+  if (x.amount && y.amount) {
+    if (x.amount.unit !== y.amount.unit) return "different";
+    const ratio = x.amount.value / y.amount.value;
+    if (ratio < 0.95 || ratio > 1.05) return "different";
+  }
+  return "same";
+}
+
+/**
+ * 제목이 **일반명사 몇 개뿐**이면 "같은 상품"의 근거로 쓰지 않는다.
+ *
+ * 🔴 실측(product_match): 도매 "남자 헬스장 신발"(9,000원)이 시장
+ *    "라일리 Rly 남자 운동화 헬스장 신발 조깅화 가벼운 트레이닝화 S9662143"(25,760원)과
+ *    **유사도 1.0** 으로 붙어 마진율 38.2% 가 나왔다. 토큰 3개가 전부 상대 제목에 들어 있어
+ *    포함률이 1.0 이 된 것이지, 같은 신발이라는 근거는 어디에도 없었다.
+ *    제목이 짧을수록 포함률은 쉽게 1.0 이 된다 — 그래서 개수를 하한으로 건다.
+ */
+export const MIN_TOKENS_TO_CONFIRM = 4;
+export function tooGenericToConfirm(title: string): boolean {
+  const tokens = normalized(title)
+    .split(/\s+/)
+    .filter((token) => token.length >= 2);
+  return new Set(tokens).size < MIN_TOKENS_TO_CONFIRM;
 }

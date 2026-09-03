@@ -15,7 +15,16 @@ import {
   type ProductDetailDeps,
   type ResolveProductsDeps,
 } from "../lib/productResolve.ts";
-import { headIsGeneric, leadBrand, matchSignal, isBundle } from "../lib/productMatch.ts";
+import {
+  evaluateProductMatch,
+  headIsGeneric,
+  isBundle,
+  leadBrand,
+  matchSignal,
+  packSpec,
+  productSimilarity,
+  quantityVerdict,
+} from "../lib/productMatch.ts";
 import { productSearchQueries } from "../lib/marketSearch.ts";
 
 const DATE = "2026-09-02";
@@ -875,4 +884,57 @@ test("확정 짝으로 쓴 상품은 밴드에서 뺀다 — 같은 것을 두 �
   assert.ok(band);
   assert.ok(!band!.samples.some((x) => x.price === 7_920), "확정 짝이 밴드에 또 들어갔다");
   assert.equal(band!.samples.length, 3);
+});
+
+test("🔴 수량이 다르면 같은 값으로 비교하지 않는다 — 30캔 값과 1캔 값", () => {
+  // 실측(product_match, 2026-09-03): 아래 두 짝이 verdict=matched 로 저장돼
+  // 마진율 43.3% · 66.5% 라는 없는 이익을 만들었다.
+  assert.equal(
+    quantityVerdict("일화 프레주 스위트 복숭아 175ml x 30캔", "일화 프레주 스위트 복숭아 175ml"),
+    "different",
+  );
+  assert.equal(
+    quantityVerdict("이레 복숭아 아이스티 100입", "이레 복숭아 아이스 티 100T x8봉"),
+    "different",
+  );
+  // 🔴 제목이 진짜로 같은 것은 통과시킨다. 이 건의 문제는 짝이 아니라 **시장가 쪽**이었다
+  //    (900g 짜리에 36,690원이 붙어 있었다) — 매처가 할 일이 아니다.
+  assert.equal(
+    quantityVerdict("희창 아이스티 복숭아 900g x 1개", "희창 유업 희창 아이스 티 복숭아 900g"),
+    "same",
+  );
+  // "3구"는 수량이 아니라 규격이다 — 여기서 세면 멀쩡한 짝이 다 죽는다.
+  assert.equal(quantityVerdict("스텐 수저통 3구 물빠짐", "모벵스턴 스텐 수저통 3구"), "same");
+  assert.equal(packSpec("100T x8봉").count, 800, "곱해야 실제 개수가 나온다");
+});
+
+test("🔴 수량이 다르면 마진을 계산하지 않는다", () => {
+  const result = evaluateProductMatch(
+    "일화 프레주 스위트 복숭아 175ml x 30캔",
+    [{ title: "일화 프레주 스위트 복숭아 175ml", lowestPrice: 26_750, link: "", image: "", mallName: "m", productId: "1", reviewCount: null }],
+    { cost: 8_100, shippingFee: 0, shippingBearer: "C" },
+  );
+  assert.equal(result.verdict, "no_match");
+  assert.equal(result.marginRate, null, "적자든 흑자든 이 짝으로는 마진을 내면 안 된다");
+  assert.match(result.note, /수량·용량이 다릅니다/);
+});
+
+test("🔴 일반명사 세 마디짜리 제목은 유사도가 1.0 이어도 확정 짝이 아니다", () => {
+  // 실측: 도매 "남자 헬스장 신발"(9,000원)이 브랜드 운동화(25,760원)와 유사도 1.0 으로 붙어
+  // 마진율 38.2% 가 나왔다. 토큰 3개가 상대 제목에 다 들어 있었을 뿐이다.
+  const brandShoe = "라일리 Rly 남자 운동화 헬스장 신발 조깅화 가벼운 트레이닝화 S9662143";
+  assert.equal(productSimilarity("남자 헬스장 신발", brandShoe), 1);
+  assert.equal(matchSignal("남자 헬스장 신발", brandShoe).confidence, "comparable");
+  const result = evaluateProductMatch(
+    "남자 헬스장 신발",
+    [{ title: brandShoe, lowestPrice: 25_760, link: "", image: "", mallName: "m", productId: "1", reviewCount: null }],
+    { cost: 9_000, shippingFee: 0, shippingBearer: "C" },
+  );
+  assert.equal(result.verdict, "ambiguous");
+  assert.equal(result.marginRate, null);
+  // 🔴 브랜드가 맞으면 짧아도 근거가 있다 — 이건 계속 확정으로 남아야 한다.
+  assert.equal(
+    matchSignal("모벵스턴 스텐레스 수저통", "모벵스턴 스텐 수저통 홀더").confidence,
+    "same",
+  );
 });

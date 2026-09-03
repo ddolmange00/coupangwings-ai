@@ -110,7 +110,7 @@ function fakeDeps(): SourcingPipelineDeps {
           items: [
             {
               no: `${keyword}-1`,
-              title: `${keyword} 프리미엄`,
+              title: `${keyword} 프리미엄 스텐 수저통`,
               thumb: "",
               seller: "seller",
               price: 10_000,
@@ -122,7 +122,7 @@ function fakeDeps(): SourcingPipelineDeps {
             },
             {
               no: `${keyword}-2`,
-              title: `${keyword} 기본형`,
+              title: `${keyword} 기본형 스텐 수저통`,
               thumb: "",
               seller: "seller",
               price: 12_000,
@@ -290,7 +290,7 @@ test("단건 상품 대조 결과를 저장하고 그대로 되읽는다", () =>
     keyword: "good",
     domeNo: "good-1",
     domeMarket: "supply",
-    domeName: "good 프리미엄",
+    domeName: "good 프리미엄 스텐 수저통",
     domePrice: 10_000,
     deliFee: 3_000,
     deliWho: "P",
@@ -327,7 +327,7 @@ test("단건 상품 대조 결과를 저장하고 그대로 되읽는다", () =>
   assert.equal(saved.matched_date, DATE);
   assert.equal(saved.keyword, "good");
   assert.equal(saved.dome_market, "supply");
-  assert.equal(saved.dome_name, "good 프리미엄");
+  assert.equal(saved.dome_name, "good 프리미엄 스텐 수저통");
   assert.equal(saved.dome_price, 10_000);
   assert.equal(saved.deli_fee, 3_000);
   assert.equal(saved.deli_who, "P");
