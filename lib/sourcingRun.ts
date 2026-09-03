@@ -4,6 +4,7 @@ import { classifyDetailImages, sharedImages } from "./detailPage.ts";
 import { renderDraft } from "./draftRender.ts";
 import { draftFrom, recordReview, saveDraft, saveSections, type ProductDraft } from "./productDraft.ts";
 import { reviewDraft, reviewNote, type DraftReview, type ReviewDeps } from "./draftReview.ts";
+import { keywordShape } from "./grade.ts";
 import type { ProductDetail, ProductDetailDeps } from "./productResolve.ts";
 import { classifyMarket, resolveProductDetail, resolveProducts } from "./productResolve.ts";
 
@@ -264,4 +265,67 @@ export async function runSourcing(
     steps,
     failures,
   };
+}
+
+
+/**
+ * **자동으로 키워드를 고른다** — 대표님 목표의 "카테고리 탐색 및 키워드 검색으로 상품 발굴까지".
+ *
+ * 🔴 저장된 분류(keyword_category)를 **1순위**로 쓴다. 접미사 규칙만으로는 턱없이 모자랐다 —
+ *    실측(2026-09-03, 최신 스냅샷 상위 60건): 규칙 게이트가 막은 것은 **3건뿐**이었고
+ *    "고양이의날 · 장염증상 · 포메라니안 · 식자재마트 · 닭도리탕"이 그대로 남았다.
+ *    is_product·sourcing_fit 을 함께 쓰면 상위 25건 중 비상품이 "속눈썹연장" 정도로 줄었다
+ *    (**약 92%**). 규칙은 그 위에 얹어 분류가 놓친 **접미사가 결정적인** 서비스·장소를 더 거른다.
+ *
+ * 🔴 **규칙이 다 잡지는 못한다.** "속눈썹연장"은 SERVICE_SUFFIX 가 일부러 놓친 것이다 —
+ *    "연장"을 넣으면 물호스연장·수도꼭지연장 같은 진짜 부품이 함께 죽는다(grade.ts 주석 참조).
+ *    남는 오분류는 사전에 잡으려 하지 않는다. 도매에 그 상품이 없으면 목록이 0건이라
+ *    상세를 안 열고 넘어간다 — 비용은 도매 검색 1회다.
+ *
+ * 🔴 **카테고리 경로(cat_path)는 믿지 않는다.** 같은 실측에서 세탁세제→"김치통",
+ *    리모와캐리어→"반려동물 이동용품", 루메나무선선풍기→"바인더" 로 나왔다.
+ *    판정(is_product/sourcing_fit)만 쓰고 경로는 쓰지 않는다.
+ *
+ * 🔴 남은 오분류는 **파이프라인이 자연히 걸러낸다** — 도매에 그 상품이 없으면 목록이 0건이라
+ *    상세를 안 연다. 비용은 도매 검색 1회다. 완벽한 사전 판정을 시도하는 것보다 싸다.
+ */
+export interface PickKeywordsInput {
+  limit?: number;
+  /** 검색량 하한 — 너무 작으면 팔아도 안 팔린다 */
+  minVolume?: number;
+  /**
+   * 검색량 상한 — 너무 크면 대기업·브랜드가 잡고 있어 신규 셀러가 못 뚫는다.
+   * 기본 6만은 실측 표본의 상위 구간을 보고 잡은 값이라 **근거가 약하다**(미검증).
+   */
+  maxVolume?: number;
+  /** 이미 돌린 키워드는 건너뛴다 */
+  exclude?: string[];
+}
+
+export function pickKeywords(db: DatabaseSync, input: PickKeywordsInput = {}): string[] {
+  const limit = input.limit ?? 10;
+  const rows = db
+    .prepare(
+      `SELECT d.keyword AS keyword
+         FROM keyword_daily d
+         JOIN keyword_category c ON c.keyword = d.keyword
+        WHERE d.snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_daily)
+          AND d.total_qc BETWEEN ? AND ?
+          AND c.is_product = 1
+          AND c.sourcing_fit = 1
+        ORDER BY d.total_qc DESC
+        LIMIT ?`,
+    )
+    .all(input.minVolume ?? 3_000, input.maxVolume ?? 60_000, limit * 3) as { keyword: string }[];
+
+  const skip = new Set(input.exclude ?? []);
+  const out: string[] = [];
+  for (const row of rows) {
+    if (skip.has(row.keyword)) continue;
+    // 분류가 놓친 서비스·장소·정보탐색을 규칙이 한 번 더 거른다.
+    if (keywordShape(row.keyword)) continue;
+    out.push(row.keyword);
+    if (out.length >= limit) break;
+  }
+  return out;
 }

@@ -2,12 +2,24 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 
-import { runSourcing, type RunDeps } from "../lib/sourcingRun.ts";
+import { pickKeywords, runSourcing, type RunDeps } from "../lib/sourcingRun.ts";
 import { ensureSourcingSchema } from "../lib/sourcingSchema.ts";
 
 function db(): DatabaseSync {
   const database = new DatabaseSync(":memory:");
   ensureSourcingSchema(database);
+  return database;
+}
+
+/**
+ * 키워드 테이블은 수집기(lib/sourcingCollector.ts)가 소유한다 — ensureSourcingSchema 에 없다.
+ * pickKeywords 가 읽는 컬럼만 최소로 만든다.
+ */
+function withKeywordTables(database: DatabaseSync): DatabaseSync {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS keyword_daily (snapshot_date TEXT, keyword TEXT, total_qc INTEGER);
+    CREATE TABLE IF NOT EXISTS keyword_category (keyword TEXT PRIMARY KEY, is_product INTEGER, sourcing_fit INTEGER);
+  `);
   return database;
 }
 
@@ -208,5 +220,59 @@ test("밴드 검사가 전부 실패해도 같은 회로 차단기를 탄다", a
     },
   }));
   assert.equal(asked, 1, `죽은 뒤에도 ${asked}번 물었다`);
+  database.close();
+});
+
+test("🔴 자동 키워드 선택 — 분류가 1순위, 접미사 규칙이 그 위에 얹힌다", () => {
+  // 실측(2026-09-03): 접미사 규칙만으로는 상위 60건 중 3건만 막혔고
+  // "고양이의날·장염증상·포메라니안"이 그대로 남았다. is_product/sourcing_fit 을 함께 쓰면
+  // 상위 25건 중 비상품이 "속눈썹연장" 정도로 줄었다(약 92%).
+  const database = withKeywordTables(db());
+  database.exec(`
+    INSERT INTO keyword_daily(snapshot_date, keyword, total_qc) VALUES
+      ('2026-09-01','경추베개',55200),
+      ('2026-09-01','속눈썹연장',55020),
+      ('2026-09-01','반도체',80000),
+      ('2026-09-01','소품샵',40000),
+      ('2026-09-01','모니터',45700),
+      ('2026-09-01','키링',45100),
+      ('2026-09-01','단체티주문제작',30000);
+    INSERT INTO keyword_category(keyword, is_product, sourcing_fit) VALUES
+      ('경추베개',1,1), ('속눈썹연장',1,1), ('반도체',0,0), ('소품샵',0,0), ('모니터',1,1), ('키링',1,1), ('단체티주문제작',1,1);
+  `);
+  const picked = pickKeywords(database, { limit: 10 });
+  assert.ok(picked.includes("경추베개"));
+  assert.ok(picked.includes("모니터"));
+  assert.ok(!picked.includes("반도체"), "is_product=0 은 안 고른다");
+  assert.ok(!picked.includes("소품샵"), "장소는 안 고른다");
+  // 🔴 "속눈썹연장"은 **걸러지지 않는다.** SERVICE_SUFFIX 가 "연장"을 일부러 뺐기 때문이다
+  //    (넣으면 물호스연장·수도꼭지연장 같은 진짜 부품이 함께 죽는다 — grade.ts 주석).
+  //    사전 판정으로 다 잡으려 하지 않는다는 뜻이고, 도매 검색이 0건이면 파이프라인이 버린다.
+  assert.ok(picked.includes("속눈썹연장"), "규칙이 못 잡는 것은 못 잡는다고 고정해 둔다");
+  // 접미사가 결정적인 것은 분류가 통과시켜도 규칙이 잡는다.
+  assert.ok(!picked.includes("단체티주문제작"), "'제작' 은 규칙이 잡는다");
+  database.close();
+});
+
+test("검색량 창을 벗어나면 안 고른다 — 너무 크면 대기업이 잡고 있다", () => {
+  const database = withKeywordTables(db());
+  database.exec(`
+    INSERT INTO keyword_daily(snapshot_date, keyword, total_qc) VALUES
+      ('2026-09-01','거대키워드',500000), ('2026-09-01','미세키워드',100), ('2026-09-01','적정키워드',20000);
+    INSERT INTO keyword_category(keyword, is_product, sourcing_fit) VALUES
+      ('거대키워드',1,1), ('미세키워드',1,1), ('적정키워드',1,1);
+  `);
+  assert.deepEqual(pickKeywords(database, { limit: 10 }), ["적정키워드"]);
+  database.close();
+});
+
+test("이미 돌린 키워드는 건너뛴다", () => {
+  const database = withKeywordTables(db());
+  database.exec(`
+    INSERT INTO keyword_daily(snapshot_date, keyword, total_qc) VALUES
+      ('2026-09-01','수저통',30000), ('2026-09-01','칼꽂이',20000);
+    INSERT INTO keyword_category(keyword, is_product, sourcing_fit) VALUES ('수저통',1,1), ('칼꽂이',1,1);
+  `);
+  assert.deepEqual(pickKeywords(database, { limit: 10, exclude: ["수저통"] }), ["칼꽂이"]);
   database.close();
 });

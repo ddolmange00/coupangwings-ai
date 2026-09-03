@@ -3,7 +3,10 @@
 // 대표님 목표(2026-09-03): "키워드 발굴 + 상품 발굴(예상판매가격 + 상세페이지생성)까지 자동화
 // → 상세페이지 등록까지 매끄럽게". 조각은 다 있었는데 이어져 있지 않았다 — 이게 그 한 줄이다.
 //
-// 사용: node --experimental-strip-types scripts/run-sourcing.mjs 키워드1 키워드2 ... [--take 3]
+// 사용:
+//   node --experimental-strip-types scripts/run-sourcing.mjs 수저통 칼꽂이 [--take 3]
+//   node --experimental-strip-types scripts/run-sourcing.mjs --auto 5 [--take 2]
+//     └ --auto 는 저장된 분류에서 상품 키워드를 골라 온다(카테고리 탐색 자동화).
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -11,7 +14,7 @@ const root = path.join(process.env.APPDATA, "카이브라 AI");
 process.env.KAIBRA_CONFIG_DIR = root;
 process.env.KAIBRA_DATA_DIR = path.join(root, "data");
 
-const { runSourcing } = await import("../lib/sourcingRun.ts");
+const { runSourcing, pickKeywords } = await import("../lib/sourcingRun.ts");
 const { ensureSourcingSchema } = await import("../lib/sourcingSchema.ts");
 const { realProductDeps } = await import("./productDeps.mjs");
 const dome = await import("../lib/domeggook.ts");
@@ -21,11 +24,20 @@ const { doubtBand } = await import("../lib/matchAdjudicator.ts");
 const args = process.argv.slice(2);
 const takeAt = args.indexOf("--take");
 const take = takeAt >= 0 ? Number(args[takeAt + 1]) || 3 : 3;
-const keywords = args.filter((a, i) => !a.startsWith("--") && i !== takeAt + 1);
-if (!keywords.length) { console.log("키워드를 하나 이상 주십시오."); process.exit(1); }
+const autoAt = args.indexOf("--auto");
+const autoN = autoAt >= 0 ? Number(args[autoAt + 1]) || 5 : 0;
+const given = args.filter((a, i) => !a.startsWith("--") && i !== takeAt + 1 && i !== autoAt + 1);
 
 const db = new DatabaseSync(path.join(root, "data", "sourcing.db"));
 ensureSourcingSchema(db);
+
+const keywords = autoN ? pickKeywords(db, { limit: autoN, exclude: given }) : given;
+if (!keywords.length) {
+  console.log(autoN ? "고를 만한 상품 키워드가 없습니다(분류된 키워드가 부족합니다)." : "키워드를 하나 이상 주십시오.");
+  process.exit(1);
+}
+if (autoN) console.log(`자동 선택: ${keywords.join(" · ")}
+`);
 
 const deps = {
   ...(await realProductDeps()),
