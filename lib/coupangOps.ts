@@ -39,6 +39,8 @@ export interface OrderSheet {
   orderItems?: {
     sellerProductName?: string;
     vendorItemName?: string;
+    /** 옵션ID — 송장 업로드의 키(공식 발주서 응답 필드). 없으면 송장을 못 올린다 */
+    vendorItemId?: number;
     shippingCount?: number;
     salesPrice?: number;
   }[];
@@ -309,6 +311,215 @@ export async function fetchPayouts(
     ok: true,
     data: { data: rows, ...(failures.length > 0 ? { partialError: `일부 월 조회 실패 — ${failures.join(" · ")}` } : {}) },
   };
+}
+
+// --- 고객문의 답변 -------------------------------------------------------------
+
+/**
+ * 고객문의 답변 전송.
+ * 명세(developers.coupang.com/ko/api/cs/answer-to-customer-product-inquiry, 2026-09-05 확인):
+ *   POST /v2/providers/openapi/apis/api/v4/vendors/{vendorId}/onlineInquiries/{inquiryId}/replies
+ *   body { content, vendorId, replyBy(WING 아이디) } · 응답 { code: "200", message: "OK" }
+ *   한 문의에 답변 1회 · 줄바꿈은 "\n".
+ * 🔴 되돌릴 수 없는 바깥 행위다 — 호출부(/api/cs/reply)는 사람이 [전송]을 눌렀을 때만 부른다. 실호출은 미검증(문의 0건).
+ */
+export async function replyInquiry(
+  inquiryId: number | string,
+  content: string,
+  replyBy: string,
+): Promise<CoupangResult<{ code?: string | number; message?: string }>> {
+  const v = vendorId();
+  const text = content.replace(/\r\n/g, "\n").trim();
+  if (!v) return { ok: false, status: null, reason: "COUPANG_VENDOR_ID 가 .env 에 없습니다" };
+  if (!replyBy) return { ok: false, status: null, reason: "COUPANG_VENDOR_USER_ID(WING 아이디)가 .env 에 없습니다 — replyBy 필수" };
+  if (!text) return { ok: false, status: null, reason: "답변 내용이 비어 있습니다" };
+  return coupangWrite("POST", `/v2/providers/openapi/apis/api/v4/vendors/${v}/onlineInquiries/${inquiryId}/replies`, {
+    content: text,
+    vendorId: v,
+    replyBy,
+  });
+}
+
+// --- 송장 업로드 -----------------------------------------------------------------
+
+/**
+ * 택배사 코드 — 공식 표(developers.coupang.com/ko/api/logistics/courier-code, 2026-09-05 확인) 중 주요 10곳.
+ * 송장 자릿수도 표에 있는 값 그대로다. 표에 없는 코드를 보내면 오류가 난다.
+ */
+export const COURIER_CODES = [
+  { code: "CJGLS", name: "CJ대한통운", digits: "10 또는 12자리" },
+  { code: "HANJIN", name: "한진택배", digits: "10 또는 12자리" },
+  { code: "HYUNDAI", name: "롯데택배", digits: "10·12·13자리" },
+  { code: "EPOST", name: "우체국", digits: "13자리" },
+  { code: "KGB", name: "로젠택배", digits: "10 또는 11자리" },
+  { code: "KDEXP", name: "경동택배", digits: "8~16자리" },
+  { code: "DAESIN", name: "대신택배", digits: "13자리" },
+  { code: "HDEXP", name: "합동택배", digits: "8~16자리" },
+  { code: "ILYANG", name: "일양택배", digits: "8~16자리" },
+  { code: "CVS", name: "CVS택배", digits: "10 또는 12자리" },
+] as const;
+
+export interface InvoiceUpload {
+  shipmentBoxId: number;
+  orderId: number;
+  vendorItemId: number;
+  deliveryCompanyCode: string;
+  invoiceNumber: string;
+}
+
+interface InvoiceResponse {
+  code?: string | number;
+  message?: string;
+  data?: {
+    responseCode?: number;
+    responseMessage?: string;
+    responseList?: { shipmentBoxId: number; succeed: boolean; resultCode?: string; resultMessage?: string; retryRequired?: boolean }[];
+  };
+}
+
+/**
+ * 송장 업로드 — 상품준비중(INSTRUCT) 주문에만 가능하다.
+ * 명세(developers.coupang.com/ko/api/shipments/uploading-waybills, 2026-09-05 확인):
+ *   POST /v2/providers/openapi/apis/api/v4/vendors/{vendorId}/orders/invoices
+ *   body { vendorId, orderSheetInvoiceApplyDtos: [{ shipmentBoxId, orderId, vendorItemId, deliveryCompanyCode,
+ *          invoiceNumber, splitShipping:false, preSplitShipped:false, estimatedShippingDate:"" }] }
+ *   응답 data.responseList[] { shipmentBoxId, succeed, resultCode, resultMessage, retryRequired }
+ *   🔴 6개월 안에 같은 송장번호를 다시 넣으면 중복 오류. 분리배송(splitShipping) 은 쓰지 않는다 — 위탁 1박스 전제.
+ * 실호출 미검증(실주문 0건).
+ */
+export async function uploadInvoice(
+  input: InvoiceUpload,
+): Promise<CoupangResult<{ succeed: boolean; resultCode: string | null; resultMessage: string | null; retryRequired: boolean }>> {
+  const v = vendorId();
+  if (!v) return { ok: false, status: null, reason: "COUPANG_VENDOR_ID 가 .env 에 없습니다" };
+  const courier = COURIER_CODES.find((c) => c.code === input.deliveryCompanyCode);
+  if (!courier) return { ok: false, status: null, reason: `택배사 코드가 공식 표에 없습니다 — ${input.deliveryCompanyCode}` };
+  const invoice = input.invoiceNumber.replace(/[\s-]/g, "");
+  if (!/^\d{8,16}$/.test(invoice)) return { ok: false, status: null, reason: `송장번호는 숫자 8~16자리여야 합니다 — "${input.invoiceNumber}"` };
+  const r = await coupangWrite<InvoiceResponse>("POST", `/v2/providers/openapi/apis/api/v4/vendors/${v}/orders/invoices`, {
+    vendorId: v,
+    orderSheetInvoiceApplyDtos: [
+      {
+        shipmentBoxId: input.shipmentBoxId,
+        orderId: input.orderId,
+        vendorItemId: input.vendorItemId,
+        deliveryCompanyCode: input.deliveryCompanyCode,
+        invoiceNumber: invoice,
+        splitShipping: false,
+        preSplitShipped: false,
+        estimatedShippingDate: "",
+      },
+    ],
+  });
+  if (!r.ok) return r;
+  const box = r.data?.data?.responseList?.find((x) => x.shipmentBoxId === input.shipmentBoxId) ?? r.data?.data?.responseList?.[0];
+  if (!box) {
+    return { ok: false, status: 200, reason: `응답에 박스 결과가 없습니다 — ${r.data?.data?.responseMessage ?? r.data?.message ?? "사유 없음"}` };
+  }
+  return {
+    ok: true,
+    data: { succeed: Boolean(box.succeed), resultCode: box.resultCode ?? null, resultMessage: box.resultMessage ?? null, retryRequired: Boolean(box.retryRequired) },
+  };
+}
+
+// --- 상품 아이템(옵션) 관리 -------------------------------------------------------
+
+export interface SellerProductItem {
+  vendorItemId?: number | null;
+  sellerProductItemId?: number;
+  itemName?: string;
+  salePrice?: number;
+  originalPrice?: number;
+  maximumBuyCount?: number;
+  modelNo?: string;
+}
+
+export interface SellerProductDetail {
+  sellerProductId?: number;
+  sellerProductName?: string;
+  statusName?: string;
+  displayCategoryCode?: number;
+  items?: SellerProductItem[];
+}
+
+/**
+ * 상품 조회 — 옵션ID(vendorItemId)가 여기서만 나온다(가격·재고·판매상태 변경의 키).
+ * 명세(developers.coupang.com/ko/api/products/querying-product, 2026-09-05 확인):
+ *   GET /v2/providers/seller_api/apis/api/v1/marketplace/seller-products/{sellerProductId}
+ *   data.items[].vendorItemId 는 임시저장 상태면 null 이다.
+ */
+export async function fetchProductDetail(sellerProductId: number | string): Promise<CoupangResult<SellerProductDetail>> {
+  const r = await coupangGet<{ data?: SellerProductDetail } & SellerProductDetail>(
+    `/v2/providers/seller_api/apis/api/v1/marketplace/seller-products/${sellerProductId}`,
+  );
+  if (!r.ok) return r;
+  // 봉투(data) 안팎 어느 쪽인지 실응답 미확정 — 양쪽을 받는다(prepare 언랩 규약)
+  const body = (r.data?.data ?? r.data) as SellerProductDetail;
+  return { ok: true, data: body };
+}
+
+const ITEM_BASE = "/v2/providers/seller_api/apis/api/v1/marketplace/vendor-items";
+
+type ItemChangeResponse = { code?: string; message?: string };
+
+/**
+ * 옵션 가격 변경. 명세(changing-price-of-each-item-of-a-product):
+ *   PUT {ITEM_BASE}/{vendorItemId}/prices/{price}?forceSalePriceUpdate=true|false — 본문 없음 · 10원 단위
+ */
+export async function changeItemPrice(vendorItemId: number | string, price: number, force = false): Promise<CoupangResult<ItemChangeResponse>> {
+  if (!Number.isFinite(price) || price <= 0 || price % 10 !== 0) {
+    return { ok: false, status: null, reason: `가격은 10원 단위 양수여야 합니다 — ${price}` };
+  }
+  return coupangWrite<ItemChangeResponse>("PUT", `${ITEM_BASE}/${vendorItemId}/prices/${Math.round(price)}`, undefined, `forceSalePriceUpdate=${force ? "true" : "false"}`);
+}
+
+/** 옵션 재고 변경. 명세(changing-quantity-of-each-product-item): PUT {ITEM_BASE}/{vendorItemId}/quantities/{quantity} */
+export async function changeItemQuantity(vendorItemId: number | string, quantity: number): Promise<CoupangResult<ItemChangeResponse>> {
+  if (!Number.isInteger(quantity) || quantity < 0) return { ok: false, status: null, reason: `재고는 0 이상 정수여야 합니다 — ${quantity}` };
+  return coupangWrite<ItemChangeResponse>("PUT", `${ITEM_BASE}/${vendorItemId}/quantities/${quantity}`);
+}
+
+/** 옵션 판매 중지. 명세(suspend-sale-of-each-item-of-a-product): PUT {ITEM_BASE}/{vendorItemId}/sales/stop */
+export async function stopItemSale(vendorItemId: number | string): Promise<CoupangResult<ItemChangeResponse>> {
+  return coupangWrite<ItemChangeResponse>("PUT", `${ITEM_BASE}/${vendorItemId}/sales/stop`);
+}
+
+/** 옵션 판매 재개. 명세(resume-sales-of-each-item-of-a-product): PUT {ITEM_BASE}/{vendorItemId}/sales/resume */
+export async function resumeItemSale(vendorItemId: number | string): Promise<CoupangResult<ItemChangeResponse>> {
+  return coupangWrite<ItemChangeResponse>("PUT", `${ITEM_BASE}/${vendorItemId}/sales/resume`);
+}
+
+// --- 반품 처리 -----------------------------------------------------------------
+
+/**
+ * 반품상품 입고 확인. 명세(return-product-receipt-confirmation, 2026-09-05 확인):
+ *   PATCH /v2/providers/openapi/apis/api/v4/vendors/{vendorId}/returnRequests/{receiptId}/receiveConfirmation
+ *   body { vendorId, receiptId } · receiptStatus 가 RETURNS_UNCHECKED(반품접수)인 건에만.
+ */
+export async function confirmReturnReceipt(receiptId: number | string): Promise<CoupangResult<{ code?: string | number; message?: string }>> {
+  const v = vendorId();
+  if (!v) return { ok: false, status: null, reason: "COUPANG_VENDOR_ID 가 .env 에 없습니다" };
+  return coupangWrite("PATCH", `/v2/providers/openapi/apis/api/v4/vendors/${v}/returnRequests/${receiptId}/receiveConfirmation`, {
+    vendorId: v,
+    receiptId: Number(receiptId),
+  });
+}
+
+/**
+ * 반품요청 승인 = 환불 실행. 명세(approve-request-for-return, 2026-09-05 확인):
+ *   PATCH /v2/providers/openapi/apis/api/v4/vendors/{vendorId}/returnRequests/{receiptId}/approval
+ *   body { vendorId, receiptId, cancelCount } · 입고완료(VENDOR_WAREHOUSE_CONFIRM) 뒤에만 · cancelCount 는 접수 수량과 같아야 한다.
+ * 🔴 되돌릴 수 없다(환불). 사람이 [승인]을 누른 뒤에만 부른다.
+ */
+export async function approveReturn(receiptId: number | string, cancelCount: number): Promise<CoupangResult<{ code?: string | number; message?: string }>> {
+  const v = vendorId();
+  if (!v) return { ok: false, status: null, reason: "COUPANG_VENDOR_ID 가 .env 에 없습니다" };
+  if (!Number.isInteger(cancelCount) || cancelCount <= 0) return { ok: false, status: null, reason: `승인 수량은 1 이상 정수여야 합니다 — ${cancelCount}` };
+  return coupangWrite("PATCH", `/v2/providers/openapi/apis/api/v4/vendors/${v}/returnRequests/${receiptId}/approval`, {
+    vendorId: v,
+    receiptId: Number(receiptId),
+    cancelCount,
+  });
 }
 
 // --- 공통 유틸 ------------------------------------------------------------

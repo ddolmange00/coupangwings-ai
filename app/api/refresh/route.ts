@@ -1,4 +1,5 @@
 import { lastCollectRun } from "@/lib/db";
+import { dailySourcingState, startDailySourcing } from "@/lib/dailySourcing";
 import { invalidate } from "@/lib/coupangCache";
 import {
   ensureSourcingDb,
@@ -24,6 +25,7 @@ function startCollection() {
   state.events = [];
   state.scopeFocus = null;
   let keywordsInvalidated = false;
+  let collected = false;
   state.promise = runSourcingCollection((progress) => {
     recordCollectionProgress(progress);
     if (!keywordsInvalidated && progress.phase !== "keywords") {
@@ -39,19 +41,36 @@ function startCollection() {
       } else if (result.downstreamFailed > 0) {
         state.lastError = `후속 수집 일부 실패 ${result.downstreamFailed}건 — 수집 이력에서 사유를 확인하십시오`;
       }
+      collected = result.seedsOk > 0;
     })
     .catch((error) => {
       state.lastError = `수집 실패 — ${error instanceof Error ? error.message : String(error)}`;
     })
     .finally(() => {
       state.promise = null;
+      // 🔴 수집이 끝나면 **초안까지 이어 간다** — 18:00 수집이 키워드에서 끝나던 것을 여기서 잇는다.
+      //    promise 를 비운 **뒤**에 불러야 한다: startDailySourcing 은 수집 중이면 시작하지 않는다.
+      //    같은 날 이미 돌았으면 스스로 건너뛴다(collect_run tier='sourcing' 기준).
+      if (collected) {
+        void startDailySourcing({ trigger: "collection" }).then((r) => {
+          if (!r.started) console.log(`[daily-sourcing] ${r.reason}`);
+        });
+      }
     });
   return { ok: true, started: true, reason: "전체 카테고리 소싱 파이프라인을 시작했습니다" };
 }
 
+/**
+ * 🔴 미종료 행 정리는 **이 프로세스 안에 살아 있는 실행이 하나도 없을 때만** 한다.
+ *    실측(2026-09-06 02:36): 수집이 끝나며 자동 소싱이 시작돼 collect_run 에 tier='sourcing' 행을 열었는데,
+ *    화면이 폴링하는 GET 이 "수집 Promise 없음"만 보고 그 행을 '앱 종료로 중단'으로 닫았다(시작 176ms 뒤).
+ *    끝날 때 UPDATE 가 덮어써 결과는 맞게 남지만, 도는 동안 화면·ranToday 가 거짓을 본다.
+ */
+const nothingRunning = () => !state.promise && !dailySourcingState().running;
+
 export async function POST() {
   ensureSourcingDb();
-  if (!state.promise) recoverInterruptedSourcingRuns();
+  if (nothingRunning()) recoverInterruptedSourcingRuns();
   const now = Date.now();
   if (state.promise || now - state.lastStartedAt < DEDUPE_MS) {
     return Response.json({ ok: true, started: false, reason: "이미 수집 중이거나 방금 실행했습니다" });
@@ -68,7 +87,7 @@ let lastSeenFinishedAt: string | null = null;
 
 export async function GET() {
   ensureSourcingDb();
-  if (!state.promise) recoverInterruptedSourcingRuns();
+  if (nothingRunning()) recoverInterruptedSourcingRuns();
   const last = lastCollectRun();
   let invalidated = 0;
   if (last.ok && !last.data.running && last.data.finishedAt) {

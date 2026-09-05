@@ -210,6 +210,22 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
       reviewed_at TEXT
     );
 
+    /**
+     * 매일 소싱이 **열어 본 키워드** — 초안이 안 생긴 키워드도 여기 남는다.
+     * 🔴 초안(product_draft)만으로 "최근에 봤다"를 판정하면 후보가 전부 막힌 키워드가 매일 다시 뽑힌다
+     *    (실측 2026-09-05: 행거가 3회 연속). 시도 자체를 기록해 7일 동안 다른 키워드로 돈다.
+     */
+    CREATE TABLE IF NOT EXISTS sourcing_attempt (
+      keyword TEXT NOT NULL,
+      snapshot_date TEXT NOT NULL,
+      via TEXT NOT NULL,
+      opened INTEGER NOT NULL DEFAULT 0,
+      drafted INTEGER NOT NULL DEFAULT 0,
+      seconds INTEGER NOT NULL DEFAULT 0,
+      note TEXT,
+      PRIMARY KEY (keyword, snapshot_date)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_draft_status ON product_draft(status, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_draft_keyword ON product_draft(keyword, created_at DESC);
 

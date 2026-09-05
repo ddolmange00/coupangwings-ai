@@ -79,6 +79,8 @@ const KNOWN_KEYS = [
   "OLLAMA_BASE_URL",
   "OLLAMA_MODEL",
   "OLLAMA_VISION_MODEL",
+  // 소싱 절대 이익 하한(원) — lib/sourcingRun.ts minAbsProfitKrw. 없으면 기본 1,000원.
+  "SOURCING_MIN_PROFIT_KRW",
 ] as const;
 
 export const EDITABLE_ENV_KEYS = [

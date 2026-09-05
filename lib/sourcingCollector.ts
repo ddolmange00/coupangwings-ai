@@ -45,7 +45,7 @@ export interface CollectionResult {
 }
 
 export interface CollectionProgress {
-  phase: "keywords" | "category" | DownstreamPhase;
+  phase: "keywords" | "category" | "bids" | DownstreamPhase;
   /** 지금 처리 중인 시드/키워드 — 작업 현황 시각화용 */
   currentItem?: string;
   seedsTotal: number;
@@ -447,6 +447,17 @@ export async function screenKeywords(
  * 한 요청에 keywords × positions 조합이 items 로 들어가므로 배치를 크게 잡지 않는다.
  */
 const BID_BATCH = 20;
+/**
+ * 한 수집당 입찰가를 채울 키워드 상한. 20개씩 한 요청이라 500 = 25콜 — 검색광고 API 부담이
+ * 시드 수집(612콜)보다 작다. 상위 검색량부터 채우고 다음 수집이 이어서 채운다(bid_at IS NULL 만).
+ */
+export const BID_LIMIT_PER_RUN = 500;
+/** 시세 배치가 Bright Data 하루 몫에서 가져가는 비율. 나머지는 초안 파이프라인(제목·키워드 검색)이 쓴다. */
+export const MARKET_SHARE_OF_DAILY_ALLOWANCE = 0.3;
+/** Bright Data 가 없을 때의 시세 배치 상한 — 다나와 요청 간격 10초 × 40 = 약 7분. */
+export const MARKET_LIMIT_WITHOUT_BRIGHTDATA = 40;
+/** 상품 대조 배치 키워드 상한 — 키워드당 최대 6상품 × 제목 검색 사다리(첫 성공에서 멈춤). */
+export const MATCH_LIMIT_PER_RUN = 8;
 
 export async function collectBids(
   db: DatabaseSync,
@@ -539,17 +550,6 @@ export async function classifyTopKeywords(
   if (rows.length === 0) return 0;
   onBatch?.(0, rows.length);
 
-  const upsert = db.prepare(`
-    INSERT INTO keyword_category(
-      keyword, cat1, cat2, cat_path, source, confidence, is_product, sourcing_fit, product_note, classified_at
-    )
-    VALUES(@keyword, @cat1, @cat2, @catPath, @source, @confidence, @isProduct, @sourcingFit, NULL, @classifiedAt)
-    ON CONFLICT(keyword) DO UPDATE SET
-      cat1=excluded.cat1, cat2=excluded.cat2, cat_path=excluded.cat_path,
-      source=excluded.source, confidence=excluded.confidence, is_product=excluded.is_product,
-      sourcing_fit=excluded.sourcing_fit,
-      product_note=NULL, classified_at=excluded.classified_at
-  `);
   // 🔴 접미사로 판정되는 것을 LLM 에 보내지 않는다. 실측(2026-09-02) 에서 383,804개 중
   //    11,880개(3.1%)가 대여·설치·청소·전시회처럼 규칙만으로 끝나는 서비스·장소였다.
   //    그냥 건너뛰면 sourcing_fit 이 NULL 로 남아 다음 배치가 또 같은 것을 집어 큐가 막힌다 —
@@ -557,27 +557,18 @@ export async function classifyTopKeywords(
   const ruled = rows.filter((row) => keywordShape(row.keyword) !== null);
   const unknown = rows.filter((row) => keywordShape(row.keyword) === null);
   if (ruled.length > 0) {
-    const at = new Date().toISOString();
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      for (const row of ruled) {
-        upsert.run({
-          keyword: row.keyword,
-          cat1: null,
-          cat2: null,
-          catPath: null,
-          source: `rule:${keywordShape(row.keyword)}`,
-          confidence: 1,
-          isProduct: 0,
-          sourcingFit: 0,
-          classifiedAt: at,
-        });
-      }
-      db.exec("COMMIT");
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
+    persistClassifications(
+      db,
+      ruled.map((row) => ({
+        keyword: row.keyword,
+        cat1: null,
+        cat2: null,
+        source: `rule:${keywordShape(row.keyword)}`,
+        confidence: 1,
+        isProduct: false,
+        sourcingFit: false,
+      })),
+    );
   }
 
   let count = ruled.length;
@@ -595,31 +586,90 @@ export async function classifyTopKeywords(
   for (let index = 0; index < unknown.length; index += 20) {
     const batch = unknown.slice(index, index + 20).map((x) => x.keyword);
     const classified = await classifyKeywords(batch);
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      for (const item of classified.items) {
-        upsert.run({
-          keyword: item.keyword,
-          cat1: item.category,
-          cat2: item.subcategory || null,
-          catPath: [item.category, item.subcategory].filter(Boolean).join(" > "),
-          // 출처는 실제로 답한 provider·model 그대로 — 폴백이 돌았는데 ollama 로 적지 않는다
-          source: `${classified.provider}:${classified.model}`,
-          confidence: item.confidence,
-          isProduct: item.isProduct ? 1 : 0,
-          sourcingFit: item.sourcingFit ? 1 : 0,
-          classifiedAt: new Date().toISOString(),
-        });
-        count += 1;
-      }
-      db.exec("COMMIT");
-      onBatch?.(count, rows.length);
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
+    count += persistClassifications(
+      db,
+      classified.items.map((item) => ({
+        keyword: item.keyword,
+        cat1: item.category,
+        cat2: item.subcategory || null,
+        // 출처는 실제로 답한 provider·model 그대로 — 폴백이 돌았는데 ollama 로 적지 않는다
+        source: `${classified.provider}:${classified.model}`,
+        confidence: item.confidence,
+        isProduct: item.isProduct,
+        sourcingFit: item.sourcingFit,
+      })),
+    );
+    onBatch?.(count, rows.length);
   }
   return count;
+}
+
+export interface ClassificationRow {
+  keyword: string;
+  /** 판정이 낸 대분류. null·빈 문자열 = "모른다" — 시드가 채운 기존 분류를 **지우지 않는다**. */
+  cat1: string | null;
+  cat2: string | null;
+  source: string;
+  confidence: number;
+  isProduct: boolean;
+  sourcingFit: boolean;
+}
+
+/**
+ * 분류 결과를 keyword_category 에 쓴다 — 규칙 판정과 LLM 판정이 **같은 한 문장**을 쓴다.
+ *
+ * 🔴 실사고(2026-09-05 18:00 자동 수집, collect_run 74): 규칙 판정 행이 cat1 에 NULL 을 넣어
+ *    `NOT NULL constraint failed: keyword_category.cat1` 이 났고, 그 예외가 **LLM 분류 단계
+ *    전체를 죽였다**("LLM 분류 생략"). 분류 누적이 1,882건(0.5%)에서 멈춰 자동 키워드 선택의
+ *    풀이 마르던 근본원인이 이것이다. 컬럼이 `NOT NULL DEFAULT ''` 이므로 모르는 값은 NULL 이
+ *    아니라 ''(빈 문자열)이고, 충돌 갱신에서는 빈 값이 시드 분류를 덮지 않게 한다.
+ *
+ * @returns 쓴 행 수
+ */
+export function persistClassifications(
+  db: DatabaseSync,
+  rows: ClassificationRow[],
+  at: string = new Date().toISOString(),
+): number {
+  if (rows.length === 0) return 0;
+  const upsert = db.prepare(`
+    INSERT INTO keyword_category(
+      keyword, cat1, cat2, cat_path, source, confidence, is_product, sourcing_fit, product_note, classified_at
+    )
+    VALUES(@keyword, @cat1, @cat2, @catPath, @source, @confidence, @isProduct, @sourcingFit, NULL, @classifiedAt)
+    ON CONFLICT(keyword) DO UPDATE SET
+      cat1=CASE WHEN excluded.cat1='' THEN keyword_category.cat1 ELSE excluded.cat1 END,
+      cat2=COALESCE(excluded.cat2, keyword_category.cat2),
+      cat_path=COALESCE(excluded.cat_path, keyword_category.cat_path),
+      source=excluded.source, confidence=excluded.confidence, is_product=excluded.is_product,
+      sourcing_fit=excluded.sourcing_fit,
+      product_note=NULL, classified_at=excluded.classified_at
+  `);
+  let written = 0;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    for (const row of rows) {
+      const cat1 = (row.cat1 ?? "").trim();
+      const cat2 = (row.cat2 ?? "").trim() || null;
+      upsert.run({
+        keyword: row.keyword,
+        cat1,
+        cat2,
+        catPath: cat1 ? [cat1, cat2].filter(Boolean).join(" > ") : null,
+        source: row.source,
+        confidence: row.confidence,
+        isProduct: row.isProduct ? 1 : 0,
+        sourcingFit: row.sourcingFit ? 1 : 0,
+        classifiedAt: at,
+      });
+      written += 1;
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  return written;
 }
 
 /** 네이버 키워드 실측값을 적재하고, 상위 후보의 상품성 분류만 로컬 LLM에 맡긴다. */
@@ -750,6 +800,25 @@ export async function runSourcingCollection(onProgress?: ProgressListener): Prom
     } catch (error) {
       notes.push(`LLM 분류 생략: ${error instanceof Error ? error.message : String(error)}`);
     }
+
+    /**
+     * 🔴 입찰가 수집 — 등급 산식의 **가중 25점 축**(lib/grade.ts bidHeat)인데 정의만 있고
+     *    아무도 부르지 않았다(실측 2026-09-05: 9/1 스냅샷만 5,917건, 그 뒤 스냅샷은 전부 0건 —
+     *    9/1 은 손으로 돌린 것이다). 생산자가 없으니 자동 선택이 늘 "입찰가 미확인"으로 채점됐다.
+     *    분류 다음에 두는 이유: 상위 검색량 순이라 분류 대상과 겹치고, 실패해도 수집을 죽이지 않는다.
+     */
+    try {
+      currentItem = undefined;
+      emit("bids");
+      const bids = await collectBids(db, snapshotDate, BID_LIMIT_PER_RUN, (done, total) => {
+        classified = done;
+        classificationTotal = total;
+        emit("bids");
+      });
+      notes.push(bids.note);
+    } catch (error) {
+      notes.push(`입찰가 수집 생략: ${error instanceof Error ? error.message : String(error)}`);
+    }
     const emitDownstream = (progress: StageProgress) =>
       onProgress?.({
         phase: progress.phase,
@@ -765,14 +834,29 @@ export async function runSourcingCollection(onProgress?: ProgressListener): Prom
         classificationTotal,
         startedAt,
       });
-    // 자동 수집은 수요→카테고리→주제→후보까지만 좁힌다. 공급가·시장가·상품 대조는
-    // 사용자가 최종 키워드를 선택한 뒤 온디맨드로 실행해 API 쿼터와 대기시간을 보존한다.
+    /**
+     * 🔴 공급·시세·대조 단계를 **예산 안에서** 매일 돌린다. "온디맨드로 미룬다"던 설계(843f75a)는
+     *    미루는 것을 부르는 자동화가 없어서 8/28 이후 supply_daily·market_price 가 하루 1행으로 말랐다
+     *    (실측 2026-09-05). 등급의 매입 가능성 축과 추천 후보의 시세가 그대로 굳어 있던 원인이다.
+     *    시세 배치는 Bright Data 하루 몫의 일부만 쓰고(나머지는 초안 파이프라인 몫), 설정이 없으면
+     *    다나와 10초 간격이라 작게 둔다.
+     */
+    const { brightDataAllowance } = await import("./marketSearch.ts");
+    const allowance = brightDataAllowance();
+    const marketLimit = allowance.configured
+      ? Math.max(0, Math.floor(allowance.perDay * MARKET_SHARE_OF_DAILY_ALLOWANCE))
+      : MARKET_LIMIT_WITHOUT_BRIGHTDATA;
+    notes.push(
+      allowance.configured
+        ? `시세 예산 — Bright Data 남은 ${allowance.remaining.toLocaleString("ko-KR")}크레딧 ÷ ${allowance.daysLeft}일 = 하루 ${allowance.perDay} · 배치 몫 ${marketLimit}건`
+        : `시세 예산 — Bright Data 미설정, 다나와 ${marketLimit}건(10초 간격)`,
+    );
     const downstream = await runSourcingPipeline(
       db,
       snapshotDate,
       undefined,
       emitDownstream,
-      { includeProductEnrichment: false },
+      { includeProductEnrichment: true, marketLimit, matchLimit: MATCH_LIMIT_PER_RUN },
     );
     // 🔴 등록 상품 품절·가격 감시. 공급사 조회가 실패해도 수집 결과 전체를 깨지 않는다 —
     //    사유는 notes 로 올려 화면이 "왜 감시가 안 돌았는지" 읽게 한다.

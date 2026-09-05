@@ -8,7 +8,7 @@ import { RefreshButton } from "@/app/RefreshControls";
  * 접어 넣지 않고 탭으로 분리한다(대표님 2026-08-17 — "접는 방식 말고 메뉴 목록으로").
  * 각 페이지가 active 를 명시한다 — 경로 추론으로 어긋나는 것보다 명시가 안전하다.
  */
-export type SourcingTab = "picks" | "topics" | "keywords" | "trends" | "categories" | "criteria";
+export type SourcingTab = "picks" | "topics" | "keywords" | "trends" | "categories" | "criteria" | "drafts";
 
 /**
  * 주제 탐색 탭은 키워드 검색 안의 "카테고리 탐색"으로 통합됐다(대표님 2026-08-26
@@ -21,6 +21,8 @@ const TABS: { key: SourcingTab; href: string; label: string }[] = [
   { key: "categories", href: "/sourcing/categories", label: "카테고리 관리" },
   // 조건은 자동 추출과 검색이 공유한다 — 한 자리에서 정해야 잣대가 갈라지지 않는다.
   { key: "criteria", href: "/sourcing/criteria", label: "소싱 조건" },
+  // 매일 자동 소싱이 낸 상세페이지 초안 — 사람 승인이 여기서 일어난다(3층 사람 승인).
+  { key: "drafts", href: "/sourcing/drafts", label: "승인 대기" },
 ];
 
 export default function SourcingChrome({

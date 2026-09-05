@@ -7,11 +7,13 @@ import {
   bidHeatScore,
   combine,
   competitionScore,
+  entryBarrierScore,
   gradeByPercentile,
   gradeCategory,
   gradeKeyword,
   gradeProduct,
   percentileOf,
+  priceLevelScore,
   productFloors,
   sourceabilityScore,
   supplyDensityScore,
@@ -107,6 +109,8 @@ test("미확인 성분은 0이 아니라 분모에서 빠지고 근거 비율로
     supplyCount: 260,
     monthlyClicks: 320,
     trendRatio: 1.1,
+    reviewMedian: 120,
+    marketMedianPrice: 15_000,
   });
   const partial = gradeKeyword({ keyword: "주방장갑", monthlyQc: 10_000, monthlyClicks: 320 });
 
@@ -353,4 +357,33 @@ test("접미사 규칙이 진짜 상품을 잡아채지 않는다 — 과차단 
     assert.equal(s.blocked, null, `${kw} 는 상품인데 차단됐다`);
     assert.ok(s.score > 0);
   }
+});
+
+test("진입 장벽 — 상위 상품 리뷰가 쌓일수록 낮아지고, 모르면 null 이다", () => {
+  assert.equal(entryBarrierScore(0), 1);
+  assert.ok(Math.abs(entryBarrierScore(99)! - 0.5) < 0.01);
+  assert.ok(Math.abs(entryBarrierScore(999)! - 0.25) < 0.01);
+  assert.equal(entryBarrierScore(20_000), 0);
+  assert.equal(entryBarrierScore(null), null);
+  assert.equal(entryBarrierScore(-1), null);
+});
+
+test("가격대 — 3천원 미만은 남는 게 없고 1만~6만원이 만점, 30만원 위는 자본·반품 부담", () => {
+  assert.equal(priceLevelScore(1_500), 0);
+  assert.ok(priceLevelScore(6_500)! > 0 && priceLevelScore(6_500)! < 1);
+  assert.equal(priceLevelScore(25_000), 1);
+  assert.ok(priceLevelScore(150_000)! < 1 && priceLevelScore(150_000)! > 0.3);
+  assert.equal(priceLevelScore(500_000), 0.2);
+  assert.equal(priceLevelScore(null), null);
+  assert.equal(priceLevelScore(0), null);
+});
+
+test("새 축이 없으면 점수가 변하지 않는다 — 미확인은 분모에서 빠진다", () => {
+  const base = gradeKeyword({ keyword: "캠핑의자", monthlyQc: 20_000, adDepth: 8, bid: 2_000, monthlyClicks: 50 });
+  const same = gradeKeyword({ keyword: "캠핑의자", monthlyQc: 20_000, adDepth: 8, bid: 2_000, monthlyClicks: 50, reviewMedian: null, marketMedianPrice: null });
+  assert.equal(base.score, same.score);
+  const walled = gradeKeyword({ keyword: "캠핑의자", monthlyQc: 20_000, adDepth: 8, bid: 2_000, monthlyClicks: 50, reviewMedian: 5_000, marketMedianPrice: 25_000 });
+  const open = gradeKeyword({ keyword: "캠핑의자", monthlyQc: 20_000, adDepth: 8, bid: 2_000, monthlyClicks: 50, reviewMedian: 5, marketMedianPrice: 25_000 });
+  assert.ok(open.score > walled.score, "리뷰 장벽이 낮은 쪽이 높아야 한다");
+  assert.ok(walled.components.find((c) => c.key === "entryBarrier")!.raw.includes("5,000건"));
 });

@@ -12,19 +12,8 @@ import {
   updateRun,
   type ExtractionOutcome,
 } from "@/lib/extractionRun";
-import {
-  resolveProductDetail,
-  resolveProducts,
-  type ProductDetail,
-  type ProductDetailDeps,
-} from "@/lib/productResolve";
-import { searchSupply, supplyDetail } from "@/lib/domeggook";
-import { productOffers, shopItems, shopItemsForProduct } from "@/lib/marketSearch";
-import { searchGlobal } from "@/lib/exa";
-import { compareProductImages } from "@/lib/imageMatch";
-import { fxTable, toKrw } from "@/lib/fx";
-import { landedCost } from "@/lib/importCost";
-import { TTL, withCache } from "@/lib/cache";
+import { resolveProductDetail, resolveProducts, type ProductDetail } from "@/lib/productResolve";
+import { realProductDeps } from "@/lib/sourcingDeps";
 
 export const dynamic = "force-dynamic";
 
@@ -35,115 +24,8 @@ export const dynamic = "force-dynamic";
  *    브라우저가 먼저 끊는다. 기존 수집(/api/refresh)과 같은 방식이다.
  */
 
-/** 화면과 자동화가 **같은 조회 경로**를 쓴다 — 여기서 갈라지면 결과가 서로 다르다. */
-function deps(): ProductDetailDeps {
-  return {
-    searchSupply: async (keyword, market, size) => {
-      const r = await searchSupply(keyword, market, size);
-      if (!r.ok) return r;
-      return {
-        ok: true,
-        data: {
-          totalCount: r.data.totalCount,
-          items: r.data.items.map((i) => ({
-            no: String(i.no),
-            title: i.title,
-            price: i.price,
-            moq: i.unitQty ?? null,
-            shipFee: i.shippingFee ?? null,
-            shipBearer: i.shippingBearer ?? null,
-            url: i.url ?? null,
-          })),
-        },
-      };
-    },
-    /**
-     * 🔴 시세용 **키워드 검색**. 제목 검색과 다른 질문이라 따로 부른다.
-     *    결과가 키워드 단위라 상품마다 다시 안 부른다 — TTL 안에서 한 번이면 된다.
-     */
-    searchMarketByKeyword: async (keyword) => {
-      const { value: r } = await withCache("market-keyword", keyword, TTL.marketSearch, () =>
-        shopItems(keyword, 40),
-      );
-      if (!r.ok) return { ok: false, reason: r.reason };
-      return {
-        ok: true,
-        data: {
-          source: r.data.source,
-          items: r.data.items.map((i) => ({
-            title: i.title,
-            price: i.lowestPrice,
-            link: i.link ?? null,
-            productId: i.productId ?? null,
-            rating: i.rating ?? null,
-            reviewCount: i.reviewCount ?? null,
-          })),
-        },
-      };
-    },
-    searchMarket: async (title, anchor) => {
-      const { value: r } = await withCache("market-search", `${anchor}\n${title}`, TTL.marketSearch, () =>
-        shopItemsForProduct(title, 20, undefined, anchor),
-      );
-      if (!r.ok) return { ok: false, reason: r.reason };
-      return {
-        ok: true,
-        data: {
-          source: r.data.source,
-          items: r.data.items.map((i) => ({
-            title: i.title,
-            price: i.lowestPrice,
-            link: i.link ?? null,
-            productId: i.productId ?? null,
-            // 별점·리뷰는 네이버 공급자만 준다. 없으면 null(모름)로 그대로 넘긴다.
-            rating: i.rating ?? null,
-            reviewCount: i.reviewCount ?? null,
-          })),
-        },
-      };
-    },
-    fetchOffers: async (productId) => {
-      const { value: r } = await withCache("offers", productId, TTL.offers, () => productOffers(productId));
-      return r.ok ? { ok: true, data: r.data } : { ok: false, reason: r.reason };
-    },
-    compareImages: (supplyImage, marketImage) => compareProductImages(supplyImage, marketImage),
-    searchOverseas: async (keyword) => {
-      const { value: found } = await withCache("overseas", keyword, TTL.overseas, () => searchGlobal(keyword));
-      if (!found.ok) return { ok: false, reason: found.reason };
-      const table = await fxTable();
-      const rate = table.ok ? table.data : null;
-      return {
-        ok: true,
-        data: {
-          query: found.data.chinaQuery ? `${found.data.query} · ${found.data.chinaQuery}` : found.data.query,
-          translated: found.data.translated,
-          translateNote: [found.data.translateNote, ...found.data.trackNotes].filter(Boolean).join(" · ") || null,
-          items: found.data.items.slice(0, 6).map((item) => {
-            const converted =
-              rate && item.priceValue != null && item.currency ? toKrw(item.priceValue, item.currency, rate) : null;
-            const landed =
-              converted == null ? null : landedCost({ priceKrw: converted.krw, shippingKrw: null, hint: keyword });
-            return {
-              title: item.name,
-              site: item.site ?? "해외",
-              url: item.url ?? "",
-              priceKrw: converted?.krw ?? null,
-              landedKrw: landed?.ok ? landed.cost : null,
-              shippingMissing: landed?.ok ? landed.shippingMissing : true,
-            };
-          }),
-        },
-      };
-    },
-    supplyDetail: async (no, market) => {
-      const { value: r } = await withCache("supply-detail", `${market}:${no}`, TTL.supplyDetail, () =>
-        supplyDetail(no, market),
-      );
-      return r.ok ? { ok: true, data: r.data } : { ok: false, reason: r.reason };
-    },
-    now: () => new Date(),
-  };
-}
+/** 화면과 자동화가 **같은 조회 경로**를 쓴다 — 실제 묶음은 lib/sourcingDeps.ts 한 벌뿐이다. */
+const deps = realProductDeps;
 
 async function run(keyword: string, maxOpen: number): Promise<void> {
   const criteria = loadCriteria("auto");

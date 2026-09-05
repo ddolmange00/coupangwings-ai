@@ -143,6 +143,12 @@ export function reviewCopy(sections: DraftSection[] | null): ReviewFinding[] {
 const pct = (a: number, b: number) => (b === 0 ? 0 : (a - b) / b);
 const won = (n: number) => `${Math.round(n).toLocaleString("ko-KR")}원`;
 
+/**
+ * 의심 표본을 뺀 중앙값이 초안 가격과 이만큼 어긋나면 **경고**(사람이 볼 것 있음)로 올린다.
+ * [가정] 20% — 사람에게 띄우는 민감도이지 가격 규칙이 아니다(값은 어떤 경우에도 자동으로 바뀌지 않는다).
+ */
+const BAND_SHIFT_WARN = 0.2;
+
 export async function reviewDraft(draft: ProductDraft, deps: ReviewDeps): Promise<DraftReview> {
   const at = (deps.now ?? (() => new Date()))().toISOString();
   const findings: ReviewFinding[] = [...reviewCopy(draft.sections)];
@@ -286,6 +292,36 @@ export async function reviewDraft(draft: ProductDraft, deps: ReviewDeps): Promis
           says: `시세 표본에 형태가 다른 것이 섞였을 수 있습니다 — "${s.item.title.slice(0, 30)}" (${s.why})`,
           compared: { then: `${samples.length}건으로 낸 시세`, now: won(s.item.price) },
         });
+      }
+      /**
+       * 🔴 의심 표본을 **뺀 중앙값**을 나란히 보여 준다 — 값은 여전히 바꾸지 않는다.
+       *    실측(2026-09-05 4회차): 캠핑 의자 초안이 밴드 4건 중 '릴렉스 체어' 2건에 끌려 49,900원이 됐는데
+       *    지적 2줄만으로는 사람이 얼마가 맞는지 다시 계산해야 했다. 빼고 낸 값이 초안과 크게 다르면 경고로 올려
+       *    "사람이 볼 것 있음"으로 나간다.
+       */
+      if (doubt.suspect.length > 0) {
+        const suspectTitles = new Set(doubt.suspect.map((s) => s.item.title));
+        const kept = samples.filter((x) => !suspectTitles.has(x.title)).map((x) => x.price).sort((a, b) => a - b);
+        if (kept.length >= 2) {
+          const keptMedian = kept.length % 2 ? kept[(kept.length - 1) / 2] : Math.round((kept[kept.length / 2 - 1] + kept[kept.length / 2]) / 2);
+          const mid = draft.price.mid;
+          const shift = mid > 0 ? (keptMedian - mid) / mid : 0;
+          findings.push({
+            severity: Math.abs(shift) >= BAND_SHIFT_WARN ? "warning" : "note",
+            field: "band",
+            says:
+              `의심 표본 ${doubt.suspect.length}건을 빼면 중앙값 ${won(keptMedian)} (초안 ${won(mid)}, ${shift >= 0 ? "+" : ""}${(shift * 100).toFixed(0)}%)` +
+              " — 값은 바꾸지 않았습니다, 승인하는 사람이 정합니다",
+            compared: { then: won(mid), now: won(keptMedian) },
+          });
+        } else {
+          findings.push({
+            severity: "warning",
+            field: "band",
+            says: `의심 표본을 빼면 시세 표본이 ${kept.length}건뿐입니다 — 밴드 근거가 약합니다`,
+            compared: null,
+          });
+        }
       }
       failures.push(...doubt.failures.map((f) => `밴드 검사 — ${f}`));
     } catch (error) {

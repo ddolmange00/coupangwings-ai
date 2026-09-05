@@ -8,10 +8,11 @@ const DEFAULT_BASE_URL = "http://127.0.0.1:11434";
  *    20개씩 나눠 매 수집마다 태우는 경로라 비용이 그대로 반복 비용이 된다.
  */
 const CLOUD_UTILITY_MODEL = "claude-haiku-4-5-20251001";
+// 2026-09-05 실측 교체(orca/control/ops/llm_bench): 키워드 분류 gemma4:12b 0.95 vs qwen3.5 0.85(3회 반복).
+// 이 PC 는 Ollama 모델 1개만 적재되므로 코인 봇·관제와 같은 모델을 우선한다(수집 중 봇 모델 밀어내기 방지).
 const MODEL_PREFERENCE = [
+  "gemma4:12b",
   "qwen3.5:9b",
-  "qwen2.5:14b",
-  "qwen2.5:7b",
 ] as const;
 
 /** Ollama /api/tags 한 항목 — capabilities 는 최신 Ollama 가 준다(구버전은 없을 수 있음) */
@@ -166,7 +167,9 @@ export async function ollamaChat(
       stream: options?.stream ?? false,
       think: false,
       format: options?.format,
-      options: { temperature: options?.temperature ?? 0.15, num_predict: options?.numPredict ?? 700, num_ctx: 32_768 },
+      // num_ctx 20,480 = 이 PC 의 공유 계약(stockbot·코인·관제와 동일). 값이 다르면 Ollama 가 모델 서버를
+      // 재적재해 24시간 도는 코인 봇의 모델을 밀어낸다(실측 2026-09-05). 32K 는 12GB VRAM 에서 CPU 오프로드.
+      options: { temperature: options?.temperature ?? 0.15, num_predict: options?.numPredict ?? 700, num_ctx: 20_480 },
     }),
     signal: AbortSignal.timeout(options?.timeoutMs ?? 180_000),
     cache: "no-store",

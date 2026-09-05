@@ -35,6 +35,16 @@ interface Prepared {
     imageCount: number;
   };
   vision: { spec?: Spec; summary?: string; highlights?: string[]; missing?: string[]; error?: string };
+  /** 초안 경로(draftId)일 때만 — 검수한 초안이 재료다 */
+  draft: {
+    id: string;
+    status: string;
+    keyword: string;
+    price: { low: number; mid: number; high: number };
+    priceBasis: string;
+    marginRate: number | null;
+    reviewNotes: string | null;
+  } | null;
   meta: {
     mandatoryAttributes: MandatoryAttribute[];
     noticeGroups: string[];
@@ -172,6 +182,8 @@ export default function ProductRegistrar() {
   const params = useSearchParams();
   const fromSourcing = params.get("no")?.trim() || null;
   const fromKeyword = params.get("keyword")?.trim() || null;
+  // 승인 대기 화면에서 넘어온 초안 — 있으면 사양·사진·문장·권장가를 초안에서 받고 등록도 초안을 읽는다.
+  const draftIdParam = params.get("draftId")?.trim() || null;
   // 소싱이 계산한 권장 판매가 — 있으면 최소 재판매가보다 우선한다
   const priceParam = (() => {
     const raw = params.get("price");
@@ -225,6 +237,7 @@ export default function ProductRegistrar() {
       const qs = new URLSearchParams({ no, market: marketParam });
       // 비워두면 서버가 상품명으로 쿠팡 카테고리 추천을 받아온다
       if (category.trim()) qs.set("category", category.trim());
+      if (draftIdParam) qs.set("draftId", draftIdParam);
       const r = await fetch(`/api/products/prepare?${qs}`);
       const j = (await r.json()) as Prepared & { error?: string };
       if (!r.ok) {
@@ -233,7 +246,8 @@ export default function ProductRegistrar() {
         setPrep(j);
         const s = j.vision?.spec ?? {};
         setSpec(s);
-        setSellPrice(priceParam ?? j.source?.resaleMinimum ?? 0);
+        // 판매가 우선순위: 화면이 넘긴 값 → 초안 권장가(시세 근거) → 도매꾹 최소재판매가
+        setSellPrice(priceParam ?? j.draft?.price.mid ?? j.source?.resaleMinimum ?? 0);
         setNoticeGroup(j.meta?.noticeGroups?.[0] ?? "");
         setSummary(j.vision?.summary ?? "");
         setHighlightText((j.vision?.highlights ?? []).join("\n"));
@@ -255,7 +269,7 @@ export default function ProductRegistrar() {
     } finally {
       setBusy(null);
     }
-  }, [no, category, priceParam, marketParam]);
+  }, [no, category, priceParam, marketParam, draftIdParam]);
 
   // 소싱 탐색기에서 넘어왔으면 손 안 대고 바로 분석한다
   useEffect(() => {
@@ -330,6 +344,8 @@ export default function ProductRegistrar() {
         body: JSON.stringify({
           no: prep.no,
           market: marketParam,
+          // 🔴 초안 경로면 서버가 초안의 상세페이지·사양·사진을 진실로 쓴다(검수한 것이 나간다).
+          ...(prep.draft ? { draftId: prep.draft.id } : {}),
           categoryCode: Number(category),
           sellPrice,
           spec,
@@ -507,6 +523,24 @@ export default function ProductRegistrar() {
 
       {prep && (
         <>
+          {prep.draft && (
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-selected,#E7F4F1)] p-3 text-sm dark:bg-teal-950/30">
+              <p className="font-semibold">검수한 초안 기준으로 등록합니다</p>
+              <p className="mt-1 text-[var(--text-secondary)]">
+                초안 <code className="font-mono text-xs">{prep.draft.id}</code> · 상태 {prep.draft.status} · 키워드 {prep.draft.keyword} ·
+                권장가 {prep.draft.price.low.toLocaleString("ko-KR")}~{prep.draft.price.high.toLocaleString("ko-KR")}원
+                (근거 {prep.draft.priceBasis}
+                {prep.draft.marginRate != null ? ` · 마진 ${(prep.draft.marginRate * 100).toFixed(1)}%` : ""})
+              </p>
+              <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                상세페이지·사양·사진은 초안에 저장된 것이 그대로 전송됩니다. 여기서 고친 사양·사진은 초안 경로에서는 반영되지 않습니다 —
+                고치려면 승인 대기 화면에서 반려한 뒤 다시 만드십시오.
+              </p>
+              {prep.draft.reviewNotes && (
+                <pre className="mt-2 whitespace-pre-wrap text-xs text-[var(--text-secondary)]">{prep.draft.reviewNotes}</pre>
+              )}
+            </div>
+          )}
           {prep.blockers.length > 0 && (
             <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 dark:border-amber-800/50 dark:bg-amber-950/30">
               <p className="text-sm font-semibold text-amber-900 dark:text-amber-300">

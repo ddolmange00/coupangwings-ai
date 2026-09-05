@@ -12,6 +12,7 @@ import { calcMargin } from "@/lib/margin";
 import { PageHead, Stat, Card, Table, LoadState, Note } from "@/app/Panels";
 import CacheStamp from "@/app/CacheStamp";
 import ApprovalRow, { type ReviewItem } from "./ApprovalRow";
+import InvoiceForm, { type InvoiceTarget } from "./InvoiceForm";
 
 export const dynamic = "force-dynamic";
 
@@ -34,6 +35,19 @@ export default async function Orders() {
   }
 
   const accept = results.find((r) => r.code === "ACCEPT")!;
+  // 상품준비중 = 승인은 했고 송장이 아직 없는 주문. 여기서 택배사·송장번호를 올려야 배송지시로 넘어간다.
+  const instruct = results.find((r) => r.code === "INSTRUCT")!;
+  const invoices: InvoiceTarget[] = instruct.rows.map((o) => {
+    const it = o.orderItems?.[0];
+    return {
+      shipmentBoxId: o.shipmentBoxId ?? 0,
+      orderId: o.orderId ?? null,
+      vendorItemId: it?.vendorItemId ?? null,
+      productName: it?.vendorItemName ?? it?.sellerProductName ?? "—",
+      qty: it?.shippingCount ?? 1,
+      orderedAt: o.orderedAt ?? null,
+    };
+  });
   const total = results.reduce((n, r) => n + r.rows.length, 0);
   const firstError = results.find((r) => r.error)?.error;
 
@@ -135,6 +149,19 @@ export default async function Orders() {
         </Card>
       )}
 
+      {invoices.length > 0 && (
+        <Card
+          title="송장 등록 — 상품준비중"
+          right={<span className="text-xs text-neutral-500">도매처가 준 송장을 넣으면 배송지시로 넘어갑니다</span>}
+        >
+          <Table head={["주문 · 상품", "택배사 · 송장번호"]}>
+            {invoices.map((item) => (
+              <InvoiceForm key={item.shipmentBoxId || item.orderId || item.productName} item={item} />
+            ))}
+          </Table>
+        </Card>
+      )}
+
       <section className="rounded-xl border border-dashed border-neutral-300 p-4 text-sm dark:border-neutral-700">
         <h2 className="font-semibold">주문은 자동으로 접수하지 않습니다</h2>
         <p className="mt-2 text-neutral-600 dark:text-neutral-400">
@@ -145,7 +172,7 @@ export default async function Orders() {
         <ul className="mt-2 space-y-1 text-neutral-600 dark:text-neutral-400">
           <li>· 전환 직전 상태를 <code className="font-mono text-xs">data/approvals.log</code> 에 기록합니다</li>
           <li>· 원가를 입력하지 않은 상품은 수익을 <strong>추정하지 않고</strong> &ldquo;계산 불가&rdquo;로 둡니다</li>
-          <li>· 송장 업로드 · 출고기한 경보는 아직 미구현입니다</li>
+          <li>· 송장 업로드는 위 카드에서 사람이 넣습니다(공식 송장업로드 API · 실호출 미검증). 도매매 자동 발주는 도매꾹 Private API 권한 승인이 선행돼야 합니다</li>
         </ul>
       </section>
 

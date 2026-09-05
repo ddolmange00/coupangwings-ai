@@ -335,3 +335,50 @@ test("팔린 표본이 하나라도 있으면 트집잡지 않는다", async () 
   const r = await reviewDraft(d, deps());
   assert.ok(!r.findings.some((x) => /팔린 흔적이 있는 것이 0건/.test(x.says)));
 });
+
+test("🔴 의심 표본을 뺀 중앙값을 나란히 보여 주고, 초안 값과 20% 넘게 어긋나면 경고로 올린다 — 값은 바꾸지 않는다", async () => {
+  const samples = [
+    { title: "로티캠프 릴렉스 체어 1+1", price: 59_900, link: null },
+    { title: "릴렉스 체어 와이드", price: 49_900, link: null },
+    { title: "휴대용 접이식 간이 의자 A", price: 9_900, link: null },
+    { title: "휴대용 접이식 간이 의자 B", price: 8_900, link: null },
+  ];
+  const r = await reviewDraft(
+    draft({
+      price: { low: 37_500, mid: 49_900, high: 62_400, floor: 9_900 },
+      evidence: { band: { low: 8_900, median: 49_900, high: 59_900, sampleN: 4, soldSamples: 4, samples } } as Partial<DraftEvidence> as DraftEvidence,
+    }),
+    deps({
+      fetchMarket: async () => null,
+      doubtBand: async (_t, items) => ({
+        suspect: items.filter((i) => /릴렉스/.test(i.title)).map((item) => ({ item, why: "간이 의자와 릴렉스 체어는 형태가 다릅니다" })),
+        failures: [],
+      }),
+    }),
+  );
+  const shifted = r.findings.find((f) => f.field === "band" && /빼면 중앙값/.test(f.says))!;
+  assert.equal(shifted.severity, "warning");
+  assert.match(shifted.says, /중앙값 9,400원 \(초안 49,900원, -81%\)/);
+  assert.deepEqual(shifted.compared, { then: "49,900원", now: "9,400원" });
+  assert.equal(r.revisedPrice, null, "값은 자동으로 바꾸지 않는다");
+  assert.equal(r.verdict, "fix");
+});
+
+test("의심 표본을 빼도 중앙값이 거의 같으면 note 로만 남긴다", async () => {
+  const samples = [
+    { title: "칼꽂이 A", price: 10_000, link: null },
+    { title: "칼꽂이 B", price: 11_000, link: null },
+    { title: "칼꽂이 C", price: 9_500, link: null },
+    { title: "서랍 칸막이 정리함", price: 40_000, link: null },
+  ];
+  const r = await reviewDraft(
+    draft({ evidence: { band: { low: 9_500, median: 10_500, high: 40_000, sampleN: 4, soldSamples: 4, samples } } as Partial<DraftEvidence> as DraftEvidence }),
+    deps({
+      doubtBand: async (_t, items) => ({ suspect: items.filter((i) => /서랍/.test(i.title)).map((item) => ({ item, why: "형태가 다릅니다" })), failures: [] }),
+    }),
+  );
+  const shifted = r.findings.find((f) => f.field === "band" && /빼면 중앙값/.test(f.says))!;
+  assert.equal(shifted.severity, "note");
+  assert.match(shifted.says, /중앙값 10,000원 \(초안 10,000원, \+0%\)/);
+  assert.equal(r.verdict, "ok");
+});

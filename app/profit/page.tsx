@@ -7,6 +7,7 @@ import {
   type RevenueItem,
 } from "@/lib/coupangOps";
 import { cachedCall } from "@/lib/coupangCache";
+import { readCosts, type CostEntry } from "@/lib/costs";
 import { PageHead, Stat, Card, Table, LoadState, Note } from "@/app/Panels";
 import CacheStamp from "@/app/CacheStamp";
 
@@ -42,8 +43,21 @@ export default async function Profit() {
   const settle = sum((r) => r.settlementAmount);
   const feeRate = sales > 0 ? ((fee + feeVat) / sales) * 100 : 0;
 
-  // 상품별 집계
-  const byProduct = new Map<string, { name: string; qty: number; sales: number; fee: number }>();
+  /**
+   * 원가 장부(costs.json) — 등록 시 sellerProductId 키로 적힌다(create 라우트). 매출 행은 vendorItemId·상품명만 주므로
+   * 키가 맞으면 키로, 아니면 **상품명 완전 일치**로만 맺는다. 🔴 못 맺으면 추정하지 않고 "원가 미입력"이다.
+   */
+  const costs = readCosts();
+  const costFor = (r: RevenueItem): CostEntry | null => {
+    const byKey = r.vendorItemId != null ? costs[String(r.vendorItemId)] : undefined;
+    if (byKey) return byKey;
+    const name = (r.productName ?? "").trim();
+    if (!name) return null;
+    return Object.values(costs).find((c) => (c.name ?? "").trim() === name) ?? null;
+  };
+
+  // 상품별 집계 — 실마진 = 정산금 − (매입가 + 셀러부담 배송비) × 수량
+  const byProduct = new Map<string, { name: string; qty: number; sales: number; fee: number; settle: number; cost: number | null }>();
   for (const r of rev.rows) {
     const key = String(r.vendorItemId ?? r.productName ?? "?");
     const cur = byProduct.get(key) ?? {
@@ -51,13 +65,22 @@ export default async function Profit() {
       qty: 0,
       sales: 0,
       fee: 0,
+      settle: 0,
+      cost: 0 as number | null,
     };
-    cur.qty += r.quantity ?? 0;
+    const qty = r.quantity ?? 0;
+    cur.qty += qty;
     cur.sales += r.saleAmount ?? (r.salePrice ?? 0) * (r.quantity ?? 1);
     cur.fee += (r.serviceFee ?? 0) + (r.serviceFeeVat ?? 0);
+    cur.settle += r.settlementAmount ?? 0;
+    const entry = costFor(r);
+    // 한 행이라도 원가를 모르면 그 상품의 실마진은 "미입력"이다 — 절반만 알고 합산하면 거짓 수익이 된다.
+    cur.cost = cur.cost == null || !entry ? null : cur.cost + (entry.cost + entry.shipping) * Math.max(qty, 1);
     byProduct.set(key, cur);
   }
   const products = [...byProduct.values()].sort((a, b) => b.sales - a.sales);
+  const knownProfit = products.filter((p) => p.cost != null);
+  const realMargin = knownProfit.reduce((n, p) => n + p.settle - (p.cost ?? 0), 0);
 
   return (
     <div className="space-y-6">
@@ -76,7 +99,12 @@ export default async function Profit() {
           tone="warn"
         />
         <Stat label="정산 예정" value={rev.error ? "—" : `${won(settle)}원`} tone="good" />
-        <Stat label="건수" value={rev.error ? "—" : rev.rows.length} />
+        <Stat
+          label="실마진(원가 아는 상품)"
+          value={rev.error || knownProfit.length === 0 ? "—" : `${won(realMargin)}원`}
+          sub={knownProfit.length === 0 ? "원가 장부와 맺힌 상품이 없습니다" : `${knownProfit.length}/${products.length}개 상품 · 정산금 − 매입가·배송비`}
+          tone={realMargin < 0 ? "danger" : "good"}
+        />
       </section>
 
       <LoadState
@@ -90,7 +118,7 @@ export default async function Profit() {
           title="상품별 매출 · 수수료"
           right={<span className="text-xs text-neutral-500">원가를 넣으면 실마진이 계산됩니다</span>}
         >
-          <Table head={["상품", "수량", "매출", "수수료", "수수료율", "매출-수수료"]}>
+          <Table head={["상품", "수량", "매출", "수수료", "수수료율", "매출-수수료", "원가", "실마진"]}>
             {products.map((p) => (
               <tr key={p.name}>
                 <td className="max-w-72 truncate px-4 py-2.5">{p.name}</td>
@@ -104,6 +132,12 @@ export default async function Profit() {
                 </td>
                 <td className="px-4 py-2.5 text-right font-semibold tabular-nums">
                   {won(p.sales - p.fee)}
+                </td>
+                <td className="px-4 py-2.5 text-right tabular-nums text-xs text-neutral-500">
+                  {p.cost == null ? "미입력" : won(p.cost)}
+                </td>
+                <td className={`px-4 py-2.5 text-right font-semibold tabular-nums ${p.cost != null && p.settle - p.cost < 0 ? "text-red-600 dark:text-red-400" : ""}`}>
+                  {p.cost == null ? <span className="font-normal text-xs text-neutral-400">계산 불가</span> : won(p.settle - p.cost)}
                 </td>
               </tr>
             ))}
@@ -161,10 +195,11 @@ export default async function Profit() {
       </Card>
 
       <section className="rounded-xl border border-dashed border-neutral-300 p-4 text-sm dark:border-neutral-700">
-        <h2 className="font-semibold">다음에 붙일 것</h2>
+        <h2 className="font-semibold">실마진이 어떻게 나오나</h2>
         <ul className="mt-2 space-y-1 text-neutral-600 dark:text-neutral-400">
-          <li>· 원가 1회 입력 → 상품별 <b>실마진</b> 상시 표시</li>
-          <li>· 적자 상품 자동 감지 (반품비 반영)</li>
+          <li>· 실마진 = 쿠팡 정산금(settlementAmount) − (매입가 + 셀러부담 배송비) × 수량 — 원가는 등록 시 자동 기록된 장부(costs.json)에서 옵니다</li>
+          <li>· 장부와 못 맺은 상품은 <b>추정하지 않고</b> &ldquo;계산 불가&rdquo;로 둡니다 — 주문·배송 화면에서 원가를 넣으면 다음 조회부터 잡힙니다</li>
+          <li>· 반품비 반영 적자 감지는 실반품이 생긴 뒤 붙입니다(표본 0건)</li>
         </ul>
         <p className="mt-2 text-xs text-neutral-500">
           여기서 나오는 <b>실제 수수료율</b>이 소싱 탐색기의 가정값(10.9% 상한)을 대체합니다 — 실측이

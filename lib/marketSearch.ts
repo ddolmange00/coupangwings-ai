@@ -610,6 +610,22 @@ export class BrightDataPilotBudget {
   }
 }
 
+/**
+ * Bright Data 무료 크레딧을 **이달 남은 날수로 나눈 하루 몫**. 배치가 이 안에서만 쓰면 월 5,000 을 넘지 않는다.
+ *
+ * 🔴 왜 필요한가: 시세·대조 배치를 매일 다시 켜면서(2026-09-05) 하루 300건씩 쓰면 16일 만에 무료 한도가
+ *    끝나고 나머지 보름은 다나와(10초 간격)로만 돈다. 남은 크레딧을 날수로 나눠 배분하면 월말까지 고르게 간다.
+ *    설정이 없으면 0 — 호출부가 다나와 폴백 상한을 따로 둔다.
+ */
+export function brightDataAllowance(now = new Date()): { configured: boolean; remaining: number; perDay: number; daysLeft: number } {
+  const settings = env();
+  const configured = Boolean(settings.BRIGHTDATA_API_KEY && settings.BRIGHTDATA_SERP_ZONE);
+  const { remaining } = new BrightDataPilotBudget(undefined, undefined, () => now).peek();
+  const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const daysLeft = Math.max(1, lastDay - now.getDate() + 1);
+  return { configured, remaining, perDay: configured ? Math.floor(remaining / daysLeft) : 0, daysLeft };
+}
+
 export async function runMarketProviderWaterfall(
   providers: MarketProvider[],
   minimumSamples = MIN_MARKET_SAMPLES,

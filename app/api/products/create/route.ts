@@ -133,10 +133,23 @@ export async function POST(req: Request) {
       if (r.missing.length) {
         return Response.json({ error: `초안에 없는 것이 있습니다 — ${r.missing.join(" / ")}` }, { status: 409 });
       }
-      fromDraft = { html: r.html, heroImage: r.heroImage, detailImages: r.detailImages, spec: r.spec, summary: r.summary };
+      /**
+       * 🔴 **승인 안 한 초안은 나가지 않는다(fail-closed).** 예전에는 경고 문구만 남기고 통과시켰다 —
+       *    그 상태로 자동화를 더 붙이면 AI 가 만든 상세페이지가 사람 손을 거치지 않고 쿠팡에 올라간다
+       *    (HANDOFF-sourcing-automation §3-①, 대표님 승인 설계 "3층 사람 승인 = 등록 직전 1회").
+       *    초안 없이 오는 수동 등록 경로는 그대로 열어 둔다 — 실등록 0건인 지금 그 경로가 유일한 검증 수단이다.
+       */
       if (draft.status !== "approved") {
-        notes.push(`초안 상태가 '${draft.status}' 입니다 — 사람이 승인한 것이 아닙니다`);
+        return Response.json(
+          {
+            error: `초안 상태가 '${draft.status}' 입니다 — 사람이 승인한 초안만 등록합니다. 승인 대기 화면(/sourcing/drafts)에서 승인한 뒤 다시 시도하십시오.`,
+            field: "draftStatus",
+            draftStatus: draft.status,
+          },
+          { status: 409 },
+        );
       }
+      fromDraft = { html: r.html, heroImage: r.heroImage, detailImages: r.detailImages, spec: r.spec, summary: r.summary };
     } finally {
       database.close();
     }

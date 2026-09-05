@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { supplyDetail, detailImages, isUsableModel } from "@/lib/domeggook";
 import { extractSpec } from "@/lib/vision";
-import { buildDetailHtml, pickDetailImages } from "@/lib/detailPage";
+import { buildDetailHtml, pickDetailImages, type ProductSpec } from "@/lib/detailPage";
 import { coupangGet } from "@/lib/coupang";
 import { predictCategory } from "@/lib/coupangOps";
 import { calcMargin, grade } from "@/lib/margin";
@@ -53,7 +53,63 @@ export async function GET(req: NextRequest) {
   const requestedCategory = req.nextUrl.searchParams.get("category")?.trim() ?? "";
   // dome(사입)과 supply(위탁)는 조회 결과·가격 필드가 다르다 — 소싱 화면이 알려준 대로 조회한다
   const market = req.nextUrl.searchParams.get("market") === "dome" ? ("dome" as const) : ("supply" as const);
+  const draftId = req.nextUrl.searchParams.get("draftId")?.trim() ?? "";
   if (!no) return Response.json({ error: "도매꾹 상품번호(no)가 필요합니다" }, { status: 400 });
+
+  /**
+   * 🔴 초안이 있으면 **초안이 재료다.** 검수한 사양·사진·문장을 그대로 화면에 올리고 등록(create)도
+   *    같은 초안을 읽는다 — 화면이 비전을 다시 돌리면 검수한 것과 다른 상세페이지를 보게 된다.
+   *    (실측 2026-09-05: create 라우트는 draftId 를 받는데 화면이 보낸 적이 없어 초안 경로가 끊겨 있었다.)
+   */
+  let draftInfo: {
+    id: string;
+    status: string;
+    keyword: string;
+    priceMid: number;
+    priceLow: number;
+    priceHigh: number;
+    priceBasis: string;
+    marginRate: number | null;
+    reviewNotes: string | null;
+    spec: ProductSpec;
+    summary: string | null;
+    images: string[];
+    html: string;
+    missing: string[];
+  } | null = null;
+  if (draftId) {
+    const { DatabaseSync } = await import("node:sqlite");
+    const { dataPath } = await import("@/lib/paths");
+    const { readDraft } = await import("@/lib/productDraft");
+    const { renderDraft } = await import("@/lib/draftRender");
+    const database = new DatabaseSync(dataPath("sourcing.db"));
+    try {
+      const draft = readDraft(database, draftId);
+      if (!draft) return Response.json({ error: `초안을 찾을 수 없습니다 — ${draftId}` }, { status: 404 });
+      if (draft.supplyNo !== no) {
+        return Response.json({ error: `초안(${draft.supplyNo})과 상품번호(${no})가 다릅니다` }, { status: 400 });
+      }
+      const rendered = renderDraft(draft);
+      draftInfo = {
+        id: draft.id,
+        status: draft.status,
+        keyword: draft.keyword,
+        priceMid: draft.price.mid,
+        priceLow: draft.price.low,
+        priceHigh: draft.price.high,
+        priceBasis: draft.priceBasis,
+        marginRate: draft.marginRate,
+        reviewNotes: draft.reviewNotes,
+        spec: rendered.spec,
+        summary: rendered.summary,
+        images: rendered.detailImages,
+        html: rendered.html,
+        missing: rendered.missing,
+      };
+    } finally {
+      database.close();
+    }
+  }
 
   // 1. 도매꾹 상세
   const detail = await supplyDetail(no, market);
@@ -64,8 +120,11 @@ export async function GET(req: NextRequest) {
   const imgs = await detailImages(no, market);
   const images = imgs.ok ? imgs.data : [];
 
-  // 3. 비전 추출 — 도매꾹이 안 주는 모델명·브랜드·KC 를 이미지에서 읽는다
-  const vision = await extractSpec(images);
+  // 3. 비전 추출 — 도매꾹이 안 주는 모델명·브랜드·KC 를 이미지에서 읽는다.
+  //    초안이 있으면 초안이 이미 읽어 둔 사양을 쓰고 비전은 돌리지 않는다(같은 값을 두 번 읽지 않는다).
+  const vision = draftInfo
+    ? ({ ok: true, data: { spec: draftInfo.spec, summary: draftInfo.summary ?? undefined, highlights: undefined, missing: [], engine: "draft", model: draftInfo.id } } as const)
+    : await extractSpec(images);
   const spec = vision.ok ? vision.data.spec : {};
   const title = detail.data.title;
 
@@ -122,19 +181,23 @@ export async function GET(req: NextRequest) {
 
   // 6. 상세페이지 HTML — 편집 없이 그대로 등록했을 때의 기준값.
   //    화면은 사용자가 고른 이미지·요약으로 같은 순수함수를 다시 돌려 미리보기를 만든다.
-  const selectedImages = pickDetailImages(images);
-  const html = buildDetailHtml({
-    title,
-    heroImage: detail.data.thumbOriginal,
-    detailImages: selectedImages,
-    spec,
-    summary: vision.ok ? vision.data.summary : undefined,
-    highlights: vision.ok ? vision.data.highlights : undefined,
-  });
+  // 초안이 있으면 초안이 고른 사진과 초안이 만든 HTML 이 기준값이다 — 등록(create)도 같은 것을 쓴다.
+  const selectedImages = draftInfo ? draftInfo.images : pickDetailImages(images);
+  const html = draftInfo
+    ? draftInfo.html
+    : buildDetailHtml({
+        title,
+        heroImage: detail.data.thumbOriginal,
+        detailImages: selectedImages,
+        spec,
+        summary: vision.ok ? vision.data.summary : undefined,
+        highlights: vision.ok ? vision.data.highlights : undefined,
+      });
 
   // 7. 마진 — 매입가는 시장 구분에 따라 다르다(위탁=priceSupply, 사입=priceDome)
   const costPrice = market === "dome" ? detail.data.priceDome : detail.data.priceSupply;
-  const sell = detail.data.resaleMinimum;
+  // 판매가는 초안(시세 근거)이 있으면 그 권장가, 없으면 도매꾹 최소재판매가(10% 상품만 있음)다.
+  const sell = draftInfo ? draftInfo.priceMid : detail.data.resaleMinimum;
   const margin =
     sell
       ? (() => {
@@ -158,6 +221,10 @@ export async function GET(req: NextRequest) {
   if (!detail.data.imageReusable)
     blockers.push("공급사가 상세이미지의 외부 마켓 사용을 허용하지 않았습니다 — 자체 촬영 이미지가 필요합니다");
   if (!sell) blockers.push("최소 재판매가 없음 — 판매가를 직접 정해야 합니다");
+  if (draftInfo && draftInfo.status !== "approved") {
+    blockers.push(`초안 상태가 '${draftInfo.status}' — 승인 대기 화면에서 승인해야 등록됩니다`);
+  }
+  for (const m of draftInfo?.missing ?? []) blockers.push(`초안 부족: ${m}`);
   if (!isUsableModel(detail.data.model) && !spec.modelNo)
     blockers.push("모델명 확보 실패 — 쿠팡 필수 항목입니다");
   if (detail.data.inventory <= 0)
@@ -172,6 +239,18 @@ export async function GET(req: NextRequest) {
     no,
     market,
     title,
+    /** 초안 경로일 때만. 화면은 이 값으로 "검수한 초안 기준" 배너와 권장가를 채운다. */
+    draft: draftInfo
+      ? {
+          id: draftInfo.id,
+          status: draftInfo.status,
+          keyword: draftInfo.keyword,
+          price: { low: draftInfo.priceLow, mid: draftInfo.priceMid, high: draftInfo.priceHigh },
+          priceBasis: draftInfo.priceBasis,
+          marginRate: draftInfo.marginRate,
+          reviewNotes: draftInfo.reviewNotes,
+        }
+      : null,
     /** 이 응답의 메타가 어느 카테고리 기준인지 — 화면이 그대로 등록에 쓴다 */
     categoryCode: categoryCode || null,
     predictedCategory,

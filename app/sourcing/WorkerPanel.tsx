@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from "react";
 const STATIONS = [
   { key: "keywords", emoji: "🔍", label: "수요 조사", desc: "네이버 검색량 수집" },
   { key: "category", emoji: "🧠", label: "상품성 분류", desc: "AI가 상품 키워드만 골라냄" },
+  { key: "bids", emoji: "💰", label: "클릭단가 수집", desc: "광고주가 내는 클릭 단가" },
   { key: "watchlist", emoji: "🎯", label: "후보 선별", desc: "검색량·경쟁 게이트" },
   { key: "supply", emoji: "📦", label: "공급 확인", desc: "도매꾹 매입처 탐색" },
   { key: "market", emoji: "💹", label: "시장가 조사", desc: "실판매가 수집" },
@@ -23,6 +24,7 @@ const STATIONS = [
 const PHASE_VERB: Record<string, string> = {
   keywords: "검색량을 세는 중",
   category: "상품 키워드를 고르는 중",
+  bids: "광고 클릭단가를 재는 중",
   watchlist: "후보를 거르는 중",
   supply: "매입처를 찾는 중",
   market: "시장가를 재는 중",

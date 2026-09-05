@@ -95,24 +95,29 @@ export async function doubtBand<T extends BandItem>(
   const suspect: { item: T; why: string }[] = [];
   const failures: string[] = [];
 
-  const results = await Promise.all(
-    pool.map(async (item) => {
-      const user = [
-        `내 상품: ${supplyTitle}`,
-        `후보: ${item.title} — ${won(item.price)}원`,
-        "",
-        "같은 값을 매겨도 되는 상품입니까?",
-        "형식(두 줄, 다른 말 없이):",
-        "SAME: YES 또는 NO",
-        "WHY: <NO 일 때만. 무엇이 다른지 한 마디>",
-      ].join("\n");
-      try {
-        return { item, raw: await deps.ask(BAND_SYSTEM, user), error: null as string | null };
-      } catch (error) {
-        return { item, raw: "", error: error instanceof Error ? error.message : String(error) };
-      }
-    }),
-  );
+  /**
+   * 🔴 **한 건씩 차례로** 묻는다 — 동시에 던지지 않는다.
+   *    Ollama 는 요청을 한 줄로 세워 처리하므로 4건을 동시에 던지면 넷이 **한 타임아웃 창을 나눠 쓴다.**
+   *    실측(2026-09-05 실 DB 소싱): 비전 판독 뒤 텍스트 모델이 다시 적재되는 10~20초까지 겹쳐
+   *    30초 창 안에 넷 다 끝나지 못해 **4/4 타임아웃**, 밴드 검사 결과 0건. 차례로 물으면 창이 건마다 새로 열린다.
+   */
+  const results: { item: T; raw: string; error: string | null }[] = [];
+  for (const item of pool) {
+    const user = [
+      `내 상품: ${supplyTitle}`,
+      `후보: ${item.title} — ${won(item.price)}원`,
+      "",
+      "같은 값을 매겨도 되는 상품입니까?",
+      "형식(두 줄, 다른 말 없이):",
+      "SAME: YES 또는 NO",
+      "WHY: <NO 일 때만. 무엇이 다른지 한 마디>",
+    ].join("\n");
+    try {
+      results.push({ item, raw: await deps.ask(BAND_SYSTEM, user), error: null });
+    } catch (error) {
+      results.push({ item, raw: "", error: error instanceof Error ? error.message : String(error) });
+    }
+  }
 
   for (const r of results) {
     if (r.error) {

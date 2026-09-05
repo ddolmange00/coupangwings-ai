@@ -1,3 +1,4 @@
+import type { ProductSpec } from "./detailPage.ts";
 import type { DraftSection, ProductDraft } from "./productDraft.ts";
 
 /**
@@ -32,6 +33,13 @@ export interface CopyFacts {
    * (lib/detailPage.ts classifyDetailImages). 🔴 사용권이 없으면 호출부가 빈 배열을 넘긴다 — 여기서 판단하지 않는다.
    */
   detailImages: string[];
+  /**
+   * 공급사 상세 이미지에서 **비전 모델이 읽은** 사양(lib/vision.ts). 도매꾹 API 는 모델명을 '상세페이지 참조'로만 주고
+   * 브랜드·KC·규격을 아예 안 준다 — 그 값들은 이미지 안에만 있다. 🔴 이게 없으면 초안에 모델명이 없어
+   * 등록 게이트(모델명 필수)를 영원히 못 넘는다(실측 2026-09-05: 초안 3건 전부 모델명 부재).
+   * null = 판독 안 함/실패. 값은 원문 이미지에서 온 사실이라 from:"supply" 로 싣되 출처를 조각에 남긴다.
+   */
+  visionSpec?: ProductSpec | null;
 }
 
 export interface CopyDeps {
@@ -111,6 +119,30 @@ export function factSections(draft: ProductDraft, facts: CopyFacts): DraftSectio
   if (real(facts.country)) specData["원산지"] = facts.country;
   if (real(facts.manufacturer)) specData["제조"] = facts.manufacturer;
   if (real(facts.model)) specData["모델"] = facts.model!;
+  /**
+   * 🔴 이미지 판독값은 **API 가 못 준 칸만** 채운다(API 원문이 우선 — 판독은 읽기 오류가 있을 수 있다).
+   *    라벨은 lib/draftRender.ts SPEC_MAP 과 짝이다 — 여기서 이름을 바꾸면 등록 사양(ProductSpec)에 안 실린다.
+   */
+  const vision = facts.visionSpec ?? null;
+  const fromImage: string[] = [];
+  const fill = (label: string, value: string | undefined) => {
+    if (!real(value) || specData[label]) return;
+    specData[label] = value!.trim();
+    fromImage.push(label);
+  };
+  if (vision) {
+    fill("모델", vision.modelNo);
+    fill("브랜드", vision.brand);
+    fill("KC", vision.kcCert);
+    fill("재질", vision.material);
+    fill("색상", vision.color);
+    fill("전원", vision.power);
+    fill("크기", vision.size);
+    fill("무게", vision.weight);
+    fill("원산지", vision.madeIn);
+    fill("제조", vision.maker);
+    if (fromImage.length) specData["출처"] = `이미지 판독: ${fromImage.join("·")}`;
+  }
   const specLines = Object.entries(specData).map(([k, v]) => `${k} · ${v}`);
   if (specLines.length) {
     sections.push({

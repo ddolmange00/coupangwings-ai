@@ -16,10 +16,7 @@ process.env.KAIBRA_DATA_DIR = path.join(root, "data");
 
 const { runSourcing, pickKeywords } = await import("../lib/sourcingRun.ts");
 const { ensureSourcingSchema } = await import("../lib/sourcingSchema.ts");
-const { realProductDeps } = await import("./productDeps.mjs");
-const dome = await import("../lib/domeggook.ts");
-const { llmChat } = await import("../lib/llm.ts");
-const { doubtBand } = await import("../lib/matchAdjudicator.ts");
+const { realRunDeps } = await import("../lib/sourcingDeps.ts");
 
 const args = process.argv.slice(2);
 const takeAt = args.indexOf("--take");
@@ -39,27 +36,7 @@ if (!keywords.length) {
 if (autoN) console.log(`자동 선택: ${keywords.join(" · ")}
 `);
 
-const deps = {
-  ...(await realProductDeps()),
-  detailImages: async (no, market) => {
-    const r = await dome.detailImages(no, market);
-    if (!r.ok) throw new Error(r.reason);
-    return r.data;
-  },
-  write: async (system, user) => {
-    const r = await llmChat(system, [{ role: "user", content: user }], { numPredict: 300, temperature: 0.2, timeoutMs: 45_000 });
-    return r.text;
-  },
-  doubtBand: async (title, samples) => {
-    const d = await doubtBand(title, samples, {
-      ask: async (system, user) => {
-        const r = await llmChat(system, [{ role: "user", content: user }], { numPredict: 120, temperature: 0, timeoutMs: 30_000 });
-        return r.text;
-      },
-    });
-    return { suspect: d.suspect, failures: d.failures };
-  },
-};
+const deps = await realRunDeps();
 
 /** 같은 공급사의 공통 배너를 가리려면 키워드를 넘어 누적해야 한다. */
 const seenImages = [];

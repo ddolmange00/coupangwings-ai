@@ -69,10 +69,15 @@ export interface SourcingPipelineDeps {
 
 export interface SourcingPipelineOptions {
   /**
-   * 상품·가격 단계는 사용자가 최종 키워드를 고른 뒤에만 실행한다.
-   * 기존 명시적 전체 파이프라인 호출은 기본값(true)으로 호환한다.
+   * 공급·시세·대조 단계까지 돌릴 것인가. 기본 true.
+   * 🔴 2026-08-28~09-05 동안 자동 수집이 false 로 돌아 supply_daily·market_price 가 하루 1행으로 말랐다
+   *    (온디맨드로 미룬다는 설계였지만 온디맨드를 부르는 자동화가 없었다). 지금은 예산 상한과 함께 켠다.
    */
   includeProductEnrichment?: boolean;
+  /** 시세 배치 키워드 상한 — 호출부가 Bright Data 하루 몫에서 계산한다(brightDataAllowance). */
+  marketLimit?: number;
+  /** 상품 대조 배치 키워드 상한 — 키워드당 최대 6건 × 제목 검색 1~7콜이라 작게 둔다. */
+  matchLimit?: number;
 }
 
 export const defaultSourcingPipelineDeps: SourcingPipelineDeps = {
@@ -367,7 +372,7 @@ export function segmentMarketItems(items: ShopItem[]): MarketSegmentDraft[] {
   }));
 }
 
-function confirmedTargets(db: DatabaseSync, snapshotDate: string): { keyword: string; base_qc: number }[] {
+function confirmedTargets(db: DatabaseSync, snapshotDate: string, limit = MARKET_KEYWORD_LIMIT): { keyword: string; base_qc: number }[] {
   // 시장가 배치도 전량 스윕 금지 — 부적합 제외·오늘 수집분 스킵·회당 상한(supplyTargets 주석 참조)
   return db.prepare(
     `SELECT keyword,base_qc FROM watchlist w
@@ -379,7 +384,7 @@ function confirmedTargets(db: DatabaseSync, snapshotDate: string): { keyword: st
        )
      ORDER BY base_qc DESC
      LIMIT @limit`,
-  ).all({ date: snapshotDate, limit: MARKET_KEYWORD_LIMIT }) as unknown as {
+  ).all({ date: snapshotDate, limit }) as unknown as {
     keyword: string;
     base_qc: number;
   }[];
@@ -545,8 +550,9 @@ export async function collectMarketStage(
   snapshotDate: string,
   deps: SourcingPipelineDeps = defaultSourcingPipelineDeps,
   emit?: Emit,
+  limit = MARKET_KEYWORD_LIMIT,
 ): Promise<StageResult> {
-  const targets = confirmedTargets(db, snapshotDate);
+  const targets = confirmedTargets(db, snapshotDate, Math.max(0, Math.min(limit, MARKET_KEYWORD_LIMIT)));
   const runId = beginRun(db, "market", snapshotDate, targets.length, deps.now());
   let done = 0;
   let failed = 0;
@@ -642,7 +648,7 @@ export function persistProductMatchRow(db: DatabaseSync, row: ProductMatchRow): 
   );
 }
 
-function matchTargets(db: DatabaseSync, snapshotDate: string): { keyword: string }[] {
+function matchTargets(db: DatabaseSync, snapshotDate: string, limit = MATCH_KEYWORD_LIMIT): { keyword: string }[] {
   // 비상품·소싱 부적합 판정 키워드는 대조 예산(회당 LIMIT)에서 뺀다 — 아반떼류에
   // 도매꾹·시장가 호출을 태우면 그만큼 진짜 후보의 매칭이 늦어진다(2026-08-26).
   // 분류 테이블이 없는 DB(부분 파이프라인 테스트 등)에선 이 필터만 생략한다.
@@ -666,7 +672,7 @@ function matchTargets(db: DatabaseSync, snapshotDate: string): { keyword: string
        SELECT 1 FROM product_match pm WHERE pm.keyword=w.keyword AND pm.matched_date=@date
      ) THEN 1 ELSE 0 END,w.base_qc DESC
      LIMIT @limit`,
-  ).all({ date: snapshotDate, limit: MATCH_KEYWORD_LIMIT }) as unknown as { keyword: string }[];
+  ).all({ date: snapshotDate, limit }) as unknown as { keyword: string }[];
 }
 
 export async function collectMatchStage(
@@ -674,8 +680,9 @@ export async function collectMatchStage(
   snapshotDate: string,
   deps: SourcingPipelineDeps = defaultSourcingPipelineDeps,
   emit?: Emit,
+  limit = MATCH_KEYWORD_LIMIT,
 ): Promise<StageResult> {
-  return runMatchStage(db, matchTargets(db, snapshotDate), snapshotDate, deps, emit);
+  return runMatchStage(db, matchTargets(db, snapshotDate, Math.max(0, Math.min(limit, MATCH_KEYWORD_LIMIT))), snapshotDate, deps, emit);
 }
 
 /**
@@ -1048,8 +1055,8 @@ export async function runSourcingPipeline(
 
   if (includeProductEnrichment) {
     results.push(await collectSupplyStage(db, snapshotDate, deps, emit));
-    results.push(await collectMarketStage(db, snapshotDate, deps, emit));
-    results.push(await collectMatchStage(db, snapshotDate, deps, emit));
+    results.push(await collectMarketStage(db, snapshotDate, deps, emit, options.marketLimit ?? MARKET_KEYWORD_LIMIT));
+    results.push(await collectMatchStage(db, snapshotDate, deps, emit, options.matchLimit ?? MATCH_KEYWORD_LIMIT));
   }
 
   const signalRun = beginRun(db, "signals", snapshotDate, 1, deps.now());

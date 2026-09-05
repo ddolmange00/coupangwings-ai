@@ -16,6 +16,26 @@ export const dynamic = "force-dynamic";
  */
 const MAX_BYTES = 15 * 1024 * 1024;
 
+/**
+ * 🔴 도매꾹 CDN 은 상세 이미지를 `Content-Type: application/octet-stream` 으로 준다
+ *    (실측 2026-09-05: cdn1.domeggook.com …_img_760?hash= → octet-stream, 실제 바이트는 JPEG).
+ *    헤더만 믿고 415 로 거부하면 승인대기 화면의 초안 사진이 전부 깨진다. 헤더가 이미지가 아니면 **바이트 서명**으로 판정한다.
+ */
+function sniffImageType(buf: Buffer): string | null {
+  if (buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
+  if (buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+  if (buf.subarray(0, 4).toString("latin1") === "GIF8") return "image/gif";
+  if (buf.subarray(0, 4).toString("latin1") === "RIFF" && buf.subarray(8, 12).toString("latin1") === "WEBP") return "image/webp";
+  if (buf.subarray(4, 8).toString("latin1") === "ftyp") {
+    const brand = buf.subarray(8, 12).toString("latin1");
+    if (brand.startsWith("avi")) return "image/avif";
+    if (brand.startsWith("hei") || brand.startsWith("mif")) return "image/heif";
+  }
+  if (buf[0] === 0x42 && buf[1] === 0x4d) return "image/bmp";
+  return null;
+}
+
 function isPrivateIp(ip: string): boolean {
   if (net.isIPv6(ip)) {
     const low = ip.toLowerCase();
@@ -72,12 +92,13 @@ export async function GET(req: NextRequest) {
       signal: AbortSignal.timeout(15_000),
     });
     if (!res.ok) return new Response(`원본 응답 ${res.status}`, { status: 502 });
-    const type = res.headers.get("content-type") ?? "";
-    if (!type.startsWith("image/")) {
-      return new Response(`이미지가 아닙니다 (${type || "content-type 없음"})`, { status: 415 });
-    }
+    const declared = (res.headers.get("content-type") ?? "").split(";")[0].trim();
     const buf = Buffer.from(await res.arrayBuffer());
     if (buf.byteLength > MAX_BYTES) return new Response("이미지가 너무 큽니다", { status: 413 });
+    const type = declared.startsWith("image/") ? declared : sniffImageType(buf);
+    if (!type) {
+      return new Response(`이미지가 아닙니다 (${declared || "content-type 없음"})`, { status: 415 });
+    }
     return new Response(new Uint8Array(buf), {
       headers: {
         "Content-Type": type,

@@ -1,10 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
 import { buildSections, type CopyDeps, type CopyFacts } from "./draftCopy.ts";
-import { classifyDetailImages, sharedImages } from "./detailPage.ts";
+import { classifyDetailImages, sharedImages, type ProductSpec } from "./detailPage.ts";
 import { renderDraft } from "./draftRender.ts";
-import { draftFrom, recordReview, saveDraft, saveSections, type ProductDraft } from "./productDraft.ts";
+import { draftFrom, readDraft, recordReview, saveDraft, saveSections, type ProductDraft } from "./productDraft.ts";
 import { reviewDraft, reviewNote, type DraftReview, type ReviewDeps } from "./draftReview.ts";
-import { keywordShape } from "./grade.ts";
+import { env } from "./env.ts";
+import { gradeKeyword, keywordShape } from "./grade.ts";
+import { calcMargin } from "./margin.ts";
+import { readMarketStats } from "./marketStats.ts";
 import type { ProductDetail, ProductDetailDeps } from "./productResolve.ts";
 import { classifyMarket, resolveProductDetail, resolveProducts } from "./productResolve.ts";
 
@@ -56,9 +59,39 @@ export interface RunResult {
   failures: string[];
 }
 
+/**
+ * 개당 **절대 이익 하한**(원). 마진율만 보면 120원짜리를 160원에 팔아 "10%" 가 나온다 — 한 건에 16원 남기는 장사다.
+ * 🔴 [가정] 기본 1,000원 = 주문 1건에 드는 손품(송장·CS·검수 약 6분) × 2026 최저시급 10,320원 ≈ 1,032원.
+ *    표본으로 잰 값이 아니다 — `.env` `SOURCING_MIN_PROFIT_KRW` 로 바꾼다(실주문 원가가 쌓이면 실측으로 대체).
+ */
+export function minAbsProfitKrw(): number {
+  const v = Number(env().SOURCING_MIN_PROFIT_KRW);
+  return Number.isFinite(v) && v >= 0 ? v : 1_000;
+}
+
+/** 초안 가격(mid)에서의 개당 이익 — 판정기가 낸 값을 우선하고, 없으면 같은 산식(lib/margin.ts)으로 낸다. */
+export function unitProfit(detail: ProductDetail, draft: ProductDraft): number {
+  if (detail.margin && Number.isFinite(detail.margin.amount)) return detail.margin.amount;
+  // supplyCost 는 셀러 부담 배송비를 이미 더한 값이다(lib/productDraft.ts draftFrom) — 여기서 다시 더하지 않는다.
+  return calcMargin({ sellPrice: draft.price.mid, costPrice: draft.supplyCost, shippingFee: 0, shippingBearer: "C" }).margin;
+}
+
+/**
+ * 초안 하나를 얻기 위해 열어 볼 후보 수의 배수 — `take × OPEN_MULTIPLIER` 건까지 상세를 연다.
+ * 🔴 실측(2026-09-05 4회차, 실 DB): 열람 12건 중 10건이 이익 하한에 막혔다. 후보를 take 건만 열고 끝내면
+ *    키워드 대부분이 초안 0으로 끝난다 — 막힌 후보는 건너뛰고 **초안이 take 건 될 때까지** 다음 후보를 연다.
+ *    상한을 두는 이유: 후보 한 건 여는 데 상세 조회 + 시세 검색(Bright Data 1건) ≈ 15~30초다.
+ */
+export const OPEN_MULTIPLIER = 3;
+
 export interface RunDeps extends ProductDetailDeps, CopyDeps {
   /** 공급사 상세설명의 이미지. 없으면 사진 없는 초안이 된다. */
   detailImages: (no: string, market: "supply" | "dome") => Promise<string[]>;
+  /**
+   * 상세 이미지에서 사양(모델명·브랜드·KC·규격)을 읽는다(lib/vision.ts). 선택 — 없으면 API 원문 사양만 싣는다.
+   * 🔴 있어야 초안이 등록 게이트(모델명 필수)를 넘는다. 실패는 failures 로 올리고 초안은 산다.
+   */
+  extractSpec?: (imageUrls: string[]) => Promise<{ ok: true; spec: ProductSpec } | { ok: false; reason: string }>;
   /**
    * 밴드에 형태가 다른 것이 섞였는지 LLM 에게 묻는다(선택).
    * 없으면 그 검사만 건너뛴다 — 검수 전체가 죽지 않는다.
@@ -71,6 +104,8 @@ export interface RunInput {
   /** 상세까지 열 개수. 상세 한 건이 비싸므로 기본을 작게 둔다. */
   take?: number;
   minMarginRate?: number;
+  /** 개당 절대 이익 하한(원). 기본은 minAbsProfitKrw()(.env SOURCING_MIN_PROFIT_KRW, 없으면 1,000). 수동 실행·검증에서 바꾼다. */
+  minProfitKrw?: number;
   /** 이미 본 상품의 이미지들 — 공급사 공통 배너를 가리는 데 쓴다(호출부가 누적해 넘긴다). */
   seenImages?: { no: string; urls: string[] }[];
 }
@@ -78,8 +113,10 @@ export interface RunInput {
 function factsFrom(
   detail: ProductDetail,
   images: { main: string | null; detail: string[] },
+  visionSpec: ProductSpec | null = null,
 ): CopyFacts {
   return {
+    visionSpec,
     optionCount: detail.listing?.optionCount ?? 1,
     country: detail.listing?.country ?? "",
     manufacturer: detail.listing?.manufacturer ?? "",
@@ -94,6 +131,172 @@ function factsFrom(
   };
 }
 
+/**
+ * 🔴 **LLM 이 한 번 죽으면 그 실행에서는 다시 부르지 않는다.**
+ *    실측(2026-09-03): Ollama 가 `/api/chat` 에 무응답이라 카피 180초 + 밴드검사 180초씩
+ *    타임아웃을 기다렸다 — 상품 한 건에 6분이 그냥 날아간다. 죽은 줄 아는데 계속 부르는 것은
+ *    "매끄럽게"의 반대다. 한 번 실패하면 그 사실을 한 줄로 남기고 건너뛴다.
+ *    러너(runSourcing)와 재생성(rebuildDraft)이 같은 회로 차단기를 쓴다.
+ */
+function llmGuards(deps: RunDeps): { write: CopyDeps["write"]; doubtBand: RunDeps["doubtBand"] } {
+  let llmDead: string | null = null;
+  const write: CopyDeps["write"] = async (system, user) => {
+    if (llmDead) throw new Error(`LLM 을 건너뜁니다 — ${llmDead}`);
+    try {
+      return await deps.write(system, user);
+    } catch (error) {
+      llmDead = error instanceof Error ? error.message : String(error);
+      throw error;
+    }
+  };
+  const doubtBand: RunDeps["doubtBand"] = deps.doubtBand
+    ? async (title, samples) => {
+        if (llmDead) return { suspect: [], failures: [`LLM 을 건너뜁니다 — ${llmDead}`] };
+        const r = await deps.doubtBand!(title, samples);
+        // doubtBand 는 던지지 않고 failures 로 알린다 — 전부 실패면 LLM 이 죽은 것이다.
+        if (r.suspect.length === 0 && r.failures.length > 0) llmDead = r.failures[0];
+        return r;
+      }
+    : undefined;
+  return { write, doubtBand };
+}
+
+interface CompleteContext {
+  db: DatabaseSync;
+  /** 저장된 초안(id 가 있다) — 가격·근거는 이것을 쓴다 */
+  draft: ProductDraft;
+  /** 방금 조회한 상세 — 사실(분류·원산지·제조·배송·이미지 사용권)은 이것을 쓴다 */
+  detail: ProductDetail;
+  market: "supply" | "dome";
+  no: string;
+  title: string;
+  deps: RunDeps;
+  write: CopyDeps["write"];
+  doubtBand: RunDeps["doubtBand"];
+  /** 같은 실행에서 이미 본 상품의 이미지들 — 공급사 공통 배너를 가리는 데 쓴다 */
+  seen: { no: string; urls: string[] }[];
+  failures: string[];
+  step: RunStep;
+}
+
+/**
+ * 초안의 꼬리 — **사진 → 사양 판독 → 조각 → 렌더 → 검수 → 기록.**
+ * 러너(runSourcing)와 재생성(rebuildDraft)이 이 하나를 쓴다 — 두 경로가 다른 초안을 만들면 검수의 의미가 없다.
+ */
+async function completeDraft(ctx: CompleteContext): Promise<void> {
+  const { db, draft, detail, market, no, title, deps, seen, failures, step } = ctx;
+  const short = title.slice(0, 20);
+
+  /**
+   * 🔴 사용권이 없으면 사진을 아예 안 싣는다. 공급사가 허락하지 않은 이미지를 쓰면
+   *    저작권 문제이고, listing.blockers 가 이미 그 사유로 등록을 막는다.
+   */
+  let main: string | null = null;
+  let pictures: string[] = [];
+  let allUrls: string[] = [];
+  let imageNote = "이미지 사용권 없음";
+  if (detail.listing?.imageReusable) {
+    main = detail.listing.image ?? null;
+    try {
+      const urls = await deps.detailImages(no, market);
+      allUrls = urls;
+      seen.push({ no, urls });
+      const picked = classifyDetailImages(urls, sharedImages(seen));
+      pictures = picked.product;
+      imageNote = `사진 ${picked.product.length}장(원본 ${urls.length}장)`;
+    } catch (error) {
+      imageNote = `사진 조회 실패 — ${error instanceof Error ? error.message : String(error)}`;
+      failures.push(`${short} — ${imageNote}`);
+    }
+  }
+
+  /**
+   * 🔴 사양 판독 — 사진이 있을 때만(사용권 없는 이미지는 읽지도 않는다). 모델명이 여기서 나와야 등록이 된다.
+   *    원본 목록(allUrls) 전부를 넘긴다: 사양표는 대개 파일이 큰 하단 이미지에 있고, 어느 장인지는 비전 모듈이 고른다.
+   */
+  let visionSpec: ProductSpec | null = null;
+  let visionNote = "";
+  if (deps.extractSpec && allUrls.length) {
+    try {
+      const v = await deps.extractSpec(allUrls);
+      if (v.ok) {
+        visionSpec = v.spec;
+        const got = Object.entries(v.spec).filter(([k, val]) => k !== "extra" && typeof val === "string" && val.trim()).map(([k]) => k);
+        visionNote = got.length ? ` · 판독 ${got.join("/")}` : " · 판독 0항목";
+      } else {
+        visionNote = " · 판독 실패";
+        failures.push(`${short} — 사양 판독: ${v.reason}`);
+      }
+    } catch (error) {
+      visionNote = " · 판독 실패";
+      failures.push(`${short} — 사양 판독: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  // 🔴 카피가 실패해도 초안은 산다. 사실 조각만으로도 사람이 검토하고 손으로 쓸 수 있다.
+  const built = await buildSections(draft, factsFrom(detail, { main, detail: pictures }, visionSpec), {
+    write: ctx.write,
+  });
+  if (built.sections.length) saveSections(db, draft.id, built.sections);
+  if (built.reason) failures.push(`${short} — ${built.reason}`);
+
+  const withSections: ProductDraft = { ...draft, sections: built.sections };
+  const rendered = renderDraft(withSections);
+  step.draft = withSections;
+  step.missing = rendered.missing;
+
+  /**
+   * 🔴 **재료가 갖춰진 것과 팔 만한 것은 다르다.** 여기서 검수까지 돌려야 한 줄이 완성된다.
+   *    방금 조회한 값이 캐시에 있으므로 재조회 비용은 크지 않다.
+   *    검수를 뺐을 때 실측(2026-09-03): "등록 준비 완료" 2건의 마진이 -13.3%(역마진)와
+   *    +72%(리뷰 0건 짝이라 아무도 안 사는 값)였다 — 그대로 올렸으면 둘 다 손해다.
+   */
+  try {
+    const review = await reviewDraft(withSections, {
+      fetchSupply: async (supplyNo, source) => {
+        const m = source === "도매매" ? "supply" : "dome";
+        const r = await deps.supplyDetail(supplyNo, m);
+        if (!r.ok) throw new Error(r.reason);
+        const p = m === "supply" ? r.data.priceSupply : r.data.priceDome;
+        return {
+          alive: r.data.inventory > 0,
+          price: p > 0 ? p : null,
+          shipFee: r.data.shippingFee ?? null,
+          shipBearer: r.data.shippingBearer ?? null,
+        };
+      },
+      fetchMarket: async (t, anchor) => {
+        const r = await deps.searchMarket(t, anchor);
+        if (!r.ok) return null;
+        const rows = r.data.items
+          .filter((i) => i.price > 0)
+          .map((i) => ({
+            name: i.title, price: i.price, source: r.data.source, link: i.link,
+            rating: i.rating ?? null, reviewCount: i.reviewCount ?? null,
+          }));
+        const { confirmed, band } = classifyMarket(t, rows, 0, anchor);
+        if (confirmed) return { median: confirmed.row.price, sampleN: 1 };
+        return band ? { median: band.median, sampleN: band.samples.length } : null;
+      },
+      doubtBand: ctx.doubtBand,
+      now: deps.now,
+    });
+    step.review = review;
+    // 🔴 검수가 "확인 못 함"으로 남긴 것을 러너 요약으로 올린다. 검수는 조회 실패를
+    //    삼키도록 설계돼 있어서(죽지 않게) 여기서 안 올리면 조용히 사라진다.
+    for (const f of review.now.failures) failures.push(`${short} — 검수: ${f}`);
+    // 🔴 검수 결과를 초안에 기록한다. 다음에 열었을 때 왜 그런지 알 수 있어야 한다.
+    recordReview(db, draft.id, review.verdict === "drop" ? "dropped" : "ai_reviewed", reviewNote(review));
+  } catch (error) {
+    failures.push(`${short} — 검수 실패: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  const blocked = step.review?.verdict === "drop";
+  step.ok = rendered.missing.length === 0 && !blocked;
+  const verdictWord = blocked ? "검수가 접었습니다" : step.review?.verdict === "fix" ? "사람이 볼 것 있음" : "검수 통과";
+  step.note = `${imageNote}${visionNote} · 조각 ${built.sections.length}개 · 근거 ${draft.priceBasis} · ${verdictWord}${rendered.missing.length ? ` · 부족 ${rendered.missing.length}건` : ""}`;
+}
+
 export async function runSourcing(
   db: DatabaseSync,
   input: RunInput,
@@ -105,31 +308,7 @@ export async function runSourcing(
   const steps: RunStep[] = [];
   const failures: string[] = [];
 
-  /**
-   * 🔴 **LLM 이 한 번 죽으면 그 실행에서는 다시 부르지 않는다.**
-   *    실측(2026-09-03): Ollama 가 `/api/chat` 에 무응답이라 카피 180초 + 밴드검사 180초씩
-   *    타임아웃을 기다렸다 — 상품 한 건에 6분이 그냥 날아간다. 죽은 줄 아는데 계속 부르는 것은
-   *    "매끄럽게"의 반대다. 한 번 실패하면 그 사실을 한 줄로 남기고 건너뛴다.
-   */
-  let llmDead: string | null = null;
-  const guardedWrite: CopyDeps["write"] = async (system, user) => {
-    if (llmDead) throw new Error(`LLM 을 건너뜁니다 — ${llmDead}`);
-    try {
-      return await deps.write(system, user);
-    } catch (error) {
-      llmDead = error instanceof Error ? error.message : String(error);
-      throw error;
-    }
-  };
-  const guardedDoubt: RunDeps["doubtBand"] = deps.doubtBand
-    ? async (title, samples) => {
-        if (llmDead) return { suspect: [], failures: [`LLM 을 건너뜁니다 — ${llmDead}`] };
-        const r = await deps.doubtBand!(title, samples);
-        // doubtBand 는 던지지 않고 failures 로 알린다 — 전부 실패면 LLM 이 죽은 것이다.
-        if (r.suspect.length === 0 && r.failures.length > 0) llmDead = r.failures[0];
-        return r;
-      }
-    : undefined;
+  const { write: guardedWrite, doubtBand: guardedDoubt } = llmGuards(deps);
 
   const list = await resolveProducts(
     db,
@@ -141,7 +320,25 @@ export async function runSourcing(
   }
 
   let opened = 0;
-  for (const row of list.data.slice(0, take)) {
+  let draftedHere = 0;
+  let tried = 0;
+  const maxTries = Math.max(take, take * OPEN_MULTIPLIER);
+  /**
+   * 🔴 같은 제목의 초안은 한 번만 만든다. 실측(2026-09-06 자동 실행): 같은 공급사 상품이 번호만 다르게 두 번 올라와
+   *    "캠핑한상 접이식 테이블"·"월드온 A4 화일"이 각각 두 초안이 됐다 — 사람이 같은 것을 두 번 검토한다.
+   *    이미 살아 있는 초안(draft·ai_reviewed·approved)의 제목도 같은 잣대로 본다(다른 키워드로 또 잡히는 경우).
+   */
+  const normTitle = (t: string) => t.replace(/\s+/g, " ").trim().toLowerCase();
+  const liveTitles = new Set(
+    (db.prepare("SELECT title FROM product_draft WHERE status IN ('draft','ai_reviewed','approved')").all() as { title: string }[]).map((r) => normTitle(r.title)),
+  );
+  for (const row of list.data) {
+    if (draftedHere >= take || tried >= maxTries) break;
+    if (liveTitles.has(normTitle(row.title))) {
+      steps.push({ title: row.title, no: row.id.split(":")[1] ?? "", ok: false, note: "같은 제목의 초안이 이미 있습니다 — 건너뜀", draft: null, missing: [], review: null });
+      continue;
+    }
+    tried += 1;
     const [origin, no] = row.id.split(":");
     const market = origin === "supply" ? "supply" : "dome";
     const step: RunStep = { title: row.title, no, ok: false, note: "", draft: null, missing: [], review: null };
@@ -158,31 +355,20 @@ export async function runSourcing(
     }
     opened += 1;
 
-    const draft = draftFrom(detail.data, keyword);
+    // 🔴 초안의 시각도 실행의 시계(deps.now)를 따른다 — 검수·시도 기록·승인 대기함 출력이 같은 "오늘"을 봐야 한다.
+    const draft = draftFrom(detail.data, keyword, deps.now ?? (() => new Date()));
     if (!draft) {
       step.note = "초안 불가 — 살 곳이나 팔 값이 없습니다";
       continue;
     }
 
-    /**
-     * 🔴 사용권이 없으면 사진을 아예 안 싣는다. 공급사가 허락하지 않은 이미지를 쓰면
-     *    저작권 문제이고, listing.blockers 가 이미 그 사유로 등록을 막는다.
-     */
-    let main: string | null = null;
-    let pictures: string[] = [];
-    let imageNote = "이미지 사용권 없음";
-    if (detail.data.listing?.imageReusable) {
-      main = detail.data.listing.image ?? null;
-      try {
-        const urls = await deps.detailImages(no, market);
-        seen.push({ no, urls });
-        const picked = classifyDetailImages(urls, sharedImages(seen));
-        pictures = picked.product;
-        imageNote = `사진 ${picked.product.length}장(원본 ${urls.length}장)`;
-      } catch (error) {
-        imageNote = `사진 조회 실패 — ${error instanceof Error ? error.message : String(error)}`;
-        failures.push(`${row.title.slice(0, 20)} — ${imageNote}`);
-      }
+    // 🔴 절대 이익 하한 — 비율이 아니라 원이다. 여기서 막아야 사진·판독·문장에 시간을 안 쓴다.
+    const profit = unitProfit(detail.data, draft);
+    const floorKrw = input.minProfitKrw ?? minAbsProfitKrw();
+    if (profit < floorKrw) {
+      step.note = `초안 안 만듦 — 개당 이익 ${Math.round(profit).toLocaleString("ko-KR")}원 < 하한 ${floorKrw.toLocaleString("ko-KR")}원 (판매 ${draft.price.mid.toLocaleString("ko-KR")}원 · 매입 ${draft.supplyCost.toLocaleString("ko-KR")}원 배송비 포함)`;
+      failures.push(`${row.title.slice(0, 20)} — ${step.note}`);
+      continue;
     }
 
     const saved = saveDraft(db, draft);
@@ -190,69 +376,13 @@ export async function runSourcing(
       step.note = `저장 안 됨 — ${saved.reason}`;
       continue;
     }
+    draftedHere += 1;
+    liveTitles.add(normTitle(draft.title));
 
-    // 🔴 카피가 실패해도 초안은 산다. 사실 조각만으로도 사람이 검토하고 손으로 쓸 수 있다.
-    const built = await buildSections(draft, factsFrom(detail.data, { main, detail: pictures }), {
-      write: guardedWrite,
+    await completeDraft({
+      db, draft, detail: detail.data, market, no, title: row.title, deps,
+      write: guardedWrite, doubtBand: guardedDoubt, seen, failures, step,
     });
-    if (built.sections.length) saveSections(db, draft.id, built.sections);
-    if (built.reason) failures.push(`${row.title.slice(0, 20)} — ${built.reason}`);
-
-    const withSections: ProductDraft = { ...draft, sections: built.sections };
-    const rendered = renderDraft(withSections);
-    step.draft = withSections;
-    step.missing = rendered.missing;
-
-    /**
-     * 🔴 **재료가 갖춰진 것과 팔 만한 것은 다르다.** 여기서 검수까지 돌려야 한 줄이 완성된다.
-     *    방금 조회한 값이 캐시에 있으므로 재조회 비용은 크지 않다.
-     *    검수를 뺐을 때 실측(2026-09-03): "등록 준비 완료" 2건의 마진이 -13.3%(역마진)와
-     *    +72%(리뷰 0건 짝이라 아무도 안 사는 값)였다 — 그대로 올렸으면 둘 다 손해다.
-     */
-    try {
-      const review = await reviewDraft(withSections, {
-        fetchSupply: async (supplyNo, source) => {
-          const m = source === "도매매" ? "supply" : "dome";
-          const r = await deps.supplyDetail(supplyNo, m);
-          if (!r.ok) throw new Error(r.reason);
-          const p = m === "supply" ? r.data.priceSupply : r.data.priceDome;
-          return {
-            alive: r.data.inventory > 0,
-            price: p > 0 ? p : null,
-            shipFee: r.data.shippingFee ?? null,
-            shipBearer: r.data.shippingBearer ?? null,
-          };
-        },
-        fetchMarket: async (title, anchor) => {
-          const r = await deps.searchMarket(title, anchor);
-          if (!r.ok) return null;
-          const rows = r.data.items
-            .filter((i) => i.price > 0)
-            .map((i) => ({
-              name: i.title, price: i.price, source: r.data.source, link: i.link,
-              rating: i.rating ?? null, reviewCount: i.reviewCount ?? null,
-            }));
-          const { confirmed, band } = classifyMarket(title, rows, 0, anchor);
-          if (confirmed) return { median: confirmed.row.price, sampleN: 1 };
-          return band ? { median: band.median, sampleN: band.samples.length } : null;
-        },
-        doubtBand: guardedDoubt,
-        now: deps.now,
-      });
-      step.review = review;
-      // 🔴 검수가 "확인 못 함"으로 남긴 것을 러너 요약으로 올린다. 검수는 조회 실패를
-      //    삼키도록 설계돼 있어서(죽지 않게) 여기서 안 올리면 조용히 사라진다.
-      for (const f of review.now.failures) failures.push(`${row.title.slice(0, 20)} — 검수: ${f}`);
-      // 🔴 검수 결과를 초안에 기록한다. 다음에 열었을 때 왜 그런지 알 수 있어야 한다.
-      recordReview(db, draft.id, review.verdict === "drop" ? "dropped" : "ai_reviewed", reviewNote(review));
-    } catch (error) {
-      failures.push(`${row.title.slice(0, 20)} — 검수 실패: ${error instanceof Error ? error.message : String(error)}`);
-    }
-
-    const blocked = step.review?.verdict === "drop";
-    step.ok = rendered.missing.length === 0 && !blocked;
-    const verdictWord = blocked ? "검수가 접었습니다" : step.review?.verdict === "fix" ? "사람이 볼 것 있음" : "검수 통과";
-    step.note = `${imageNote} · 조각 ${built.sections.length}개 · 근거 ${draft.priceBasis} · ${verdictWord}${rendered.missing.length ? ` · 부족 ${rendered.missing.length}건` : ""}`;
   }
 
   return {
@@ -304,9 +434,19 @@ export interface PickKeywordsInput {
 
 export function pickKeywords(db: DatabaseSync, input: PickKeywordsInput = {}): string[] {
   const limit = input.limit ?? 10;
+  /**
+   * 🔴 검색량순이 아니라 **등급 점수순**이다(2026-09-05). 검색량만 보면 "검색은 많은데 도매에 없거나
+   *    리뷰 수천 건짜리가 1페이지를 잡은" 키워드가 먼저 온다. 화면(lib/keywordResolve.ts)과 같은 산식
+   *    (lib/grade.ts gradeKeyword)으로 채점해 고른다 — 사람이 화면에서 A 라 본 것과 자동화가 고른 것이 같아야 한다.
+   *    후보 풀은 검색량 상위 limit×6 이고, 도매 매물이 0건으로 확인된 것은 뺀다(팔 물건이 없다).
+   */
   const rows = db
     .prepare(
-      `SELECT d.keyword AS keyword
+      `SELECT d.keyword AS keyword, d.total_qc AS total_qc, d.pl_avg_depth AS depth,
+              (COALESCE(d.mobile_clk, 0) + COALESCE(d.pc_clk, 0)) AS clicks,
+              d.bid1 AS bid1, d.bid3 AS bid3, c.news_share AS news_share, c.adult AS adult,
+              (SELECT s.supply_count FROM supply_daily s WHERE s.keyword = d.keyword
+                ORDER BY s.snapshot_date DESC LIMIT 1) AS supply_count
          FROM keyword_daily d
          JOIN keyword_category c ON c.keyword = d.keyword
         WHERE d.snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_daily)
@@ -316,16 +456,80 @@ export function pickKeywords(db: DatabaseSync, input: PickKeywordsInput = {}): s
         ORDER BY d.total_qc DESC
         LIMIT ?`,
     )
-    .all(input.minVolume ?? 3_000, input.maxVolume ?? 60_000, limit * 3) as { keyword: string }[];
+    .all(input.minVolume ?? 3_000, input.maxVolume ?? 60_000, limit * 6) as {
+    keyword: string;
+    total_qc: number;
+    depth: number | null;
+    clicks: number | null;
+    bid1: number | null;
+    bid3: number | null;
+    news_share: number | null;
+    adult: number | null;
+    supply_count: number | null;
+  }[];
 
   const skip = new Set(input.exclude ?? []);
-  const out: string[] = [];
+  const stats = readMarketStats(db, rows.map((r) => r.keyword));
+  const scored: { keyword: string; score: number }[] = [];
   for (const row of rows) {
     if (skip.has(row.keyword)) continue;
     // 분류가 놓친 서비스·장소·정보탐색을 규칙이 한 번 더 거른다.
     if (keywordShape(row.keyword)) continue;
-    out.push(row.keyword);
-    if (out.length >= limit) break;
+    // 도매 매물이 0건으로 **확인된** 키워드는 뺀다 — 아무리 좋아도 팔 물건이 없다. (null 은 미확인이라 남긴다)
+    if (row.supply_count === 0) continue;
+    const stat = stats.get(row.keyword);
+    const graded = gradeKeyword({
+      keyword: row.keyword,
+      monthlyQc: row.total_qc,
+      adDepth: row.depth,
+      bid: row.bid3 ?? row.bid1,
+      supplyCount: row.supply_count,
+      monthlyClicks: row.clicks,
+      newsShare: row.news_share,
+      adult: row.adult == null ? null : row.adult === 1,
+      sourcingFit: true,
+      reviewMedian: stat?.reviewMedian ?? null,
+      marketMedianPrice: stat?.medianPrice ?? null,
+    });
+    if (graded.blocked) continue;
+    scored.push({ keyword: row.keyword, score: graded.score });
   }
-  return out;
+  return scored
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((x) => x.keyword);
+}
+
+export interface RebuildResult {
+  ok: boolean;
+  note: string;
+  missing: string[];
+  failures: string[];
+  status: string | null;
+}
+
+/**
+ * 있는 초안의 **사진·사양·조각·검수를 다시 만든다** — 가격·근거는 그대로 둔다(그건 사람이 보고 있는 값이다).
+ * 🔴 실측(2026-09-05): 이미지 추출 결함으로 사진 0장·판독 0항목인 초안이 승인 대기에 남았다. 다음 날 자동 실행은
+ *    같은 id(날짜)로 다시 만들지 못하고, 7일 제외 때문에 그 키워드를 다시 열지도 않는다 — 고칠 길이 이것뿐이다.
+ *    사람이 손댄 초안(approved·listed·dropped)은 덮지 않는다.
+ */
+export async function rebuildDraft(db: DatabaseSync, id: string, deps: RunDeps): Promise<RebuildResult> {
+  const draft = readDraft(db, id);
+  if (!draft) return { ok: false, note: `초안을 찾을 수 없습니다 — ${id}`, missing: [], failures: [], status: null };
+  if (draft.status !== "draft" && draft.status !== "ai_reviewed") {
+    return { ok: false, note: `${draft.status} 상태의 초안은 다시 만들지 않습니다 — 사람이 손댄 것을 덮지 않습니다`, missing: [], failures: [], status: draft.status };
+  }
+  const origin: "supply" | "dome" = draft.supplySource === "도매꾹" ? "dome" : "supply";
+  const detail = await resolveProductDetail(db, { keyword: draft.keyword, origin, no: draft.supplyNo, minMarginRate: 0 }, deps);
+  if (!detail.ok) return { ok: false, note: `상세 조회 실패 — ${detail.reason}`, missing: [], failures: [], status: draft.status };
+
+  const failures: string[] = [];
+  const guards = llmGuards(deps);
+  const step: RunStep = { title: draft.title, no: draft.supplyNo, ok: false, note: "", draft: null, missing: [], review: null };
+  await completeDraft({
+    db, draft, detail: detail.data, market: origin, no: draft.supplyNo, title: draft.title, deps,
+    write: guards.write, doubtBand: guards.doubtBand, seen: [], failures, step,
+  });
+  return { ok: step.ok, note: step.note, missing: step.missing, failures, status: readDraft(db, id)?.status ?? null };
 }

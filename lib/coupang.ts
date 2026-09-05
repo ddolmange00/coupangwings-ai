@@ -71,19 +71,21 @@ export async function coupangGet<T>(
  * 🔴 되돌리기 어려운 작업이므로 호출부에서 반드시 셀러 승인을 거친다(CLAUDE.md §2.2).
  */
 export async function coupangWrite<T>(
-  method: "POST" | "PUT" | "DELETE",
+  method: "POST" | "PUT" | "PATCH" | "DELETE",
   path: string,
   body?: unknown,
+  /** 쿼리스트링('?' 제외). 🔴 서명(message)에 그대로 들어가므로 URL 과 같은 문자열을 써야 한다(가격 변경의 forceSalePriceUpdate 등). */
+  query = "",
 ): Promise<CoupangResult<T>> {
   const e = env();
   if (!e.COUPANG_ACCESS_KEY || !e.COUPANG_SECRET_KEY) {
     return { ok: false, status: null, reason: "쿠팡 API 키가 .env 에 없습니다" };
   }
   try {
-    const res = await fetch(BASE + path, {
+    const res = await fetch(BASE + path + (query ? `?${query}` : ""), {
       method,
       headers: {
-        Authorization: authorization(method, path, ""),
+        Authorization: authorization(method, path, query),
         "Content-Type": "application/json;charset=UTF-8",
       },
       body: body === undefined ? undefined : JSON.stringify(body),

@@ -12,7 +12,10 @@ import type { DraftSection, DraftStatus, ProductDraft } from "../lib/productDraf
 function gate(status: DraftStatus, missing: string[]): { allow: boolean; reason: string } {
   if (status === "dropped") return { allow: false, reason: "검수에서 접은 초안입니다" };
   if (missing.length) return { allow: false, reason: `초안에 없는 것이 있습니다 — ${missing.join(" / ")}` };
-  return { allow: true, reason: status === "approved" ? "" : `초안 상태가 '${status}' 입니다 — 사람이 승인한 것이 아닙니다` };
+  // 🔴 fail-closed(2026-09-05): 승인 전 초안은 경고가 아니라 거부다. 경고만 남기고 통과시키던 동안
+  //    자동화를 더 붙이면 사람 손을 안 거친 상세페이지가 쿠팡에 올라갈 수 있었다.
+  if (status !== "approved") return { allow: false, reason: `초안 상태가 '${status}' 입니다 — 사람이 승인한 초안만 등록합니다` };
+  return { allow: true, reason: "" };
 }
 
 test("🔴 검수가 접은 초안은 등록하지 않는다", () => {
@@ -31,12 +34,11 @@ test("승인된 초안은 조용히 통과한다", () => {
   assert.deepEqual(gate("approved", []), { allow: true, reason: "" });
 });
 
-test("🔴 승인 전 초안은 막지 않되 그 사실을 반드시 알린다", () => {
-  // 조용히 넘어가면 승인 절차가 유명무실해진다.
-  for (const status of ["draft", "ai_reviewed"] as DraftStatus[]) {
+test("🔴 승인 전 초안은 등록하지 않는다 — 경고가 아니라 거부다(fail-closed)", () => {
+  for (const status of ["draft", "ai_reviewed", "listed"] as DraftStatus[]) {
     const r = gate(status, []);
-    assert.equal(r.allow, true);
-    assert.match(r.reason, /사람이 승인한 것이 아닙니다/);
+    assert.equal(r.allow, false, status);
+    assert.match(r.reason, /사람이 승인한 초안만 등록합니다/);
   }
 });
 

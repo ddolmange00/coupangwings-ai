@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { readMarketStats } from "./marketStats.ts";
 import {
   DEFAULT_CUTOFFS,
   GRADE_ACTION,
@@ -43,6 +44,10 @@ export interface KeywordEvidence {
   newsShare: number | null;
   adult: boolean | null;
   sourcingFit: boolean | null;
+  /** 시장 상위 상품 리뷰 중앙값 — 진입 장벽 축(lib/marketStats.ts). null = 모름 */
+  reviewMedian: number | null;
+  /** 시세 중앙값 — 가격대 축. null = 모름 */
+  marketMedianPrice: number | null;
 }
 
 export const EMPTY_EVIDENCE: KeywordEvidence = {
@@ -61,6 +66,8 @@ export const EMPTY_EVIDENCE: KeywordEvidence = {
   newsShare: null,
   adult: null,
   sourcingFit: null,
+  reviewMedian: null,
+  marketMedianPrice: null,
 };
 
 export interface KeywordCandidate {
@@ -181,6 +188,9 @@ interface StoredRow {
   adult: number | null;
   sourcing_fit: number | null;
   cat_path: string | null;
+  /** lib/marketStats.ts 가 채운다 — 시세 중앙값·상위 상품 리뷰 중앙값 */
+  market_median?: number | null;
+  review_median?: number | null;
 }
 
 function readStored(db: DatabaseSync, snapshotDate: string, keywords: string[]): Map<string, StoredRow> {
@@ -196,7 +206,12 @@ function readStored(db: DatabaseSync, snapshotDate: string, keywords: string[]):
        WHERE k.snapshot_date = ? AND k.keyword IN (${keywords.map(() => "?").join(",")})`,
     )
     .all(snapshotDate, ...keywords) as unknown as StoredRow[];
-  for (const row of rows) out.set(row.keyword, row);
+  // 시장 통계(시세 중앙값·리뷰 중앙값)는 자동 키워드 선택(lib/sourcingRun.ts)과 같은 함수로 읽는다 — 잣대 하나.
+  const stats = readMarketStats(db, rows.map((row) => row.keyword));
+  for (const row of rows) {
+    const stat = stats.get(row.keyword);
+    out.set(row.keyword, { ...row, market_median: stat?.medianPrice ?? null, review_median: stat?.reviewMedian ?? null });
+  }
   return out;
 }
 
@@ -215,6 +230,8 @@ function evidenceFromStored(row: StoredRow): KeywordEvidence {
     newsShare: typeof row.news_share === "number" ? row.news_share : null,
     adult: row.adult == null ? null : row.adult === 1,
     sourcingFit: row.sourcing_fit == null ? null : row.sourcing_fit === 1,
+    reviewMedian: typeof row.review_median === "number" ? row.review_median : null,
+    marketMedianPrice: typeof row.market_median === "number" ? row.market_median : null,
   };
 }
 
@@ -308,6 +325,8 @@ export function scoreCandidate(
     adult: evidence.adult,
     newsShare: evidence.newsShare,
     sourcingFit: evidence.sourcingFit,
+    reviewMedian: evidence.reviewMedian,
+    marketMedianPrice: evidence.marketMedianPrice,
   });
   return { keyword, origin, category, score: scored.score, scored, evidence, collectedAt, missing };
 }

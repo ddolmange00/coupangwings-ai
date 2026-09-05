@@ -10,9 +10,24 @@ import type { ProductSpec } from "./detailPage.ts";
  * 실측(RESEARCH §2.0.4): 도매매 API 는 모델명을 `상세페이지 참조` 로만 주고
  * 브랜드·KC인증·규격을 아예 주지 않는다. 그 값들은 **이미지 안에** 있다.
  *
- * 비전 모델은 설정 화면의 OLLAMA_VISION_MODEL을 우선 사용하고, 없으면 Ollama 설치
- * 목록에서 vision capability 를 가진 로컬 모델을 자동으로 고른다(resolveVisionModel).
- * 로컬 경로가 실패하면 Claude 키가 있을 때만 폴백한다.
+ * 🔴 읽는 방식은 **구조화 출력(JSON 스키마) + 상품정보제공고시 지향 프롬프트** 하나다.
+ *    실측(2026-09-05, 도매꾹 실상품 5건·조각 17장, temperature 0·think=false):
+ *      · 자유 서술로 물으면 gemma4 는 키가 흔들리고 80~90초 반복 루프에 빠졌다.
+ *      · 스키마를 강제하니 gemma4 1.7~23초, qwen3.5 2.6~65초(모델 재적재 포함)로 안정됐다.
+ *    모델별 정확도(고시표가 실제로 있는 5상품):
+ *      · qwen3.5:9b — 5/5. 모델명·KC·재질·제조국·제조사를 원문 그대로("ABS,플라스틱"·"협력업체 / (주)한담컴퍼니"),
+ *        표에 없는 항목은 비움, 자리표시자("상품페이지 참조")는 그대로 옮김 → 아래 clean() 이 거른다. 지어낸 값 0.
+ *      · gemma4:12b — 2/5. 스푼저울 고시표를 "쇼핑몰_브랜드_공지 / KC_전파_안전인증_번호_공지"로 지어냈고,
+ *        재질 "ABS,플라스틱"→"ABS, 폴리카보네이트", 제조사 "(주)한담컴퍼니"→"한담랩퍼니/한담드레피니"로 오독했다.
+ *      · qwen3-vl:8b — think 를 꺼도 사고가 안 꺼져 본문이 빈 채로 온다 · glm-ocr — 빠르나 한글 오독.
+ *    → 상세페이지 사양은 틀리면 허위표시(제재)라 **정확한 쪽(qwen3.5:9b)** 을 기본으로 둔다(VISION_PREFERENCE).
+ *
+ * ⚠️ 이 PC 는 OLLAMA_MAX_LOADED_MODELS=1 이라 모델을 하나만 올린다. 비전 호출은 코인 봇의 gemma4 를 밀어내고,
+ *    봇의 다음 호출이 다시 밀어낸다(한 번 바꿀 때 ~10~20초). 그래서 **호출 횟수를 최소로**(표를 찾으면 즉시 중단,
+ *    상한 MAX_TABLE_CALLS) 하고 한 상품의 호출을 연달아 붙인다. 이것이 정확도와 바꾼 비용이다.
+ *
+ * 비전 모델은 설정의 OLLAMA_VISION_MODEL 을 우선 쓰고, 없으면 실측 선호 순서 → 설치 목록의 vision capability 순으로
+ * 고른다(resolveVisionModel). 로컬이 실패하면 Claude 키가 있을 때만 폴백한다.
  */
 
 const ollamaBase = () =>
@@ -21,11 +36,14 @@ const ollamaBase = () =>
 /** 이름만으로 비전 계열임을 아는 관용 패턴 — capabilities 를 안 주는 구버전 Ollama 폴백 */
 const VISION_NAME_HINT = /vl|vision|llava|minicpm|moondream|bakllava|gemma3(?![\w-]*text)/i;
 
+/** 실측 선호 순서(위 헤더의 2026-09-05 벤치). 설치돼 있는 것 중 앞선 것을 쓴다. */
+export const VISION_PREFERENCE = ["qwen3.5:9b", "gemma4:12b"] as const;
+
 /**
  * 🔴 비전 모델 자동 감지 — 이름 하드코딩 금지.
  * 실사고(2026-08-26): 기본값 'qwen3.5:9b' 가 설치 목록에 없어 비전 추출이 전면 실패했는데,
  * 실제로는 qwen3-vl:8b(vision capability)가 깔려 있었다. 설정값이 있으면 그것만 믿고,
- * 없으면 /api/tags 의 capabilities 로 비전 가능한 **로컬** 모델을 우선 고른다.
+ * 없으면 /api/tags 의 capabilities 로 비전 가능한 **로컬** 모델을 실측 선호 순서로 고른다.
  */
 export async function resolveVisionModel(): Promise<
   { ok: true; model: string } | { ok: false; reason: string }
@@ -55,9 +73,14 @@ export async function resolveVisionModel(): Promise<
       m.capabilities.includes("vision") ||
       (m.capabilities.length === 0 && VISION_NAME_HINT.test(m.name)),
   );
-  // 로컬 가중치 우선, 그중에서도 이름이 비전 전용(vl/llava…)인 것을 먼저
+  const prefRank = (name: string) => {
+    const i = VISION_PREFERENCE.findIndex((p) => matchModelName(name, p));
+    return i < 0 ? VISION_PREFERENCE.length : i;
+  };
+  // 실측 선호 → 로컬 가중치 → 이름이 비전 전용(vl/llava…)인 것 순
   const ranked = [...visionCapable].sort(
     (a, b) =>
+      prefRank(a.name) - prefRank(b.name) ||
       Number(a.remote) - Number(b.remote) ||
       Number(VISION_NAME_HINT.test(b.name)) - Number(VISION_NAME_HINT.test(a.name)),
   );
@@ -67,23 +90,42 @@ export async function resolveVisionModel(): Promise<
       ok: false,
       reason: `비전 가능한 Ollama 모델이 없습니다 (설치됨: ${
         infos.map((m) => m.name).join(", ") || "없음"
-      }) — 설정에서 OLLAMA_VISION_MODEL 을 지정하거나 'ollama pull qwen3-vl:8b' 로 받으십시오`,
+      }) — 설정에서 OLLAMA_VISION_MODEL 을 지정하거나 'ollama pull qwen3.5:9b' 로 받으십시오`,
     };
   }
   return { ok: true, model: picked.name };
 }
 
+/**
+ * 고시표 지향 프롬프트 — 항목 대응을 **프롬프트에 박아** 모델이 라벨을 값으로 쓰거나 키를 바꾸지 못하게 한다.
+ * 자리표시자는 "그대로 적으라"고 한다: 모델이 비우게 두면 지어낸 값과 구분이 안 되고, 그대로 옮기면 clean() 이 거른다.
+ */
 const TABLE_PROMPT =
-  "이 이미지는 한국 제품 상세페이지입니다. '제품 사양' 표가 있으면 그 표 오른쪽 칸에 " +
-  "실제로 적힌 값만 읽으세요. 라벨(항목명)을 값으로 쓰지 마세요. 읽은 값만 JSON으로 출력하세요.";
+  "이 이미지는 한국 쇼핑몰 상품 상세페이지의 일부입니다. 이미지 안에 '상품정보제공고시', '상품 정보', '제품 사양', " +
+  "'제품명/사이즈/소재/제조국' 같은 표나 목록이 있으면 각 항목의 **오른쪽에 실제로 적힌 값**만 그대로 옮겨 적으세요. " +
+  "항목 대응: 브랜드→brand, 모델명/품번/기본모델명→modelNo, KC·전파·안전인증번호→kcCert, 재질/소재→material, 색상→color, " +
+  "전원/전압/배터리→power, 크기/사이즈(cm 수치 포함)→size, 무게/중량→weight, 제조국/원산지→madeIn, 제조사/수입자/제조자→maker, " +
+  "품명/제품명→productName. 이미지에 없는 항목은 빈 문자열 \"\" 로 두세요. 라벨(항목명)을 값으로 쓰지 말고, 지어내지 마세요. " +
+  "'상세페이지 참조'·'이미지 참조'·'해당없음' 도 그대로 적으세요.";
 
 const KC_PROMPT =
   "이미지에서 KC 마크 옆의 '전파안전인증번호' 또는 '안전인증번호'를 찾아 정확히 읽어주세요. " +
   "영문·숫자·하이픈을 그대로. 값만 답하고 없으면 '없음'이라고만 답하세요.";
 
 const BRAND_PROMPT =
-  "이 상품 상세페이지 상단의 브랜드 로고에 적힌 영문 브랜드명을 읽어주세요. " +
+  "이 상품 상세페이지 상단의 브랜드 로고에 적힌 브랜드명을 읽어주세요. " +
   "값만 답하고 없으면 '없음'이라고만 답하세요.";
+
+const TABLE_KEYS = ["brand", "modelNo", "kcCert", "material", "color", "power", "size", "weight", "madeIn", "maker", "productName"] as const;
+type TableKey = (typeof TABLE_KEYS)[number];
+const TABLE_SCHEMA = {
+  type: "object",
+  properties: Object.fromEntries(TABLE_KEYS.map((k) => [k, { type: "string" }])),
+  required: [...TABLE_KEYS],
+} as const;
+
+/** 한 상품에 쓰는 표 판독 호출 상한 — 모델 재적재 비용(헤더 ⚠️) 때문에 낮게 둔다. 표를 찾으면 그 전에 멈춘다. */
+export const MAX_TABLE_CALLS = 4;
 
 export interface VisionResult {
   spec: ProductSpec;
@@ -109,13 +151,15 @@ const REQUIRED = ["modelNo", "brand"] as const;
  * 실측: 원본(15,379px 세로)을 통째로 주면 하단 '제품 사양' 표를 못 읽는다.
  *       하단을 크롭해 확대하면 9/9 로 정확히 읽는다.
  * → 세로가 아주 길면 아래쪽부터 겹치게 잘라 여러 장으로 만든다(사양표는 보통 하단).
+ *   벤치(2026-09-05)에서 고시표는 5/5 모두 **맨 아래 조각**에 있었고 그 위 조각은 치수만 줬다 → 조각 2장이면 된다.
  */
-async function toTiles(url: string, maxTiles = 3): Promise<string[]> {
+async function toTiles(url: string, maxTiles = 2): Promise<string[]> {
   let buf: Buffer;
   try {
     const res = await fetch(url, {
       headers: { "User-Agent": "Mozilla/5.0" },
       cache: "no-store",
+      signal: AbortSignal.timeout(30_000),
     });
     if (!res.ok) return [];
     buf = Buffer.from(await res.arrayBuffer());
@@ -153,48 +197,122 @@ async function toTiles(url: string, maxTiles = 3): Promise<string[]> {
   }
 }
 
-async function toBase64(url: string): Promise<string | null> {
-  try {
-    const res = await fetch(url, {
-      headers: { "User-Agent": "Mozilla/5.0" },
-      cache: "no-store",
-    });
-    if (!res.ok) return null;
-    return Buffer.from(await res.arrayBuffer()).toString("base64");
-  } catch {
-    return null;
-  }
-}
-
 /** ```json ...``` 울타리를 벗기고 JSON 을 뽑는다 */
 function parseLoose(text: string): Record<string, string> {
   const m = text.match(/\{[\s\S]*\}/);
   if (!m) return {};
   try {
-    return JSON.parse(m[0]) as Record<string, string>;
+    const parsed = JSON.parse(m[0]) as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k, typeof v === "string" ? v : v == null ? "" : String(v)]));
   } catch {
     return {};
   }
 }
 
+/**
+ * 자리표시자 — 값이 아니라 "다른 데 보라"는 말이다. 모델은 이걸 그대로 옮기라고 했으니 여기서 거른다.
+ * 실측 문구: "상세페이지 참조"·"상세이미지 참조"·"상품페이지 참조"·"별도표기"·"해당없음"(스푼저울 고시표).
+ */
+const PLACEHOLDER = /^(없음|N\/A|-|해당\s*없음|별도\s*표기|미정|기타|(상세|상품)\s*(페이지|이미지)\s*참조|이미지\s*참조|참조)$/i;
 const clean = (v?: string) => {
-  const t = (v ?? "").trim();
-  if (!t || /^(없음|N\/A|-|해당없음)$/i.test(t)) return undefined;
+  const t = (v ?? "").replace(/\s+/g, " ").trim();
+  if (!t || PLACEHOLDER.test(t)) return undefined;
   return t;
 };
+
+/**
+ * 표 판독 한 줄을 사양으로 정규화한다(순수 — 테스트 대상).
+ * · 자리표시자·빈값은 뺀다 · 줄바꿈으로 나열된 값(KC 번호 2개)은 " / " 로 잇는다
+ * · productName 은 사양이 아니지만 "…(기본모델명:203)" 안의 모델명은 건진다
+ * · 라벨을 값으로 쓴 오판("KC_전파_안전인증_번호_공지" 류)은 뺀다 — 값에 밑줄·'공지'·'인증번호' 라벨어가 있으면 읽은 게 아니다
+ */
+export function normalizeVisionRow(raw: Record<string, string>): ProductSpec {
+  const labelLike = (v: string) => /_|공지|인증번호$|항목|^브랜드$|^모델명$|^재질$|^색상$/.test(v);
+  const take = (k: TableKey) => {
+    const joined = (raw[k] ?? "")
+      .split(/\r?\n|\s*\/\s*(?=[A-Z]{2,}[-0-9])/)
+      .map((s) => clean(s))
+      .filter((s): s is string => Boolean(s) && !labelLike(s!));
+    return joined.length ? joined.join(" / ") : undefined;
+  };
+  const spec: ProductSpec = {
+    brand: take("brand"),
+    modelNo: take("modelNo"),
+    kcCert: take("kcCert"),
+    material: take("material"),
+    color: take("color"),
+    power: take("power"),
+    size: take("size"),
+    weight: take("weight"),
+    madeIn: take("madeIn"),
+    maker: take("maker"),
+  };
+  if (!spec.modelNo) {
+    const inline = (raw.productName ?? "").match(/(?:기본)?모델명\s*[:：]\s*([^)\s]+)/);
+    if (inline) spec.modelNo = clean(inline[1]);
+  }
+  for (const k of Object.keys(spec) as (keyof ProductSpec)[]) if (spec[k] == null) delete spec[k];
+  return spec;
+}
+
+/** 값이 있는 항목 수 — "표를 찾았다"의 판정 재료 */
+export function specFieldCount(spec: ProductSpec): number {
+  return Object.entries(spec).filter(([k, v]) => k !== "extra" && typeof v === "string" && v.trim()).length;
+}
+
+/**
+ * 표를 찾았나 — 모델명이 있거나 값이 3개 이상이면 고시표를 읽은 것이다.
+ * (벤치: 고시표 조각은 5~9개 값을 한 번에 줬고, 표 없는 조각은 치수 1개 이하였다.)
+ */
+export function isTableHit(spec: ProductSpec): boolean {
+  return Boolean(spec.modelNo) || specFieldCount(spec) >= 3;
+}
+
+/** 먼저 읽은 값을 유지하며 합친다 — 표 조각을 먼저 물으므로 표 값이 이긴다 */
+export function mergeSpec(base: ProductSpec, add: ProductSpec): ProductSpec {
+  const out: ProductSpec = { ...base };
+  for (const [k, v] of Object.entries(add) as [keyof ProductSpec, string | undefined][]) {
+    if (k === "extra" || !v) continue;
+    if (!out[k]) out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * KC 인증번호 꼴 — 국가기술표준원·전파연구원 번호는 영문 접두 + 숫자·하이픈이다(MSIP-REI-…·R-R-…·XU101361-18001C·CB…).
+ * 🔴 따로 물은 답은 이 꼴일 때만 받는다: 틀린 인증번호는 빈칸보다 나쁘다(허위 인증표시).
+ */
+const KC_SHAPE = /^[A-Z]{1,4}(?:-[A-Z0-9]{1,5}){0,2}-?[A-Z0-9-]{4,}$/;
+export function acceptKc(answer: string | null | undefined): string | undefined {
+  const t = clean(answer ?? "");
+  if (!t) return undefined;
+  const token = t.split(/\s|[,;·]/)[0]?.replace(/[.:]$/, "") ?? "";
+  // 실제 번호는 숫자가 한 자리뿐인 것도 있다(MSIP-REI-PO7-SWEEPING-ROBOT, 로봇청소기 실측) — 숫자 1개 이상 + 하이픈 또는 8자 이상
+  if (!KC_SHAPE.test(token) || !/\d/.test(token) || /[가-힣]/.test(token) || (!token.includes("-") && token.length < 8)) return undefined;
+  return token;
+}
+
+/** 브랜드 답 — 짧은 한 단어만. 라벨어·밑줄·'없음' 류는 읽은 게 아니다. */
+export function acceptBrand(answer: string | null | undefined): string | undefined {
+  const t = clean(answer ?? "");
+  if (!t) return undefined;
+  const token = t.replace(/^브랜드\s*[:：]\s*/, "").split(/\s|[,;·]/)[0] ?? "";
+  if (!token || token.length > 30 || /_|공지|브랜드|로고|없음|참조|알\s*수/.test(token)) return undefined;
+  return token;
+}
 
 /**
  * 🔴 어떤 이미지를 볼지 고른다.
  * 실측(RESEARCH §2.0.4): 도매매 상세 이미지 31장 중 뒤쪽은 **공급사 추천상품 배너**
  * (전혀 다른 상품)였고, **파일 크기 상위가 실제 상세·사양표**였다.
  * 앞에서부터 N장만 보면 사양표를 놓친다(실측: modelNo 누락).
- * → 첫 장(브랜드 로고)은 유지하고, 나머지는 크기 상위로 채운다.
+ * → 크기 상위를 먼저(표가 있을 확률 순), 첫 장(브랜드 로고)은 맨 뒤에 붙인다.
  */
-async function pickImages(urls: string[], take = 4): Promise<string[]> {
+async function pickImages(urls: string[], take = 3): Promise<{ tableFirst: string[]; logo: string | null }> {
   const sized = await Promise.all(
     urls.slice(0, 24).map(async (u) => {
       try {
-        const r = await fetch(u, { method: "HEAD", cache: "no-store" });
+        const r = await fetch(u, { method: "HEAD", cache: "no-store", signal: AbortSignal.timeout(10_000) });
         return { u, size: Number(r.headers.get("content-length") ?? 0) };
       } catch {
         return { u, size: 0 };
@@ -205,55 +323,22 @@ async function pickImages(urls: string[], take = 4): Promise<string[]> {
     .sort((a, b) => b.size - a.size)
     .map((s) => s.u)
     .slice(0, take);
-  // 브랜드 로고는 보통 첫 장에 있다
-  const first = urls[0];
-  return first && !biggest.includes(first) ? [first, ...biggest].slice(0, take + 1) : biggest;
-}
-
-/** 한국어 표 라벨을 우리 스펙 키로 매핑 */
-function mapKorean(raw: Record<string, string>): ProductSpec {
-  const pick = (...keys: string[]) => {
-    for (const k of keys) {
-      const hit = Object.keys(raw).find((rk) => rk.replace(/\s/g, "").includes(k));
-      if (hit) {
-        const v = clean(String(raw[hit]));
-        if (v) return v;
-      }
-    }
-    return undefined;
-  };
-
-  const nameField = pick("품명", "제품명", "상품명") ?? "";
-  // "자외선 광파 모기 퇴치기 (기본모델명:203)" 에서 모델명만 뽑는다
-  const inline = nameField.match(/(?:기본)?모델명\s*[:：]\s*([^)\s]+)/);
-
-  return {
-    brand: pick("브랜드"),
-    modelNo: pick("모델명", "모델", "품번") ?? inline?.[1],
-    kcCert: pick("KC", "인증번호", "안전인증"),
-    material: pick("재질", "소재"),
-    color: pick("색상", "컬러"),
-    power: pick("전원", "전압"),
-    size: pick("사이즈", "크기"),
-    weight: pick("무게", "중량"),
-    madeIn: pick("제조국", "원산지"),
-    maker: pick("제조사", "제조자"),
-  };
+  const first = urls[0] ?? null;
+  return { tableFirst: biggest, logo: first && !biggest.includes(first) ? first : null };
 }
 
 // --- 로컬 (ollama) ----------------------------------------------------------
 
 /**
- * 🔴 num_predict 는 thinking 토큰까지 포함한 총량이다.
- * 실측(2026-08-26, qwen3-vl:8b): think:false 를 줘도 사고가 꺼지지 않는 모델이 있고,
- * 상한 120·60 으로는 생각만 하다 잘려 **답이 빈 문자열**로 온다(500에서도 빈 답,
- * 3000에서 정답 4/4). 그래서 상한을 사고 몫까지 넉넉히 준다 — 로컬이라 비용은 시간뿐이다.
+ * 🔴 num_predict 는 thinking 토큰까지 포함한 총량이다. 스키마 강제 + think:false 에서 표 한 장의 답은 50~150 토큰이다
+ *    (벤치 eval_count 49~148). 600 이면 넉넉하고, 반복 루프(gemma4 1차 벤치 80~90초)를 여기서 끊는다.
+ *    타임아웃은 모델 재적재(헤더 ⚠️)까지 감안해 넉넉히 둔다 — 없으면 Ollama 가 멈췄을 때 야간 소싱 전체가 매달린다.
  */
 async function ollamaAsk(
   model: string,
   prompt: string,
   imageB64: string,
-  numPredict = 3000,
+  options: { numPredict?: number; format?: unknown; timeoutMs?: number } = {},
 ): Promise<string | null> {
   try {
     const res = await fetch(`${ollamaBase()}/api/chat`, {
@@ -263,9 +348,13 @@ async function ollamaAsk(
         model,
         stream: false,
         think: false,
-        options: { temperature: 0, num_predict: numPredict, num_ctx: 8192 },
+        ...(options.format ? { format: options.format } : {}),
+        // num_ctx 20,480 = 이 PC 공유 계약(값이 다르면 Ollama 가 모델을 재적재해 다른 소비자를 밀어낸다, 2026-09-05)
+        options: { temperature: 0, num_predict: options.numPredict ?? 600, num_ctx: 20_480 },
         messages: [{ role: "user", content: prompt, images: [imageB64] }],
       }),
+      signal: AbortSignal.timeout(options.timeoutMs ?? 240_000),
+      cache: "no-store",
     });
     if (!res.ok) return null;
     const j = (await res.json()) as { message?: { content?: string } };
@@ -276,50 +365,43 @@ async function ollamaAsk(
 }
 
 /**
- * 🔴 한 번에 다 묻지 않고 **나눠 묻는다.**
- * 실측: 표 전체를 한 번에 물으면 표 밖의 KC·브랜드를 놓쳤다(7/9).
- *       따로 물으니 각각 1초·18초에 정확히 잡았다(9/9).
+ * 표 조각을 크기 순으로 묻고 **표를 찾으면 멈춘다.** KC·브랜드는 표에서 못 얻었을 때만 한 번씩 더 묻는다.
+ * 호출 수 = 표 ≤ MAX_TABLE_CALLS + KC ≤ 1 + 브랜드 ≤ 1.
  */
 async function extractLocal(model: string, imageUrls: string[]): Promise<VisionResult | null> {
-  const candidates = await pickImages(imageUrls);
-  // 긴 이미지는 조각으로 펼친다 — 사양표가 하단에 있으므로 아래 조각부터 온다
-  const b64s = (await Promise.all(candidates.map((u) => toTiles(u)))).flat();
-  if (!b64s.length) return null;
+  const picked = await pickImages(imageUrls);
+  const tableTiles = (await Promise.all(picked.tableFirst.map((u) => toTiles(u)))).flat();
+  if (!tableTiles.length && !picked.logo) return null;
 
   let spec: ProductSpec = {};
-  // 1차 — 사양표 일괄
-  for (const b of b64s) {
-    const txt = await ollamaAsk(model, TABLE_PROMPT, b);
+  let calls = 0;
+  for (const b of tableTiles) {
+    if (calls >= MAX_TABLE_CALLS) break;
+    calls += 1;
+    const txt = await ollamaAsk(model, TABLE_PROMPT, b, { format: TABLE_SCHEMA });
     if (!txt) continue;
-    const got = mapKorean(parseLoose(txt));
-    spec = { ...got, ...spec }; // 먼저 찾은 값을 유지
-    if (spec.modelNo && spec.size) break; // 사양표를 찾았다고 보고 중단
+    const got = normalizeVisionRow(parseLoose(txt));
+    spec = mergeSpec(spec, got);
+    if (isTableHit(got)) break;
   }
 
-  // 2차 — KC 인증번호만 콕 집어
-  if (!spec.kcCert) {
-    for (const b of b64s) {
-      const t = clean((await ollamaAsk(model, KC_PROMPT, b, 1500)) ?? "");
-      if (t && /[A-Z0-9]{4,}/i.test(t)) {
-        spec.kcCert = t.split(/\s/)[0];
-        break;
-      }
-    }
+  // KC — 표에 없었을 때만, 가장 큰 조각 한 장에 콕 집어 묻는다(꼴이 맞을 때만 받는다)
+  if (!spec.kcCert && tableTiles[0]) {
+    const kc = acceptKc(await ollamaAsk(model, KC_PROMPT, tableTiles[0], { numPredict: 200 }));
+    if (kc) spec.kcCert = kc;
   }
 
-  // 3차 — 브랜드만 콕 집어 (상단 이미지 우선)
+  // 브랜드 — 표에 없었을 때만, 로고가 있는 첫 장(없으면 첫 조각)에 한 번
   if (!spec.brand) {
-    for (const b of b64s.slice(0, 2)) {
-      const t = clean((await ollamaAsk(model, BRAND_PROMPT, b, 1500)) ?? "");
-      if (t && t.length <= 30) {
-        spec.brand = t.split(/\s/)[0];
-        break;
-      }
+    const logoB64 = picked.logo ? (await toTiles(picked.logo, 1))[0] : tableTiles[0];
+    if (logoB64) {
+      const brand = acceptBrand(await ollamaAsk(model, BRAND_PROMPT, logoB64, { numPredict: 200 }));
+      if (brand) spec.brand = brand;
     }
   }
 
-  if (!spec.modelNo && !spec.brand) return null; // 아무것도 못 읽었으면 실패로 본다
-
+  // 🔴 읽을 수 있었는데 사양표가 없었던 것은 실패가 아니다 — 빈 사양으로 낸다(호출부가 "판독 0항목"으로 적는다).
+  //    실측(2026-09-06 자동 실행): 사진만 9장인 상품 4건이 "읽지 못했습니다"로 실패 목록에 올라 사람을 헷갈리게 했다.
   return {
     spec,
     missing: REQUIRED.filter((k) => !spec[k]),
@@ -399,7 +481,8 @@ async function extractClaude(imageUrls: string[], localReason: string): Promise<
       summary?: string;
       highlights?: string[];
     };
-    const { summary, highlights, ...spec } = parsed;
+    const { summary, highlights, ...rest } = parsed;
+    const spec = normalizeVisionRow(Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, typeof v === "string" ? v : ""])));
     return {
       ok: true,
       data: {
@@ -424,13 +507,21 @@ export async function extractSpec(imageUrls: string[]): Promise<VisionOutcome> {
   // 로컬 우선 — 무료이고 실측 정확도가 클라우드와 같았다
   const resolved = await resolveVisionModel();
   let localReason: string;
+  let localEmpty: VisionResult | null = null;
   if (resolved.ok) {
     const local = await extractLocal(resolved.model, imageUrls);
-    if (local) return { ok: true, data: local };
-    localReason = `로컬 비전 모델(${resolved.model})이 이미지에서 사양을 읽지 못했습니다`;
+    if (local && specFieldCount(local.spec) > 0) return { ok: true, data: local };
+    localEmpty = local;
+    localReason = local
+      ? `로컬 비전 모델(${resolved.model})이 이미지에서 사양표를 찾지 못했습니다`
+      : `로컬 비전 모델(${resolved.model})이 이미지를 읽지 못했습니다`;
   } else {
     localReason = resolved.reason;
   }
 
-  return extractClaude(imageUrls, localReason);
+  const cloud = await extractClaude(imageUrls, localReason);
+  if (cloud.ok) return cloud;
+  // 🔴 사양표가 없는 것은 실패가 아니다 — 이미지는 읽었고 표가 없었으면 빈 사양으로 낸다.
+  if (localEmpty) return { ok: true, data: localEmpty };
+  return cloud;
 }

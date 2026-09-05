@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { acceptBrand, acceptKc, isTableHit, mergeSpec, normalizeVisionRow, specFieldCount } from "../lib/vision.ts";
+
+/**
+ * 비전 판독의 **순수 부분**만 검증한다 — 모델 호출은 벤치(scratchpad, 2026-09-05)로 실측했고 여기서는
+ * 그 실측 출력(원문 그대로)이 사양으로 어떻게 정규화되는지를 고정한다. 아래 입력은 실제 모델 출력을 복사한 것이다.
+ */
+
+test("qwen3.5 고시표 출력 — 자리표시자는 빠지고 진짜 값만 남는다 (스푼저울 54318976)", () => {
+  const spec = normalizeVisionRow({
+    brand: "", modelNo: "스푼형 디지털저울", kcCert: "해당없음", material: "ABS 외", color: "상품페이지 참조",
+    power: "", size: "상품페이지 참조", weight: "상품페이지 참조", madeIn: "중국", maker: "별도표기", productName: "스푼형 디지털저울",
+  });
+  assert.deepEqual(spec, { modelNo: "스푼형 디지털저울", material: "ABS 외", madeIn: "중국" });
+  assert.equal(isTableHit(spec), true);
+});
+
+test("KC 번호 두 줄은 ' / ' 로 이어지고, '상세이미지 참조' 크기는 빠진다 (로봇청소기 11350587)", () => {
+  const spec = normalizeVisionRow({
+    brand: "", modelNo: "ES32", kcCert: "MSIP-REI-PO7-SWEEPING-ROBOT\nXU101361-18001C", material: "ABS,플라스틱", color: "",
+    power: "5V1A이하 아답터 사용\n1500mAh 3.7V", size: "상세이미지 참조", weight: "약820g", madeIn: "중국", maker: "(주)포커스글로벌", productName: "이에스 로봇청소기",
+  });
+  assert.equal(spec.kcCert, "MSIP-REI-PO7-SWEEPING-ROBOT / XU101361-18001C");
+  assert.equal(spec.power, "5V1A이하 아답터 사용 / 1500mAh 3.7V");
+  assert.equal(spec.size, undefined);
+  assert.equal(spec.maker, "(주)포커스글로벌");
+  assert.equal(specFieldCount(spec), 7);
+});
+
+test("🔴 라벨을 값으로 지어낸 출력은 버린다 (gemma4 실측: '쇼핑몰_브랜드_공지' / 'KC_전파_안전인증_번호_공지')", () => {
+  const spec = normalizeVisionRow({ brand: "쇼핑몰_브랜드_공지", kcCert: "KC_전파_안전인증_번호_공지", modelNo: "", productName: "" });
+  assert.deepEqual(spec, {});
+  assert.equal(isTableHit(spec), false);
+});
+
+test("표 없는 조각(치수 하나)은 표 판정이 아니고, 상품명 속 기본모델명은 모델명으로 건진다", () => {
+  assert.equal(isTableHit(normalizeVisionRow({ size: "7.0cm" })), false);
+  const spec = normalizeVisionRow({ modelNo: "", productName: "자외선 광파 모기 퇴치기 (기본모델명:203)" });
+  assert.equal(spec.modelNo, "203");
+});
+
+test("합치기는 먼저 읽은 값(표 조각)을 유지한다", () => {
+  const merged = mergeSpec({ modelNo: "ES32", size: "10cm" }, { modelNo: "WRONG", color: "블랙", size: "" });
+  assert.deepEqual(merged, { modelNo: "ES32", size: "10cm", color: "블랙" });
+});
+
+test("따로 물은 KC 답은 인증번호 꼴일 때만 받는다 — 틀린 번호는 빈칸보다 나쁘다", () => {
+  assert.equal(acceptKc("MSIP-REI-PO7-SWEEPING-ROBOT"), "MSIP-REI-PO7-SWEEPING-ROBOT");
+  assert.equal(acceptKc("XU101361-18001C 입니다"), "XU101361-18001C");
+  assert.equal(acceptKc("R-R-ABC-2024001."), "R-R-ABC-2024001");
+  assert.equal(acceptKc("없음"), undefined);
+  assert.equal(acceptKc("KC_전파_안전인증_번호_공지"), undefined);
+  assert.equal(acceptKc("인증번호는 이미지에 없습니다"), undefined);
+  assert.equal(acceptKc("ABCDEFG"), undefined, "숫자 없는 토큰은 번호가 아니다");
+});
+
+test("따로 물은 브랜드 답은 짧은 한 단어만 받고 라벨어·없음은 버린다", () => {
+  assert.equal(acceptBrand("젠카"), "젠카");
+  assert.equal(acceptBrand("브랜드: MOBENSTON"), "MOBENSTON");
+  assert.equal(acceptBrand("없음"), undefined);
+  assert.equal(acceptBrand("쇼핑몰_브랜드_공지"), undefined);
+  assert.equal(acceptBrand("로고가 보이지 않습니다"), undefined);
+});

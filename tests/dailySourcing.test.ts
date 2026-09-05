@@ -1,0 +1,182 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
+
+import { ranToday, recentlyAttemptedKeywords, recentlyDraftedKeywords, runDailySourcing, type DailySourcingDeps, runDetails } from "../lib/dailySourcing.ts";
+import { listDrafts } from "../lib/productDraft.ts";
+import { ensureSourcingSchema } from "../lib/sourcingSchema.ts";
+
+/**
+ * 키워드·시드 테이블은 수집기 소유라 ensureSourcingSchema 에 없다 — pickKeywords·공급-퍼스트가 읽는 컬럼만 만든다.
+ */
+function db(): DatabaseSync {
+  const database = new DatabaseSync(":memory:");
+  ensureSourcingSchema(database);
+  database.exec(`
+    CREATE TABLE keyword_daily (snapshot_date TEXT, keyword TEXT, total_qc INTEGER, pc_qc INTEGER DEFAULT 0, mobile_qc INTEGER DEFAULT 0,
+      pl_avg_depth REAL DEFAULT 8, mobile_clk REAL DEFAULT 10, pc_clk REAL DEFAULT 1, comp_idx TEXT DEFAULT '높음', bid1 INTEGER, bid3 INTEGER);
+    CREATE TABLE keyword_category (keyword TEXT PRIMARY KEY, is_product INTEGER, sourcing_fit INTEGER, news_share REAL, adult INTEGER, cat_path TEXT);
+    CREATE TABLE seed_universe (seed TEXT PRIMARY KEY, active INTEGER, last_yield INTEGER, tries INTEGER);
+    CREATE TABLE collect_run (run_id INTEGER PRIMARY KEY AUTOINCREMENT, tier TEXT, snapshot_date TEXT, seeds_total INTEGER, seeds_ok INTEGER, seeds_failed INTEGER, rows_written INTEGER, started_at TEXT, finished_at TEXT, error_text TEXT);
+  `);
+  const ins = database.prepare("INSERT INTO keyword_daily(snapshot_date, keyword, total_qc) VALUES('2026-09-05', ?, ?)");
+  const cat = database.prepare("INSERT INTO keyword_category(keyword, is_product, sourcing_fit) VALUES(?, 1, 1)");
+  for (const [k, v] of [["수저통", 12_000], ["칼꽂이", 8_000], ["도검", 20_000]] as const) {
+    ins.run(k, v);
+    cat.run(k);
+  }
+  database.prepare("INSERT INTO seed_universe VALUES('주방', 1, 50, 1)").run();
+  return database;
+}
+
+const SUPPLY = { no: "1", title: "스텐 수저통 3구 물빠짐", price: 5_000, thumb: "https://cdn1.domeggook.com/t.jpg" };
+
+function deps(over: Partial<DailySourcingDeps> = {}): DailySourcingDeps {
+  return {
+    searchSupply: async () => ({ ok: true, data: { totalCount: 1, items: [SUPPLY as never] } }),
+    searchMarket: async () => ({
+      ok: true,
+      data: {
+        source: "brightdata_naver",
+        items: [
+          { title: "스텐 수저통 3구 물빠짐", price: 12_000, link: null, reviewCount: 300, rating: 4.7 },
+          { title: "스텐 수저통 물빠짐 2구", price: 11_000, link: null, reviewCount: 120 },
+          { title: "스텐 수저통 3구 걸이형", price: 13_000, link: null, reviewCount: 90 },
+        ],
+      },
+    }),
+    searchOverseas: async () => ({ ok: true, data: { query: "spoon holder", translated: true, translateNote: null, items: [] } }),
+    fetchOffers: async () => ({ ok: false, reason: "없음" }),
+    supplyDetail: async () => ({
+      ok: true,
+      data: {
+        no: "1", title: SUPPLY.title, shippingFee: 0, shippingBearer: "S",
+        priceDome: 5_000, priceSupply: 5_000, priceDomeTiers: [], priceSupplyTiers: [],
+        resaleMinimum: 0, returnShippingFee: 3_000, inventory: 50, domeMoq: 1,
+        countryName: "중국", manufacturer: "데몬하우스", model: "K-3",
+        thumbOriginal: "https://cdn1.domeggook.com/main.jpg", imageReusable: true,
+        hasSafetyCert: false, categoryPath: ["생활용품", "주방용품"], optionCount: 5,
+      } as never,
+    }),
+    detailImages: async () => ["https://x.com/prod_01.jpg", "https://x.com/prod_02.jpg"],
+    write: async () => "HERO: 물빠짐 스텐 수저통입니다.\nSEO: 수저통, 스텐수저통, 물빠짐수저통",
+    popularSupply: async () => ({ ok: true, data: { items: [{ title: "스텐 칼꽂이 A" }, { title: "칼꽂이 B 스텐" }] } }),
+    now: () => new Date("2026-09-05T10:00:00.000Z"),
+    ...over,
+  };
+}
+
+test("🔴 수집 뒤 한 번에 흐른다 — 두 갈래 후보 → 초안 → AI 재검증 → 승인 대기함 md", async () => {
+  const database = db();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kaibra-daily-"));
+  const seen: string[] = [];
+  const r = await runDailySourcing(database, deps(), { date: "2026-09-05", keywordLimit: 2, supplyFirstLimit: 3, take: 1, approvalDir: dir }, (c) => seen.push(c));
+  assert.ok(r.keywordFirst.includes("수저통"), JSON.stringify(r.keywordFirst));
+  assert.ok(r.supplyFirst.some((c) => c.keyword === "칼꽂이"), JSON.stringify(r.supplyFirst));
+  // 도검은 법무 차단 — 상세를 열지 않는다
+  assert.ok(r.skipped.some((s) => s.keyword === "도검" && /법무 차단/.test(s.why)), JSON.stringify(r.skipped));
+  assert.ok(r.runs.length >= 2, JSON.stringify(r.runs));
+  assert.ok(r.drafted >= 1);
+  const pending = listDrafts(database, "ai_reviewed");
+  assert.ok(pending.length >= 1, "AI 재검증을 거친 초안이 없다");
+  assert.equal(r.exported.length, pending.filter((d) => d.updatedAt.startsWith("2026-09-05")).length);
+  for (const file of r.exported) assert.equal(fs.readFileSync(file, "utf-8").split("\n")[0], "승인: 대기");
+  assert.ok(seen.includes("승인 대기함 동기화") && seen.includes("승인 대기함 출력"));
+});
+
+test("최근 초안이 있는 키워드는 다시 안 열고, 시간 예산이 다하면 남은 것은 건너뛴다", async () => {
+  const database = db();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kaibra-daily-"));
+  let tick = 0;
+  // now() 가 호출마다 40분씩 흐른다 — 첫 키워드 뒤에 예산(60분)이 끝난다.
+  const clock = () => new Date(new Date("2026-09-05T10:00:00.000Z").getTime() + 40 * 60_000 * tick++);
+  const first = await runDailySourcing(database, deps(), { date: "2026-09-05", keywordLimit: 5, supplyFirstLimit: 0, take: 1, approvalDir: dir });
+  assert.ok(first.runs.length >= 1);
+  const recent = recentlyDraftedKeywords(database, "2026-09-05", 7);
+  assert.ok(recent.includes("수저통"));
+
+  const second = await runDailySourcing(database, deps({ now: clock }), { date: "2026-09-05", keywordLimit: 5, supplyFirstLimit: 0, take: 1, approvalDir: dir, maxMinutes: 60 });
+  assert.ok(!second.keywordFirst.includes("수저통"), "7일 안에 만든 키워드를 또 열었다");
+  assert.ok(second.skipped.some((s) => /시간 예산/.test(s.why)) || second.runs.length <= 1);
+});
+
+test("ranToday — 끝난 sourcing 실행이 있어야 참, 중단된 것은 거짓", () => {
+  const database = db();
+  assert.equal(ranToday(database, "2026-09-05"), false);
+  database.prepare("INSERT INTO collect_run(tier, snapshot_date, started_at, finished_at, error_text) VALUES('sourcing','2026-09-05','x','y','중단: LLM')").run();
+  assert.equal(ranToday(database, "2026-09-05"), false);
+  database.prepare("INSERT INTO collect_run(tier, snapshot_date, started_at, finished_at, error_text) VALUES('sourcing','2026-09-05','x','y','초안 3건')").run();
+  assert.equal(ranToday(database, "2026-09-05"), true);
+});
+
+test("runDetails — 키워드 한 줄 + 상품 note, 같은 사유의 실패 줄은 한 번만 싣는다", () => {
+  const lines = runDetails({
+    date: "2026-09-05", synced: { scanned: 0, approved: [], rejected: [], unchanged: 0, errors: [] },
+    keywordFirst: ["행거"], supplyFirst: [], skipped: [{ keyword: "성인용품", why: "법령 차단" }],
+    runs: [{
+      keyword: "행거", via: "keyword", scanned: 120, opened: 2, drafted: 0, ready: 0, dropped: 0, seconds: 12,
+      notes: ["하단 개방형 PEVA 옷커버 의류커버 행거커 — 초안 안 만듦 — 개당 이익 -2,374원 < 하한 1,000원"],
+      failures: ["하단 개방형 PEVA 옷커버 의류커버 — 초안 안 만듦 — 개당 이익 -2,374원 < 하한 1,000원", "다른 상품 — 사진 조회 실패 — 502"],
+    }],
+    drafted: 0, ready: 0, dropped: 0, exported: [], exportDir: "x", failures: ["공급-퍼스트: 시드 없음"], tookMs: 12_000,
+  });
+  assert.deepEqual(lines, [
+    "[행거] 스캔 120 · 열람 2 · 초안 0 · 등록준비 0 · 접음 0 · 12초",
+    "  · 하단 개방형 PEVA 옷커버 의류커버 행거커 — 초안 안 만듦 — 개당 이익 -2,374원 < 하한 1,000원",
+    "  ! 다른 상품 — 사진 조회 실패 — 502",
+    "[건너뜀] 성인용품 — 법령 차단",
+    "! 공급-퍼스트: 시드 없음",
+  ]);
+});
+
+test("🔴 초안이 안 생긴 키워드도 7일 동안 다시 열지 않는다 — 시도(sourcing_attempt)가 기록된다", async () => {
+  const database = db();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kaibra-daily-"));
+  // 매입가가 시장가에 붙어 모든 후보가 이익 하한에 막힌다 → 초안 0
+  const blocked = deps({
+    supplyDetail: async () => {
+      const base = await deps().supplyDetail("1", "supply");
+      return base.ok ? { ok: true, data: { ...base.data, priceSupply: 11_900, priceDome: 11_900 } } : base;
+    },
+  });
+  const first = await runDailySourcing(database, blocked, { date: "2026-09-05", keywordLimit: 5, supplyFirstLimit: 0, take: 1, approvalDir: dir });
+  assert.equal(first.drafted, 0);
+  assert.ok(first.keywordFirst.length >= 2, JSON.stringify(first.keywordFirst));
+  // 법무 차단(도검)은 열지 않으므로 시도로 남지 않는다 — 실제로 돈 키워드(runs)만 본다
+  const ran = first.runs.map((r) => r.keyword);
+  assert.ok(ran.length >= 2, JSON.stringify(first.runs));
+  const tried = recentlyAttemptedKeywords(database, "2026-09-06", 7);
+  for (const k of ran) assert.ok(tried.includes(k), `${k} 시도가 기록돼야 한다`);
+  assert.ok(!tried.includes("도검"), "열지 않은 키워드는 시도가 아니다");
+  assert.equal(recentlyDraftedKeywords(database, "2026-09-06", 7).length, 0, "초안은 없다");
+  const row = database.prepare("SELECT opened, drafted, note FROM sourcing_attempt WHERE keyword=?").get(ran[0]) as { opened: number; drafted: number; note: string | null };
+  assert.equal(row.drafted, 0);
+  assert.match(row.note ?? "", /개당 이익|초안/);
+
+  // 다음 날 — 같은 키워드는 뽑히지 않는다
+  const second = await runDailySourcing(database, blocked, { date: "2026-09-06", keywordLimit: 5, supplyFirstLimit: 0, take: 1, approvalDir: dir });
+  for (const k of ran) assert.ok(!second.keywordFirst.includes(k), `${k} 는 7일 안에 다시 뽑히면 안 된다`);
+  assert.equal(second.runs.length, 0, "남은 후보가 법무 차단뿐이면 아무것도 열지 않는다");
+  // 8일 뒤에는 다시 후보가 된다
+  const later = await runDailySourcing(database, blocked, { date: "2026-09-14", keywordLimit: 5, supplyFirstLimit: 0, take: 1, approvalDir: dir });
+  assert.ok(ran.some((k) => later.keywordFirst.includes(k)));
+  fs.rmSync(dir, { recursive: true, force: true });
+  database.close();
+});
+
+test("🔴 자정~09:00 KST 사이(UTC 는 어제)에 만든 초안도 오늘 승인 대기함으로 나간다 — 날짜는 현지 기준", async () => {
+  const database = db();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kaibra-daily-"));
+  const clock = () => new Date("2026-09-05T17:40:00.000Z"); // = 2026-09-06 02:40 KST
+  const localDay = `${clock().getFullYear()}-${String(clock().getMonth() + 1).padStart(2, "0")}-${String(clock().getDate()).padStart(2, "0")}`;
+  // keywordLimit 3: 검색량 1위 도검은 법무 차단으로 건너뛰고 수저통·칼꽂이가 돈다
+  const r = await runDailySourcing(database, deps({ now: clock }), { date: localDay, keywordLimit: 3, supplyFirstLimit: 0, take: 1, approvalDir: dir });
+  assert.ok(r.drafted >= 1, JSON.stringify(r.runs));
+  assert.equal(r.exported.length, r.drafted, "현지 날짜가 date 와 같으면 만든 만큼 출력된다");
+  assert.ok(r.exported[0].includes(localDay));
+  fs.rmSync(dir, { recursive: true, force: true });
+  database.close();
+});

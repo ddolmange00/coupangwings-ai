@@ -1,7 +1,5 @@
 import { NextRequest } from "next/server";
-import fs from "node:fs";
-import path from "node:path";
-import { dataPath } from "@/lib/paths";
+import { appendApprovalLog } from "@/lib/approvalsLog";
 import { invalidate } from "@/lib/coupangCache";
 
 export const dynamic = "force-dynamic";
@@ -38,15 +36,6 @@ interface AckResponse {
   };
 }
 
-/** 되돌리기 위한 변경 전 스냅샷 — JSON lines */
-const LOG_FILE = () => dataPath("approvals.log");
-
-function appendLog(record: unknown) {
-  const file = LOG_FILE();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.appendFileSync(file, `${JSON.stringify(record)}\n`, "utf-8");
-}
-
 export async function POST(req: NextRequest) {
   let body: {
     shipmentBoxId?: number;
@@ -77,11 +66,11 @@ export async function POST(req: NextRequest) {
   // ── 아래는 경로가 확인된 뒤 실행되는 경로다 ──────────────────────────────
   // 변경 **전에** 스냅샷을 남긴다. 나중에 "무엇을 어떤 상태에서 바꿨나"를 답할 수 있어야 한다.
   const started = new Date().toISOString();
-  appendLog({
+  appendApprovalLog({
     at: started,
     action: "prepare",
-    shipmentBoxId: body.shipmentBoxId,
-    orderId: body.orderId ?? null,
+    target: body.shipmentBoxId,
+    extra: { orderId: body.orderId ?? null },
     before: body.snapshot ?? null,
     result: "attempt",
   });
@@ -106,11 +95,11 @@ export async function POST(req: NextRequest) {
   }
 
   const failReason = !res.ok ? res.reason : boxFail;
-  appendLog({
+  appendApprovalLog({
     at: new Date().toISOString(),
     action: "prepare",
-    shipmentBoxId: body.shipmentBoxId,
-    orderId: body.orderId ?? null,
+    target: body.shipmentBoxId,
+    extra: { orderId: body.orderId ?? null },
     result: failReason ? "fail" : "ok",
     reason: failReason,
   });

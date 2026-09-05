@@ -9,6 +9,7 @@ import { cachedCall } from "@/lib/coupangCache";
 import { PageHead, Stat, Card, Table, LoadState, Note } from "@/app/Panels";
 import CacheStamp from "@/app/CacheStamp";
 import CsDraftRow from "./CsDraftRow";
+import ReturnActions from "./ReturnActions";
 
 export const dynamic = "force-dynamic";
 
@@ -69,6 +70,7 @@ export default async function CS() {
                 <td className="px-4 py-2.5">{q.content}</td>
                 <td className="px-4 py-2.5 text-right">
                   <CsDraftRow
+                    inquiryId={q.inquiryId ?? null}
                     productName={q.sellerProductName ?? ""}
                     inquiryText={q.content ?? ""}
                   />
@@ -86,7 +88,7 @@ export default async function CS() {
           emptyHint="최근 7일 내 반품·취소 요청이 없습니다."
         />
         {returns.rows.length > 0 && (
-          <Table head={["접수번호", "접수일", "유형", "요청자", "사유", "상태"]}>
+          <Table head={["접수번호", "접수일", "유형", "요청자", "사유", "상태", "처리"]}>
             {returns.rows.map((r) => (
               <tr key={r.receiptId}>
                 <td className="px-4 py-2.5 font-mono text-xs">{r.receiptId}</td>
@@ -99,6 +101,13 @@ export default async function CS() {
                   {r.cancelReasonCategory1 ?? r.reasonCode ?? "—"}
                 </td>
                 <td className="px-4 py-2.5 text-xs">{r.receiptStatus ?? "—"}</td>
+                <td className="px-4 py-2.5">
+                  <ReturnActions
+                    receiptId={r.receiptId ?? null}
+                    receiptStatus={r.receiptStatus ?? null}
+                    count={(r.returnItems ?? []).reduce((n, it) => n + (it.purchaseCount ?? 0), 0) || 1}
+                  />
+                </td>
               </tr>
             ))}
           </Table>
@@ -106,14 +115,14 @@ export default async function CS() {
       </Card>
 
       <section className="rounded-xl border border-dashed border-neutral-300 p-4 text-sm dark:border-neutral-700">
-        <h2 className="font-semibold">자동화 예정</h2>
+        <h2 className="font-semibold">사람이 누르는 것만 나갑니다</h2>
         <ul className="mt-2 space-y-1 text-neutral-600 dark:text-neutral-400">
-          <li>· AI 초안 검토 후 쿠팡 답변 전송 연결</li>
-          <li>· 반복 유형은 학습해 완전 자동으로 승격</li>
-          <li>· 반품 규칙 엔진 — &ldquo;단순변심 + 금액 X 이하 → 자동 승인&rdquo;</li>
+          <li>· 문의 답변: AI 초안을 고쳐 [쿠팡에 전송] — 한 문의에 1회, 되돌릴 수 없습니다(공식 명세)</li>
+          <li>· 반품: 반품접수 → [입고 확인] → 입고완료 → [승인(환불)] — 승인은 환불 실행이라 확인 창을 거칩니다</li>
+          <li>· 반복 유형 자동 승격·반품 규칙 엔진은 실표본(문의·반품 0건)이 쌓인 뒤에 넣습니다 — 지금 넣으면 근거 없는 자동 환불입니다</li>
         </ul>
         <p className="mt-2 text-xs text-neutral-500">
-          반품 승인은 되돌리기 어려우므로 셀러 승인 없이는 실행하지 않습니다.
+          전송·승인은 전부 <code className="font-mono text-xs">data/approvals.log</code> 에 전/후 기록이 남습니다. 실호출은 미검증(문의·반품 0건)입니다.
         </p>
       </section>
 

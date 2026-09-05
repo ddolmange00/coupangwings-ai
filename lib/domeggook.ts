@@ -206,17 +206,26 @@ interface ListRaw {
   };
 }
 
+/**
+ * 정렬 — 공식 문서(openapi.domeggook.com 상품리스트, 2026-09-05 확인) 의 `so` 값 그대로.
+ *   se 정확도 · rd 랭킹순 · ha 인기순 · aa 저가순 · ad 고가순 · sd 신규판매자순 ·
+ *   qa 적은판매단위순 · qd 많은판매단위순 · da 최근등록순
+ */
+export type SupplySort = "se" | "rd" | "ha" | "aa" | "ad" | "sd" | "qa" | "qd" | "da";
+
 /** 키워드로 매입 후보 검색. totalCount 는 공급 지표(네이버 total 대체)로도 쓴다. */
 export async function searchSupply(
   keyword: string,
   market: Market = "supply",
   size = 20,
+  options: { sort?: SupplySort } = {},
 ): Promise<Result<{ totalCount: number; items: SupplyItem[] }>> {
   const r = await call<ListRaw>({
     mode: "getItemList",
     market,
     kw: keyword,
     sz: size,
+    ...(options.sort ? { so: options.sort } : {}),
   });
   if (!r.ok) return r;
 
@@ -295,23 +304,32 @@ export async function supplyDetail(
 
   const basis = (g.basis ?? {}) as Record<string, unknown>;
   // ⚠️ 상세의 deli 는 리스트와 구조가 다르다.
-  //    리스트: {fee, who}  /  상세: {method, pay, dome:{fee}, supply:{fee}}
+  //    리스트: {fee, who}  /  상세: {method, pay, dome:{type,fee|tbl}, supply:{type,fee|tbl}}
   //    상세에는 who 가 없고 `pay` 가 누가 내는지를 문장으로 준다.
   //      "구매자(선불,착불)선택" → 구매자가 낸다 → 셀러 부담 0 (C)
   //      "판매자(무료배송)"      → 셀러가 낸다 (P)
+  //      "선결제"               → 주문 때 셀러가 결제한다 (P)
   //    실측 2026-08-02: 이 상품의 리스트 who = "C" 였는데 초기 파싱이 P 로 오판해
   //    배송비 3,000원을 마진에서 잘못 차감했다(마진 -1,958 → 실제 +1,042).
   const deli = (g.deli ?? {}) as Record<string, unknown>;
-  const deliSupply = (deli.supply ?? {}) as Record<string, unknown>;
-  const payText = String(deli.pay ?? "");
-  const bearer = payText.includes("판매자") ? "P" : payText.includes("구매자") ? "C" : "P";
+  const shipping = shippingFromDeli(deli);
+  // 🔴 배송비를 못 읽으면 0 으로 두지 않는다 — 0 은 "무료"라는 주장이고, 그 위에서 계산한 마진은 거짓 흑자다.
+  if (shipping.fee == null) {
+    return {
+      ok: false,
+      status: 200,
+      reason: `배송비 형식을 모릅니다 — deli.pay=${JSON.stringify(deli.pay ?? null)} deli.supply=${JSON.stringify(deli.supply ?? null).slice(0, 120)} (lib/domeggook.ts shippingFromDeli 에 형식을 추가하십시오)`,
+    };
+  }
+  const fee = shipping.fee;
+  const bearer = shipping.bearer;
 
   return {
     ok: true,
     data: {
       no,
       title: String(basis.title ?? ""),
-      shippingFee: num(deliSupply.fee),
+      shippingFee: fee,
       shippingBearer: bearer,
       // 🔴 계단가 형식이 올 수 있다 — num() 을 직접 쓰면 숫자가 이어붙는다(parsePrice 주석 참조)
       priceDome: parsePrice(price.dome).price,
@@ -338,6 +356,47 @@ export async function supplyDetail(
   };
 }
 
+/**
+ * 상세 응답의 deli 전체 → 1건 주문의 배송비와 부담 주체.
+ *
+ * 🔴 `pay` 가 먼저다. 실측(2026-09-06 자동 실행, 실상품 12건 원문): 무료배송 상품은 `pay:"무료배송"` 이고
+ *    `supply` 칸은 **null** 이거나 `{type:"고정배송비"}` 에 fee 가 없다 — 칸만 보면 "형식 모름"으로 떨어져 탈모샴푸 6/6·철제선반 5/6 이
+ *    상세 조회 실패로 버려졌다(목록 API 는 같은 상품을 fee 0·who S 로 준다). "무료"가 있으면 셀 모양과 무관하게 0원·S 다.
+ *    부담 주체: 판매자(무료배송)→S · 구매자(선불,착불)선택→C · 선결제→P(주문 때 셀러가 낸다) · 그 밖은 P(보수적).
+ */
+export function shippingFromDeli(deli: Record<string, unknown>): { fee: number | null; bearer: "S" | "P" | "C" } {
+  const payText = String(deli.pay ?? "");
+  if (/무료/.test(payText)) return { fee: 0, bearer: "S" };
+  const bearer: "P" | "C" = payText.includes("판매자") ? "P" : payText.includes("구매자") || /^착불$/.test(payText.trim()) ? "C" : "P";
+  const cell = (deli.supply ?? {}) as Record<string, unknown>;
+  return { fee: parseDeliFee(cell), bearer };
+}
+
+/**
+ * 상세 응답의 배송비 한 칸(deli.supply / deli.dome) → **1건(최소 수량) 주문의 배송비**.
+ *
+ * 🔴 실측(2026-09-05, 실상품 14건 원문): 형식이 셋이다.
+ *   · `{type:"고정배송비", fee:3000|"2500"}`          → fee 그대로
+ *   · `{type:"수량별비례", tbl:"30+3000|30+3000"}`     → 30개마다 3,000원 — 1건 주문은 첫 구간 3,000원
+ *   · `{type:"수량별차등", tbl:"1+3000|100+3000"}`     → 1개 이상 3,000 / 100개 이상 3,000 — 첫 구간
+ *   `num(fee)` 만 읽던 옛 파서는 tbl 형식 4/14건을 **0원(무료)** 로 읽었고, 그 위에서 120원짜리 상품이
+ *   "마진 10%" 로 초안까지 갔다(실제는 배송비 3,000원이라 주문마다 -2,984원). 위 표기와 다른 형식은 null 이다 —
+ *   호출부가 실패로 올리지, 0 으로 때우지 않는다.
+ */
+export function parseDeliFee(cell: Record<string, unknown>): number | null {
+  const type = String(cell.type ?? "");
+  if (cell.fee != null && String(cell.fee).trim() !== "") return num(cell.fee);
+  if (/무료/.test(type)) return 0;
+  const tbl = String(cell.tbl ?? "").trim();
+  if (tbl) {
+    const first = tbl.split("|")[0] ?? "";
+    const m = /^\s*(\d+)\s*\+\s*([\d,]+)\s*$/.exec(first);
+    if (m) return parseInt(m[2].replace(/,/g, ""), 10);
+    return null;
+  }
+  return null;
+}
+
 /** 상세설명 HTML 에서 이미지 URL 을 뽑는다. 비전 추출의 입력이 된다. */
 export async function detailImages(
   no: string,
@@ -350,11 +409,20 @@ export async function detailImages(
   });
   if (!r.ok) return r;
   const desc = (r.data.domeggook?.desc ?? {}) as Record<string, unknown>;
-  const html = String(desc.contents ?? "");
-  const urls = [...html.matchAll(/<img[^>]+src="([^"]+)"/g)]
-    .map((m) => m[1])
-    .filter((u) => u.startsWith("http"));
-  return { ok: true, data: [...new Set(urls)] };
+  return { ok: true, data: imageUrlsFromHtml(String(desc.contents ?? "")) };
+}
+
+/**
+ * 상세설명 HTML → 이미지 URL 목록(순서 유지·중복 제거).
+ * 🔴 따옴표 종류를 가리지 않는다. 실측(2026-09-05, 요가매트 53971425): 공급사 HTML 이 `<img src='…' />` **홑따옴표**라
+ *    `src="…"` 만 잡던 옛 정규식이 0장을 냈고, 그 초안은 사진도 사양 판독도 없이 나갔다. `//cdn…` 은 https 로 보정한다.
+ */
+export function imageUrlsFromHtml(html: string): string[] {
+  const urls = [...html.matchAll(/<img[^>]*?\ssrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'>]+))/gi)]
+    .map((m) => (m[1] ?? m[2] ?? m[3] ?? "").trim())
+    .map((u) => (u.startsWith("//") ? `https:${u}` : u))
+    .filter((u) => /^https?:\/\//i.test(u));
+  return [...new Set(urls)];
 }
 
 /**

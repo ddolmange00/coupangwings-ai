@@ -11,6 +11,13 @@
  *  - Helium 10 Magnet IQ: search volume ÷ competing products (같은 지표의 역수)
  *  - RedSEO Keyword Opportunity: volume ÷ difficulty 를 0~100 으로 환산
  *  세 출처가 "수요 ÷ 공급" 하나로 수렴한다.
+ *  - 벤치마킹 추가(2026-09-05, 1차 출처 school.itemscout.io/wiki/keyword-index · coupilot.net):
+ *      아이템스카우트는 검색수·상품수·경쟁강도 외에 **광고 클릭 경쟁률(상품수÷클릭수)·클릭당 광고비·
+ *      상위 40/80 상품의 6개월 매출·판매량·평균가**를, 쿠파일럿은 **예상 순마진율·메인 배송(로켓) 점유율·
+ *      급등 키워드**를 판다. 그중 우리가 지금 가진 데이터로 계산 가능한 두 축을 더했다 —
+ *      ① 진입 장벽(시장 상위 상품 리뷰 중앙값 — 리뷰 수천 건짜리가 1페이지를 잡고 있으면 신규 셀러는 못 뚫는다)
+ *      ② 가격대(시세 중앙값 — 3천원짜리는 수수료·배송비를 먹고 남지 않는다).
+ *      상품수·로켓 비율은 확보 경로가 없어(네이버 쇼핑 검색 API 부재 · 쿠팡 403) 여전히 null 이다.
  *
  * 🔴 등급은 **탈락이 아니라 탐색 순서**다(analyze 스킬 적용 경계).
  *    판매 성과 표본이 없는 상태에서 "C=제외"는 무효다 — 키워드·카테고리는 순위만 매기고,
@@ -109,9 +116,13 @@ export function gradeByPercentile(
  * 어긋난다.
  *   2026-09-02 재측정(서비스·정보탐색 규칙 게이트 도입 후, 유효 4,816건):
  *     상위 10% ≥ 79 · 30% ≥ 66 · 60% ≥ 53 · 중앙 57
+ *   2026-09-05 재측정(진입장벽·가격대 성분 추가 후, 같은 2026-09-01 스냅샷 유효 4,734건 — 분류 갱신으로 차단이 늘었다):
+ *     상위 10% ≥ 81 · 30% ≥ 66 · 60% ≥ 53 · 중앙 57 → a 만 79→81.
+ *   🔴 이 값은 **입찰가 축이 있는 모집단** 기준이다. 입찰가가 없는 스냅샷(2026-09-05·08-29)은 미확인 축이
+ *      분모에서 빠져 같은 산식으로도 10% ≥ 91 · 30% ≥ 74 가 나온다 — 단건 참조 등급은 입찰가가 있을 때만 믿을 수 있다.
  * 모집단이 있으면 언제나 gradeByPercentile 이 우선이다.
  */
-export const REFERENCE_CUTOFFS = { a: 79, b: 66, c: 53 };
+export const REFERENCE_CUTOFFS = { a: 81, b: 66, c: 53 };
 
 export function gradeByReference(score: number): Grade {
   return score >= REFERENCE_CUTOFFS.a
@@ -274,6 +285,36 @@ export function adDensityScore(depth: number | null | undefined): number | null 
 }
 
 /**
+ * 진입 장벽 — 시장 상위 상품들의 **리뷰 수 중앙값**. 리뷰가 쌓인 상품이 1페이지를 잡고 있을수록
+ * 신규 셀러의 노출 자리가 없다(아이템스카우트가 "1페이지 리뷰수"를 파는 이유).
+ *   0건 = 1 · 10건 = 0.75 · 100건 = 0.5 · 1,000건 = 0.25 · 10,000건 이상 = 0
+ * null 은 모름이다 — 다나와 표본은 리뷰를 안 주므로 네이버 공급자로 수집된 키워드에만 값이 있다.
+ */
+export function entryBarrierScore(reviewMedian: number | null | undefined): number | null {
+  if (typeof reviewMedian !== "number" || !Number.isFinite(reviewMedian) || reviewMedian < 0) return null;
+  return clamp01(1 - Math.log10(reviewMedian + 1) / 4);
+}
+
+/**
+ * 가격대 — 시세 중앙값이 **위탁 셀러가 남길 수 있는 자리**에 있는가.
+ *
+ * 🔴 [가정] 실측 분포가 아니라 사업 판단이다(§3-G): 실효 수수료 15.2% + 배송비 3,000원 안팎이면
+ *    3천원 미만은 팔수록 손해고, 1만~6만원이 위탁 소량 판매의 통상 구간이며, 30만원을 넘으면
+ *    반품·자본 부담이 마진을 넘는다. 가중치를 낮게(8) 둔 이유가 이것이다 — 성과 표본이 쌓이면 재측정한다.
+ */
+export const PRICE_LEVEL = { floor: 3_000, sweetLow: 10_000, sweetHigh: 60_000, ceiling: 300_000 } as const;
+
+export function priceLevelScore(median: number | null | undefined): number | null {
+  if (typeof median !== "number" || !Number.isFinite(median) || median <= 0) return null;
+  const { floor, sweetLow, sweetHigh, ceiling } = PRICE_LEVEL;
+  if (median < floor) return 0;
+  if (median < sweetLow) return clamp01((median - floor) / (sweetLow - floor));
+  if (median <= sweetHigh) return 1;
+  if (median <= ceiling) return clamp01(1 - (0.7 * (median - sweetHigh)) / (ceiling - sweetHigh));
+  return 0.2;
+}
+
+/**
  * 입찰가 — 실측 분포에서의 위치. **단조 증가**다.
  *
  * 처음에는 역U자(최적 2,000원)로 두었다. 근거가 "너무 비싸면 대형 셀러 각축"이었는데,
@@ -318,6 +359,10 @@ export interface KeywordGradeInput {
    * 절기·방송·인물처럼 검색량은 크지만 팔 상품이 없는 것들이라 채점 전에 차단한다.
    */
   sourcingFit?: boolean | null;
+  /** 시장 상위 상품 리뷰 수 중앙값(lib/marketStats.ts). null = 모름 */
+  reviewMedian?: number | null;
+  /** 시세 중앙값(market_price). null = 모름 */
+  marketMedianPrice?: number | null;
 }
 
 /**
@@ -487,6 +532,30 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
         raw: trend == null ? "추이 미확인" : `최근 2개월이 이전 6개월의 ${input.trendRatio!.toFixed(2)}배`,
         source: "네이버 데이터랩 검색어 트렌드",
         formula: "(log₂(배율) + 1) ÷ 2",
+      },
+      {
+        key: "entryBarrier",
+        label: "진입 장벽",
+        value: entryBarrierScore(input.reviewMedian),
+        weight: 10,
+        raw:
+          input.reviewMedian == null
+            ? "상위 상품 리뷰 미수집 — 네이버 공급자 표본이 있어야 잡힙니다"
+            : `상위 상품 리뷰 중앙 ${Math.round(input.reviewMedian).toLocaleString()}건`,
+        source: "시장 표본 리뷰 수(market_item.review_count)",
+        formula: "1 − log₁₀(리뷰 중앙값 + 1) ÷ 4  (0건=1 · 100건=0.5 · 1만건=0)",
+      },
+      {
+        key: "priceLevel",
+        label: "가격대",
+        value: priceLevelScore(input.marketMedianPrice),
+        weight: 8,
+        raw:
+          input.marketMedianPrice == null
+            ? "시세 미수집"
+            : `시세 중앙 ${Math.round(input.marketMedianPrice).toLocaleString()}원`,
+        source: "시세 중앙값(market_price)",
+        formula: "[가정] 3천원 미만 0 · 1만~6만원 1 · 30만원 초과 0.2 — 수수료·배송비를 먹고 남는 자리",
       },
     ],
     blocked,

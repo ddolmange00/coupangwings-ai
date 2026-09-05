@@ -34,7 +34,13 @@ const SPEC_MAP: Record<string, SpecTextKey> = {
   색상: "color",
   크기: "size",
   무게: "weight",
+  // 이미지 판독(lib/draftCopy.ts factSections)이 채우는 두 칸 — 등록 시 인증번호·정격전압 고시로 간다.
+  KC: "kcCert",
+  전원: "power",
 };
+
+/** 사양표에 싣지 않는 메타 라벨 — 분류는 쿠팡 카테고리로 따로 가고, 출처는 검수용 표기다. */
+const META_LABELS = new Set(["분류", "출처"]);
 
 function imagesOf(draft: ProductDraft, heading: string): string[] {
   const s = (draft.sections ?? []).find((x) => x.kind === "image" && x.heading === heading);
@@ -57,8 +63,8 @@ export function renderDraft(draft: ProductDraft): RenderedDraft {
   )) {
     const key = SPEC_MAP[label];
     if (key) spec[key] = value;
-    // 🔴 분류는 쿠팡 카테고리로 따로 가는 값이라 사양표에 넣지 않는다(중복 표시가 된다).
-    else if (label !== "분류") extra[label] = value;
+    // 🔴 분류는 쿠팡 카테고리로 따로 가는 값이라 사양표에 넣지 않는다(중복 표시가 된다). 출처는 검수 표기다.
+    else if (!META_LABELS.has(label)) extra[label] = value;
   }
   if (Object.keys(extra).length) spec.extra = extra;
   if (Object.keys(spec).length === 0) missing.push("상품 사양 — 사양표가 빈 채로 나갑니다");

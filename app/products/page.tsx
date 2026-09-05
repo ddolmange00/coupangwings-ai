@@ -12,6 +12,7 @@ import CacheStamp from "@/app/CacheStamp";
 import { watchAlerts, WATCH_PENDING_NOTE } from "@/lib/db";
 import { checkFloor, FLOOR_ALERT_BASIS } from "@/lib/priceFloor";
 import WatchButton from "./WatchButton";
+import ItemActions from "./ItemActions";
 
 export const dynamic = "force-dynamic";
 
@@ -231,7 +232,7 @@ export default async function Products() {
           emptyHint="등록된 상품이 없습니다. 소싱 탐색기에서 후보를 고르거나 상품 등록기로 바로 올릴 수 있습니다."
         />
         {list.rows.length > 0 && (
-          <Table head={["상품ID", "상품명", "브랜드", "상태", "등록일"]}>
+          <Table head={["상품ID", "상품명", "브랜드", "상태", "등록일", "옵션(가격·재고·판매)"]}>
             {list.rows.map((p) => (
               <tr key={p.sellerProductId}>
                 <td className="px-4 py-2.5 font-mono text-xs">{p.sellerProductId}</td>
@@ -246,6 +247,9 @@ export default async function Products() {
                 </td>
                 <td className="px-4 py-2.5 text-xs text-neutral-500">
                   {p.createdAt?.slice(0, 10) ?? "—"}
+                </td>
+                <td className="px-4 py-2.5">
+                  {p.sellerProductId ? <ItemActions sellerProductId={String(p.sellerProductId)} /> : <span className="text-xs text-neutral-400">—</span>}
                 </td>
               </tr>
             ))}

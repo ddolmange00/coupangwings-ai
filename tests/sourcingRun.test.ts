@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 
-import { pickKeywords, runSourcing, type RunDeps } from "../lib/sourcingRun.ts";
+import { pickKeywords, rebuildDraft, runSourcing, type RunDeps } from "../lib/sourcingRun.ts";
 import { ensureSourcingSchema } from "../lib/sourcingSchema.ts";
 
 function db(): DatabaseSync {
@@ -17,8 +17,9 @@ function db(): DatabaseSync {
  */
 function withKeywordTables(database: DatabaseSync): DatabaseSync {
   database.exec(`
-    CREATE TABLE IF NOT EXISTS keyword_daily (snapshot_date TEXT, keyword TEXT, total_qc INTEGER);
-    CREATE TABLE IF NOT EXISTS keyword_category (keyword TEXT PRIMARY KEY, is_product INTEGER, sourcing_fit INTEGER);
+    CREATE TABLE IF NOT EXISTS keyword_daily (snapshot_date TEXT, keyword TEXT, total_qc INTEGER, pl_avg_depth REAL DEFAULT 8,
+      mobile_clk REAL DEFAULT 10, pc_clk REAL DEFAULT 1, bid1 INTEGER, bid3 INTEGER);
+    CREATE TABLE IF NOT EXISTS keyword_category (keyword TEXT PRIMARY KEY, is_product INTEGER, sourcing_fit INTEGER, news_share REAL, adult INTEGER);
   `);
   return database;
 }
@@ -135,7 +136,9 @@ test("🔴 재료가 갖춰져도 검수가 접으면 등록 준비가 아니다
   // -13.3%(역마진)와 +72%(리뷰 0건 짝이라 아무도 안 사는 값)였다.
   // 재료만 보고 준비됐다고 하면 사람이 그대로 올린다.
   const database = db();
-  const r = await runSourcing(database, { keyword: "수저통", take: 1 }, deps({
+  // 절대 이익 하한 게이트(개당 1,000원)가 먼저 막으면 검수 층까지 못 간다 — 여기서는 **검수 층의 역마진 판정**을
+  // 검증하는 것이므로 하한을 끈다(minProfitKrw). 하한 게이트 자체는 아래 별도 테스트가 검증한다.
+  const r = await runSourcing(database, { keyword: "수저통", take: 1, minProfitKrw: -1_000_000 }, deps({
     // 매입가가 판매가에 근접 — 역마진이다
     supplyDetail: async () => {
       const base = await deps().supplyDetail("1", "supply");
@@ -183,7 +186,7 @@ test("🔴 LLM 이 한 번 죽으면 그 실행에서는 다시 부르지 않는
   const r = await runSourcing(database, { keyword: "수저통", take: 2 }, deps({
     searchSupply: async () => ({
       ok: true,
-      data: { totalCount: 2, items: [SUPPLY as never, { ...SUPPLY, no: "2" } as never] },
+      data: { totalCount: 2, items: [SUPPLY as never, { ...SUPPLY, no: "2", title: "스텐 수저통 2구 물빠짐" } as never] },
     }),
     write: async () => { calls += 1; throw new Error("Ollama 타임아웃"); },
   }));
@@ -199,7 +202,7 @@ test("밴드 검사가 전부 실패해도 같은 회로 차단기를 탄다", a
   await runSourcing(database, { keyword: "수저통", take: 2 }, deps({
     searchSupply: async () => ({
       ok: true,
-      data: { totalCount: 2, items: [SUPPLY as never, { ...SUPPLY, no: "2" } as never] },
+      data: { totalCount: 2, items: [SUPPLY as never, { ...SUPPLY, no: "2", title: "스텐 수저통 2구 물빠짐" } as never] },
     }),
     // 확정 짝 없이 **밴드만** 서게 한다 — doubtBand 는 밴드가 있어야 불린다.
     searchMarket: async () => ({
@@ -274,5 +277,172 @@ test("이미 돌린 키워드는 건너뛴다", () => {
     INSERT INTO keyword_category(keyword, is_product, sourcing_fit) VALUES ('수저통',1,1), ('칼꽂이',1,1);
   `);
   assert.deepEqual(pickKeywords(database, { limit: 10, exclude: ["수저통"] }), ["칼꽂이"]);
+  database.close();
+});
+
+test("🔴 비전이 읽은 모델명·KC 가 사양 조각과 등록 사양(ProductSpec)에 실린다 — 모델명이 있어야 등록 게이트를 넘는다", async () => {
+  const database = db();
+  const { renderDraft } = await import("../lib/draftRender.ts");
+  const r = await runSourcing(database, { keyword: "수저통", take: 1 }, deps({
+    // API 원문의 model "K-3" 이 있으므로 모델은 원문이 이기고, 브랜드·KC·크기는 이미지 판독이 채운다.
+    extractSpec: async (urls) => {
+      assert.ok(urls.length >= 3, "원본 이미지 전부를 넘겨야 사양표가 있는 장을 고를 수 있다");
+      return { ok: true, spec: { modelNo: "IMG-999", brand: "모벵스턴", kcCert: "MSIP-REI-XX-1", size: "20x10cm" } };
+    },
+  }));
+  const draft = r.steps[0].draft!;
+  const spec = draft.sections!.find((s) => s.kind === "spec")!;
+  assert.equal(spec.data?.["모델"], "K-3", "API 원문 모델이 이미지 판독에 덮였다");
+  assert.equal(spec.data?.["브랜드"], "모벵스턴");
+  assert.equal(spec.data?.["KC"], "MSIP-REI-XX-1");
+  assert.match(spec.data?.["출처"] ?? "", /이미지 판독: 브랜드·KC·크기/);
+  const rendered = renderDraft(draft);
+  assert.equal(rendered.spec.modelNo, "K-3");
+  assert.equal(rendered.spec.brand, "모벵스턴");
+  assert.equal(rendered.spec.kcCert, "MSIP-REI-XX-1");
+  assert.equal(rendered.spec.size, "20x10cm");
+  assert.equal(rendered.spec.extra?.["출처"], undefined, "출처 표기가 사양표에 새면 안 된다");
+  assert.match(r.steps[0].note, /판독 modelNo\/brand\/kcCert\/size/);
+  database.close();
+});
+
+test("사양 판독이 실패해도 초안은 살고 사유가 남는다", async () => {
+  const database = db();
+  const r = await runSourcing(database, { keyword: "수저통", take: 1 }, deps({
+    extractSpec: async () => ({ ok: false, reason: "Ollama 연결 실패" }),
+  }));
+  assert.equal(r.drafted, 1);
+  assert.ok(r.failures.some((f) => /사양 판독: Ollama 연결 실패/.test(f)));
+  assert.match(r.steps[0].note, /판독 실패/);
+  database.close();
+});
+
+test("🔴 개당 이익이 하한(1,000원) 아래면 비율이 맞아도 초안을 만들지 않는다 — 실측: 120원짜리가 '마진 10%'로 초안까지 갔다", async () => {
+  const database = db();
+  const r = await runSourcing(database, { keyword: "수저통", take: 1 }, deps({
+    // 매입 100원 · 같은 상품이 160원에 확인됨 → 마진율 ~22% 인데 개당 이익은 30원대다
+    searchSupply: async () => ({ ok: true, data: { totalCount: 1, items: [{ ...SUPPLY, price: 100 } as never] } }),
+    supplyDetail: async () => {
+      const base = await deps().supplyDetail("1", "supply");
+      return base.ok ? { ok: true, data: { ...base.data, priceSupply: 100, priceDome: 100 } } : base;
+    },
+    searchMarket: async () => ({
+      ok: true,
+      data: {
+        source: "brightdata_naver",
+        items: [
+          { title: "스텐 수저통 3구 물빠짐", price: 160, link: null, reviewCount: 300, rating: 4.7 },
+          { title: "스텐 수저통 물빠짐 2구", price: 150, link: null, reviewCount: 120 },
+          { title: "스텐 수저통 3구 걸이형", price: 200, link: null, reviewCount: 90 },
+        ],
+      },
+    }),
+    extractSpec: async () => { throw new Error("하한에 걸린 상품은 판독까지 가면 안 된다"); },
+  }));
+  assert.equal(r.drafted, 0);
+  // 막힌 뒤 다음 후보(도매꾹 쪽 같은 매물)를 한 번 더 열어 본다 — 그것도 막힌다
+  assert.ok(r.opened >= 1);
+  assert.match(r.steps[0].note, /개당 이익 -?[\d,]+원 < 하한 1,000원/);
+  assert.ok(r.failures.some((f) => /하한 1,000원/.test(f)));
+  database.close();
+});
+
+test("🔴 막힌 후보를 지나 다음 후보를 연다 — take 건의 초안이 될 때까지, 상한 take×3 (실측: 12건 중 10건이 하한에 막힘)", async () => {
+  const database = db();
+  // 🔴 목록가를 셋 다 같게 둔다 — 순위가 같으면 안정 정렬이 입력 순서를 지켜 1→2→3 으로 연다.
+  //    상세가만 다르게 줘서 1·2 는 이익 하한에 막히고 3 만 초안이 되게 한다(목록가 100 은 순위 묶기용일 뿐이다).
+  const items = [
+    { no: "1", title: "스텐 수저통 3구 물빠짐 A", price: 100, thumb: "https://cdn1.domeggook.com/t1.jpg" },
+    { no: "2", title: "스텐 수저통 3구 물빠짐 B", price: 100, thumb: "https://cdn1.domeggook.com/t2.jpg" },
+    { no: "3", title: "스텐 수저통 3구 물빠짐 C", price: 100, thumb: "https://cdn1.domeggook.com/t3.jpg" },
+  ];
+  const r = await runSourcing(database, { keyword: "수저통", take: 1 }, deps({
+    // 도매매(supply)만 세 후보 — 도매꾹(dome) 은 비워 순서를 고정한다
+    searchSupply: async (_kw, market) => ({ ok: true, data: { totalCount: market === "supply" ? 3 : 0, items: market === "supply" ? (items as never[]) : [] } }),
+    supplyDetail: async (no) => {
+      const base = await deps().supplyDetail("1", "supply");
+      if (!base.ok) return base;
+      // 1·2 는 매입가가 시장가(12,000)에 붙어 역마진 → 하한에 막힘, 3 은 5,000 → 초안
+      const price = no === "3" ? 5_000 : 11_900;
+      return { ok: true, data: { ...base.data, no, title: items.find((i) => i.no === no)!.title, priceSupply: price, priceDome: price } };
+    },
+  }));
+  assert.equal(r.drafted, 1, JSON.stringify(r.steps.map((s) => s.note)));
+  assert.equal(r.opened, 3, "막힌 두 건을 지나 세 번째를 열어야 한다");
+  assert.equal(r.steps.filter((s) => /개당 이익/.test(s.note)).length, 2);
+  assert.equal(r.steps[2].draft?.supplyCost, 5_000);
+  database.close();
+});
+
+test("후보가 전부 막히면 take×3 에서 멈춘다 — 무한히 열지 않는다", async () => {
+  const database = db();
+  const items = Array.from({ length: 8 }, (_, i) => ({ no: String(i + 1), title: `스텐 수저통 물빠짐 ${i + 1}`, price: 100, thumb: "https://cdn1.domeggook.com/t.jpg" }));
+  const r = await runSourcing(database, { keyword: "수저통", take: 1 }, deps({
+    searchSupply: async (_kw, market) => ({ ok: true, data: { totalCount: market === "supply" ? 8 : 0, items: market === "supply" ? (items as never[]) : [] } }),
+    supplyDetail: async (no) => {
+      const base = await deps().supplyDetail("1", "supply");
+      return base.ok ? { ok: true, data: { ...base.data, no, priceSupply: 11_900, priceDome: 11_900 } } : base;
+    },
+  }));
+  assert.equal(r.drafted, 0);
+  assert.equal(r.opened, 3);
+  database.close();
+});
+
+test("🔴 사진 없이 나간 초안을 다시 읽는다 — rebuildDraft 는 러너와 같은 꼬리(사진→판독→조각→검수)를 돈다", async () => {
+  const database = db();
+  // 1) 이미지 추출이 0장이던 시점의 초안(실측 2026-09-05 요가매트)
+  const first = await runSourcing(database, { keyword: "수저통", take: 1 }, deps({ detailImages: async () => [] }));
+  const id = first.steps[0].draft!.id;
+  assert.ok(first.steps[0].missing.some((m) => /상품 사진/.test(m)), JSON.stringify(first.steps[0]));
+  assert.equal(first.steps[0].ok, false);
+
+  // 2) 추출이 고쳐진 뒤 다시 읽는다 — 가격은 그대로, 사진·판독·조각·검수만 새로
+  const r = await rebuildDraft(database, id, deps({
+    extractSpec: async () => ({ ok: true, spec: { material: "스텐", size: "20x10cm" } }),
+  }));
+  assert.equal(r.ok, true, `${r.note} / ${r.failures.join(" | ")}`);
+  assert.deepEqual(r.missing, []);
+  assert.equal(r.status, "ai_reviewed");
+  assert.match(r.note, /사진 2장\(원본 3장\) · 판독 material\/size/);
+  const { readDraft } = await import("../lib/productDraft.ts");
+  const d = readDraft(database, id)!;
+  assert.equal(d.price.mid, first.steps[0].draft!.price.mid, "가격은 다시 만들지 않는다");
+  assert.ok(d.sections!.some((s) => s.kind === "image" && s.heading === "상품 사진"));
+  assert.match(d.sections!.find((s) => s.kind === "spec")!.body, /재질 · 스텐/);
+  database.close();
+});
+
+test("사람이 손댄 초안(approved·dropped)은 다시 만들지 않는다", async () => {
+  const database = db();
+  const first = await runSourcing(database, { keyword: "수저통", take: 1 }, deps());
+  const id = first.steps[0].draft!.id;
+  const { recordReview } = await import("../lib/productDraft.ts");
+  recordReview(database, id, "approved", "✅ 화면 승인");
+  const r = await rebuildDraft(database, id, deps());
+  assert.equal(r.ok, false);
+  assert.match(r.note, /approved 상태의 초안은 다시 만들지 않습니다/);
+  assert.equal(r.status, "approved");
+  const none = await rebuildDraft(database, "supply:없음@2026-09-05", deps());
+  assert.equal(none.ok, false);
+  assert.match(none.note, /찾을 수 없습니다/);
+  database.close();
+});
+
+test("🔴 같은 제목의 상품이 번호만 다르게 두 번 오면 초안은 하나만 만든다", async () => {
+  const database = db();
+  const items = [
+    { no: "1", title: "캠핑한상 휴대용 접이식 테이블", price: 5_000, thumb: "https://cdn1.domeggook.com/t1.jpg" },
+    { no: "2", title: "캠핑한상  휴대용 접이식 테이블 ", price: 5_000, thumb: "https://cdn1.domeggook.com/t2.jpg" },
+  ];
+  const r = await runSourcing(database, { keyword: "수저통", take: 2 }, deps({
+    searchSupply: async (_kw, market) => ({ ok: true, data: { totalCount: market === "supply" ? 2 : 0, items: market === "supply" ? (items as never[]) : [] } }),
+    supplyDetail: async (no) => {
+      const base = await deps().supplyDetail("1", "supply");
+      return base.ok ? { ok: true, data: { ...base.data, no, title: items.find((i) => i.no === no)!.title } } : base;
+    },
+  }));
+  assert.equal(r.drafted, 1, JSON.stringify(r.steps.map((s) => s.note)));
+  assert.ok(r.steps.some((s) => /같은 제목의 초안이 이미 있습니다/.test(s.note)));
   database.close();
 });
