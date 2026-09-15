@@ -20,6 +20,8 @@ export interface RenderedDraft {
   summary: string | null;
   /** 렌더에 필요한데 없는 것들. 조용히 넘기지 않는다. */
   missing: string[];
+  /** 등록 화면이 채워 초안 값을 덮은 사양 라벨. 조용히 바꾸지 않는다 — 호출부가 기록한다. */
+  overriddenSpec: string[];
 }
 
 /** 조각의 구조 값(data)을 쿠팡 ProductSpec 자리에 놓는다. 이름이 다르면 extra 로 간다. */
@@ -42,14 +44,29 @@ const SPEC_MAP: Record<string, SpecTextKey> = {
 /** 사양표에 싣지 않는 메타 라벨 — 분류는 쿠팡 카테고리로 따로 가고, 출처는 검수용 표기다. */
 const META_LABELS = new Set(["분류", "출처"]);
 
+/** 덮어쓴 칸을 사람이 읽는 이름으로 기록하기 위한 역매핑 */
+const SPEC_LABEL = Object.fromEntries(
+  Object.entries(SPEC_MAP).map(([label, key]) => [key, label]),
+) as Record<SpecTextKey, string>;
+
 function imagesOf(draft: ProductDraft, heading: string): string[] {
   const s = (draft.sections ?? []).find((x) => x.kind === "image" && x.heading === heading);
   return s ? s.body.split("\n").map((u) => u.trim()).filter(Boolean) : [];
 }
 
-export function renderDraft(draft: ProductDraft): RenderedDraft {
+/**
+ * @param specOverride 등록 화면에서 **사람이 직접 채운** 사양. 초안에 없던 칸(모델명·원산지)을
+ *   사람이 메우고 등록하는 경로가 실재한다 — 그 입력을 버리면 화면은 "수정 가능"이라고 해 놓고
+ *   등록은 초안 값으로 하게 된다(실측 2026-09-15: 모델 없는 초안에 모델명을 넣어도
+ *   create 가 400 "모델명이 없습니다"를 냈다). 사람 손을 거친 값이므로 "검수한 것이 나간다"에
+ *   어긋나지 않는다 — 다만 무엇을 덮었는지는 overriddenSpec 으로 드러낸다.
+ *
+ *   🔴 **빈 칸은 덮지 않는다.** 화면이 안 채운 칸까지 반영하면 검수본이 깎인다.
+ */
+export function renderDraft(draft: ProductDraft, specOverride?: ProductSpec | null): RenderedDraft {
   const sections = draft.sections ?? [];
   const missing: string[] = [];
+  const overriddenSpec: string[] = [];
 
   const heroImage = imagesOf(draft, "대표이미지")[0] ?? null;
   if (!heroImage) missing.push("대표이미지 — 쿠팡은 대표이미지 없이 등록되지 않습니다");
@@ -67,6 +84,16 @@ export function renderDraft(draft: ProductDraft): RenderedDraft {
     else if (!META_LABELS.has(label)) extra[label] = value;
   }
   if (Object.keys(extra).length) spec.extra = extra;
+
+  // 🔴 사람이 등록 화면에서 채운 값이 초안 값을 덮는다. 이 병합 뒤의 spec 이 사양표 HTML·
+  //    고시정보·쿠팡 속성에 **한 벌로** 쓰인다 — 여기서 갈라지면 상세페이지와 등록값이 어긋난다.
+  for (const [key, label] of Object.entries(SPEC_LABEL) as [SpecTextKey, string][]) {
+    const given = specOverride?.[key]?.trim();
+    if (!given || given === spec[key]) continue;
+    spec[key] = given;
+    overriddenSpec.push(label);
+  }
+
   if (Object.keys(spec).length === 0) missing.push("상품 사양 — 사양표가 빈 채로 나갑니다");
 
   // hero 조각은 LLM 이 쓴 한 줄 소개다. 없으면 소개 없이 낸다(지어내지 않는다).
@@ -89,7 +116,7 @@ export function renderDraft(draft: ProductDraft): RenderedDraft {
       .filter(Boolean),
   };
 
-  return { html: buildDetailHtml(input), heroImage, detailImages, spec, summary, missing };
+  return { html: buildDetailHtml(input), heroImage, detailImages, spec, summary, missing, overriddenSpec };
 }
 
 /** 등록 시 쓸 검색태그. seo 조각에서만 온다 — 없으면 빈 배열이다. */

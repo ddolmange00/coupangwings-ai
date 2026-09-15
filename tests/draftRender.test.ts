@@ -97,3 +97,45 @@ test("위탁판매 고지는 항상 붙는다 — 끌 수 없는 필수 문구�
   assert.ok(renderDraft(draft(FULL)).html.includes("위탁판매 고지"));
   assert.ok(renderDraft(draft(null)).html.includes("위탁판매 고지"));
 });
+
+// ── 등록 화면에서 사람이 채운 사양 ──────────────────────────────────────────
+// 실측 2026-09-15: 모델 칸이 빈 초안(supply:60121660)에 등록 화면에서 모델명을 넣어도
+// create 가 400 "모델명이 없습니다"를 냈다 — 화면 입력을 통째로 버리고 있었다.
+
+/** 모델 칸이 없는 초안 — 실제로 승인까지 간 초안의 모양이다 */
+const NO_MODEL: DraftSection[] = FULL.map((s) =>
+  s.kind === "spec"
+    ? {
+        ...s,
+        body: "분류 · 생활용품 > 주방용품\n원산지 · 중국\n제조 · 데몬하우스",
+        data: { 분류: "생활용품 > 주방용품", 원산지: "중국", 제조: "데몬하우스" },
+      }
+    : s,
+);
+
+test("🔴 등록 화면에서 채운 모델명이 사양과 상세페이지에 반영된다", () => {
+  const r = renderDraft(draft(NO_MODEL), { modelNo: "KK901" });
+  assert.equal(r.spec.modelNo, "KK901", "화면 입력이 버려졌다 — create 의 modelNo 게이트가 400 을 낸다");
+  assert.ok(r.html.includes("KK901"), "사양표 HTML 과 등록값이 갈라졌다");
+  assert.deepEqual(r.overriddenSpec, ["모델"]);
+});
+
+test("🔴 빈 칸은 덮지 않는다 — 검수본이 깎이면 안 된다", () => {
+  const r = renderDraft(draft(FULL), { modelNo: "", madeIn: "   ", brand: undefined });
+  assert.equal(r.spec.modelNo, "K-3");
+  assert.equal(r.spec.madeIn, "중국");
+  assert.deepEqual(r.overriddenSpec, []);
+});
+
+test("같은 값을 다시 보내는 것은 수정이 아니다 — 덮었다고 기록하지 않는다", () => {
+  const r = renderDraft(draft(FULL), { modelNo: "K-3", madeIn: "중국", maker: "데몬하우스" });
+  assert.deepEqual(r.overriddenSpec, []);
+});
+
+test("오버라이드를 안 주면 초안 그대로다 — 기존 호출부의 동작이 바뀌지 않는다", () => {
+  const before = renderDraft(draft(FULL));
+  const after = renderDraft(draft(FULL), null);
+  assert.equal(after.html, before.html);
+  assert.deepEqual(after.spec, before.spec);
+  assert.deepEqual(after.overriddenSpec, []);
+});

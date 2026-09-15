@@ -93,6 +93,8 @@ export async function POST(req: Request) {
   /**
    * 초안에서 온 것 — draftId 가 있으면 채워진다.
    * 🔴 초안이 있으면 **초안이 진실**이다. 라우트가 다시 만들면 검수한 것과 달라진다.
+   *    예외는 하나 — 등록 화면에서 사람이 직접 채운 사양이다(renderDraft specOverride).
+   *    그것도 사람 손을 거친 값이고, 무엇을 덮었는지는 note 로 드러낸다.
    */
   let fromDraft: {
     html: string;
@@ -100,6 +102,7 @@ export async function POST(req: Request) {
     detailImages: string[];
     spec: ProductSpec;
     summary: string | null;
+    overriddenSpec: string[];
   } | null = null;
   const vendorId = e.COUPANG_VENDOR_ID;
   const vendorUserId = e.COUPANG_VENDOR_USER_ID;
@@ -129,7 +132,10 @@ export async function POST(req: Request) {
           { status: 409 },
         );
       }
-      const r = renderDraft(draft);
+      // 🔴 화면이 보낸 사양을 같이 넘긴다. 초안에 없던 칸(모델명·원산지)을 사람이 등록 화면에서
+      //    채우는 경로가 실재한다 — 예전에는 그 입력을 버리고 초안 값만 써서, 화면에서 모델명을
+      //    채워도 아래 modelNo 게이트가 400 을 냈다(실측 2026-09-15).
+      const r = renderDraft(draft, b.spec);
       if (r.missing.length) {
         return Response.json({ error: `초안에 없는 것이 있습니다 — ${r.missing.join(" / ")}` }, { status: 409 });
       }
@@ -149,13 +155,25 @@ export async function POST(req: Request) {
           { status: 409 },
         );
       }
-      fromDraft = { html: r.html, heroImage: r.heroImage, detailImages: r.detailImages, spec: r.spec, summary: r.summary };
+      fromDraft = {
+        html: r.html,
+        heroImage: r.heroImage,
+        detailImages: r.detailImages,
+        spec: r.spec,
+        summary: r.summary,
+        overriddenSpec: r.overriddenSpec,
+      };
     } finally {
       database.close();
     }
   }
 
+  // 초안 경로의 spec 은 이미 **초안 + 화면 입력**을 병합한 것이다(renderDraft). 상세페이지
+  // HTML 도 같은 병합본으로 만들어졌으므로 사양표와 등록값이 갈라지지 않는다.
   const specIn: ProductSpec = fromDraft?.spec ?? b.spec;
+  if (fromDraft?.overriddenSpec.length) {
+    notes.push(`초안 사양을 등록 화면 입력으로 덮음: ${fromDraft.overriddenSpec.join(", ")}`);
+  }
   if (!specIn?.modelNo) {
     return Response.json(
       { error: "모델명이 없습니다. 쿠팡 필수 항목이라 등록할 수 없습니다." },
