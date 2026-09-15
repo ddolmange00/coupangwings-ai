@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>쿠팡윙스 (카이브라 AI) — 계획</title>
+<style>
+:root{
+  --font:"Pretendard Variable",Pretendard,-apple-system,"Segoe UI Variable Text",system-ui,
+        "Apple SD Gothic Neo","Malgun Gothic",sans-serif;
+  --mono:"Geist Mono","JetBrains Mono","Cascadia Code",ui-monospace,monospace;
+  --bg:#f5f5f6; --s1:#ffffff; --s2:#eeeef0; --line:#e2e2e5;
+  /* 대비 실측(WCAG, 2026-09-15): ink3 은 10~11px 본문 메타라 4.5:1 이 하한이다.
+     구 #7d7d86 = s1 4.08 · s2 3.52 로 미달 → #6a6a74 (s1 5.35 · s2 4.62 · bg 4.91). */
+  --ink:#1b1b1d; --ink2:#525259; --ink3:#6a6a74;
+  --ok:#2e7d5b; --warn:#9a6008;
+  --r:7px; --r-sm:6px; color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#111112; --s1:#171719; --s2:#1e1e21; --line:#2b2b2e;
+  --ink:#e0e0e0; --ink2:#a3a3a3; --ink3:#8a8a8a;
+  --ok:#46b98a; --warn:#d99a33; color-scheme:dark;}}
+:root[data-theme="dark"]{
+  --bg:#111112; --s1:#171719; --s2:#1e1e21; --line:#2b2b2e;
+  --ink:#e0e0e0; --ink2:#a3a3a3; --ink3:#8a8a8a;
+  --ok:#46b98a; --warn:#d99a33; color-scheme:dark;}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{background:var(--bg);color:var(--ink);font-family:var(--font);font-size:13px;
+     line-height:1.55;font-weight:400;-webkit-font-smoothing:antialiased}
+/* anywhere 와 break-word 는 다르다: break-word 는 min-content 계산에 관여하지 않아
+   `a·b·c_d` 같은 끊을 곳 없는 토큰 하나가 상자 min-content 를 밀어 화면을 가로로 깬다.
+   anywhere 는 min-content 를 1글자로 낮춘다(2026-09-15 실측 619px → 375px). */
+p,li,td,th,h1,h2,h3,blockquote,.fn,.v,.evs,.r2>span,.r2>em,.kv .v,.cur .v,code
+  {overflow-wrap:anywhere}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+code{font-family:var(--mono);font-size:11px;color:var(--ink2);overflow-wrap:anywhere;word-break:break-word}
+:focus-visible{outline:2px solid var(--ink2);outline-offset:2px;border-radius:var(--r-sm)}
+
+.app{display:flex;flex-direction:column;min-height:100vh}
+.bar{display:flex;align-items:center;gap:8px;padding:0 16px;height:44px;flex:0 0 44px;
+     background:var(--s1);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+.bar .nm{font-size:11px;font-weight:600;letter-spacing:.06em;color:var(--ink2);white-space:nowrap}
+.bar .mt{flex:1 1 auto;min-width:0;font-family:var(--mono);font-size:10px;color:var(--ink3);
+         overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bar .nm,.bar .btn{flex:0 0 auto}
+.btn{border:1px solid var(--line);background:var(--s1);color:var(--ink2);border-radius:var(--r-sm);
+     font:inherit;font-size:11px;font-weight:500;padding:5px 9px;cursor:pointer;white-space:nowrap}
+.btn:hover{color:var(--ink)}
+
+.body{flex:1;display:flex;align-items:flex-start;min-height:0}
+.toc{flex:0 0 168px;min-width:0;padding:16px 8px;position:sticky;top:44px;align-self:flex-start;
+     max-height:calc(100vh - 44px);overflow-y:auto}
+.toc a{display:flex;gap:6px;align-items:baseline;color:var(--ink2);text-decoration:none;
+       padding:5px 8px;border-radius:var(--r-sm);font-size:12px;min-width:0}
+.toc a:hover{background:var(--s2);color:var(--ink)}
+.toc a .c{margin-left:auto;font-family:var(--mono);font-size:10px;color:var(--ink3)}
+.main{flex:1;min-width:0;padding:20px 24px 64px}
+.wrap{max-width:1080px;margin:0 auto;min-width:0}
+
+h1{font-size:20px;margin:0 0 4px;font-weight:600;letter-spacing:-.01em;text-wrap:balance}
+h2{font-size:15px;margin:32px 0 4px;font-weight:600;letter-spacing:-.005em;scroll-margin-top:56px}
+h3{font-size:12px;margin:16px 0 6px;font-weight:600;color:var(--ink2);
+   display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+p{margin:6px 0}
+.lead{color:var(--ink2);font-size:12px;margin:0 0 12px;max-width:74ch;text-wrap:pretty}
+.note{color:var(--ink3);font-size:11px;margin:6px 0 0;max-width:80ch;text-wrap:pretty}
+.mini{font-weight:400;color:var(--ink3);font-size:11px}
+.ol{margin:6px 0 0;padding-left:20px;color:var(--ink2);font-size:12px}
+.ol li{margin:4px 0}
+
+.box{background:var(--s1);border:1px solid var(--line);border-radius:var(--r);
+     margin:8px 0 0;overflow:hidden;min-width:0}
+.box.pad,.pad{padding:12px 14px}
+.prose p{margin:8px 0;max-width:80ch;color:var(--ink2);text-wrap:pretty}
+.prose p:first-child{margin-top:0}
+.prose b{color:var(--ink);font-weight:600}
+.prose blockquote{margin:8px 0;padding:8px 12px;background:var(--s2);border-radius:var(--r-sm);
+                  border:0;min-width:0}
+.prose blockquote p{margin:3px 0;font-size:12px}
+.prose ul{margin:6px 0;padding-left:18px;color:var(--ink2)}
+.prose h3{margin:16px 0 4px}
+
+.dot{display:inline-block;width:6px;height:6px;border-radius:50%;flex:0 0 6px;
+     background:var(--ink3);vertical-align:middle}
+.dot.done{background:var(--ok)}
+.dot.prog{background:var(--warn)}
+.dot.open{background:var(--ink3)}
+.dot.warn{background:var(--warn)}
+.pbar{display:inline-block;width:80px;height:5px;border-radius:999px;background:var(--s2);
+      overflow:hidden;vertical-align:middle;flex:0 0 80px}
+.pbar>i{display:block;height:100%;background:var(--ok);border-radius:999px}
+
+/* auto-fit 은 minmax(0,1fr) 로는 반복수를 정할 수 없다 — 최소폭을 주어야 390px 에서 2열로 접힌다. */
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1px;
+      background:var(--line);border:1px solid var(--line);border-radius:var(--r);
+      overflow:hidden;margin:8px 0 0}
+.kpi{background:var(--s1);padding:10px 12px;min-width:0}
+.kpi .k{font-size:10px;color:var(--ink3);font-weight:500;letter-spacing:.02em}
+.kpi .v{font-family:var(--mono);font-size:17px;font-weight:500;margin-top:2px;
+        font-variant-numeric:tabular-nums;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.kpi .v small{font-size:11px;color:var(--ink3);font-weight:400}
+
+.cur{display:grid;grid-template-columns:76px minmax(0,1fr);gap:10px;padding:10px 14px;
+     border-top:1px solid var(--line);align-items:baseline;min-width:0}
+.cur:first-child{border-top:0}
+.cur .k{font-size:11px;font-weight:500;color:var(--ink3)}
+.cur .v{font-size:12px;color:var(--ink2);min-width:0;text-wrap:pretty}
+.cur .v b{color:var(--ink);font-weight:600}
+
+.fold{border-top:1px solid var(--line);min-width:0}
+.fold:first-child{border-top:0}
+.fh{display:flex;align-items:baseline;gap:8px;width:100%;text-align:left;background:none;
+    border:0;color:inherit;font:inherit;padding:9px 14px;cursor:pointer;min-width:0}
+.fh:hover{background:var(--s2)}
+.fh .car{color:var(--ink3);font-size:13px;line-height:1;transform:rotate(0deg);
+         transition:transform .14s ease-out;flex:0 0 auto}
+.fold.open>.fh .car{transform:rotate(90deg)}
+.fh .fn{flex:1;min-width:0;font-size:12px;font-weight:500;color:var(--ink);text-wrap:pretty}
+.fh .fn b{font-weight:600}
+.fh .fc{flex:0 1 auto;min-width:0;font-size:10px;color:var(--ink3);white-space:nowrap}
+.fb{display:none;padding:0 14px 12px;min-width:0}
+.fold.open>.fb{display:block}
+.fb>.pad{padding:0}
+
+.kv{display:grid;grid-template-columns:76px minmax(0,1fr);gap:10px;margin:6px 0;min-width:0}
+.kv .k{font-size:11px;color:var(--ink3);font-weight:500}
+.kv .v{font-size:12px;color:var(--ink2);min-width:0}
+
+.r2s{margin:6px 0 0;border:1px solid var(--line);border-radius:var(--r-sm);overflow:hidden}
+.r2{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;padding:7px 10px;
+    border-top:1px solid var(--line);background:var(--s1);min-width:0}
+.r2:first-child{border-top:0}
+.r2>span{flex:1 1 220px;min-width:0;font-size:12px;color:var(--ink2);text-wrap:pretty}
+/* 부차 메타는 줄어들 수 있어야 한다 — flex:0 0 auto 로 두면 긴 frontmatter 한 줄이
+   상자 min-content 를 밀어 화면 전체를 가로로 깨뜨린다(2026-09-15 실측 432px). */
+.r2>em{font-style:normal;font-size:10px;color:var(--ink3);flex:0 1 auto;min-width:0;
+       overflow-wrap:anywhere}
+
+.gh{padding:10px 14px 4px;font-size:10px;font-weight:600;letter-spacing:.04em;
+    color:var(--ink3);border-top:1px solid var(--line);background:var(--s2)}
+.gh:first-child{border-top:0}
+.dt{font-size:10px;color:var(--ink3);margin-right:6px}
+.tg{font-size:10px;color:var(--ink3);border:1px solid var(--line);border-radius:999px;
+    padding:1px 6px;margin-left:6px;white-space:nowrap}
+.ev{margin:8px 0;padding:8px 10px;background:var(--s2);border-radius:var(--r-sm);min-width:0}
+.evh{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline}
+.evh .num{font-size:10px;color:var(--ink3)}
+.evh em{font-style:normal;font-size:10px;color:var(--ink3);min-width:0;overflow-wrap:anywhere}
+.evs{margin:5px 0 0;font-size:12px;color:var(--ink2);text-wrap:pretty;max-width:84ch}
+.evf{margin-top:6px;display:flex;flex-wrap:wrap;gap:4px 8px;min-width:0}
+.evf em{font-style:normal;font-size:10px;color:var(--ink3)}
+
+.tw{overflow-x:auto;min-width:0}
+table{width:100%;border-collapse:collapse;font-size:12px;min-width:0}
+th{text-align:left;font-weight:500;font-size:10px;color:var(--ink3);padding:8px 10px;
+   border-bottom:1px solid var(--line);white-space:nowrap;background:var(--s2)}
+td{padding:8px 10px;border-bottom:1px solid var(--line);color:var(--ink2);
+   vertical-align:top;min-width:0;text-wrap:pretty}
+td b{color:var(--ink);font-weight:600}
+tr:last-child td{border-bottom:0}
+td .dot{margin-right:5px}
+
+.warn{display:none;margin:0 0 12px;padding:10px 12px;background:var(--s1);
+      border:1px solid var(--line);border-radius:var(--r)}
+.warn.on{display:block}
+.warn b{display:block;font-weight:600;font-size:12px;margin-bottom:4px}
+.warn ul{margin:0;padding-left:18px;font-size:11px;color:var(--ink2)}
+
+@media (max-width:860px){
+  .body{flex-direction:column}
+  .toc{position:static;flex:none;width:100%;max-height:none;padding:8px 12px;
+       border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:2px}
+  .toc a{padding:4px 8px}
+  .toc a .c{margin-left:4px}
+  .main{padding:16px 12px 48px}
+  .cur,.kv{grid-template-columns:minmax(0,1fr);gap:2px}
+  /* 좁은 폭에서는 표를 라벨-값 목록으로. table 레이아웃 알고리즘을 완전히 벗어나야
+     thead 의 고유 폭이 상자 min-content 를 밀어올리지 않는다(2026-09-15 실측 571px). */
+  .tw,table,tbody,tr,td{display:block;width:auto;min-width:0;overflow-x:visible}
+  thead{display:none}
+  td{border-bottom:0;padding:2px 12px}
+  td:first-child{padding-top:10px}
+  tr{border-bottom:1px solid var(--line);padding:4px 0}
+  tr:last-child{border-bottom:0}
+  td::before{content:attr(data-h);display:block;font-size:10px;color:var(--ink3);margin-top:4px}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<!-- 쿠팡윙스 (카이브라 AI) [coupangwings-ai] 계획 화면 — 생성 2026-09-15 15:12 KST
+슬라이스 완료 5/8 · 완료 기록 31건 · 근거 문서 4건
+현재: 계획 신설(C8) — 계획 파일이 없던 프로젝트에 PLAN.md·CHANGELOG.md·이 파일·docs/coupangwingsplan.html 을 만들고, 흩어져 있던 계획·설계 6문서를 docs/research/ 로 보존 이동했다. 코드 상태는 8단(AI 재검수)까지 배선 완결, 9단 승인 대기함을 채우는 지점. 9~11단(승인→등록→운영)은 코드는 있으나 실호출 표본 0.
+가동: 마지막 커밋 506e594(2026-09-06). 그 뒤 미커밋 = scripts/collect-keywords.mjs·scripts/serve.mjs 수정 + scripts/start-hidden.vbs 신규(다른 세션 작업 — 건드리지 않았다). 18:00 크론 실호출은 이번 조사에서 관측하지 못했다(미확인) — 관제 큐가 프로젝트 밖(~/orca/control/tasks/coupangwings-ai.jsonl)에 있다.
+다음: ① 대표님 OK → CW-1(18:00 실행이 collect_run 에 기록됐는지 확인) ② CW-2 등록 게이트 통과율 측정 ③ OWN-1(하루 N건 목표 확정) ④ OWN-2 승인 후 CW-6 실계정 쓰기 1건.
+결정 대기: PLAN.md §8 — OWN-1(완성 판정 수치 N·목표 마진율) · OWN-2(실계정 쓰기 첫 1건 지정) · OWN-3(루트 zipfile.zip 839MB 처분). -->
+<div class="app">
+  <header class="bar">
+    <span class="nm">COUPANGWINGS-AI 계획</span>
+    <span class="mt">2026-09-15 15:12 KST</span>
+    <button class="btn" id="th" type="button">테마</button>
+  </header>
+  <div class="body">
+    <nav class="toc" aria-label="목차"><a href="#now">지금</a><a href="#goal">완성 목표</a><a href="#bp">큰 계획</a><a href="#plan">세부 계획<span class=c>18</span></a><a href="#done">완성된 사항<span class=c>31</span></a><a href="#src">근거 · 출처<span class=c>4</span></a></nav>
+    <main class="main"><div class="wrap">
+      <div class="warn" role="status">
+        <b>확인이 필요한 것</b><ul></ul></div>
+      <h1>쿠팡윙스 (카이브라 AI)</h1>
+      <p class="lead">쿠팡윙스 (카이브라 AI) — 완성 목표부터 완료 근거까지 한 화면. 정본은 <code>PLAN.md</code> · <code>aibrain/state/STATUS.md</code> · <code>CHANGELOG.md</code> 세 파일이고 이 화면은 그것을 옮겨 담은 정적 페이지입니다.</p>
+      
+        <h2 id="now">지금 — 진행률 · 커서</h2>
+        <p class="lead">진행률 = PLAN.md §1 슬라이스 표에서 <b>완료 행 ÷ 전체 행</b>. 커서 네 줄은 STATUS.md 원문 그대로입니다.</p>
+        <div class="kpis"><div class="kpi"><div class="k">슬라이스 진행률</div><div class="v">62<small>%</small></div><div class="k">완료 5 / 8</div></div><div class="kpi"><div class="k">열린 항목</div><div class="v">18<small>건</small></div><div class="k">진행 중 0 · 열림 18</div></div><div class="kpi"><div class="k">완료 기록</div><div class="v">31<small>건</small></div><div class="k">근거 커밋 0건</div></div><div class="kpi"><div class="k">근거 문서</div><div class="v">4<small>건</small></div><div class="k">docs/research/</div></div></div>
+        <div class="box"><div class="cur"><span class="k">현재</span><span class="v"><b>계획 신설(C8)</b> — 계획 파일이 없던 프로젝트에 <code>PLAN.md</code>·<code>CHANGELOG.md</code>·이 파일·<code>docs/coupangwingsplan.html</code> 을 만들고, 흩어져 있던 계획·설계 6문서를 <code>docs/research/</code> 로 보존 이동했다. 코드 상태는 <b>8단(AI 재검수)까지 배선 완결</b>, 9단 승인 대기함을 채우는 지점. 9~11단(승인→등록→운영)은 코드는 있으나 <b>실호출 표본 0</b>.</span></div><div class="cur"><span class="k">가동</span><span class="v">마지막 커밋 <code>506e594</code>(2026-09-06). 그 뒤 미커밋 = <code>scripts/collect-keywords.mjs</code>·<code>scripts/serve.mjs</code> 수정 + <code>scripts/start-hidden.vbs</code> 신규(<b>다른 세션 작업 — 건드리지 않았다</b>). <b>18:00 크론 실호출은 이번 조사에서 관측하지 못했다</b>(<code>미확인</code>) — 관제 큐가 프로젝트 밖(<code>~/orca/control/tasks/coupangwings-ai.jsonl</code>)에 있다.</span></div><div class="cur"><span class="k">다음</span><span class="v">① 대표님 OK → CW-1(18:00 실행이 <code>collect_run</code> 에 기록됐는지 확인) ② CW-2 등록 게이트 통과율 측정 ③ OWN-1(하루 N건 목표 확정) ④ OWN-2 승인 후 CW-6 실계정 쓰기 1건.</span></div><div class="cur"><span class="k">결정 대기</span><span class="v"><code>PLAN.md</code> §8 — OWN-1(완성 판정 수치 N·목표 마진율) · OWN-2(실계정 쓰기 첫 1건 지정) · OWN-3(루트 <code>zipfile.zip</code> 839MB 처분).</span></div></div>
+        <p class="note">갱신 2026-09-15 11:30 KST (<code>date</code> 실측).</p>
+
+        <h2 id="goal">완성 목표 — 무엇을 만들면 끝인가</h2>
+        <p class="lead">PLAN.md §0 원문. 측정 가능한 최종 형태와 단계별 완성 기준.</p>
+        <div class="box pad prose"><p><b>최종 완성 형태 (측정 가능)</b></p><blockquote><p><b>한국 쿠팡 셀러 1인이 키워드 탐색·매입처 발굴·가격 산정·상세페이지 작성에 손을 대지 않고, 매일 18:00 무인 실행이 채운 승인 대기함을 승인/반려 버튼으로만 처리하면 상품이 쿠팡에 등록되고, 등록 이후 주문·문의·반품·정산·부가세까지 같은 데스크톱 앱에서 근거를 보며 버튼으로 끝나는 상태.</b></p><p></p><p>판정식 3개:</p><p>① 18:00 자동 실행이 <b>등록 게이트(모델명 등 필수항목)를 통과하는 초안을 매일 N건 이상</b> 생산한다.</p><p>② <b>승인분의 실등록 1건 이상</b>이 쿠팡 응답과 함께 기록된다 (현재 <b>0건</b>).</p><p>③ <b>실주문 1건</b>이 송장→문의응답→정산까지 <code>/profit</code> 에서 &quot;계산 불가&quot; 없이 이어진다 (현재 <b>0건</b>).</p></blockquote><p>근거: <code>lib/dailySourcing.ts</code>:9-11 (대표님 목표 원문 — &quot;매일 오후 6시에는 최고의 키워드 및 상품을 찾을 수 있도록… 상세페이지까지 자동으로 미리 생성 후 사람 검토 대기하도록 저장&quot;) · <code>lib/sourcingRun.ts</code>:20-23 (&quot;등록은 하지 않는다 — 실제 전송은 사람이 승인한 뒤&quot;) · <code>HANDOFF-sourcing-automation.md</code>:12-13 · <code>PRODUCT.md</code>:7,11.</p><p><b>N 은 문서 미기재다.</b> 하루 승인 가능 초안 건수·목표 마진율·월매출 목표가 확정된 문서가 없다(<code>lib/goal.ts</code>·<code>settings.monthlyTarget</code> 은 사용자 입력 슬롯일 뿐). → OWN-1.</p><p><b>완성 목표 형태 — 파이프라인 11단.</b> 완성 = 아래 11단이 한 줄로 이어지고 각 단의 열린 항목이 0이 된 상태.</p><p><code>키워드 수집 → 분류·수요 게이트 → 공급 검증 → 시세·상품매칭 → 신호·등급·선택 → 상세·경제성 → 초안 → AI 재검수 → 사람 승인 → 등록 → 운영·정산</code></p><p><b>8단(AI 재검수)까지 코드 배선이 완결돼 9단 승인 대기함을 채우는 지점</b>에 있다. 9~11단은 코드는 전부 있으나 <b>실호출 표본 0</b>이다(<code>HANDOFF-sourcing-automation.md</code>:107).</p></div>
+
+        <h2 id="bp">큰 계획</h2>
+        <p class="lead">목표별 완성 기준과 그 목표에 귀속된 열린 항목. 행을 누르면 펼쳐집니다.</p>
+        <div class="box"><div class="fold" id="bp-0"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><code>BP-1</code> <b>무인 소싱이 실제로 돈다</b> — 18:00 크론이 수집→선택→초안→AI검수까지 매일 완주</span><span class="fc num">열린 2/2</span></button><div class="fb"><div class="kv"><span class="k">완성 기준</span><span class="v">크론 실호출이 <code>collect_run</code> 에 기록되고 등록 게이트 통과율이 측정된다</span></div><div class="r2s"><div class="r2"><i class="dot open" aria-hidden="true"></i><code>CW-1</code><span>18:00 첫 자동 실행 실측 — 관제 크론이 실제로 불렀는지 <code>collect_run</code> 에서 확인. <b>마지막 커밋이 2026-09-06 이고 그 뒤 실행 기록이 없다</b></span><em>RUN — 실가동 검증</em></div><div class="r2"><i class="dot open" aria-hidden="true"></i><code>CW-2</code><span>초안이 등록 게이트(모델명 등 필수항목)를 넘는 비율 측정 — §0 판정식 ①의 분자</span><em>RUN — 실가동 검증</em></div></div></div></div><div class="fold" id="bp-1"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><code>BP-2</code> 판단 근거가 추측이 아니라 실측 — 경쟁·광고비·임계가 전부 수집값 기반</span><span class="fc num">열린 5/5</span></button><div class="fb"><div class="kv"><span class="k">완성 기준</span><span class="v">눈대중 임계 0 · 광고비가 실입찰가 모델</span></div><div class="r2s"><div class="r2"><i class="dot open" aria-hidden="true"></i><code>CW-4</code><span>경쟁 축 — 쿠팡 검색 상품수·로켓/윙 비율 수집</span><em>DATA — 데이터 · 측정</em></div><div class="r2"><i class="dot open" aria-hidden="true"></i><code>CW-9</code><span><code>pickKeywords</code> 검색량 상한·공급-퍼스트 토큰 2개 임계 근거 재측정 (<b>현재 눈대중</b>)</span><em>DATA — 데이터 · 측정</em></div><div class="r2"><i class="dot open" aria-hidden="true"></i><code>CW-10</code><span><code>product_total</code>(등록 상품수) 실응답 값 수신 여부 확인 — 안 오면 NULL 유지</span><em>DATA — 데이터 · 측정</em></div><div class="r2"><i class="dot open" aria-hidden="true"></i><code>CW-12</code><span>multi-source 비교표에 도매매(<code>market=dome</code>) 행 추가</span><em>DATA — 데이터 · 측정</em></div><div class="r2"><i class="dot open" aria-hidden="true"></i><code>CW-13</code><span>광고비를 통설 10% → 실입찰가 기반(CPC × 클릭수 / 매출) 모델로 교체</span><em>ECON — 경제성 · 광고</em></div></div></div></div><div class="fold" id="bp-2"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><code>BP-3</code> <b>쿠팡 쓰기가 실제로 나간다</b> — 등록·송장·답변·반품·가격/재고</span><span class="fc num">열린 3/3</span></button><div class="fb"><div class="kv"><span class="k">완성 기준</span><span class="v">승인분 실등록 1건 + 실주문 1건 정산 완주</span></div><div class="r2s"><div class="r2"><i class="dot open" aria-hidden="true"></i><code>CW-5</code><span>실마진에 반품비 반영 (실반품 표본 발생 시)</span><em>OPS — 운영 · 쓰기 (실계정 접촉 — 대표님 승인 필요)</em></div><div class="r2"><i class="dot open" aria-hidden="true"></i><code>CW-6</code><span><b>쿠팡 쓰기 API 실계정 1건 검증</b> — 문의답변·송장·가격·재고·판매중지·반품. 현재 실호출 <b>0건</b></span><em>OPS — 운영 · 쓰기 (실계정 접촉 — 대표님 승인 필요)</em></div><div class="r2"><i class="dot open" aria-hidden="true"></i><code>CW-8</code><span>도매꾹 Private API(주문서 생성·발주) 권한 승인 후 발주 자동화</span><em>OPS — 운영 · 쓰기 (실계정 접촉 — 대표님 승인 필요)</em></div></div></div></div><div class="fold" id="bp-3"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><code>BP-4</code> 사람이 판단할 것만 남는다 — 검수 2층이 결정 가능한 근거를 제시</span><span class="fc num">열린 3/3</span></button><div class="fb"><div class="kv"><span class="k">완성 기준</span><span class="v">밴드 오염 시 가격 결정 규칙 확정 · 비전 판독 정확도 표본 확대</span></div><div class="r2s"><div class="r2"><i class="dot open" aria-hidden="true"></i><code>CW-3</code><span>검수 2층의 진짜 빈자리 = <b>밴드 오염 시 가격을 자동 교정할지 여부</b>(재조회 자체는 <code>lib/draftReview.ts</code>:61-77 로 구현돼 있다)</span><em>ECON — 경제성 · 광고</em></div><div class="r2"><i class="dot open" aria-hidden="true"></i><code>CW-7</code><span>비전 판독 정확도 표본 5건 → 표본 확대</span><em>DATA — 데이터 · 측정</em></div><div class="r2"><i class="dot open" aria-hidden="true"></i><code>CW-11</code><span>&quot;광고 가능(마진 ≥30%)&quot; 목록 필터 프리셋 + 클라 필터 래퍼 (v1.1)</span><em>ECON — 경제성 · 광고</em></div></div></div></div><div class="fold" id="bp-4"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><code>BP-5</code> 저장소·보안 정합</span><span class="fc num">열린 4/4</span></button><div class="fb"><div class="kv"><span class="k">완성 기준</span><span class="v">인증 경계 확정 · 루트 허용목록 정리 · 문서 범위 갱신</span></div><div class="r2s"><div class="r2"><i class="dot open" aria-hidden="true"></i><code>CW-14</code><span><b>인증 없음(middleware 부재)인데 부팅 스크립트 주석은 tailnet 노출을 전제</b>한다 — 노출 경로가 생긴 뒤의 접근 통제</span><em>SEC — 보안</em></div><div class="r2"><i class="dot open" aria-hidden="true"></i><code>CW-15</code><span><code>app/api/keyword-branch-refresh/</code> 빈 디렉터리 정리(<code>route.ts</code> 없음)</span><em>TIDY — 정리 · 문서</em></div><div class="r2"><i class="dot open" aria-hidden="true"></i><code>CW-16</code><span>루트 <code>zipfile.zip</code> <b>839,672,473 B</b>(2026-08-09) · <code>tmp/</code> 잔류물 — 대표님 확인 후 정리</span><em>TIDY — 정리 · 문서</em></div><div class="r2"><i class="dot open" aria-hidden="true"></i><code>CW-17</code><span>문서 범위 드리프트 — <code>PRODUCT.md</code>:17-23 이 소싱 탐색까지만 · <code>DESIGN.md</code>:53-54 내비 4개 vs 코드 6개 · <code>README.md</code> 08-13 이후 미갱신</span><em>TIDY — 정리 · 문서</em></div></div></div></div></div>
+
+        <h2 id="plan">세부 계획</h2>
+        <p class="lead">슬라이스 순서와 열린 항목 전량. 문제가 남은 구역은 펼친 채로 엽니다.</p>
+        <h3>슬라이스 표 <span class="mini num">완료 5/8</span> <span class="pbar"><i style="width:62%"></i></span></h3><div class="box"><div class="tw"><table><thead><tr><th>#</th><th>슬라이스</th><th>상태</th><th>내용</th><th>승인·전제</th></tr></thead><tbody><tr><td data-h="#">C1</td><td data-h="슬라이스">소싱 다운스트림 스키마·5스테이지</td><td data-h="상태"><i class="dot done" aria-hidden="true"></i><span>완료</span></td><td data-h="내용">watchlist·supply_daily·market_price·product_match·signal_daily</td><td data-h="승인·전제">2026-08-09</td></tr><tr><td data-h="#">C2</td><td data-h="슬라이스">소싱 UX·키워드 루프·광고비</td><td data-h="상태"><i class="dot done" aria-hidden="true"></i><span>완료</span></td><td data-h="내용">별표/제외·경쟁강도·가격 사다리·입찰가 시뮬 (Track D 는 구현 후 철회)</td><td data-h="승인·전제">2026-08-25</td></tr><tr><td data-h="#">C3</td><td data-h="슬라이스">초안·검수·등록 게이트</td><td data-h="상태"><i class="dot done" aria-hidden="true"></i><span>완료</span></td><td data-h="내용"><code>product_draft</code> · <code>draftReview</code> 재조회 대조 · 승인분만 통과(409)</td><td data-h="승인·전제">2026-09-03</td></tr><tr><td data-h="#">C4</td><td data-h="슬라이스">일일 자동 소싱 + 승인 대기함</td><td data-h="상태"><i class="dot done" aria-hidden="true"></i><span>완료</span></td><td data-h="내용">키워드 12 + 공급-퍼스트 6, 90분 예산 · 폴더 md ↔ DB status SSOT</td><td data-h="승인·전제">2026-09-05</td></tr><tr><td data-h="#">C5</td><td data-h="슬라이스">근본원인 23건 수정</td><td data-h="상태"><i class="dot done" aria-hidden="true"></i><span>완료</span></td><td data-h="내용">배송비 파서·이미지 추출·UTC 날짜·중복 제목</td><td data-h="승인·전제">2026-09-06</td></tr><tr><td data-h="#">C6</td><td data-h="슬라이스"><b>첫 실가동 검증</b></td><td data-h="상태"><i class="dot prog" aria-hidden="true"></i><span>진행 중</span></td><td data-h="내용">18:00 크론 실호출 · 등록 게이트 통과율</td><td data-h="승인·전제">CW-1 · CW-2</td></tr><tr><td data-h="#">C7</td><td data-h="슬라이스"><b>실쓰기 1건</b></td><td data-h="상태"><i class="dot open" aria-hidden="true"></i><span>열림</span></td><td data-h="내용">승인 → 실등록 → 주문 → 정산 한 바퀴</td><td data-h="승인·전제">대표님 승인 후 (실계정 쓰기)</td></tr><tr><td data-h="#">C8</td><td data-h="슬라이스">계획·문서 정합</td><td data-h="상태"><i class="dot prog" aria-hidden="true"></i><span>진행 중</span></td><td data-h="내용">계획 3파일 신설(2026-09-15) · 문서 범위 갱신 잔여</td><td data-h="승인·전제">대표님 2026-09-15 지시</td></tr></tbody></table></div></div><div class="box"><div class="fold open" id="sec-2"><button class="fh" type="button" aria-expanded="true"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn">RUN — 실가동 검증</span><span class="fc num">2건</span></button><div class="fb"><div class="pad"><div class="tw"><table><thead><tr><th>ID</th><th>항목</th><th>상태</th><th>출처</th></tr></thead><tbody><tr><td data-h="ID">CW-1</td><td data-h="항목">18:00 첫 자동 실행 실측 — 관제 크론이 실제로 불렀는지 <code>collect_run</code> 에서 확인. <b>마지막 커밋이 2026-09-06 이고 그 뒤 실행 기록이 없다</b></td><td data-h="상태"><i class="dot open" aria-hidden="true"></i><span>open</span></td><td data-h="출처"><code>docs/research/.../HANDOFF-sourcing-automation.md</code>:108,115</td></tr><tr><td data-h="ID">CW-2</td><td data-h="항목">초안이 등록 게이트(모델명 등 필수항목)를 넘는 비율 측정 — §0 판정식 ①의 분자</td><td data-h="상태"><i class="dot open" aria-hidden="true"></i><span>open</span></td><td data-h="출처">〃:115</td></tr></tbody></table></div></div></div></div><div class="fold open" id="sec-3"><button class="fh" type="button" aria-expanded="true"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn">DATA — 데이터 · 측정</span><span class="fc num">5건</span></button><div class="fb"><div class="pad"><div class="tw"><table><thead><tr><th>ID</th><th>항목</th><th>상태</th><th>출처</th></tr></thead><tbody><tr><td data-h="ID">CW-4</td><td data-h="항목">경쟁 축 — 쿠팡 검색 상품수·로켓/윙 비율 수집</td><td data-h="상태"><i class="dot open" aria-hidden="true"></i><span>open</span></td><td data-h="출처">HANDOFF:117</td></tr><tr><td data-h="ID">CW-7</td><td data-h="항목">비전 판독 정확도 표본 5건 → 표본 확대</td><td data-h="상태"><i class="dot open" aria-hidden="true"></i><span>open</span></td><td data-h="출처">HANDOFF:109</td></tr><tr><td data-h="ID">CW-9</td><td data-h="항목"><code>pickKeywords</code> 검색량 상한·공급-퍼스트 토큰 2개 임계 근거 재측정 (<b>현재 눈대중</b>)</td><td data-h="상태"><i class="dot open" aria-hidden="true"></i><span>open</span></td><td data-h="출처">HANDOFF:111</td></tr><tr><td data-h="ID">CW-10</td><td data-h="항목"><code>product_total</code>(등록 상품수) 실응답 값 수신 여부 확인 — 안 오면 NULL 유지</td><td data-h="상태"><i class="dot open" aria-hidden="true"></i><span>open</span></td><td data-h="출처"><code>docs/research/.../design-sourcing-ux.md</code>:432 (Q3)</td></tr><tr><td data-h="ID">CW-12</td><td data-h="항목">multi-source 비교표에 도매매(<code>market=dome</code>) 행 추가</td><td data-h="상태"><i class="dot open" aria-hidden="true"></i><span>open</span></td><td data-h="출처">〃:431 (Q2 후속)</td></tr></tbody></table></div></div></div></div><div class="fold open" id="sec-4"><button class="fh" type="button" aria-expanded="true"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn">ECON — 경제성 · 광고</span><span class="fc num">3건</span></button><div class="fb"><div class="pad"><div class="tw"><table><thead><tr><th>ID</th><th>항목</th><th>상태</th><th>출처</th></tr></thead><tbody><tr><td data-h="ID">CW-3</td><td data-h="항목">검수 2층의 진짜 빈자리 = <b>밴드 오염 시 가격을 자동 교정할지 여부</b>(재조회 자체는 <code>lib/draftReview.ts</code>:61-77 로 구현돼 있다)</td><td data-h="상태"><i class="dot open" aria-hidden="true"></i><span>open</span></td><td data-h="출처">HANDOFF:103,116</td></tr><tr><td data-h="ID">CW-11</td><td data-h="항목">&quot;광고 가능(마진 ≥30%)&quot; 목록 필터 프리셋 + 클라 필터 래퍼 (v1.1)</td><td data-h="상태"><i class="dot open" aria-hidden="true"></i><span>open</span></td><td data-h="출처"><code>design-sourcing-ux.md</code>:356-357 (E4)</td></tr><tr><td data-h="ID">CW-13</td><td data-h="항목">광고비를 통설 10% → 실입찰가 기반(CPC × 클릭수 / 매출) 모델로 교체</td><td data-h="상태"><i class="dot open" aria-hidden="true"></i><span>open</span></td><td data-h="출처">〃:430 (Q1) · <code>design-ad-cost.md</code>:3</td></tr></tbody></table></div></div></div></div><div class="fold open" id="sec-5"><button class="fh" type="button" aria-expanded="true"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn">OPS — 운영 · 쓰기 (실계정 접촉 — 대표님 승인 필요)</span><span class="fc num">3건</span></button><div class="fb"><div class="pad"><div class="tw"><table><thead><tr><th>ID</th><th>항목</th><th>상태</th><th>출처</th></tr></thead><tbody><tr><td data-h="ID">CW-6</td><td data-h="항목"><b>쿠팡 쓰기 API 실계정 1건 검증</b> — 문의답변·송장·가격·재고·판매중지·반품. 현재 실호출 <b>0건</b></td><td data-h="상태"><i class="dot open" aria-hidden="true"></i><span>open</span></td><td data-h="출처">HANDOFF:107</td></tr><tr><td data-h="ID">CW-5</td><td data-h="항목">실마진에 반품비 반영 (실반품 표본 발생 시)</td><td data-h="상태"><i class="dot open" aria-hidden="true"></i><span>open</span></td><td data-h="출처">HANDOFF:118</td></tr><tr><td data-h="ID">CW-8</td><td data-h="항목">도매꾹 Private API(주문서 생성·발주) 권한 승인 후 발주 자동화</td><td data-h="상태"><i class="dot open" aria-hidden="true"></i><span>open</span></td><td data-h="출처">HANDOFF:110</td></tr></tbody></table></div></div></div></div><div class="fold open" id="sec-6"><button class="fh" type="button" aria-expanded="true"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn">SEC — 보안</span><span class="fc num">1건</span></button><div class="fb"><div class="pad"><div class="tw"><table><thead><tr><th>ID</th><th>항목</th><th>상태</th><th>출처</th></tr></thead><tbody><tr><td data-h="ID">CW-14</td><td data-h="항목"><b>인증 없음(middleware 부재)인데 부팅 스크립트 주석은 tailnet 노출을 전제</b>한다 — 노출 경로가 생긴 뒤의 접근 통제</td><td data-h="상태"><i class="dot open" aria-hidden="true"></i><span>open</span></td><td data-h="출처">HANDOFF:125 · <code>scripts/start-hidden.vbs</code>:2</td></tr></tbody></table></div></div></div></div><div class="fold open" id="sec-7"><button class="fh" type="button" aria-expanded="true"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn">TIDY — 정리 · 문서</span><span class="fc num">4건</span></button><div class="fb"><div class="pad"><div class="tw"><table><thead><tr><th>ID</th><th>항목</th><th>상태</th><th>출처</th></tr></thead><tbody><tr><td data-h="ID">CW-15</td><td data-h="항목"><code>app/api/keyword-branch-refresh/</code> 빈 디렉터리 정리(<code>route.ts</code> 없음)</td><td data-h="상태"><i class="dot open" aria-hidden="true"></i><span>open</span></td><td data-h="출처">실측</td></tr><tr><td data-h="ID">CW-16</td><td data-h="항목">루트 <code>zipfile.zip</code> <b>839,672,473 B</b>(2026-08-09) · <code>tmp/</code> 잔류물 — 대표님 확인 후 정리</td><td data-h="상태"><i class="dot open" aria-hidden="true"></i><span>open</span></td><td data-h="출처"><code>ls -la</code> 실측</td></tr><tr><td data-h="ID">CW-17</td><td data-h="항목">문서 범위 드리프트 — <code>PRODUCT.md</code>:17-23 이 소싱 탐색까지만 · <code>DESIGN.md</code>:53-54 내비 4개 vs 코드 6개 · <code>README.md</code> 08-13 이후 미갱신</td><td data-h="상태"><i class="dot open" aria-hidden="true"></i><span>open</span></td><td data-h="출처">각 파일</td></tr><tr><td data-h="ID">CW-18</td><td data-h="항목"><code>app/api/products/create/route.ts</code>:139 주석이 가리키는 &quot;HANDOFF §3-①&quot;이 절 번호 드리프트로 어긋남 → 이 <code>PLAN.md</code> 절을 가리키도록 수정</td><td data-h="상태"><i class="dot open" aria-hidden="true"></i><span>open</span></td><td data-h="출처">실측</td></tr></tbody></table></div></div></div></div><div class="fold" id="sec-8"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn">OWN — 대표님 결정 대기</span><span class="fc num"></span></button><div class="fb"><div class="pad"><div class="tw"><table><thead><tr><th>ID</th><th>항목</th><th>내용</th></tr></thead><tbody><tr><td data-h="ID">OWN-1</td><td data-h="항목"><b>완성 판정 수치 N</b></td><td data-h="내용">§0 판정식 ①의 &quot;매일 N건&quot;을 얼마로 둘 것인가. 목표 마진율·월매출 목표도 문서에 값이 없다. 이 숫자가 없으면 &quot;다 됐다&quot;를 판정할 수 없다.</td></tr><tr><td data-h="ID">OWN-2</td><td data-h="항목"><b>실계정 쓰기 착수 시점</b></td><td data-h="내용">CW-6(쿠팡 쓰기 1건 검증)은 되돌릴 수 없는 실세계 행위다. 어느 상품·어느 주문으로 첫 1건을 칠지 대표님이 지정해야 착수한다.</td></tr><tr><td data-h="ID">OWN-3</td><td data-h="항목"><b>839MB <code>zipfile.zip</code> 처분</b></td><td data-h="내용">저장소 밖 이동 / 삭제 / 유지. 존재 확인은 끝났고 처분만 남았다.</td></tr></tbody></table></div></div></div></div></div>
+
+        <h2 id="done">완성된 사항 — 그 규약 · 논리 · 근거</h2>
+        <p class="lead">CHANGELOG.md 의 닫힌 항목. 행을 누르면 <b>그렇게 만든 이유와 출처</b>가 펼쳐집니다 —
+          인용된 커밋의 제목(설계 판단 원문) · 그 커밋이 바꾼 파일 · 인용 경로 · 확인 등급.</p>
+        <div class="box"><div class="gh">2026-09</div><div class="fold" id="dn-0"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-09-15</span><b>계획 3파일 신설</b>: <code>PLAN.md</code>·<code>aibrain/state/STATUS.md</code>·<code>CHANGELOG.md</code> + 계획 화면 <code>docs/coupangwingsplan.html</code>. 기존 계획·설계 6문서를 <code>docs/research/</code>로 보존 이동</span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">인용 경로</span><span class="v"><code>aibrain/state/STATUS.md</code> <code>docs/coupangwingsplan.html</code> <code>docs/research/</code></span></div></div></div></div><div class="fold" id="dn-1"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-09-07</span>콘솔 없는 내장 서버 자동 기동(로그온 시 HKCU Run) — <code>scripts/start-hidden.vbs</code> (코드확인, 미커밋)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">인용 경로</span><span class="v"><code>scripts/start-hidden.vbs</code></span></div><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-2"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-09-06</span>근본원인 23건 수정: 배송비 파서(수량별비례·무료배송)·이미지 추출·UTC 날짜·중복 제목 (코드확인)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-3"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-09-06</span>실 DB 수동 관통 4회 + 자동 관통 1회, 초안 25건 등록준비 (문서주장 — <code>HANDOFF</code>:94-101)<span class="tg">문서주장</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">확인 등급</span><span class="v">문서주장</span></div></div></div></div><div class="fold" id="dn-4"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-09-05</span>일일 자동 소싱: 수집 finally → 키워드 12 + 공급-퍼스트 6, 90분 예산 (코드확인 <code>lib/dailySourcing.ts</code>:322)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">인용 경로</span><span class="v"><code>lib/dailySourcing.ts</code></span></div><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-5"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-09-05</span>절대이익 하한(기본 1,000원 <code>[가정]</code>)·막힌 후보 건너뛰기(×3)·7일 시도 기록 (코드확인)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-6"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-09-05</span>승인 대기함: 폴더 md ↔ DB status 단일 SSOT + 승인/반려/다시 읽기 화면 (코드확인)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-7"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-09-05</span>쿠팡 쓰기 화면(문의답변·송장·가격/재고/판매·반품) + append-only 판정 장부 — <b>실호출 0건</b> (코드확인)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-8"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-09-05</span>실마진 <code>/profit</code> — 원가 장부와 못 맺으면 &quot;계산 불가&quot;로 표시 (코드확인)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">인용 경로</span><span class="v"><code>/profit</code></span></div><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-9"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-09-03</span>등록 초안 DB + 상세페이지 조각 생성(사실은 원문 그대로, 문장만 AI) (코드확인)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-10"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-09-03</span>초안 검수 루프: 도매 원문·시세 <b>재조회 대조</b> + 밴드 오염 제거 (코드확인 <code>lib/draftReview.ts</code>)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">인용 경로</span><span class="v"><code>lib/draftReview.ts</code></span></div><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-11"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-09-03</span>등록 API 가 초안을 읽고 승인분만 통과(미승인 409 fail-closed) (코드확인)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-12"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-09-03</span>키워드 → 등록 직전까지 한 줄 실행부 + LLM 회로 차단기 (코드확인 <code>lib/sourcingRun.ts</code>)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">인용 경로</span><span class="v"><code>lib/sourcingRun.ts</code></span></div><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-13"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-09-02</span>네이버 API HUB 단일 창구 + 사용량 장부 (코드확인)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-14"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-09-02</span>키워드·카테고리·상품 3종 등급 산출 재설계(실측 백분위 정규화) (코드확인 <code>lib/grade.ts</code>)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">인용 경로</span><span class="v"><code>lib/grade.ts</code></span></div><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-15"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-09-02</span>키워드 화면 3개 → 작업대 1개 + 공급 함수 일원화 (코드확인)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-16"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-09-02</span>소싱 조건 계약(자동화·검색 공용) + 조건 화면 + 자동 추출 실행 (코드확인)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-17"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-09-02</span>상품 짝 매칭 재설계 + 대표이미지 대조 + 번역 3단(용어집→파파고→LLM) (코드확인)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="gh">2026-08</div><div class="fold" id="dn-18"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-08-26</span>주제 탭 → 키워드 검색 &quot;카테고리 탐색&quot;으로 통합, <code>/sourcing/topics</code> 는 redirect 만 — <b>Track D 는 구현 후 철회</b>(대표님 &quot;소주제가 따로따로 나오니 정신없다&quot;)</span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">인용 경로</span><span class="v"><code>/sourcing/topics</code></span></div></div></div></div><div class="fold" id="dn-19"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-08-26</span>주제 드릴다운 3단 트리 도입 (이후 위 항목으로 철회)</span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p></div></div></div><div class="fold" id="dn-20"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-08-25</span>입찰가별 광고비 시뮬레이션 (코드확인 <code>lib/adCost.ts</code>·<code>AdSimulator.tsx</code>)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">인용 경로</span><span class="v"><code>lib/adCost.ts</code></span></div><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-21"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-08-25</span>네이버 검색광고 Estimate 실측 배선(평균 입찰가·성과 추정) (코드확인 <code>lib/naver.ts</code>:134)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">인용 경로</span><span class="v"><code>lib/naver.ts</code></span></div><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-22"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-08-25</span>광고 반영 마진·가격 사다리·자동 quick 조회 UI (코드확인)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-23"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-08-25</span>후보 라이프사이클 API 4종(watch-add·watch-status·keyword-match-run·keyword-preview) (코드확인)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-24"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-08-25</span>LLM 분류 상한 설정화 · 경쟁 강도 점수(signal <code>kind=&#x27;competition&#x27;</code>) (코드확인)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-25"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-08-25</span>리뷰수·등록상품수를 NULL 허용 근거로 수집 (코드확인)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-26"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-08-25</span>watchlist <code>starred</code>/<code>excluded</code> 사용자 판단 + 키워드 단건 수집 (코드확인)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">인용 경로</span><span class="v"><code>/</code></span></div><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-27"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-08-09</span>수요 게이트 → 공급 검증 → 시세 → 상품매칭 → 신호 5스테이지 오케스트레이션 (코드확인 <code>lib/sourcingPipeline.ts</code>)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">인용 경로</span><span class="v"><code>lib/sourcingPipeline.ts</code></span></div><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-28"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-08-09</span>소싱 다운스트림 스키마 신설(watchlist·supply_daily·market_price·market_item·market_segment·product_match·signal_daily) (코드확인)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-29"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-08-08</span>카이브라 AI 앱 + Electron 데스크톱 셸 도입 (코드확인 <code>electron/main.js</code>)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">인용 경로</span><span class="v"><code>electron/main.js</code></span></div><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div><div class="fold" id="dn-30"><button class="fh" type="button" aria-expanded="false"><span class="car" aria-hidden="true">&rsaquo;</span><span class="fn"><span class="num dt">2026-08-02</span>Next.js 앱 초기화 (코드확인)<span class="tg">코드확인</span></span><span class="fc num">근거 0</span></button><div class="fb"><div class="pad"><p class="note">근거 커밋 없음 — CHANGELOG 줄에 커밋 해시가 인용되지 않았습니다.</p><div class="kv"><span class="k">확인 등급</span><span class="v">코드확인</span></div></div></div></div></div>
+
+        <h2 id="src">근거 색인 · 참고 파일</h2>
+        <p class="lead">조사·설계 보고서와 이 화면이 읽은 파일.</p>
+        <h3>docs/research/</h3>
+        <div class="r2s"><div class="r2"><code>docs/research/2026-09-06-sourcing-automation-handoff</code><span>소싱 자동화 — 인수인계</span><em>1개 파일 · handoff · 소싱→초안→승인대기 사슬 배선 완료 · 실가동 표본 0 (내일 18:00 첫 자동 실행)</em></div><div class="r2"><code>docs/research/2026-09-03-detail-review-queue</code><span>쿠팡 상세페이지 검수 워크플로 도입 — 전달</span><em>1개 파일 · handoff · 대표님 승인됨 (워크플로 변경)</em></div><div class="r2"><code>docs/research/2026-08-25-sourcing-ux-design</code><span>광고단가 실측 기반 마진 설계문서 (RFC)</span><em>3개 파일</em></div><div class="r2"><code>docs/research/2026-08-09-sourcing-pipeline-plan</code><span>Sourcing Pipeline Completion Implementation Plan</span><em>1개 파일</em></div></div>
+        <h3>이 화면이 읽는 파일</h3>
+        <div class="r2s"><div class="r2"><i class="dot done" aria-hidden="true"></i><code>PLAN.md</code><span>9,132 B</span><em>갱신 2026-09-15 15:12</em></div><div class="r2"><i class="dot done" aria-hidden="true"></i><code>aibrain/state/STATUS.md</code><span>1,527 B</span><em>갱신 2026-09-15 15:12</em></div><div class="r2"><i class="dot done" aria-hidden="true"></i><code>CHANGELOG.md</code><span>4,595 B</span><em>갱신 2026-09-15 15:12</em></div><div class="r2"><i class="dot done" aria-hidden="true"></i><code>docs/research/</code><span>폴더</span><em>갱신 2026-09-15 11:24</em></div></div><p class="note">이 화면은 위 네 곳만 읽습니다. 그 밖의 파일은 읽지 않습니다(<code>PROJECT_LAYOUT.md</code> §6). 예외 1개 = CHANGELOG 가 인용한 커밋 해시를 <code>git log</code> 로 조회해 제목·변경 파일만 붙입니다.</p>
+        
+      <p class="note">생성 2026-09-15 15:12 KST · 정본 <code>PLAN.md</code> ·
+        <code>aibrain/state/STATUS.md</code> · <code>CHANGELOG.md</code> ·
+        루트 <code>C:/Users/ddolm/orca/coupangwings-ai</code>.
+        이 파일은 생성물입니다 — 내용을 고치려면 정본 세 파일을 고치고 생성기를 다시 돌리십시오.</p>
+    </div></main>
+  </div>
+</div>
+<script>
+(function(){
+  var r=document.documentElement, K='planTheme';
+  try{var v=localStorage.getItem(K); if(v) r.setAttribute('data-theme',v);}catch(e){}
+  var b=document.getElementById('th');
+  if(b) b.addEventListener('click',function(){
+    var cur=r.getAttribute('data-theme');
+    if(!cur) cur=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';
+    var nx=cur==='dark'?'light':'dark';
+    r.setAttribute('data-theme',nx);
+    try{localStorage.setItem(K,nx);}catch(e){}
+  });
+  document.addEventListener('click',function(e){
+    var h=e.target.closest('.fh'); if(!h) return;
+    var f=h.parentNode, on=f.classList.toggle('open');
+    h.setAttribute('aria-expanded', on?'true':'false');
+  });
+  // 해시로 특정 항목 바로 열기 (#bp-2 · #dn-5)
+  function openHash(){
+    var id=location.hash.slice(1); if(!id) return;
+    var el=document.getElementById(id); if(!el) return;
+    var n=el;
+    while(n){ if(n.classList&&n.classList.contains('fold')){ n.classList.add('open');
+      var hh=n.querySelector('.fh'); if(hh) hh.setAttribute('aria-expanded','true'); } n=n.parentNode; }
+    el.scrollIntoView({block:'start'});
+  }
+  addEventListener('hashchange',openHash); openHash();
+})();
+</script>
+</body>
+</html>
