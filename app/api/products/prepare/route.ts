@@ -74,6 +74,8 @@ export async function GET(req: NextRequest) {
     spec: ProductSpec;
     summary: string | null;
     images: string[];
+    /** 상세페이지에 실린 셀링포인트 — 화면 미리보기가 이 값으로 전송본과 같은 HTML 을 만든다 */
+    highlights: string[];
     html: string;
     missing: string[];
   } | null = null;
@@ -103,6 +105,7 @@ export async function GET(req: NextRequest) {
         spec: rendered.spec,
         summary: rendered.summary,
         images: rendered.detailImages,
+        highlights: rendered.highlights,
         html: rendered.html,
         missing: rendered.missing,
       };
@@ -123,7 +126,7 @@ export async function GET(req: NextRequest) {
   // 3. 비전 추출 — 도매꾹이 안 주는 모델명·브랜드·KC 를 이미지에서 읽는다.
   //    초안이 있으면 초안이 이미 읽어 둔 사양을 쓰고 비전은 돌리지 않는다(같은 값을 두 번 읽지 않는다).
   const vision = draftInfo
-    ? ({ ok: true, data: { spec: draftInfo.spec, summary: draftInfo.summary ?? undefined, highlights: undefined, missing: [], engine: "draft", model: draftInfo.id } } as const)
+    ? ({ ok: true, data: { spec: draftInfo.spec, summary: draftInfo.summary ?? undefined, highlights: draftInfo.highlights, missing: [], engine: "draft", model: draftInfo.id } } as const)
     : await extractSpec(images);
   const spec = vision.ok ? vision.data.spec : {};
   const title = detail.data.title;

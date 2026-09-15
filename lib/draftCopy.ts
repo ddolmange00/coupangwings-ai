@@ -61,6 +61,19 @@ function real(value: string | null | undefined): boolean {
   return v.length > 0 && !PLACEHOLDER.test(v);
 }
 
+/**
+ * 🔴 **대륙은 원산지가 아니다.** 쿠팡 원산지 표기는 국가(또는 "국산")를 요구한다.
+ *    도매꾹 원문 '수입산_아시아'(하위 국가 칸이 빔)는 parseCountry 가 '아시아'로 돌려주고,
+ *    그 값이 real() 을 통과해 초안에 실렸다(실측 2026-09-15, 초안 supply:60121660 원산지 '아시아').
+ *    같은 상품의 상세 이미지에는 "제조국 : 중국"이 찍혀 있었다 — 대륙을 국가로 대접하면
+ *    그 정확한 판독값이 들어갈 자리를 막는다.
+ */
+const CONTINENT = /^(아시아|유럽|아프리카|오세아니아|남미|북미|중남미|아메리카|기타국가)$/;
+function isCountry(value: string | null | undefined): boolean {
+  const v = (value ?? "").trim();
+  return real(v) && !CONTINENT.test(v);
+}
+
 const SYSTEM =
   "쿠팡 상품 상세페이지 카피라이터입니다. 주어진 사실만 사용합니다. " +
   "확인되지 않은 성능·효능·인증·수상·1위 표현을 쓰지 않습니다. " +
@@ -116,7 +129,8 @@ export function factSections(draft: ProductDraft, facts: CopyFacts): DraftSectio
    */
   const specData: Record<string, string> = {};
   if (facts.categoryPath.length && fits) specData["분류"] = facts.categoryPath.join(" > ");
-  if (real(facts.country)) specData["원산지"] = facts.country;
+  // 🔴 국가일 때만 싣는다. 대륙('아시아')이면 비워 두어 이미지 판독값(아래 fill)이 들어오게 한다.
+  if (isCountry(facts.country)) specData["원산지"] = facts.country;
   if (real(facts.manufacturer)) specData["제조"] = facts.manufacturer;
   if (real(facts.model)) specData["모델"] = facts.model!;
   /**
@@ -125,8 +139,8 @@ export function factSections(draft: ProductDraft, facts: CopyFacts): DraftSectio
    */
   const vision = facts.visionSpec ?? null;
   const fromImage: string[] = [];
-  const fill = (label: string, value: string | undefined) => {
-    if (!real(value) || specData[label]) return;
+  const fill = (label: string, value: string | undefined, valid: (v?: string | null) => boolean = real) => {
+    if (!valid(value) || specData[label]) return;
     specData[label] = value!.trim();
     fromImage.push(label);
   };
@@ -139,7 +153,8 @@ export function factSections(draft: ProductDraft, facts: CopyFacts): DraftSectio
     fill("전원", vision.power);
     fill("크기", vision.size);
     fill("무게", vision.weight);
-    fill("원산지", vision.madeIn);
+    // 판독값도 국가여야 한다 — 이미지에 '아시아'라고만 적혀 있으면 채우지 않고 사람에게 넘긴다
+    fill("원산지", vision.madeIn, isCountry);
     fill("제조", vision.maker);
     if (fromImage.length) specData["출처"] = `이미지 판독: ${fromImage.join("·")}`;
   }

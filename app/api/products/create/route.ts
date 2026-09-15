@@ -132,10 +132,17 @@ export async function POST(req: Request) {
           { status: 409 },
         );
       }
-      // 🔴 화면이 보낸 사양을 같이 넘긴다. 초안에 없던 칸(모델명·원산지)을 사람이 등록 화면에서
-      //    채우는 경로가 실재한다 — 예전에는 그 입력을 버리고 초안 값만 써서, 화면에서 모델명을
-      //    채워도 아래 modelNo 게이트가 400 을 냈다(실측 2026-09-15).
-      const r = renderDraft(draft, b.spec);
+      /**
+       * 🔴 화면이 보낸 것을 같이 넘긴다 — **사람이 미리보기에서 본 그것이 나가야 한다.**
+       *    예전에는 사양·사진·문구를 전부 버리고 초안 값만 써서, 화면에서 모델명을 채워도
+       *    아래 modelNo 게이트가 400 을 냈고(실측 2026-09-15), 사진을 골라도 반영되지 않았다.
+       */
+      const r = renderDraft(draft, {
+        spec: b.spec,
+        detailImages: b.images,
+        summary: b.summary,
+        highlights: b.highlights,
+      });
       if (r.missing.length) {
         return Response.json({ error: `초안에 없는 것이 있습니다 — ${r.missing.join(" / ")}` }, { status: 409 });
       }
@@ -405,7 +412,8 @@ export async function POST(req: Request) {
   // 🔴 미리보기 = 실전송. 화면이 쓴 이미지 목록을 그대로 쓴다(같은 입력 → 같은 순수함수).
   let gallery: string[];
   if (fromDraft) {
-    // 초안이 이미 배너를 걸러 고른 것이다. 다시 고르면 검수한 것과 달라진다.
+    // 초안이 고른 사진에 화면 선택을 얹은 목록이다(renderDraft). 상세페이지 HTML 도 같은 목록으로
+    // 만들어졌으므로 미리보기와 전송본이 같다 — 여기서 다시 고르면 그 보장이 깨진다.
     gallery = fromDraft.detailImages;
   } else if (Array.isArray(b.images)) {
     // ⚠️ 문자열을 다듬지 않는다 — 다듬으면 화면이 만든 HTML 과 한 글자라도 달라질 수 있다.

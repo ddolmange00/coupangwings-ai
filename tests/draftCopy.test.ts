@@ -205,3 +205,31 @@ test("대표이미지만 있고 상세 사진이 없어도 대표는 싣는다",
   assert.equal(imgs.length, 1);
   assert.equal(imgs[0].heading, "대표이미지");
 });
+
+test("🔴 대륙은 원산지가 아니다 — '아시아'가 이미지 판독 '중국'을 막고 있었다", () => {
+  // 실측 2026-09-15: 초안 supply:60121660 의 원산지가 '아시아'였다. 도매꾹 원문이
+  // '수입산_아시아'(하위 국가 칸이 빔)였고 parseCountry 가 '아시아'를 돌려준 값이다.
+  // 같은 상품의 상세 이미지 하단에는 "제조국 : 중국"이 찍혀 있었고 비전도 그 표를 읽었는데,
+  // 원산지 칸이 이미 차 있어 그 값이 버려졌다.
+  const s = factSections(
+    draft(),
+    facts({ country: "아시아", visionSpec: { madeIn: "중국", material: "폴리에스터" } }),
+  );
+  const spec = s.find((x) => x.kind === "spec")!;
+  assert.equal(spec.data?.["원산지"], "중국", `대륙이 국가를 막았다 — ${JSON.stringify(spec.data)}`);
+  assert.doesNotMatch(spec.body, /아시아/);
+  assert.match(spec.data?.["출처"] ?? "", /원산지/, "이미지에서 온 값이라는 출처가 없다");
+});
+
+test("판독값도 대륙이면 채우지 않는다 — 빈 칸으로 두고 사람에게 넘긴다", () => {
+  const s = factSections(draft(), facts({ country: "아시아", visionSpec: { madeIn: "아시아" } }));
+  const spec = s.find((x) => x.kind === "spec");
+  assert.equal(spec?.data?.["원산지"], undefined, `대륙이 원산지로 실렸다 — ${JSON.stringify(spec?.data)}`);
+});
+
+test("국가는 그대로 싣는다 — 멀쩡한 값을 막지 않는다", () => {
+  const s = factSections(draft(), facts({ country: "중국" }));
+  assert.equal(s.find((x) => x.kind === "spec")!.data?.["원산지"], "중국");
+  const kr = factSections(draft(), facts({ country: "국산" }));
+  assert.equal(kr.find((x) => x.kind === "spec")!.data?.["원산지"], "국산");
+});

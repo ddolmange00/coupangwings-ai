@@ -114,21 +114,21 @@ const NO_MODEL: DraftSection[] = FULL.map((s) =>
 );
 
 test("🔴 등록 화면에서 채운 모델명이 사양과 상세페이지에 반영된다", () => {
-  const r = renderDraft(draft(NO_MODEL), { modelNo: "KK901" });
+  const r = renderDraft(draft(NO_MODEL), { spec: { modelNo: "KK901" } });
   assert.equal(r.spec.modelNo, "KK901", "화면 입력이 버려졌다 — create 의 modelNo 게이트가 400 을 낸다");
   assert.ok(r.html.includes("KK901"), "사양표 HTML 과 등록값이 갈라졌다");
   assert.deepEqual(r.overriddenSpec, ["모델"]);
 });
 
 test("🔴 빈 칸은 덮지 않는다 — 검수본이 깎이면 안 된다", () => {
-  const r = renderDraft(draft(FULL), { modelNo: "", madeIn: "   ", brand: undefined });
+  const r = renderDraft(draft(FULL), { spec: { modelNo: "", madeIn: "   ", brand: undefined } });
   assert.equal(r.spec.modelNo, "K-3");
   assert.equal(r.spec.madeIn, "중국");
   assert.deepEqual(r.overriddenSpec, []);
 });
 
 test("같은 값을 다시 보내는 것은 수정이 아니다 — 덮었다고 기록하지 않는다", () => {
-  const r = renderDraft(draft(FULL), { modelNo: "K-3", madeIn: "중국", maker: "데몬하우스" });
+  const r = renderDraft(draft(FULL), { spec: { modelNo: "K-3", madeIn: "중국", maker: "데몬하우스" } });
   assert.deepEqual(r.overriddenSpec, []);
 });
 
@@ -138,4 +138,42 @@ test("오버라이드를 안 주면 초안 그대로다 — 기존 호출부의 
   assert.equal(after.html, before.html);
   assert.deepEqual(after.spec, before.spec);
   assert.deepEqual(after.overriddenSpec, []);
+});
+
+// ── 미리보기 = 실전송 (초안 경로) ────────────────────────────────────────────
+// 실측 2026-09-15: prepare 가 셀링포인트를 화면에 안 내려줘, 미리보기는 비어 보이는데
+// 전송본에는 초안의 옵션·주의 문구가 실렸다. 화면이 고른 사진도 전송에 반영되지 않았다.
+
+test("🔴 셀링포인트를 화면에 내려준다 — 미리보기가 전송본과 같아야 한다", () => {
+  const r = renderDraft(draft(FULL));
+  assert.deepEqual(r.highlights, ["5가지 옵션 중에서 고르실 수 있습니다."]);
+  for (const h of r.highlights) assert.ok(r.html.includes(h), "전송본에 실리는 문구가 highlights 에 없다");
+});
+
+test("🔴 화면에서 고른 사진이 상세페이지에 반영된다", () => {
+  const picked = ["https://x.com/b.jpg", "https://x.com/c.jpg"];
+  const r = renderDraft(draft(FULL), { detailImages: picked });
+  assert.deepEqual(r.detailImages, picked);
+  assert.ok(r.html.includes("x.com/c.jpg"), "고른 사진이 HTML 에 없다");
+  assert.ok(!r.html.includes("x.com/a.jpg"), "고르지 않은 사진이 남았다");
+});
+
+test("사진을 안 고르면 초안 것을 쓴다 — 사진 없는 상세페이지를 만들지 않는다", () => {
+  const r = renderDraft(draft(FULL), { detailImages: [] });
+  assert.deepEqual(r.detailImages, ["https://x.com/a.jpg", "https://x.com/b.jpg"]);
+  assert.deepEqual(r.missing, []);
+});
+
+test("http(s) 아닌 사진은 거른다 — HTML 과 전송 목록이 어긋나지 않게", () => {
+  const r = renderDraft(draft(FULL), { detailImages: ["javascript:alert(1)", "https://x.com/b.jpg"] });
+  assert.deepEqual(r.detailImages, ["https://x.com/b.jpg"]);
+});
+
+test("화면에서 고친 소개·셀링포인트가 전송본에 들어간다", () => {
+  const r = renderDraft(draft(FULL), { summary: "손으로 고친 소개", highlights: ["직접 쓴 셀링포인트"] });
+  assert.equal(r.summary, "손으로 고친 소개");
+  assert.deepEqual(r.highlights, ["직접 쓴 셀링포인트"]);
+  assert.ok(r.html.includes("손으로 고친 소개"));
+  assert.ok(r.html.includes("직접 쓴 셀링포인트"));
+  assert.ok(!r.html.includes("5가지 옵션 중에서"), "초안 셀링포인트가 남았다");
 });
