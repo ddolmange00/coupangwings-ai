@@ -308,9 +308,14 @@ export function acceptBrand(answer: string | null | undefined): string | undefin
  * 앞에서부터 N장만 보면 사양표를 놓친다(실측: modelNo 누락).
  * → 크기 상위를 먼저(표가 있을 확률 순), 첫 장(브랜드 로고)은 맨 뒤에 붙인다.
  */
-async function pickImages(urls: string[], take = 3): Promise<{ tableFirst: string[]; logo: string | null }> {
+async function pickImages(urls: string[], take = 5): Promise<{ tableFirst: string[]; logo: string | null }> {
+  // 🔴 공지·배송·반품·고객센터 이미지는 사양이 없다. 그런데 파일이 크다 —
+  //    실측(2026-09-15, 수전 66309359): 상세 13장 중 **최대 파일이 배송안내(CS_B2B_ON.jpg)**였고
+  //    크기 상위만 보던 규칙이 그걸 1순위로 읽었다. 이름으로 먼저 걸러낸다.
+  const usable = urls.filter((u) => !isNoticeImage(u));
+  const pool = (usable.length ? usable : urls).slice(0, 24);
   const sized = await Promise.all(
-    urls.slice(0, 24).map(async (u) => {
+    pool.map(async (u) => {
       try {
         const r = await fetch(u, { method: "HEAD", cache: "no-store", signal: AbortSignal.timeout(10_000) });
         return { u, size: Number(r.headers.get("content-length") ?? 0) };
@@ -325,6 +330,36 @@ async function pickImages(urls: string[], take = 3): Promise<{ tableFirst: strin
     .slice(0, take);
   const first = urls[0] ?? null;
   return { tableFirst: biggest, logo: first && !biggest.includes(first) ? first : null };
+}
+
+/** 공급사가 상품마다 돌려쓰는 안내 이미지 — 파일명에 드러난다 */
+const NOTICE_IMAGE = /\b(cs|delivery|notice|guide|banner|event|coupon|as)\b|공지|안내|필독|배송|반품|교환|환불|쿠폰|이벤트|추천|기획전/i;
+
+function safeDecode(u: string): string {
+  try {
+    return decodeURIComponent(u);
+  } catch {
+    return u;
+  }
+}
+
+/** 사양이 없는 안내 이미지인가 — 파일명 판정 */
+export function isNoticeImage(url: string): boolean {
+  return NOTICE_IMAGE.test(safeDecode(url));
+}
+
+/**
+ * 장별 조각 목록 → **깊이 우선이 아니라 너비 우선** 순서.
+ * [[A0,A1],[B0,B1],[C0]] → [A0,B0,C0,A1,B1]
+ * 사양표는 각 장의 맨 아래(깊이 0)에 몰려 있으므로, 같은 호출 예산으로 더 많은 장의 아래를 본다.
+ */
+export function interleaveTiles(perImage: string[][]): string[] {
+  const out: string[] = [];
+  const deepest = Math.max(0, ...perImage.map((t) => t.length));
+  for (let depth = 0; depth < deepest; depth++) {
+    for (const tiles of perImage) if (tiles[depth]) out.push(tiles[depth]);
+  }
+  return out;
 }
 
 // --- 로컬 (ollama) ----------------------------------------------------------
@@ -370,7 +405,15 @@ async function ollamaAsk(
  */
 async function extractLocal(model: string, imageUrls: string[]): Promise<VisionResult | null> {
   const picked = await pickImages(imageUrls);
-  const tableTiles = (await Promise.all(picked.tableFirst.map((u) => toTiles(u)))).flat();
+  const perImage = await Promise.all(picked.tableFirst.map((u) => toTiles(u)));
+  /**
+   * 🔴 **각 이미지의 맨 아래를 먼저 훑는다.** 실측(2026-09-15, 데이터셋 180조각 스크리닝):
+   *    사양표의 **93%(26/28)가 최하단 조각**에 있었고, 그 표가 실린 이미지의 순번은 0~5 에
+   *    고르게 흩어져 있었다. 한 장의 조각을 연달아 보던 옛 순서는 호출 예산(MAX_TABLE_CALLS)을
+   *    앞 두 장에 다 쓰고 나머지 장의 표를 아예 못 봤다.
+   *    같은 호출 수로 더 많은 장의 맨 아래를 보게 순서만 바꾼다.
+   */
+  const tableTiles = interleaveTiles(perImage);
   if (!tableTiles.length && !picked.logo) return null;
 
   let spec: ProductSpec = {};

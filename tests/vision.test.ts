@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { acceptBrand, acceptKc, isTableHit, mergeSpec, normalizeVisionRow, specFieldCount } from "../lib/vision.ts";
+import { acceptBrand, acceptKc, interleaveTiles, isNoticeImage, isTableHit, MAX_TABLE_CALLS, mergeSpec, normalizeVisionRow, specFieldCount } from "../lib/vision.ts";
 
 /**
  * 비전 판독의 **순수 부분**만 검증한다 — 모델 호출은 벤치(scratchpad, 2026-09-05)로 실측했고 여기서는
@@ -62,4 +62,33 @@ test("따로 물은 브랜드 답은 짧은 한 단어만 받고 라벨어·없�
   assert.equal(acceptBrand("없음"), undefined);
   assert.equal(acceptBrand("쇼핑몰_브랜드_공지"), undefined);
   assert.equal(acceptBrand("로고가 보이지 않습니다"), undefined);
+});
+
+// ── 어느 이미지를 보느냐 ────────────────────────────────────────────────────
+// 실측 2026-09-15 (데이터셋 180조각 스크리닝): 사양표의 93%(26/28)가 각 이미지의 최하단
+// 조각에 있었고, 그 표가 실린 이미지의 순번은 0~5 에 고르게 흩어져 있었다.
+// 옛 순서는 호출 예산을 앞 두 장에 다 쓰고 나머지 장의 표를 아예 못 봤다.
+
+test("🔴 각 장의 맨 아래를 먼저 훑는다 — 한 장을 파고들지 않는다", () => {
+  const order = interleaveTiles([["A0", "A1"], ["B0", "B1"], ["C0"]]);
+  assert.deepEqual(order, ["A0", "B0", "C0", "A1", "B1"]);
+  // 호출 예산 4 이면 A0·B0·C0 까지 본다(옛 순서는 A0·A1·B0·B1 로 C 를 못 봤다)
+  assert.deepEqual(order.slice(0, MAX_TABLE_CALLS), ["A0", "B0", "C0", "A1"]);
+});
+
+test("길이가 다른 장이 섞여도 순서가 무너지지 않는다", () => {
+  assert.deepEqual(interleaveTiles([["A0"], [], ["C0", "C1"]]), ["A0", "C0", "C1"]);
+  assert.deepEqual(interleaveTiles([]), []);
+  assert.deepEqual(interleaveTiles([[], []]), []);
+});
+
+test("🔴 공지·배송 이미지는 후보에서 뺀다 — 수전의 최대 파일이 배송안내였다", () => {
+  // 실측: http://gi.esmplus.com/dyoung2020/CS/CS_B2B_ON.jpg (985KB) 가 크기 1위였다
+  assert.equal(isNoticeImage("http://gi.esmplus.com/dyoung2020/CS/CS_B2B_ON.jpg"), true);
+  assert.equal(isNoticeImage("http://gi.esmplus.com/dyoung2020/CS/DELIVERY_B2B.jpg"), true);
+  // 퍼센트 인코딩된 한글 파일명도 잡는다 — 실측 '도매매 필독사항.jpg'
+  assert.equal(isNoticeImage("https://gi.esmplus.com/dad/%EB%8F%84%EB%A7%A4%EB%A7%A4%20%ED%95%84%EB%8F%85%EC%82%AC%ED%95%AD.jpg"), true);
+  // 상세 이미지는 통과해야 한다
+  assert.equal(isNoticeImage("https://gi.esmplus.com/dyoung2020/HAELIM_B2B/01_HN_HL5036_DETAIL_03.jpg"), false);
+  assert.equal(isNoticeImage("https://cdn.domeggook.com/main.jpg"), false);
 });
