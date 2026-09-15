@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { acceptBrand, acceptKc, interleaveTiles, isNoticeImage, isTableHit, MAX_TABLE_CALLS, mergeSpec, normalizeVisionRow, specFieldCount } from "../lib/vision.ts";
+import { acceptBrand, acceptKc, interleaveTiles, isDiagramDump, isNoticeImage, isNotAMaker, isTableHit, MAX_TABLE_CALLS, mergeSpec, normalizeVisionRow, specFieldCount } from "../lib/vision.ts";
 
 /**
  * 비전 판독의 **순수 부분**만 검증한다 — 모델 호출은 벤치(scratchpad, 2026-09-05)로 실측했고 여기서는
@@ -91,4 +91,43 @@ test("🔴 공지·배송 이미지는 후보에서 뺀다 — 수전의 최대 
   // 상세 이미지는 통과해야 한다
   assert.equal(isNoticeImage("https://gi.esmplus.com/dyoung2020/HAELIM_B2B/01_HN_HL5036_DETAIL_03.jpg"), false);
   assert.equal(isNoticeImage("https://cdn.domeggook.com/main.jpg"), false);
+});
+
+// ── 판독 후처리 ─────────────────────────────────────────────────────────────
+// 실측 2026-09-15 (gold 8건 평가): 사양표에 크기 행이 없는 상품에서 모델이 제품 그림의
+// 치수들을 긁어 size 로 냈고, '제조국/제조사' 결합 행에서 국가명을 maker 로 냈다.
+// 둘 다 그대로 두면 쿠팡 고시에 틀린 표기가 나간다.
+
+test("🔴 치수 도해를 긁어온 크기는 버린다", () => {
+  // 실측된 오답 그대로 — Q4 는 4개, Q8 은 9개까지 긁었다
+  assert.equal(isDiagramDump("53mm x 150mm x 143mm x 36mm"), true);
+  assert.equal(isDiagramDump("53mm x 150mm x 143mm / 36mm / 70mm / 215mm / 19mm / 32mm / 500mm"), true);
+  // 정상 크기는 남는다 — gold 에서 관측된 최대 토큰 수는 3 이다
+  assert.equal(isDiagramDump("17cm x 34cm, 두께 6mm"), false);
+  assert.equal(isDiagramDump("25x12x11 cm"), false);
+  assert.equal(isDiagramDump("25cm*25cm*2cm"), false);
+  assert.equal(isDiagramDump(undefined), false);
+});
+
+test("🔴 제조사 자리에 온 국가명·안내문구는 버린다", () => {
+  assert.equal(isNotAMaker("중국 수입제품"), true);
+  assert.equal(isNotAMaker("판매자 연락처 참조"), true);
+  assert.equal(isNotAMaker("상세페이지 참조"), true);
+  // 진짜 제조사는 남는다 — gold 에서 확인된 값들
+  assert.equal(isNotAMaker("(주)리예코퍼레이션 협력업체"), false);
+  assert.equal(isNotAMaker("(주)한담컴퍼니"), false);
+  assert.equal(isNotAMaker("(주)트리노바"), false);
+  assert.equal(isNotAMaker("KLAND"), false);
+  assert.equal(isNotAMaker(undefined), false);
+});
+
+test("후처리가 normalizeVisionRow 안에서 실제로 걸린다", () => {
+  const spec = normalizeVisionRow({
+    size: "53mm x 150mm x 143mm x 36mm",
+    maker: "중국 수입제품",
+    material: "구리합금(황동)",
+  });
+  assert.equal(spec.size, undefined, "도해 치수가 남았다");
+  assert.equal(spec.maker, undefined, "국가명이 제조사로 남았다");
+  assert.equal(spec.material, "구리합금(황동)", "멀쩡한 값까지 지웠다");
 });

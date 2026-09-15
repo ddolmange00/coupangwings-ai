@@ -251,8 +251,45 @@ export function normalizeVisionRow(raw: Record<string, string>): ProductSpec {
     const inline = (raw.productName ?? "").match(/(?:기본)?모델명\s*[:：]\s*([^)\s]+)/);
     if (inline) spec.modelNo = clean(inline[1]);
   }
+  if (isDiagramDump(spec.size)) delete spec.size;
+  if (isNotAMaker(spec.maker)) delete spec.maker;
   for (const k of Object.keys(spec) as (keyof ProductSpec)[]) if (spec[k] == null) delete spec[k];
   return spec;
+}
+
+/**
+ * 🔴 **치수 도해를 사양표 값으로 들고 온 것**을 버린다.
+ *
+ * 실측(2026-09-15, gold 8건): 세면기 9130482 의 사양표에는 크기 행이 아예 없는데, 모델은
+ * 제품 그림에 붙은 치수들을 긁어 `size:"53mm x 150mm x 143mm x 36mm"` 를 냈다(Q8 은 9개까지
+ * 긁었다 — `…/70mm/215mm/19mm/32mm/1.5M/500mm`). 도해 수치는 부속·부위별 치수라 쿠팡
+ * 상품 크기 고시에 그대로 나가면 틀린 표기가 된다.
+ *
+ * 판정: **수치+단위 토큰이 4개 이상**이면 도해를 긁은 것으로 본다. 같은 gold 에서 정상 크기의
+ * 최대 토큰 수는 3 이었다("17cm x 34cm, 두께 6mm" · "25x12x11 cm").
+ */
+export function isDiagramDump(size: string | undefined): boolean {
+  if (!size) return false;
+  const tokens = size.match(/\d+(?:\.\d+)?\s*(?:mm|cm|m|M)\b/g) ?? [];
+  return tokens.length >= 4;
+}
+
+/**
+ * 🔴 제조사 자리에 **제조사가 아닌 것**이 온 것을 버린다.
+ *
+ * 실측(2026-09-15): 요가매트 53971425 는 표가 '제조국/제조사 · 중국 수입제품' 한 행이라
+ * 모델이 `maker:"중국 수입제품"` 을 냈고, 세면기는 'A/S및문의 · 판매자 연락처 참조' 에서
+ * `maker:"판매자 연락처 참조"` 를 냈다. 둘 다 회사 이름이 아니다 — 그대로 두면 쿠팡
+ * 제조자 고시에 "중국 수입제품"이 올라간다.
+ */
+export function isNotAMaker(maker: string | undefined): boolean {
+  const v = (maker ?? "").trim();
+  if (!v) return false;
+  // 자리표시자·안내문구
+  if (/참조|문의|연락처|상세페이지|별도표기|해당\s*없음/.test(v)) return true;
+  // 법인 표지가 하나도 없는데 국가·수입 표현만 있는 값 — '중국 수입제품' 류
+  const hasCompanyMark = /\(?주\)?|㈜|회사|컴퍼니|corp|inc|ltd|co\.|company|社|산업|물산|무역|공업/i.test(v);
+  return !hasCompanyMark && /수입제품|수입산|국산|중국|대한민국|한국|베트남|미얀마|인도|태국|일본|미국/.test(v);
 }
 
 /** 값이 있는 항목 수 — "표를 찾았다"의 판정 재료 */
