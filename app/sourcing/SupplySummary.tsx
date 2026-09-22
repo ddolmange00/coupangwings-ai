@@ -1,17 +1,14 @@
 "use client";
 
-import { useSupply, cheapest } from "./supplyClient";
+import { useSupply } from "./supplyClient";
 
 const won = (n: number) => n.toLocaleString("ko-KR");
 
 export interface DbSupply {
   supply_count: number;
-  cost: number;
+  /** 키워드 아래 공급 후보의 최저 표시가. 특정 SKU의 원가로 취급하지 않는다. */
   min_cost: number;
-  ship_fee: number | null;
-  ship_bearer: string | null;
   market: string;
-  breakEven: number | null;
 }
 
 function Row({ label, value, sub }: { label: string; value: string; sub?: string }) {
@@ -38,30 +35,18 @@ const MARKET_LABEL: Record<string, string> = {
  *    매입처 후보는 라이브로 떠 있는데도 그랬다(대표님 실사용 지적). 같은 화면이
  *    서로 다른 말을 하면 안 된다 — 조회가 끝나면 그 값으로 채운다.
  */
-export default function SupplySummary({
-  keyword,
-  db,
-  feeNote,
-  feePct,
-}: {
-  keyword: string;
-  /** supply_daily 적재분(있으면 우선 표시하되, 없으면 라이브로 채운다) */
-  db: DbSupply | null;
-  feeNote?: string | null;
-  feePct: string;
-}) {
+export default function SupplySummary({ keyword, db }: { keyword: string; db: DbSupply | null }) {
   const { data, error, loading } = useSupply(keyword);
 
-  // 적재분이 있으면 그대로, 없으면 라이브 최저 원가 후보로 채운다
-  const live = data ? cheapest(data.results) : null;
-  const source = db ? "적재분" : live ? "지금 조회분" : null;
+  const livePrices = (data?.results ?? [])
+    .map((row) => row.item.price)
+    .filter((price) => Number.isFinite(price) && price > 0)
+    .sort((a, b) => a - b);
+  const source = db ? "적재분" : data ? "지금 조회분" : null;
 
   const supplyCount = db?.supply_count ?? data?.supplyCount ?? null;
-  const cost = db?.cost ?? (live?.detail?.priceSupply ?? null);
-  const minCost = db?.min_cost ?? (live?.item.price ?? null);
-  const shipFee = db?.ship_fee ?? live?.item.shippingFee ?? null;
-  const shipBearer = db?.ship_bearer ?? live?.item.shippingBearer ?? null;
-  const be = db?.breakEven ?? live?.detail?.breakEvenSupply ?? null;
+  const minCost = db?.min_cost ?? livePrices[0] ?? null;
+  const maxCost = livePrices.length ? livePrices[livePrices.length - 1] : null;
   const market = db?.market ?? "supply";
 
   if (!db && loading) {
@@ -81,7 +66,7 @@ export default function SupplySummary({
     );
   }
 
-  if (supplyCount == null || cost == null) {
+  if (supplyCount == null) {
     return (
       <p className="text-sm text-neutral-500">
         도매꾹에서 이 키워드의 매입 후보를 찾지 못했습니다.
@@ -92,26 +77,23 @@ export default function SupplySummary({
   return (
     <>
       <Row
-        label="도매 공급"
+        label="도매 공급 후보"
         value={`${won(supplyCount)}건`}
         sub={MARKET_LABEL[market] ?? market}
       />
       <Row
-        label="매입가"
-        value={`${won(cost)}원`}
-        sub={minCost != null ? `최저 ${won(minCost)}원` : undefined}
+        label="후보 표시가"
+        value={minCost != null ? `${won(minCost)}원부터` : "가격 미수집"}
+        sub={maxCost != null && maxCost !== minCost ? `현재 조회 ${won(minCost ?? maxCost)}~${won(maxCost)}원` : "SKU별 가격 상이"}
       />
-      <Row
-        label="배송비"
-        value={shipBearer === "P" ? `${won(shipFee ?? 0)}원 (셀러)` : "구매자 부담"}
-      />
-      {be != null && <Row label="손익분기 판매가" value={`${won(be)}원`} sub={`수수료 ${feePct}%`} />}
-      {feeNote && <p className="pt-1 text-[11px] text-neutral-400">{feeNote}</p>}
+      <p className="pt-1 text-[11px] leading-relaxed text-neutral-400">
+        이 값은 키워드 아래 공급 후보들의 가격대 참고입니다. 배송비·손익분기·마진은 상품마다 달라 SKU 상세에서만 계산합니다.
+      </p>
       {source && (
         <p className="pt-1 text-[11px] text-neutral-400">
           {source === "지금 조회분"
-            ? "이 화면을 열 때 도매꾹에서 바로 조회한 값입니다"
-            : "저장된 수집분입니다"}
+            ? "이 화면을 열 때 도매꾹에서 바로 조회한 후보입니다"
+            : "저장된 키워드 공급 요약입니다"}
         </p>
       )}
     </>

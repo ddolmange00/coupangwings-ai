@@ -2,6 +2,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dataPath } from "./paths.ts";
+import { KEYWORD_POLICY } from "./sourcingPolicy.ts";
 
 // ⚠️ 파이프라인(scripts/pipeline.py)이 쓰는 저장소와 **반드시 같아야 한다.**
 //    2026-08-03 까지 이 화면은 구 `keywords.db`(5,664개·1일치)를 읽고 있었고
@@ -738,7 +739,7 @@ export interface CategoryNode {
   confirmed: number;
   /** 평균 광고 깊이 [계산] */
   avgDepth: number;
-  /** matched · 마진>0 매칭 건수. null = product_match 미적재 */
+  /** 동일상품으로 확인된 상품 매칭 건수. 키워드 마진이 아니라 상품 검증 커버리지다. */
   matched: number | null;
   /** 🔴 유력 후보 = confirmed AND is_product≠0 [실측 카운트] — 카드의 주인공 숫자 */
   strong: number;
@@ -781,8 +782,8 @@ const NO_CAT2 = "(중분류 없음)";
  *      집계에 넣으면 카드 숫자가 팔 수 없는 키워드로 부풀려진다.
  * 카테고리 상세(`categoryKeywords`)도 **같은 범위**를 쓴다 — 카드와 목록이 어긋나면 안 된다.
  */
-export const REPORT_SCOPE_LABEL = "월 3,000회 이상 · 광고 클릭이 있는 상업 키워드";
-const SCOPE_SQL = "k.total_qc >= 3000 AND (k.pc_clk > 0 OR k.mobile_clk > 0)";
+export const REPORT_SCOPE_LABEL = `월 ${KEYWORD_POLICY.intakeMinMonthlyQc.toLocaleString("ko-KR")}회 이상 · 광고 클릭이 있는 탐색 키워드`;
+const SCOPE_SQL = `k.total_qc >= ${KEYWORD_POLICY.intakeMinMonthlyQc} AND (k.pc_clk > 0 OR k.mobile_clk > 0)`;
 
 /** cat1 × cat2 집계 + 대표 키워드. keyword_category 가 없으면 사유를 돌려준다. */
 export function categoryReport(): DbResult<CategoryReport> {
@@ -849,7 +850,7 @@ export function categoryReport(): DbResult<CategoryReport> {
                     COUNT(*) AS n
              FROM product_match pm
              JOIN keyword_category c ON c.keyword = pm.keyword
-             WHERE pm.verdict = 'matched' AND COALESCE(pm.margin,0) > 0
+             WHERE pm.verdict = 'matched'
              GROUP BY 1, 2`,
           )
           .all({ nocat2: NO_CAT2 }) as { c1: string; c2: string; n: number }[];
@@ -954,10 +955,8 @@ export interface CategoryKeywordRow {
   comp_idx: string;
   status: string | null;
   gate_note: string | null;
-  /** product_match 행 수. null = 매칭 테이블 미적재 */
+  /** 동일상품으로 확인된 상품 수. 키워드 자체의 마진은 계산하지 않는다. */
   match_n: number | null;
-  /** matched 중 최대 마진. null = 미적재이거나 matched 없음 */
-  match_margin: number | null;
 }
 
 /** 대분류(+선택 중분류)에 속한 키워드 목록. */
@@ -976,10 +975,9 @@ export function categoryKeywords(
     const hasMatch = tableExists(db, "product_match");
     const hasWatch = tableExists(db, "watchlist");
     const matchCols = hasMatch
-      ? `(SELECT COUNT(*) FROM product_match pm WHERE pm.keyword = c.keyword) AS match_n,
-         (SELECT MAX(pm.margin) FROM product_match pm
-           WHERE pm.keyword = c.keyword AND pm.verdict='matched') AS match_margin`
-      : `NULL AS match_n, NULL AS match_margin`;
+      ? `(SELECT COUNT(*) FROM product_match pm
+           WHERE pm.keyword = c.keyword AND pm.verdict='matched') AS match_n`
+      : `NULL AS match_n`;
 
     // 카드 숫자와 같은 범위를 쓴다 — 카드가 500개라는데 목록이 3만개면 둘 다 못 믿는다.
     const where = [
@@ -1086,6 +1084,35 @@ export function productMatches(
   });
 }
 
+/**
+ * 메인 소싱 화면용 최신 **상품(SKU)** 목록.
+ * 같은 SKU가 여러 키워드에서 발견돼도 한 상품으로 합치고, 키워드는 발견 문맥으로만 남긴다.
+ * 마진·가격 정렬은 이 SKU 목록 안에서만 허용한다 — 키워드 점수/키워드 카드에는 올리지 않는다.
+ */
+export function latestMatchedProducts(limit = 160): DbResult<ProductMatch[]> {
+  return withDb((db) => {
+    if (!tableExists(db, "product_match")) return [];
+    return db
+      .prepare(
+        `SELECT id, matched_date, keyword, dome_no, dome_market, dome_name, dome_price,
+                deli_fee, deli_who, market_source, market_name, market_price, similarity,
+                verdict, verdict_note, breakeven, margin, margin_rate
+         FROM (
+           SELECT pm.*, ROW_NUMBER() OVER (
+                    PARTITION BY COALESCE(pm.dome_market,''), pm.dome_no
+                    ORDER BY pm.matched_date DESC, pm.id DESC
+                  ) AS rn
+           FROM product_match pm
+           WHERE pm.verdict='matched' AND pm.dome_no IS NOT NULL
+         )
+         WHERE rn=1
+         ORDER BY matched_date DESC, id DESC
+         LIMIT ?`,
+      )
+      .all(limit) as unknown as ProductMatch[];
+  });
+}
+
 export interface MatchSummary {
   byVerdict: Record<string, number>;
   /** matched 중 마진 > 0 */
@@ -1120,48 +1147,6 @@ export function matchSummary(): DbResult<MatchSummary> {
   });
 }
 
-export interface BestMatch {
-  keyword: string;
-  matched_date: string;
-  dome_price: number;
-  /** NULL 일 수 있다 — 매칭은 됐으나 시장가를 못 잡은 회차 */
-  market_price: number | null;
-  market_name: string | null;
-  similarity: number | null;
-  margin: number | null;
-  margin_rate: number | null;
-  /** 배송비도 매칭된 상품의 것을 쓴다 — 상세 페이지와 규칙 일치(B-9) */
-  deli_fee: number | null;
-  deli_who: string | null;
-}
-
-/**
- * 키워드별 **최신 회차**의 최고 마진 matched 행.
- * 🔴 이것이 있으면 goal.ts 의 5배 휴리스틱을 우회한다 —
- *    같은 상품끼리 대조한 값이라 "도매는 부품, 소매는 완성품" 문제가 없다(SOURCING §2.7.2).
- * 🔴 전역 MAX(matched_date) 로 거르면 **부분 회차 실행이 기존 매칭을 전부 증발시킨다**
- *    (오늘 3개만 다시 돌리면 어제 매칭된 나머지가 화면에서 사라짐 — 적대 검수 B-3).
- *    그래서 키워드별로 최신 회차를 고른다.
- */
-export function bestMatches(): DbResult<Record<string, BestMatch>> {
-  return withDb((db) => {
-    const rows = db
-      .prepare(
-        `SELECT keyword, matched_date, dome_price, market_price, market_name,
-                similarity, margin, margin_rate, deli_fee, deli_who FROM (
-           SELECT *, ROW_NUMBER() OVER (
-                    PARTITION BY keyword
-                    ORDER BY matched_date DESC, COALESCE(margin,-999999999) DESC
-                  ) AS rn
-           FROM product_match
-           WHERE verdict='matched'
-         ) WHERE rn = 1`,
-      )
-      .all() as unknown as BestMatch[];
-    return Object.fromEntries(rows.map((r) => [r.keyword, r]));
-  });
-}
-
 // ─────────────────────────────────────────────────────────────────────────
 // 오늘 주목 키워드 — 대시보드에서 "지금 뭘 볼까"에 답한다
 // ─────────────────────────────────────────────────────────────────────────
@@ -1170,7 +1155,8 @@ export interface Notable {
   keyword: string;
   /** 왜 주목인가 — 사유 없이는 목록에 올리지 않는다 */
   reason: string;
-  kind: "supply_change" | "demand_change" | "gap" | "match" | "fallback";
+  /** 키워드 단계 신호만 허용한다. 상품 마진/상품 매칭은 상품 단계에서만 다룬다. */
+  kind: "supply_change" | "demand_change" | "gap" | "fallback";
   /** 이 숫자가 실측인지 계산인지(CLAUDE.md §6) */
   basis: "실측" | "계산";
 }
@@ -1182,7 +1168,8 @@ const SIGNAL_LABEL: Record<string, string> = {
 };
 
 /**
- * signal_daily 최신일의 변화 신호 + 상품단위 매칭 신규 기회를 섞어 상위 n개.
+ * signal_daily 최신일의 **키워드 변화 신호만** 섞어 상위 n개.
+ * 상품 매칭·상품 마진은 키워드 주목도에 섞지 않는다 — SKU가 정해진 뒤 상품 단계에서만 본다.
  * 신호가 아직 없으면 gap_score 상위로 폴백하되 **그 사실을 label 에 명시**한다
  * (조용히 다른 값으로 갈아끼우지 않는다 — CLAUDE.md §3.4).
  */
@@ -1228,41 +1215,6 @@ export function notableKeywords(n = 8): DbResult<{ items: Notable[]; label: stri
       }
     }
 
-    if (tableExists(db, "product_match")) {
-      const rows = db
-        .prepare(
-          // 키워드별 최신 회차 기준(전역 MAX 면 부분 회차가 기존 매칭을 지운다 — B-3)
-          `SELECT keyword, margin, margin_rate, similarity, market_name FROM (
-             SELECT *, ROW_NUMBER() OVER (
-                      PARTITION BY keyword ORDER BY matched_date DESC, margin DESC
-                    ) AS rn
-             FROM product_match
-             WHERE verdict='matched' AND COALESCE(margin,0) > 0
-           ) WHERE rn = 1
-           ORDER BY margin DESC LIMIT @n`,
-        )
-        .all({ n }) as {
-        keyword: string;
-        margin: number;
-        margin_rate: number | null;
-        similarity: number | null;
-        market_name: string | null;
-      }[];
-      for (const r of rows) {
-        if (items.some((i) => i.keyword === r.keyword)) continue;
-        items.push({
-          keyword: r.keyword,
-          reason:
-            `상품단위 매칭 마진 +${r.margin.toLocaleString("ko-KR")}원` +
-            (r.margin_rate != null ? ` (${(r.margin_rate * 100).toFixed(0)}%)` : "") +
-            (r.similarity != null ? ` · 유사도 ${(r.similarity * 100).toFixed(0)}%` : ""),
-          kind: "match",
-          basis: "계산",
-        });
-      }
-      if (rows.length) parts.push("상품단위 매칭");
-    }
-
     if (items.length === 0) {
       // 폴백 — 무엇으로 대체했는지 반드시 라벨로 말한다
       const snap = latestSnapshot(db);
@@ -1281,8 +1233,8 @@ export function notableKeywords(n = 8): DbResult<{ items: Notable[]; label: stri
           `SELECT keyword, total_qc, pl_avg_depth,
                   CAST(total_qc AS REAL) / NULLIF(pl_avg_depth,0) AS gap
            FROM keyword_daily
-           WHERE snapshot_date=@snap AND total_qc >= 3000
-             AND pl_avg_depth BETWEEN 5 AND 8
+           WHERE snapshot_date=@snap AND total_qc >= ${KEYWORD_POLICY.intakeMinMonthlyQc}
+             AND pl_avg_depth BETWEEN ${KEYWORD_POLICY.minAdDepth} AND ${KEYWORD_POLICY.maxAdDepth}
              AND (mobile_clk > 0 OR pc_clk > 0)
              ${pf}
            ORDER BY gap DESC LIMIT @more`,

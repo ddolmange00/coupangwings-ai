@@ -20,6 +20,12 @@ export async function GET(req: NextRequest) {
   }
   const minMarginRate = Number(req.nextUrl.searchParams.get("minMarginRate") ?? "");
   const percentile = Number(req.nextUrl.searchParams.get("sellPricePercentile") ?? "");
+  // 사입(도매꾹) 최소마진 — 없으면 위탁 값(minMarginRate)을 따른다(resolveProducts 계약).
+  const domeRaw = req.nextUrl.searchParams.get("minMarginRateDome");
+  const minMarginRateDome = domeRaw == null ? undefined : Number(domeRaw);
+  if (minMarginRateDome !== undefined && !Number.isFinite(minMarginRateDome)) {
+    return Response.json({ ok: false, reason: `minMarginRateDome 이 숫자가 아닙니다 — ${domeRaw}` }, { status: 400 });
+  }
 
   const db = new DatabaseSync(dataPath("sourcing.db"));
   try {
@@ -58,6 +64,7 @@ export async function GET(req: NextRequest) {
         // 🔴 마진 하한을 0 으로 받으면 조건을 움직일 때마다 추천가가 흔들린다.
         //    조건 화면은 한 번 뽑아 두고 조건만 갈아 끼우므로 여기서는 넓게 잡는다.
         minMarginRate: Number.isFinite(minMarginRate) ? minMarginRate : 0,
+        minMarginRateDome,
         sellPricePercentile: Number.isFinite(percentile) ? percentile : undefined,
         limit: 30,
       },

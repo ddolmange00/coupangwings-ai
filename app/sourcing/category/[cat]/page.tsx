@@ -10,9 +10,9 @@ export const dynamic = "force-dynamic";
 const won = (n: number) => n.toLocaleString("ko-KR");
 
 const STATUS_LABEL: Record<string, string> = {
-  confirmed: "소싱 가능",
-  rejected: "제외됨",
-  candidate: "확인 대기",
+  confirmed: "키워드 통과",
+  rejected: "키워드 제외",
+  candidate: "키워드 확인 대기",
 };
 
 const STATUS_TONE: Record<string, string> = {
@@ -145,7 +145,6 @@ export default async function CategoryDetail({
                               status: r.status,
                               gate_note: r.gate_note,
                               match_n: r.match_n,
-                              match_margin: r.match_margin,
                             }}
                           />
                         ))}

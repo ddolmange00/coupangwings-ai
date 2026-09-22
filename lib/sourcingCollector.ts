@@ -2,17 +2,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { DB_PATH } from "./db.ts";
+import { judge } from "./legalGate.ts";
 import { classifyKeywords, llmStatus } from "./llm.ts";
 import { keywordTool, toInt, type KeywordRow } from "./naver.ts";
 import { readSettings, DEFAULT_LLM_CLASSIFY_LIMIT } from "./settings.ts";
 import { loadCoupangCategoryTree } from "./sourcingCategoryTree.ts";
+import { KEYWORD_POLICY } from "./sourcingPolicy.ts";
 import {
   assignTopicSeed,
   prepareTopicIndex,
-  buildCategorySeedUniverse,
-  buildMissingFocusSeedSupplements,
-  filterSeedsByFocus,
+  buildCuratedTree,
   mergeCustomSeeds,
+  resolveFocusMarkets,
   type SourcingSeed,
 } from "./sourcingSeeds.ts";
 import { closeInterruptedRuns, ensureSourcingSchema } from "./sourcingSchema.ts";
@@ -366,10 +367,10 @@ export async function screenKeywords(
     .prepare(
       `SELECT k.keyword FROM keyword_daily k
        LEFT JOIN keyword_category c ON c.keyword = k.keyword
-       WHERE k.snapshot_date=? AND k.total_qc>=3000 AND c.screened_at IS NULL
+       WHERE k.snapshot_date=? AND k.total_qc>=? AND c.screened_at IS NULL
        ORDER BY k.total_qc DESC LIMIT ?`,
     )
-    .all(snapshotDate, limit) as { keyword: string }[];
+    .all(snapshotDate, KEYWORD_POLICY.intakeMinMonthlyQc, limit) as { keyword: string }[];
   if (rows.length === 0) return { screened: 0, blocked: 0, note: null };
   onBatch?.(0, rows.length);
 
@@ -541,12 +542,12 @@ export async function classifyTopKeywords(
     .prepare(
       `SELECT k.keyword FROM keyword_daily k
        LEFT JOIN keyword_category c ON c.keyword = k.keyword
-       WHERE k.snapshot_date=? AND k.total_qc>=3000 AND (k.mobile_clk>0 OR k.pc_clk>0)
+       WHERE k.snapshot_date=? AND k.total_qc>=? AND (k.mobile_clk>0 OR k.pc_clk>0)
          AND c.sourcing_fit IS NULL
          AND COALESCE(c.news_share, 0) <= ?
        ORDER BY k.total_qc DESC LIMIT ?`,
     )
-    .all(snapshotDate, NEWS_SHARE_LIMIT, limit) as { keyword: string }[];
+    .all(snapshotDate, KEYWORD_POLICY.intakeMinMonthlyQc, NEWS_SHARE_LIMIT, limit) as { keyword: string }[];
   if (rows.length === 0) return 0;
   onBatch?.(0, rows.length);
 
@@ -681,26 +682,30 @@ export async function runSourcingCollection(onProgress?: ProgressListener): Prom
   const notes: string[] = [];
   const categoryTree = await loadCoupangCategoryTree();
   if (categoryTree.note) notes.push(categoryTree.note);
-  const categorySeeds = buildCategorySeedUniverse(categoryTree.tree);
-  const supplements = buildMissingFocusSeedSupplements(
-    categoryTree.tree,
-    settings.sourcingFocus,
-    categorySeeds,
-  );
-  const merged = mergeCustomSeeds([...categorySeeds, ...supplements], settings.sourcingSeeds);
-  // 🔴 집중 수집 — 선택 카테고리에 걸리는 시드만 활성화한다(syncSeedUniverse 가
-  //    "주어진 것만 active" 방식이라 필터를 여기서 걸면 나머지는 자동으로 꺼진다).
-  //    전 카테고리 60~90분 → 선택 30개면 수 분. 빈 선택 = 전체 수집(기존 동작).
-  const universe = filterSeedsByFocus(merged, settings.sourcingFocus);
+  // 🔴 큐레이션 수집 — 켜진 시장(라벨 정확 일치)의 상위 > 중위 > 하위 트리에서 나온 시드만 활성화한다
+  //    (syncSeedUniverse 가 "주어진 것만 active" 방식이라 여기 없는 시드는 자동으로 꺼진다).
+  //    옛 경로 부분일치 필터는 출산/유아동·농약 가지를 끌어왔다(lib/sourcingSeeds.ts CURATED_MARKETS 주석).
+  const focus = resolveFocusMarkets(settings.sourcingFocus);
+  if (focus.unknown.length) {
+    notes.push(`모르는 시장 라벨 ${focus.unknown.length}개는 수집하지 않음 — ${focus.unknown.join(", ")} (카테고리 화면에서 정리하십시오)`);
+  }
+  const curated = buildCuratedTree(categoryTree.tree, focus.markets, judge);
+  const universe = mergeCustomSeeds(curated.seeds, settings.sourcingSeeds);
+  if (universe.length === 0) {
+    throw new Error("켜진 수집 시장도 사용자 추가 시드도 없습니다 — 카테고리 화면에서 시장을 켜십시오");
+  }
   const db = new DatabaseSync(DB_PATH);
   db.exec("PRAGMA busy_timeout=5000");
   syncSeedUniverse(db, universe, snapshotDate);
   const seeds = activeSeeds(db);
   notes.push(
-    settings.sourcingFocus.length
-      ? `집중 수집 — 선택 카테고리 ${settings.sourcingFocus.length}개 기준 시드 ${universe.length.toLocaleString("ko-KR")}개 (전체 ${merged.length.toLocaleString("ko-KR")}개 중)`
-      : `전체 카테고리 시드 ${(categorySeeds.length + supplements.length).toLocaleString("ko-KR")}개` +
-        (settings.sourcingSeeds.length ? ` + 사용자 추가 ${settings.sourcingSeeds.length}개` : ""),
+    `큐레이션 수집 — 시장 ${focus.markets.length}개 · 하위 ${curated.markets
+      .reduce((sum, market) => sum + market.leafCount, 0)
+      .toLocaleString("ko-KR")}개 · 시드 ${curated.seeds.length.toLocaleString("ko-KR")}개` +
+      ` · 제외 ${curated.excluded.length.toLocaleString("ko-KR")}건(법무·조사 근거·해석 불가)` +
+      (universe.length > curated.seeds.length
+        ? ` + 사용자 추가 ${(universe.length - curated.seeds.length).toLocaleString("ko-KR")}개`
+        : ""),
   );
   const run = db
     .prepare(

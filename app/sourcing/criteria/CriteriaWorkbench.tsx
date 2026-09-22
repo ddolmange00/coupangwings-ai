@@ -33,6 +33,7 @@ const pct = (r: number | null | undefined) => (r == null ? "—" : `${(r * 100).
 /** 조건을 이 축으로 완전히 풀었을 때의 모습 — 한계 이득 계산에 쓴다. */
 const RELAXERS: Record<string, (c: SourcingCriteria) => SourcingCriteria> = {
   minMarginRate: (c) => ({ ...c, minMarginRate: 0 }),
+  minMarginRateDome: (c) => ({ ...c, minMarginRateDome: 0 }),
   cost: (c) => ({ ...c, cost: { min: null, max: null } }),
   evidence: (c) => ({ ...c, evidence: "any" }),
   minGrade: (c) => ({ ...c, minGrade: null }),
@@ -41,7 +42,9 @@ const RELAXERS: Record<string, (c: SourcingCriteria) => SourcingCriteria> = {
 };
 
 const FIELD_LABEL: Record<string, string> = {
-  minMarginRate: "최소 마진율",
+  minMarginRate: "최소 마진율 — 위탁",
+  minMarginRateDome: "최소 마진율 — 사입",
+  resale: "공급사 최소 재판매가",
   cost: "매입가 범위",
   evidence: "근거 수준",
   minGrade: "최소 등급",
@@ -49,6 +52,14 @@ const FIELD_LABEL: Record<string, string> = {
   allow: "매입 경로",
   capital: "초기 발주금",
   risk: "품절 위험",
+};
+
+const VIABILITY_LABEL: Record<string, string> = {
+  strong: "강함",
+  viable: "가능",
+  watch: "관찰",
+  uncompetitive: "가격경쟁 어려움",
+  floor_only: "시세 부족",
 };
 
 const GRADE_CHIP: Record<string, string> = {
@@ -241,6 +252,7 @@ export default function CriteriaWorkbench({ keywords }: { keywords: string[] }) 
     if (!worst) return;
     const [field] = worst;
     if (field === "minMarginRate") update({ minMarginRate: Math.max(0, current.minMarginRate - 0.05) });
+    else if (field === "minMarginRateDome") update({ minMarginRateDome: Math.max(0, current.minMarginRateDome - 0.05) });
     else if (field === "cost") update({ cost: { min: null, max: null } });
     else if (field === "evidence") update({ evidence: current.evidence === "image" ? "confirmed" : "any" });
     else if (field === "minGrade")
@@ -289,11 +301,11 @@ export default function CriteriaWorkbench({ keywords }: { keywords: string[] }) 
 
         <Section
           field="minMarginRate"
-          label="최소 마진율"
+          label="최소 마진율 — 위탁"
           blocked={blockedBy.minMarginRate ?? 0}
           gain={gains.minMarginRate ?? 0}
           value={`${(current.minMarginRate * 100).toFixed(0)}%`}
-          hint="이 아래로는 팔지 않습니다. 등급의 0점 기준이기도 합니다."
+          hint="위탁(도매매) 상품은 이 아래로 팔지 않습니다. 재고·초기자본이 0이라 회전으로 남깁니다. 등급의 0점 기준이기도 합니다."
         >
           <input
             type="range"
@@ -303,7 +315,27 @@ export default function CriteriaWorkbench({ keywords }: { keywords: string[] }) 
             value={Math.round(current.minMarginRate * 100)}
             onChange={(e) => update({ minMarginRate: Number(e.target.value) / 100 })}
             className="h-4 w-full accent-[var(--accent)]"
-            aria-label="최소 마진율"
+            aria-label="최소 마진율 — 위탁"
+          />
+        </Section>
+
+        <Section
+          field="minMarginRateDome"
+          label="최소 마진율 — 사입"
+          blocked={blockedBy.minMarginRateDome ?? 0}
+          gain={gains.minMarginRateDome ?? 0}
+          value={`${(current.minMarginRateDome * 100).toFixed(0)}%`}
+          hint="사입(도매꾹) 상품은 이 아래로 팔지 않습니다. 최소주문×단가만큼 돈과 재고가 묶여 위탁보다 높게 둡니다."
+        >
+          <input
+            type="range"
+            min={0}
+            max={70}
+            step={1}
+            value={Math.round(current.minMarginRateDome * 100)}
+            onChange={(e) => update({ minMarginRateDome: Number(e.target.value) / 100 })}
+            className="h-4 w-full accent-[var(--accent)]"
+            aria-label="최소 마진율 — 사입"
           />
         </Section>
 
@@ -485,8 +517,10 @@ export default function CriteriaWorkbench({ keywords }: { keywords: string[] }) 
               {run.running && run.current ? ` — ${run.current.slice(0, 28)}` : ""}
             </span>
             <span className="ml-auto text-[11px] tabular-nums text-[var(--text-secondary)]">
-              훑음 {run.scanned} · 염 {run.opened} · S급 <b className="text-[var(--foreground)]">{run.picked}</b>
-              {run.result ? ` · ${(run.result.tookMs / 1000).toFixed(1)}초` : ""}
+              훑음 {run.scanned} · 열음 {run.opened} · S급 <b className="text-[var(--foreground)]">{run.picked}</b>
+              {run.result
+                ? ` · 신규등록 ${run.result.newListings?.length ?? 0} · 관찰 ${run.result.watch?.length ?? 0} · ${(run.result.tookMs / 1000).toFixed(1)}초`
+                : ""}
             </span>
           </div>
 
@@ -505,13 +539,16 @@ export default function CriteriaWorkbench({ keywords }: { keywords: string[] }) 
             <>
               {run.result.picked.length === 0 ? (
                 <p className="m-0 px-3 py-3 text-xs">
-                  <b className="text-[var(--status-error)]">S급이 없습니다.</b>{" "}
+                  <b className="text-[var(--status-error)]">동일상품 S급이 없습니다.</b>{" "}
                   <span className="text-[var(--text-secondary)]">
-                    {Object.entries(run.result.blockedBy)
-                      .sort((a, b) => b[1] - a[1])
-                      .map(([f, n]) => `${FIELD_LABEL[f] ?? f} ${n}건`)
-                      .join(" · ")}
-                    {" — 조건을 풀거나 다른 키워드를 보십시오."}
+                    {(run.result.newListings?.length ?? 0) > 0
+                      ? `대신 신규등록 기회 ${run.result.newListings.length}건을 아래에 분리했습니다.`
+                      : (run.result.watch?.length ?? 0) > 0
+                        ? `신규등록 관찰 후보 ${run.result.watch.length}건이 있습니다. 표본/판매흔적이 더 쌓이면 strong·viable로 승격될 수 있습니다.`
+                        : `${Object.entries(run.result.blockedBy)
+                            .sort((a, b) => b[1] - a[1])
+                            .map(([f, n]) => `${FIELD_LABEL[f] ?? f} ${n}건`)
+                            .join(" · ")} — 조건을 풀거나 다른 키워드를 보십시오.`}
                   </span>
                 </p>
               ) : (
@@ -546,6 +583,54 @@ export default function CriteriaWorkbench({ keywords }: { keywords: string[] }) 
                   ))}
                 </div>
               )}
+
+              {(run.result.newListings?.length ?? 0) > 0 && (
+                <div className="border-t border-[var(--border-subtle)] bg-[var(--background)] p-2.5">
+                  <div className="mb-2 flex items-baseline gap-2">
+                    <b className="text-xs text-[var(--accent)]">신규등록 기회</b>
+                    <span className="text-[10.5px] text-[var(--text-secondary)]">
+                      동일상품은 없지만 유사상품 가격대와 최소마진으로 등록가를 계산했습니다.
+                    </span>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {run.result.newListings.map((p) => (
+                      <div key={`new-${p.id}`} className="rounded-lg border border-[var(--accent-line,#cfe6e1)] bg-[var(--surface)] p-2">
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="rounded-full border border-[var(--accent-line,#cfe6e1)] bg-[var(--accent-soft)] px-1.5 text-[10px] font-semibold text-[var(--accent)]">
+                            {VIABILITY_LABEL[p.pricingViability ?? "watch"] ?? p.pricingViability ?? "관찰"}
+                          </span>
+                          <span className="text-[10px] text-[var(--text-secondary)]">신규등록가 추정</span>
+                        </div>
+                        <div className="mt-1 truncate text-[11.5px] font-semibold">{p.title}</div>
+                        <div className="mt-0.5 text-[11px] tabular-nums text-[var(--text-secondary)]">
+                          매입 {won(p.cost)} → 추천 {won(p.sellPrice)} · 예상마진{" "}
+                          <b className="text-[var(--status-success)]">{pct(p.marginRate)}</b>
+                        </div>
+                        <div className="mt-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]">
+                          유사시장 중앙 {won(p.marketMedian)} · 75% {won(p.marketP75)} · 표본 {p.marketSampleN ?? 0}건 · 판매흔적 {p.soldSampleN ?? 0}건
+                        </div>
+                        {p.basis && <div className="mt-1 text-[10px] leading-4 text-[var(--text-secondary)]">{p.basis}</div>}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {(run.result.watch?.length ?? 0) > 0 && (
+                <details className="border-t border-[var(--border-subtle)] bg-[#fffaf0] dark:bg-transparent">
+                  <summary className="cursor-pointer px-3 py-1.5 text-[11px] text-[var(--text-secondary)]">
+                    관찰 후보 {run.result.watch.length}건 — 표본/판매흔적 부족
+                  </summary>
+                  <ul className="m-0 list-none space-y-0.5 px-3 pb-2 text-[10.5px] text-[var(--text-secondary)]">
+                    {run.result.watch.slice(0, 12).map((r, i) => (
+                      <li key={`watch-${r.title}-${i}`}>
+                        <b>{r.title.slice(0, 24)}</b> — {r.why}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+
               {run.result.rejected.length > 0 && (
                 <details className="border-t border-[var(--border-subtle)]">
                   <summary className="cursor-pointer px-3 py-1.5 text-[11px] text-[var(--text-secondary)]">

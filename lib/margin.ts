@@ -1,3 +1,5 @@
+import { PRODUCT_MARGIN_POLICY } from "./sourcingPolicy.ts";
+
 /**
  * 쿠팡 마진 계산.
  *
@@ -108,7 +110,7 @@ export function minPriceForTargetMargin(
 }
 
 export function grade(marginRate: number): "good" | "thin" | "loss" {
-  if (marginRate >= 0.15) return "good";
+  if (marginRate >= PRODUCT_MARGIN_POLICY.priority) return "good";
   if (marginRate > 0) return "thin";
   return "loss";
 }

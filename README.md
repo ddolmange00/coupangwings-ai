@@ -1,4 +1,4 @@
-# 카이브라 AI
+# DDOL X 윙스
 
 쿠팡 판매 데이터, 소싱 후보, 원가와 성장 메모를 한곳에서 보고 로컬 LLM에 운영 우선순위를 묻는 Windows 데스크톱 앱입니다.
 
@@ -36,7 +36,7 @@ npm run check
 npm run dist:win
 ```
 
-설치 파일은 `dist/Kaibra-AI-Setup-0.1.0.exe`에 생성됩니다. 설치하지 않는 unpacked 검증본은 `npm run dist:win:dir`로 만들 수 있습니다.
+설치 파일은 `dist/DDOL-X-Wings-Setup-0.1.0.exe`에 생성됩니다. 설치하지 않는 unpacked 검증본은 `npm run dist:win:dir`로 만들 수 있습니다.
 
 Next.js는 `output: "standalone"`으로 패키징되며, 설치 PC에 Node.js가 없어도 Electron 내장 Node 런타임으로 실행됩니다.
 

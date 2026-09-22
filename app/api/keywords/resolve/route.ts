@@ -6,10 +6,15 @@ import {
   defaultResolveDeps,
   latestSnapshot,
   resolveKeywords,
+  type RecommendedCandidate,
   type ResolveInput,
 } from "@/lib/keywordResolve";
+import { recommendKeywords } from "@/lib/sourcingRun";
 
 export const dynamic = "force-dynamic";
+
+/** mode=recommend 의 판정별 기본 행 수 — 추천 화면이 한 번에 보여 주는 12줄과 같다 */
+const RECOMMEND_DEFAULT_LIMIT = 12;
 
 /**
  * 키워드 결과의 **단일 공급 창구**.
@@ -19,6 +24,8 @@ export const dynamic = "force-dynamic";
  * 여기로 모으면 화면은 출처를 몰라도 같은 모양을 받는다.
  *
  * mode=search 는 DB 에 없어도 그 자리에서 수집한다 — "생뚱맞은 걸 검색해도 결과가 나온다".
+ * mode=recommend 는 "오늘 추천" — 큐레이션 범위 키워드를 점수화해 상위권을 뽑고(lib/sourcingRun.ts
+ * recommendKeywords, screen 기준), 같은 KeywordCandidate 모양에 판정(통과/확인 대기)·상위·중위·근거 비율을 붙인다.
  */
 export async function GET(req: NextRequest) {
   const params = req.nextUrl.searchParams;
@@ -31,6 +38,40 @@ export async function GET(req: NextRequest) {
   try {
     db.exec("PRAGMA busy_timeout=8000");
     const snapshot = latestSnapshot(db);
+
+    if (mode === "recommend") {
+      if (!snapshot) return Response.json({ ok: false, reason: "아직 수집된 스냅샷이 없습니다" }, { status: 409 });
+      const picked = recommendKeywords(db, { lane: "screen", limit: limit ?? RECOMMEND_DEFAULT_LIMIT });
+      const base = { ok: true, mode, snapshotDate: snapshot, poolSize: picked.poolSize, totals: picked.totals };
+      if (picked.rows.length === 0) return Response.json({ ...base, count: 0, rows: [], unresolved: [] });
+      // 행 모양은 목록 모드의 빌더(readStored → scoreCandidate → 추이 → applyGrades)를 그대로 쓴다.
+      const result = await resolveKeywords(
+        db,
+        { mode: "list", snapshotDate: snapshot, keywords: picked.rows.map((row) => row.keyword) },
+        await defaultResolveDeps(),
+      );
+      if (!result.ok) return Response.json({ ok: false, reason: result.reason }, { status: 200 });
+      const byKeyword = new Map(result.data.map((candidate) => [candidate.keyword, candidate]));
+      const rows: RecommendedCandidate[] = [];
+      const unresolved: string[] = [];
+      for (const pick of picked.rows) {
+        const candidate = byKeyword.get(pick.keyword);
+        if (!candidate) {
+          unresolved.push(pick.keyword);
+          continue;
+        }
+        rows.push({
+          ...candidate,
+          lane: pick.verdict,
+          topCategory: pick.top,
+          midCategory: pick.mid,
+          coverage: pick.coverage,
+          recommendScore: pick.score,
+          reason: pick.reason,
+        });
+      }
+      return Response.json({ ...base, count: rows.length, rows, unresolved });
+    }
 
     let input: ResolveInput;
     if (mode === "category") {

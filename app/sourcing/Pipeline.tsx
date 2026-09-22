@@ -1,8 +1,11 @@
-import { confirmedSupply, gateSummary, collectRuns, bestMatches, latestCompetition, activeSeedTree } from "@/lib/db";
+import { confirmedSupply, gateSummary, collectRuns, latestMatchedProducts, latestCompetition, activeSeedTree } from "@/lib/db";
 import { cachedSync } from "@/lib/coupangCache";
 import { calcMargin, calcAdvanced, DEFAULT_CATEGORY_FEE, PAYMENT_FEE_RATE, VAT_RATE } from "@/lib/margin";
 import { aovGrade, ordersNeeded, priceComparable, manwon } from "@/lib/goal";
 import { readSettings } from "@/lib/settings";
+import { minMarginRateFor } from "@/lib/sourcingPolicy";
+import { judge as legalJudge } from "@/lib/legalGate";
+import { keywordLegalBlock } from "@/lib/sourcingSeeds";
 import Link from "next/link";
 import WatchToggle from "./WatchToggle";
 
@@ -32,9 +35,8 @@ function compact(n: number) {
 /**
  * 파이프라인 산출물.
  *
- * 설계 원칙 — **판정을 먼저, 숫자는 근거로 뒤에.**
- * 8열짜리 숫자표를 읽게 하지 않는다. 부업 셀러가 알아야 할 것은
- * "이 키워드는 최소 얼마에 팔아야 하는가" 하나이고, 나머지는 그 판단의 근거다.
+ * 설계 원칙 — **키워드와 상품 economics를 분리한다.**
+ * 키워드는 수요·경쟁·공급 탐색의 문맥이고, 매입가·판매가·마진은 SKU가 정해진 뒤 상품 카드에서만 계산한다.
  */
 export default function Pipeline() {
   // 🔴 공급 조회 실패를 빈 배열로 삼키면 화면이 "공급 데이터 없음"이라는 **거짓 사유**를
@@ -47,16 +49,18 @@ export default function Pipeline() {
   const gateRes = cachedSync("sourcing:gateSummary", () => gateSummary()).data;
   const gate = gateRes.ok ? gateRes.data : null;
   const runs = collectRuns(4);
-  // 상품단위 매칭이 있으면 그 값이 이긴다(SOURCING §2.7.2). 못 읽으면 사유를 화면에 남긴다.
-  const bmRes = cachedSync("sourcing:bestMatches", () => bestMatches()).data;
-  const bm = bmRes.ok ? bmRes.data : {};
-  const bmReason = bmRes.ok ? null : bmRes.reason;
+  // 상품 손익은 키워드 대표값이 아니라 최신 SKU별 상품 대조에서만 읽는다.
+  const productsRes = cachedSync("sourcing:latestMatchedProducts:160", () => latestMatchedProducts(160)).data;
+  const matchedProducts = productsRes.ok ? productsRes.data : [];
+  const productMatchReason = productsRes.ok ? null : productsRes.reason;
   // 경쟁 강도 근거(설계 C7) — "왜 이 상품인가" 한 줄의 재료. 없으면 그 줄은 말하지 않는다.
   const compRes = cachedSync("sourcing:latestCompetition", () => latestCompetition()).data;
   const comp = compRes.ok ? compRes.data : {};
   // 등록 카테고리(집중 수집과 같은 범위) — 추천 후보는 이 안에서만 찾는다(대표님 2026-08-26).
   const seedTreeRes = cachedSync("sourcing:activeSeedTree", () => activeSeedTree()).data;
-  const activeSeeds = new Set((seedTreeRes.ok ? seedTreeRes.data : []).map((t) => t.seed));
+  const seedTree = seedTreeRes.ok ? seedTreeRes.data : [];
+  const activeSeeds = new Set(seedTree.map((t) => t.seed));
+  const seedPath = new Map(seedTree.map((t) => [t.seed, t.path]));
 
   if (!gate) {
     // 🔴 "저장소를 열지 못했습니다"라고 뭉뚱그리지 않는다 — 실제 사유를 그대로 보여준다
@@ -82,87 +86,60 @@ export default function Pipeline() {
     activeSeeds.size === 0 || seed == null || activeSeeds.has(seed);
   const outOfFocusCount = rows.filter((r) => !inFocus(r.seed)).length;
 
-  const cards = rows.filter((r) => inFocus(r.seed)).map((r) => {
-    // 상품단위 매칭이 붙었으면 **그 짝의 가격·배송비**를 쓴다 — 키워드 대표값보다 정확하고,
-    // 상세 페이지와 규칙이 같아야 두 화면의 마진이 어긋나지 않는다(적대 검수 B-9).
-    const match = bm[r.keyword];
-    const cost = match ? match.dome_price : r.median_cost || r.min_cost;
-    const shipFee = match ? (match.deli_fee ?? 0) : (r.ship_fee ?? 0);
-    // 부담주체는 'P'|'C' 만 신뢰한다 — 모르는 값이면 공급 테이블 값으로 떨어뜨린다
-    const shipWho =
-      match && (match.deli_who === "P" || match.deli_who === "C")
-        ? match.deli_who
-        : (r.ship_bearer ?? "C");
+  // 🔴 카테고리를 걸러도 키워드 자체가 인증 품목일 수 있다(에어컨·제습기 = 전기 KC) — 추천 키워드와 같은 게이트로 뺀다.
+  const legalBlocked = new Map(
+    rows
+      .filter((r) => inFocus(r.seed))
+      .flatMap((r) => {
+        const hit = keywordLegalBlock(r.keyword, r.seed ? (seedPath.get(r.seed) ?? null) : null, legalJudge);
+        return hit ? [[r.keyword, hit] as const] : [];
+      }),
+  );
+  const keywordRows = rows.filter((r) => inFocus(r.seed) && !legalBlocked.has(r.keyword));
+  const rowByKeyword = new Map(keywordRows.map((r) => [r.keyword, r]));
+
+  // 🔴 손익 카드는 **SKU 하나 = 카드 하나**다. 키워드는 발견 문맥일 뿐 가격·마진의 주어가 아니다.
+  const cards = matchedProducts.flatMap((match) => {
+    const r = rowByKeyword.get(match.keyword);
+    if (!r || match.dome_no == null || match.dome_price == null || match.dome_price <= 0) return [];
+    const cost = match.dome_price;
+    const shipFee = match.deli_fee ?? 0;
+    const shipWho = match.deli_who === "P" || match.deli_who === "C" ? match.deli_who : "C";
     const shipBorne = shipWho === "P" ? shipFee : 0;
-    const be = calcMargin({
-      sellPrice: 0,
-      costPrice: cost,
-      shippingFee: shipFee,
-      shippingBearer: shipWho,
-    }).breakEvenPrice;
-    // 🔴 마진은 **같은 상품으로 판정된 짝(product_match)** 에서만 계산한다(대표님 2026-08-26
-    //    "계산기 A 매입가를 계산기 B 판매가로 마진 내지 마라"). 키워드 검색결과 평균가는
-    //    다른 상품이 섞인 값이라 마진의 근거가 아니다 — 아래에서 '참고'로만 보여준다.
-    const sell = match?.market_price ?? 0;
-    const cmp = priceComparable(cost, sell, { productMatched: Boolean(match?.market_price) });
-    const mk =
-      sell && cmp.ok
-        ? calcMargin({
-            sellPrice: sell,
-            costPrice: cost,
-            shippingFee: shipFee,
-            shippingBearer: shipWho,
-          })
-        : null;
-    // 광고비 반영(설계 C4) — 카드에서도 "광고 태울 여력"이 함께 보인다. 산식은 margin.ts SSOT.
-    const adv =
-      sell && cmp.ok
-        ? calcAdvanced({
-            sellPrice: sell,
-            costPrice: cost,
-            shippingFee: shipFee,
-            shippingBearer: shipWho,
-          })
-        : null;
+    const be = calcMargin({ sellPrice: 0, costPrice: cost, shippingFee: shipFee, shippingBearer: shipWho }).breakEvenPrice;
+    const sell = match.market_price ?? 0;
+    const cmp = priceComparable(cost, sell, { productMatched: true });
+    const mk = sell && cmp.ok
+      ? calcMargin({ sellPrice: sell, costPrice: cost, shippingFee: shipFee, shippingBearer: shipWho })
+      : null;
+    const adv = sell && cmp.ok
+      ? calcAdvanced({ sellPrice: sell, costPrice: cost, shippingFee: shipFee, shippingBearer: shipWho })
+      : null;
     const compInfo = comp[r.keyword];
-    // 점수가 높을수록 출처·리뷰가 붙어 치열한 시장이다. 컷: 70 치열 / 40 여유.
     const competitionLabel = !compInfo
       ? null
-      : compInfo.value >= 70
-        ? "경쟁 치열"
-        : compInfo.value >= 40
-          ? "경쟁 보통"
-          : "경쟁 여유";
-    // 배지와 툴팁이 서로 다른 가격을 근거로 삼으면 안 된다(적대 검수 B-19) — 기준을 하나로.
+      : compInfo.value >= 70 ? "경쟁 치열" : compInfo.value >= 40 ? "경쟁 보통" : "경쟁 여유";
     const aovBase = mk ? sell : be;
-    return {
-      r,
-      cost,
-      shipBorne,
-      be,
-      mk,
-      cmp,
-      match,
-      sell,
-      aovBase,
-      aov: aovGrade(aovBase, target),
-      adv,
-      compInfo,
-      competitionLabel,
-    };
+    const productTitle = match.dome_name?.trim() || match.market_name?.trim() || `상품 ${match.dome_no}`;
+    // 최소마진은 판매 방식별 — 위탁(도매매) 10% · 사입(도매꾹) 15%. 링크와 같은 규칙으로 판매 방식을 읽는다.
+    const origin = match.dome_market === "dome" ? "dome" : "supply";
+    const minRate = minMarginRateFor(origin);
+    return [{
+      r, cost, shipBorne, be, mk, cmp, match, sell, aovBase,
+      aov: aovGrade(aovBase, target), adv, compInfo, competitionLabel, productTitle, origin, minRate,
+    }];
   });
 
-  // 목표 매출이 개당 이익 × 판매량이므로 **개당 순이익이 큰 쪽이 유리하다**(CLAUDE.md §1).
-  // 🔴 추천 = 흑자 매칭뿐이다. 흑자가 없다고 적자·미매칭을 "그나마 상위"로 채워 올리면
-  //    적자가 추천으로 둔갑한다(실사고 2026-08-26: 전부 적자인 3장이 추천 그리드에 뜸).
-  //    없으면 없다고 말하고, 나머지는 전부 아래 "추가 확인" 으로 보낸다.
+  // 최소마진은 **상품별**·판매 방식별 생존선이다. 같은 키워드에서도 A/B/C가 각각 다른 결과를 갖는다.
+  // 정렬은 개당 순이익 순 — 목표 매출이 개당 이익 × 판매량이므로 개당 순이익이 큰 쪽이 유리하다.
   cards.sort((a, b) => (b.mk?.margin ?? -Infinity) - (a.mk?.margin ?? -Infinity));
-  const actionableCards = cards.filter((card) => card.mk && card.mk.margin > 0);
-  const actionableKeywords = new Set(actionableCards.map((card) => card.r.keyword));
-  const reviewCards = cards.filter((card) => !actionableKeywords.has(card.r.keyword));
-  const matchedCount = cards.filter((card) => card.match).length;
+  const actionableCards = cards.filter((card) => card.mk && card.mk.marginRate >= card.minRate);
+  const actionableIds = new Set(actionableCards.map((card) => `${card.match.dome_market}:${card.match.dome_no}`));
+  const reviewProductCards = cards.filter((card) => !actionableIds.has(`${card.match.dome_market}:${card.match.dome_no}`));
+  const matchedKeywords = new Set(cards.map((card) => card.r.keyword));
+  const unmatchedKeywordRows = keywordRows.filter((r) => !matchedKeywords.has(r.keyword));
 
-  // 하단 문구를 실제 수집 상태에서 파생시키기 위한 실측값
+  // 하단 문구를 실제 상품 매칭 상태에서 파생시킨다.
   const withMarket = cards.filter((c) => c.sell > 0).length;
 
   return (
@@ -171,9 +148,17 @@ export default function Pipeline() {
         <div>
           <h2 className="text-base font-semibold">지금 볼 후보</h2>
           <p className="mt-1 text-sm text-neutral-500">
-            등록한 카테고리 안에서, <b>같은 상품으로 확인된 매입·판매 짝</b>의 개당 순이익 순입니다.
+            <b>SKU별 동일상품 대조</b>가 끝난 상품만 손익을 계산합니다. 키워드 자체에는 마진을 붙이지 않습니다.
             {outOfFocusCount > 0 && (
-              <span className="ml-1 text-neutral-400">카테고리 밖 {won(outOfFocusCount)}건 제외</span>
+              <span className="ml-1 text-neutral-400">카테고리 밖 키워드 {won(outOfFocusCount)}개 제외</span>
+            )}
+            {legalBlocked.size > 0 && (
+              <span
+                className="ml-1 text-neutral-400"
+                title={[...legalBlocked].slice(0, 20).map(([keyword, hit]) => `${keyword} — ${hit.label} (${hit.matchedOn})`).join("\n")}
+              >
+                인증·인허가 필요 키워드 {won(legalBlocked.size)}개 제외
+              </span>
             )}
           </p>
         </div>
@@ -188,13 +173,13 @@ export default function Pipeline() {
           )}
           <div className="flex overflow-hidden rounded-lg border border-neutral-200 bg-white text-xs dark:border-neutral-800 dark:bg-neutral-900">
             <span className="px-3 py-2 text-emerald-600 dark:text-emerald-400">
-              소싱 가능 <b className="tabular-nums">{won(confirmed)}</b>
+              키워드 통과 <b className="tabular-nums">{won(confirmed)}</b>
             </span>
             <span className="border-l border-neutral-100 px-3 py-2 text-neutral-500 dark:border-neutral-800">
-              확인 대기 <b className="tabular-nums">{won(candidate)}</b>
+              키워드 확인 대기 <b className="tabular-nums">{won(candidate)}</b>
             </span>
             <span className="border-l border-neutral-100 px-3 py-2 text-neutral-400 dark:border-neutral-800">
-              제외 <b className="tabular-nums">{won(rejected)}</b>
+              키워드 제외 <b className="tabular-nums">{won(rejected)}</b>
             </span>
           </div>
         </div>
@@ -212,41 +197,34 @@ export default function Pipeline() {
         </div>
       ) : cards.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-neutral-300 p-8 text-center text-sm text-neutral-500 dark:border-neutral-700">
-          공급 데이터가 아직 없습니다 — 위 <strong>최신 수집</strong> 버튼을 누르면 앱이
-          자동으로 모읍니다.
+          아직 <strong>동일상품으로 확인된 SKU</strong>가 없습니다. 키워드 후보는 아래에서 보고,
+          각 상품을 대조한 뒤에만 매입가·판매가·마진이 생깁니다.
         </div>
       ) : actionableCards.length === 0 ? (
-        /* 흑자 상품쌍이 아직 없다 — 적자를 추천으로 둔갑시키지 않고 상태를 그대로 말한다 */
         <div className="rounded-2xl border border-dashed border-neutral-300 p-8 text-center dark:border-neutral-700">
-          <p className="text-sm font-medium">아직 이익이 확인된 상품이 없습니다</p>
+          <p className="text-sm font-medium">최소마진(위탁 10% · 사입 15%) 이상이 확인된 SKU가 아직 없습니다</p>
           <p className="mx-auto mt-2 max-w-lg text-xs leading-relaxed text-neutral-500">
-            상품단위 대조가 붙은 키워드 {won(matchedCount)}개는 전부 적자였고, 나머지{" "}
-            {won(cards.length - matchedCount)}개는 아직 매칭 전입니다. 수집이 돌 때마다
-            검색량 상위 후보부터 자동으로 대조가 쌓입니다
-            {running ? " — 지금 수집이 진행 중입니다." : " — [최신 수집]을 실행해 두십시오."}
-            {" "}적자·미매칭 후보는 아래 <b>추가 확인</b>에서 볼 수 있습니다.
+            동일상품으로 대조된 SKU {won(cards.length)}개를 각각 계산했지만 모두 판매 방식별 최소마진(위탁 10% · 사입 15%) 아래입니다.
+            키워드 자체에는 마진을 붙이지 않습니다. 상품별 결과는 아래 <b>추가 확인</b>에서 볼 수 있습니다.
           </p>
         </div>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {actionableCards.map(({ r, cost, shipBorne, be, mk, cmp, match, sell, aovBase, aov, adv, compInfo, competitionLabel }) => (
+          {actionableCards.map(({ r, cost, shipBorne, be, mk, cmp, match, sell, aovBase, aov, adv, compInfo, competitionLabel, productTitle }) => (
             <div
-              key={r.keyword}
+              key={`${match.dome_market}:${match.dome_no}`}
               className="overflow-hidden rounded-2xl border border-neutral-200 bg-white transition hover:border-neutral-400 hover:shadow-sm dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-neutral-600"
             >
               <Link
-                href={`/sourcing/${encodeURIComponent(r.keyword)}`}
+                href={`/sourcing/item/${encodeURIComponent(match.dome_market || "supply")}/${encodeURIComponent(match.dome_no || "")}`}
                 className="block p-4"
               >
               <div className="flex items-baseline justify-between gap-2">
-                <span className="flex min-w-0 items-baseline gap-1.5">
-                  <span className="truncate text-sm font-semibold">{r.keyword}</span>
-                  {/* 상품이 속한 가장 가까운 소주제(시드) — 카테고리 탐색으로 이어진다 */}
-                  {r.seed && r.seed !== r.keyword && (
-                    <span className="shrink-0 rounded bg-neutral-100 px-1.5 py-px text-[10px] text-neutral-500 dark:bg-neutral-800 dark:text-neutral-400">
-                      {r.seed}
-                    </span>
-                  )}
+                <span className="min-w-0">
+                  <span className="block truncate text-sm font-semibold">{productTitle}</span>
+                  <span className="mt-0.5 block truncate text-[10px] text-neutral-400">
+                    발견 키워드 {r.keyword} · SKU {match.dome_no}
+                  </span>
                 </span>
                 <span className="shrink-0 text-xs text-neutral-400">
                   월 {compact(r.base_qc)}회 검색
@@ -444,17 +422,17 @@ export default function Pipeline() {
         </div>
       )}
 
-      {!supplyReason && reviewCards.length > 0 && (
+      {!supplyReason && unmatchedKeywordRows.length > 0 && (
         <details className="group overflow-hidden rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
           <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3.5 text-sm font-medium">
             <span>
-              추가 확인이 필요한 후보
-              <span className="ml-2 font-normal text-neutral-400">{reviewCards.length}개 · 적자 또는 상품 매칭 미완료</span>
+              상품 대조가 필요한 키워드
+              <span className="ml-2 font-normal text-neutral-400">{unmatchedKeywordRows.length}개 · 마진 없음</span>
             </span>
             <span className="text-neutral-400 transition group-open:rotate-180">⌄</span>
           </summary>
           <div className="divide-y divide-neutral-100 border-t border-neutral-100 dark:divide-neutral-800 dark:border-neutral-800">
-            {reviewCards.map(({ r, cost, be, mk, cmp, sell }) => (
+            {unmatchedKeywordRows.map((r) => (
               <Link
                 key={r.keyword}
                 href={`/sourcing/${encodeURIComponent(r.keyword)}`}
@@ -462,14 +440,44 @@ export default function Pipeline() {
               >
                 <div className="min-w-0">
                   <p className="truncate font-medium">{r.keyword}</p>
-                  <p className="text-[11px] text-neutral-400">월 {compact(r.base_qc)}회 · 공급 {won(r.supply_count)}건</p>
+                  <p className="text-[11px] text-neutral-400">월 {compact(r.base_qc)}회 · 공급 후보 {won(r.supply_count)}건</p>
+                </div>
+                <p className="text-xs tabular-nums text-neutral-500">
+                  {r.market_median != null ? `유사시장 중앙 ${won(r.market_median)}원` : "시장 가격대 미수집"}
+                </p>
+                <p className="text-xs text-neutral-500 sm:text-right">SKU를 정한 뒤 상품별 손익 계산</p>
+              </Link>
+            ))}
+          </div>
+        </details>
+      )}
+
+      {!supplyReason && reviewProductCards.length > 0 && (
+        <details className="group overflow-hidden rounded-xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3.5 text-sm font-medium">
+            <span>
+              최소마진 미달 · 추가 확인 SKU
+              <span className="ml-2 font-normal text-neutral-400">{reviewProductCards.length}개 · 상품별 손익</span>
+            </span>
+            <span className="text-neutral-400 transition group-open:rotate-180">⌄</span>
+          </summary>
+          <div className="divide-y divide-neutral-100 border-t border-neutral-100 dark:divide-neutral-800 dark:border-neutral-800">
+            {reviewProductCards.map(({ r, cost, be, mk, cmp, match, sell, productTitle, origin, minRate }) => (
+              <Link
+                key={`${match.dome_market}:${match.dome_no}`}
+                href={`/sourcing/item/${encodeURIComponent(match.dome_market || "supply")}/${encodeURIComponent(match.dome_no || "")}`}
+                className="grid gap-2 px-4 py-3 text-sm transition hover:bg-neutral-50 sm:grid-cols-[minmax(0,1fr)_8rem_1fr] sm:items-center dark:hover:bg-neutral-800/40"
+              >
+                <div className="min-w-0">
+                  <p className="truncate font-medium">{productTitle}</p>
+                  <p className="text-[11px] text-neutral-400">키워드 {r.keyword} · SKU {match.dome_no}</p>
                 </div>
                 <p className={`font-semibold tabular-nums ${mk && mk.margin < 0 ? "text-rose-600 dark:text-rose-400" : "text-neutral-600 dark:text-neutral-300"}`}>
-                  {mk ? `${mk.margin > 0 ? "+" : ""}${won(mk.margin)}원/개` : `본전 ${won(be)}원`}
+                  {mk ? `${mk.margin > 0 ? "+" : ""}${won(mk.margin)}원/개 · ${(mk.marginRate * 100).toFixed(1)}%` : `본전 ${won(be)}원`}
                 </p>
                 <p className="text-xs text-neutral-500 sm:text-right">
                   {mk
-                    ? "현재 시장가 기준 적자"
+                    ? `${origin === "dome" ? "사입" : "위탁"} 최소마진 ${Math.round(minRate * 100)}% ${mk.marginRate >= minRate ? "이상" : "미달"}`
                     : sell > 0 && !cmp.ok
                       ? cmp.reason
                       : `시장가 미수집 · 매입 ${won(cost)}원`}
@@ -493,8 +501,8 @@ export default function Pipeline() {
         </summary>
         <div className="space-y-4 border-t border-neutral-100 p-4 text-xs text-neutral-500 dark:border-neutral-800">
           <p>
-            마진 = 시장가 − 매입가 − 배송비 − 수수료 {FEE_PCT}%(보수적 상한). 개당 순이익이 큰
-            순서로 정렬합니다.
+            상품 마진 = 동일 SKU 판매가 − 해당 SKU 매입가 − 배송비 − 수수료 {FEE_PCT}%(보수적 상한).
+            최소마진(위탁 10% · 사입 15%) 이상 상품을 개당 순이익 순으로 표시합니다. 키워드 가격대는 이 계산에 넣지 않습니다.
           </p>
 
           {/* 🔴 위에서 시장가로 마진을 계산해놓고 "시장가를 못 가져온다"고 말하면 모순이다
@@ -502,27 +510,24 @@ export default function Pipeline() {
           <p className="leading-relaxed">
             {withMarket > 0 ? (
               <>
-                <strong className="text-neutral-600 dark:text-neutral-400">시장가 출처</strong> —{" "}
-                {withMarket}/{cards.length}건은 저장된 시장 가격 분포입니다. 키워드 상세를 열었을
-                때 그날 스냅샷이 없으면 Bright Data → SerpApi → 다나와 순서로 한 번 조회해
-                저장합니다(이미 오늘 것이 있으면 다시 부르지 않습니다). 쿠팡 셀러 API에는 타사
-                가격이 없어 별도 시장가 공급자 체인을 씁니다.
+                <strong className="text-neutral-600 dark:text-neutral-400">상품 판매가 근거</strong> —{" "}
+                {withMarket}/{cards.length}개 SKU는 동일상품 대조로 판매가가 붙었습니다. 키워드의
+                시장 중앙값을 상품 판매가로 대신 쓰지 않습니다. 매칭이 없는 키워드는 위의
+                ‘상품 대조가 필요한 키워드’에 남깁니다.
               </>
             ) : (
               <>
-                <strong className="text-neutral-600 dark:text-neutral-400">시장가 미수집</strong> —
-                아직 시장가가 모이지 않아 손익분기가로만 판정했습니다 — 키워드를 열면 그 키워드
-                하나를 그 자리에서 조회해 저장하고, 위 <strong>최신 수집</strong>으로 후보 전체를
-                한꺼번에 채울 수도 있습니다. 손익분기가는 매입가만으로 정확합니다.
+                <strong className="text-neutral-600 dark:text-neutral-400">상품 판매가 미확인</strong> —
+                동일상품 판매가가 붙은 SKU가 없어 마진을 판정하지 않습니다. 키워드 시장가를
+                대신 끼워 넣지 않고, 상품 대조가 끝날 때까지 손익은 비워 둡니다.
               </>
             )}
           </p>
 
           {/* 🔴 상품단위 매칭이 없으면 왜 없는지 말한다 — 조용히 키워드 대표값만 쓰지 않는다 */}
-          {bmReason && (
+          {productMatchReason && (
             <p className="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-neutral-600 dark:border-neutral-800 dark:bg-neutral-800/40 dark:text-neutral-400">
-              상품단위 대조 미적용 — {bmReason} · 그때까지는 키워드 대표값 + 5배 게이트로
-              판정합니다(SOURCING §2.7.2).
+              상품단위 대조를 읽지 못했습니다 — {productMatchReason}. 키워드에는 마진을 대신 붙이지 않습니다.
             </p>
           )}
 

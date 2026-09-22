@@ -3,9 +3,10 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import {
+  DOMESTIC_SUPPLY_PLATFORMS,
+  OVERSEAS_DISCOVERY_PLATFORMS,
   SELLING_PLATFORMS,
   SOURCE_LABEL,
-  SUPPLY_PLATFORMS,
   type MultiSourcePayload,
   type SourceAttempt,
   type SourceAttemptPlatform,
@@ -54,10 +55,10 @@ function searchCount(value: unknown): number | null {
 function SourceStatus({ attempt }: { attempt: SourceAttempt }) {
   return (
     <div
-      className={`rounded-lg border px-2.5 py-2 text-xs ${
+      className={`border-b px-1 py-2 text-xs ${
         attempt.ok
-          ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300"
-          : "border-neutral-200 bg-neutral-50 text-neutral-500 dark:border-neutral-800 dark:bg-neutral-950/30"
+          ? "border-emerald-200 text-emerald-800 dark:border-emerald-900 dark:text-emerald-300"
+          : "border-neutral-200 text-neutral-500 dark:border-neutral-800"
       }`}
       title={attempt.reason || undefined}
     >
@@ -70,10 +71,10 @@ function SourceStatus({ attempt }: { attempt: SourceAttempt }) {
   );
 }
 
-function ItemTable({ items, keyword }: { items: SourceItem[]; keyword: string }) {
+function ItemTable({ items, keyword, onAnalyze }: { items: SourceItem[]; keyword: string; onAnalyze?: (item: SourceItem) => void }) {
   const sorted = items.slice().sort((a, b) => a.priceMin - b.priceMin);
   return (
-    <div className="max-h-[420px] overflow-auto rounded-xl border border-neutral-200 dark:border-neutral-800">
+    <div className="max-h-[420px] overflow-auto border-y border-neutral-200 dark:border-neutral-800">
       <table className="w-full min-w-[840px] text-xs">
         <thead className="sticky top-0 z-10 bg-neutral-50 text-left text-[11px] text-neutral-500 dark:bg-neutral-900">
           <tr>
@@ -94,13 +95,23 @@ function ItemTable({ items, keyword }: { items: SourceItem[]; keyword: string })
                     {retrievalChannelLabel(item)}
                   </span>
                   <div className="min-w-0">
-                    {SELLING_PLATFORMS.includes(item.platform) ? (
-                      <Link
-                        href={productAnalysisHref(item, keyword)}
-                        className="line-clamp-2 leading-snug hover:underline"
-                      >
-                        {item.title}
-                      </Link>
+                    {SELLING_PLATFORMS.includes(item.platform) || OVERSEAS_DISCOVERY_PLATFORMS.includes(item.platform) ? (
+                      onAnalyze ? (
+                        <button
+                          type="button"
+                          onClick={() => onAnalyze(item)}
+                          className="line-clamp-2 text-left leading-snug hover:underline"
+                        >
+                          {item.title}
+                        </button>
+                      ) : (
+                        <Link
+                          href={productAnalysisHref(item, keyword)}
+                          className="line-clamp-2 leading-snug hover:underline"
+                        >
+                          {item.title}
+                        </Link>
+                      )
                     ) : item.url ? (
                       <a
                         href={item.url}
@@ -116,9 +127,9 @@ function ItemTable({ items, keyword }: { items: SourceItem[]; keyword: string })
                     <p className="mt-0.5 text-[10px] text-neutral-400">
                       {[item.seller, item.matchReason].filter(Boolean).join(" · ")}
                     </p>
-                    {SELLING_PLATFORMS.includes(item.platform) && item.url && (
+                    {(SELLING_PLATFORMS.includes(item.platform) || OVERSEAS_DISCOVERY_PLATFORMS.includes(item.platform)) && item.url && (
                       <a href={item.url} target="_blank" rel="noopener noreferrer" className="mt-1 inline-block text-[10px] text-[var(--accent-hover)] hover:underline">
-                        판매처 원문 ↗
+                        원문 ↗
                       </a>
                     )}
                     {item.freshnessNote && (
@@ -172,12 +183,14 @@ function SourceGroup({
   platforms,
   data,
   keyword,
+  onAnalyze,
 }: {
   title: string;
   note: string;
   platforms: readonly SourcePlatform[];
   data: MultiSourcePayload;
   keyword: string;
+  onAnalyze?: (item: SourceItem) => void;
 }) {
   const items = data.items.filter(
     (item) => platforms.includes(item.platform) && item.matchStatus !== "excluded",
@@ -204,9 +217,9 @@ function SourceGroup({
         </div>
       </div>
       {items.length ? (
-        <ItemTable items={items} keyword={keyword} />
+        <ItemTable items={items} keyword={keyword} onAnalyze={onAnalyze} />
       ) : (
-        <div className="rounded-xl border border-dashed border-neutral-300 px-4 py-7 text-center text-xs text-neutral-500 dark:border-neutral-700">
+        <div className="border-y border-dashed border-neutral-300 px-4 py-7 text-center text-xs text-neutral-500 dark:border-neutral-700">
           이 그룹에서 가격이 확인된 일치 상품이 없습니다. 위 소스 상태에서 원인을 확인하십시오.
         </div>
       )}
@@ -262,7 +275,7 @@ function Analytics({ data }: { data: MultiSourcePayload }) {
   );
 }
 
-export default function MultiSourceSourcing({ keyword }: { keyword: string }) {
+export default function MultiSourceSourcing({ keyword, onAnalyze }: { keyword: string; onAnalyze?: (item: SourceItem) => void }) {
   const [data, setData] = useState<MultiSourcePayload | null>(null);
   const [reason, setReason] = useState("");
   const [loading, setLoading] = useState<"quick" | "full" | null>(null);
@@ -301,7 +314,7 @@ export default function MultiSourceSourcing({ keyword }: { keyword: string }) {
   }
 
   return (
-    <section className="rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
+    <section className="border-y border-neutral-200 bg-white py-4 dark:border-neutral-800 dark:bg-neutral-900">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-sm font-semibold">다중 소스 가격 탐색</h2>
@@ -314,7 +327,7 @@ export default function MultiSourceSourcing({ keyword }: { keyword: string }) {
             type="button"
             disabled={loading !== null}
             onClick={() => void collect("quick")}
-            className="rounded-lg bg-neutral-900 px-3 py-2 text-xs font-medium text-white disabled:opacity-50 dark:bg-white dark:text-neutral-900"
+            className="min-h-11 border-b-2 border-neutral-900 px-2 py-2 text-xs font-semibold text-neutral-900 hover:bg-neutral-50 disabled:opacity-50 dark:border-white dark:text-white dark:hover:bg-neutral-800"
           >
             {loading === "quick" ? "빠른 조회 중…" : "빠른 조회"}
           </button>
@@ -322,14 +335,14 @@ export default function MultiSourceSourcing({ keyword }: { keyword: string }) {
             type="button"
             disabled={loading !== null}
             onClick={() => void collect("full")}
-            className="rounded-lg border border-neutral-300 px-3 py-2 text-xs font-medium hover:bg-neutral-50 disabled:opacity-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
+            className="min-h-11 border-b border-neutral-300 px-2 py-2 text-xs font-medium hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50 dark:border-neutral-700"
           >
             {loading === "full" ? "전체 소스 조회 중…" : "전체 6개 소스"}
           </button>
         </div>
       </div>
 
-      <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-neutral-50 px-3 py-2 dark:bg-neutral-950/40">
+      <div className="mt-3 flex flex-wrap items-center gap-2 border-y border-neutral-200 px-1 py-2 dark:border-neutral-800">
         <label htmlFor="overseas-keyword" className="text-[11px] font-medium text-neutral-500">
           해외 검색어
         </label>
@@ -338,7 +351,7 @@ export default function MultiSourceSourcing({ keyword }: { keyword: string }) {
           value={overseasKeyword}
           onChange={(event) => setOverseasKeyword(event.target.value)}
           placeholder="비워두면 로컬 AI가 영어 상품명으로 변환"
-          className="min-w-48 flex-1 bg-transparent text-xs outline-none placeholder:text-neutral-400"
+          className="min-h-9 min-w-48 flex-1 border-b border-neutral-300 bg-transparent px-1 text-xs outline-none placeholder:text-neutral-400 focus:border-[var(--accent)] dark:border-neutral-700"
         />
         <span className="text-[10px] text-neutral-400">
           빠른 조회: 네이버+도매꾹 · 전체: 쿠팡+1688+Temu+AliExpress와 추가 통계
@@ -360,7 +373,7 @@ export default function MultiSourceSourcing({ keyword }: { keyword: string }) {
       )}
 
       {!data && !loading && !reason && (
-        <div className="mt-4 rounded-xl border border-dashed border-neutral-300 px-4 py-8 text-center dark:border-neutral-700">
+        <div className="mt-4 border-y border-dashed border-neutral-300 px-4 py-8 text-center dark:border-neutral-700">
           <p className="text-sm">먼저 빠른 조회로 국내 판매가와 도매꾹 매입가를 확인하십시오.</p>
           <p className="mt-1 text-xs text-neutral-500">
             해외 후보까지 필요할 때만 전체 조회를 실행해 PC 부하와 차단 위험을 줄입니다.
@@ -397,13 +410,23 @@ export default function MultiSourceSourcing({ keyword }: { keyword: string }) {
             platforms={SELLING_PLATFORMS}
             data={data}
             keyword={keyword}
+            onAnalyze={onAnalyze}
           />
           <SourceGroup
-            title="공급처 매입가"
-            note="도매꾹은 원화, 해외는 원문 통화입니다. 원화 환산은 환율 참고값이며 배송·관세는 별도입니다."
-            platforms={SUPPLY_PLATFORMS}
+            title="국내 공급 후보"
+            note="도매꾹 사입 후보입니다. 구체 SKU를 고른 뒤 국내 판매가와 상품별 손익을 계산합니다."
+            platforms={DOMESTIC_SUPPLY_PLATFORMS}
             data={data}
             keyword={keyword}
+            onAnalyze={onAnalyze}
+          />
+          <SourceGroup
+            title="해외 신규상품 후보"
+            note="좋은 키워드로 1688·Temu·AliExpress에서 새로 팔 만한 상품을 찾습니다. 국내 상품과 동일 SKU일 필요가 없습니다. 상품을 누르면 수입원가와 국내 키워드 시장 가격대로 신규등록 사업성을 계산합니다."
+            platforms={OVERSEAS_DISCOVERY_PLATFORMS}
+            data={data}
+            keyword={keyword}
+            onAnalyze={onAnalyze}
           />
 
           <Analytics data={data} />
@@ -417,7 +440,7 @@ export default function MultiSourceSourcing({ keyword }: { keyword: string }) {
               >
                 다른 상품으로 판정한 {excluded.length}건 {showExcluded ? "접기" : "확인"}
               </button>
-              {showExcluded && <div className="mt-2"><ItemTable items={excluded} keyword={keyword} /></div>}
+              {showExcluded && <div className="mt-2"><ItemTable items={excluded} keyword={keyword} onAnalyze={onAnalyze} /></div>}
             </section>
           )}
 

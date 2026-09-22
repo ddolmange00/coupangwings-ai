@@ -89,6 +89,25 @@ export interface KeywordCandidate {
   missing: { field: string; reason: string }[];
 }
 
+/**
+ * `/api/keywords/resolve?mode=recommend` 한 줄 — 같은 KeywordCandidate 에 추천 판정
+ * (lib/sourcingRun.ts recommendKeywords, screen 기준)을 붙인 것. 화면은 KeywordCandidate 로 그대로 넘길 수 있다.
+ */
+export interface RecommendedCandidate extends KeywordCandidate {
+  /** 근거 비율이 KEYWORD_POLICY.minConfidence 이상이면 통과, 미만이면 확인 대기 */
+  lane: "통과" | "확인 대기";
+  /** 상위 — 발굴 시드의 쿠팡 depth1(사용자 추가 시드면 null) */
+  topCategory: string | null;
+  /** 중위 — 발굴 시드의 쿠팡 depth2, 쿼터 단위(사용자 추가 시드면 null) */
+  midCategory: string | null;
+  /** 추천 판정에 쓴 근거 비율(gradeKeyword evidence.coverage) — 저장 스냅샷만의 값, 추이 성분 제외 */
+  coverage: number;
+  /** 추천 순위 점수 — 저장 스냅샷만으로 채점. `score` 는 추이까지 붙인 화면 점수라 다를 수 있다 */
+  recommendScore: number;
+  /** 판정 사유 한 줄 */
+  reason: string;
+}
+
 type Result<T> = { ok: true; data: T } | { ok: false; reason: string };
 
 export type ResolveInput =
@@ -188,6 +207,8 @@ interface StoredRow {
   adult: number | null;
   sourcing_fit: number | null;
   cat_path: string | null;
+  /** supply_daily 최신 도매 매물 수 — 자동 선별(lib/sourcingRun.ts recommendKeywords)과 같은 읽기 */
+  supply_count: number | null;
   /** lib/marketStats.ts 가 채운다 — 시세 중앙값·상위 상품 리뷰 중앙값 */
   market_median?: number | null;
   review_median?: number | null;
@@ -200,7 +221,9 @@ function readStored(db: DatabaseSync, snapshotDate: string, keywords: string[]):
     .prepare(
       `SELECT k.keyword, k.total_qc, k.pc_qc, k.mobile_qc, k.pl_avg_depth,
               k.mobile_clk, k.pc_clk, k.comp_idx, k.bid1, k.bid3,
-              c.news_share, c.adult, c.sourcing_fit, c.cat_path
+              c.news_share, c.adult, c.sourcing_fit, c.cat_path,
+              (SELECT s.supply_count FROM supply_daily s WHERE s.keyword = k.keyword
+                ORDER BY s.snapshot_date DESC LIMIT 1) AS supply_count
        FROM keyword_daily k
        LEFT JOIN keyword_category c ON c.keyword = k.keyword
        WHERE k.snapshot_date = ? AND k.keyword IN (${keywords.map(() => "?").join(",")})`,
@@ -227,6 +250,8 @@ function evidenceFromStored(row: StoredRow): KeywordEvidence {
     // 🔴 collectBids 가 채우는 축이다. 이 두 줄이 없어 입찰가(가중 25)가 늘 미확인이었다.
     bid1: row.bid1 ?? null,
     bid3: row.bid3 ?? null,
+    // 🔴 매입 가능성(가중 20) 축. 이게 없으면 추천 판정(recommendKeywords)과 화면 채점의 근거 비율이 갈라진다.
+    supplyCount: typeof row.supply_count === "number" ? row.supply_count : null,
     newsShare: typeof row.news_share === "number" ? row.news_share : null,
     adult: row.adult == null ? null : row.adult === 1,
     sourcingFit: row.sourcing_fit == null ? null : row.sourcing_fit === 1,

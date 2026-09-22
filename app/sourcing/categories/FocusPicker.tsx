@@ -2,106 +2,112 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import type { CuratedMarketTree, CuratedTreeCorrection, CuratedTreeExclusion } from "@/lib/sourcingSeeds";
 
-interface Branch {
-  name: string;
-  children: { name: string; children: string[] }[];
+interface Payload {
+  ok: boolean;
+  reason?: string;
+  markets?: CuratedMarketTree[];
+  excluded?: CuratedTreeExclusion[];
+  corrections?: CuratedTreeCorrection[];
+  seedsTotal?: number;
+  note?: string | null;
 }
 
 /**
- * 집중 수집 카테고리 선택 — 쿠팡 실제 카테고리 트리(대분류 → 중분류 → 소분류)에서 고른다.
- * 선택값은 이름 문자열이고 수집 필터가 경로 부분일치로 매칭하므로,
- * 대분류를 고르면 그 가지 전체·중분류면 그 아래·소분류면 그 잎만 걸린다.
- * 트리를 못 불러오면(키 없음 등) 추천 목록 칩으로 폴백한다.
+ * 수집 시장 켜기/끄기 — 미리 정한 16개 시장(lib/sourcingSeeds.ts CURATED_MARKETS) 단위다.
+ * 켠 시장의 상위 > 중위 > 하위 트리에서 나온 시드만 수집하고, 법무·조사 근거로 뺀 하위(제외)와
+ * 규칙표에 걸렸지만 오탐으로 남긴 하위(보정)는 사유와 함께 그대로 보여 준다. 트리를 못 불러와도 켜고 끄기는 라벨 칩으로 계속 할 수 있다(사유 표시).
  */
 export default function FocusPicker({
   current,
-  recommended,
+  labels,
 }: {
   current: string[];
-  recommended: string[];
+  labels: string[];
 }) {
   const router = useRouter();
-  const [selected, setSelected] = useState<string[]>(current);
-  const [tree, setTree] = useState<Branch[] | null>(null);
+  const known = labels.filter((label) => current.includes(label));
+  const unknown = current.filter((label) => !labels.includes(label));
+  const [selected, setSelected] = useState<string[]>(known);
+  const [markets, setMarkets] = useState<CuratedMarketTree[] | null>(null);
+  const [excluded, setExcluded] = useState<CuratedTreeExclusion[]>([]);
+  const [corrections, setCorrections] = useState<CuratedTreeCorrection[]>([]);
+  const [treeNote, setTreeNote] = useState<string | null>(null);
   const [treeReason, setTreeReason] = useState<string | null>(null);
-  const [custom, setCustom] = useState("");
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     let alive = true;
     fetch("/api/sourcing-categories")
-      .then((r) => r.json())
+      .then((r) => r.json() as Promise<Payload>)
       .then((j) => {
         if (!alive) return;
-        if (j.ok) setTree(j.roots);
-        else setTreeReason(j.reason ?? "카테고리 트리를 불러오지 못했습니다");
+        if (j.ok && Array.isArray(j.markets) && Array.isArray(j.excluded) && Array.isArray(j.corrections)) {
+          setMarkets(j.markets);
+          setExcluded(j.excluded);
+          setCorrections(j.corrections);
+          setTreeNote(j.note ?? null);
+        } else {
+          setTreeReason(j.reason ?? "응답에 시장 트리가 없습니다");
+        }
       })
-      .catch((e) => alive && setTreeReason(String(e)));
+      .catch((e) => alive && setTreeReason(e instanceof Error ? e.message : String(e)));
     return () => {
       alive = false;
     };
   }, []);
 
-  const dirty = JSON.stringify([...selected].sort()) !== JSON.stringify([...current].sort());
+  const dirty = unknown.length > 0 || JSON.stringify([...selected].sort()) !== JSON.stringify([...known].sort());
 
-  function toggle(name: string) {
-    setSelected((prev) =>
-      prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name].slice(0, 30),
-    );
+  function toggle(label: string) {
+    setSelected((prev) => (prev.includes(label) ? prev.filter((x) => x !== label) : [...prev, label]));
   }
 
-  function addCustom() {
-    const name = custom.trim();
-    if (!name) return;
-    setSelected((prev) => (prev.includes(name) ? prev : [...prev, name].slice(0, 30)));
-    setCustom("");
-  }
-
-  async function save(next: string[]) {
+  async function save() {
     setBusy(true);
     setMsg(null);
+    const next = labels.filter((label) => selected.includes(label));
     try {
       const r = await fetch("/api/settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sourcingFocus: next }),
       });
-      const j = await r.json();
+      const j = (await r.json()) as { ok: boolean; reason?: string };
       if (j.ok) {
-        setSelected(j.sourcingFocus ?? next);
-        setMsg(
-          next.length
-            ? `저장됨 — 다음 [최신 수집]부터 선택 ${next.length}개 범위만 수집합니다`
-            : "저장됨 — 전체 카테고리 수집으로 돌아갑니다(60~90분)",
-        );
+        setMsg({
+          ok: true,
+          text: next.length
+            ? `저장됨 — 다음 [최신 수집]부터 켜진 시장 ${next.length}개의 하위에서만 수집합니다`
+            : "저장됨 — 켜진 시장이 없어 사용자 추가 시드만 수집합니다",
+        });
         router.refresh();
-      } else setMsg(j.reason ?? "저장 실패");
+      } else setMsg({ ok: false, text: j.reason ?? "저장 실패" });
     } catch (e) {
-      setMsg(String(e));
+      setMsg({ ok: false, text: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
     }
   }
 
-  const chip = (name: string, size: "md" | "sm" = "md") => {
-    const on = selected.includes(name);
+  const toggleButton = (label: string) => {
+    const on = selected.includes(label);
     return (
       <button
-        key={name}
-        onClick={() => toggle(name)}
+        key={label}
+        onClick={() => toggle(label)}
         disabled={busy}
-        className={`rounded-md border font-medium transition disabled:opacity-40 ${
-          size === "md" ? "px-2.5 py-1 text-xs" : "px-2 py-0.5 text-[11px]"
-        } ${
+        aria-pressed={on}
+        className={`shrink-0 rounded-md border px-2.5 py-1 text-xs font-medium transition disabled:opacity-40 ${
           on
             ? "border-emerald-600 bg-emerald-50 text-emerald-700 dark:border-emerald-500 dark:bg-emerald-950/40 dark:text-emerald-400"
             : "border-neutral-300 text-neutral-500 hover:bg-neutral-100 dark:border-neutral-700 dark:text-neutral-400 dark:hover:bg-neutral-800"
         }`}
       >
         {on ? "✓ " : ""}
-        {name}
+        {label}
       </button>
     );
   };
@@ -110,97 +116,131 @@ export default function FocusPicker({
     <section className="rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-sm font-semibold">
-          수집 범위{" "}
+          수집 시장{" "}
           <span className="ml-1 font-normal text-neutral-400">
-            {selected.length ? `${selected.length}개 선택 — 이 범위만 수집` : "전체 수집(60~90분)"}
+            {selected.length}/{labels.length}개 켜짐
           </span>
         </h2>
         <span className="text-[11px] text-neutral-400">
-          대분류 = 시장 통째 · 중분류 = 그 아래만 — 좁힐수록 수집이 빨라집니다
+          켠 시장의 상위 &gt; 중위 &gt; 하위 안에서만 키워드를 수집합니다
         </span>
       </div>
 
-      {/* 현재 선택 요약 — 트리 어디서 골랐든 여기서 한눈에 빼기 가능 */}
-      {selected.length > 0 && (
-        <div className="mt-3 flex flex-wrap gap-1.5 rounded-lg bg-neutral-50 p-2 dark:bg-neutral-800/40">
-          {selected.map((name) => chip(name))}
-        </div>
+      {unknown.length > 0 && (
+        <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+          저장된 설정에 알 수 없는 라벨 {unknown.length}개가 있어 수집에서 무시됩니다 — {unknown.join(", ")}.
+          저장하면 지워집니다.
+        </p>
+      )}
+      {selected.length === 0 && (
+        <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+          켜진 시장이 없습니다 — 이대로 저장하면 설정 화면의 사용자 추가 시드만 수집합니다.
+        </p>
       )}
 
-      {/* 쿠팡 실트리 — 대분류 아코디언 → 중분류 칩 → 소분류(펼침) */}
       <div className="mt-3">
-        {tree === null && !treeReason && (
-          <p className="text-xs text-neutral-400">쿠팡 카테고리 트리 불러오는 중…</p>
+        {markets === null && !treeReason && (
+          <p className="text-xs text-neutral-400">시장 트리 불러오는 중…</p>
         )}
         {treeReason && (
           <>
             <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
-              쿠팡 카테고리 트리를 불러오지 못해 추천 목록으로 대신합니다 — {treeReason}
+              쿠팡 카테고리 트리를 불러오지 못해 시장별 구조·제외 목록을 보여 줄 수 없습니다 — {treeReason}.
+              켜고 끄기는 아래 칩으로 할 수 있습니다.
             </p>
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {[...new Set([...recommended, ...selected])].map((name) => chip(name))}
-            </div>
+            <div className="mt-2 flex flex-wrap gap-1.5">{labels.map((label) => toggleButton(label))}</div>
           </>
         )}
-        {tree && (
-          <div className="max-h-96 space-y-1 overflow-y-auto rounded-lg border border-neutral-100 p-2 dark:border-neutral-800">
-            {tree.map((d1) => (
-              <details key={d1.name} className="group">
-                <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md px-2 py-1.5 hover:bg-neutral-50 dark:hover:bg-neutral-800/40">
-                  <span className="text-neutral-400 transition group-open:rotate-90">▸</span>
-                  {chip(d1.name)}
-                  <span className="text-[11px] text-neutral-400">
-                    중분류 {d1.children.length}개
-                  </span>
-                </summary>
-                <div className="ml-6 space-y-1.5 py-1.5">
-                  {d1.children.map((d2) => (
-                    <div key={d2.name} className="flex flex-wrap items-center gap-1.5">
-                      {chip(d2.name, "sm")}
-                      {d2.children.length > 0 && (
-                        <details className="inline">
-                          <summary className="inline cursor-pointer list-none text-[10px] text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300">
-                            소분류 {d2.children.length} ⌄
-                          </summary>
-                          <span className="ml-1 inline-flex flex-wrap gap-1">
-                            {d2.children.map((d3) => chip(d3, "sm"))}
-                          </span>
-                        </details>
+        {markets && markets.length === 0 && (
+          <p className="text-xs text-neutral-400">해석된 시장이 없습니다.</p>
+        )}
+        {markets && markets.length > 0 && (
+          <div className="max-h-[32rem] space-y-1 overflow-y-auto rounded-lg border border-neutral-100 p-2 dark:border-neutral-800">
+            {markets.map((market) => {
+              const dropped = excluded.filter((item) => item.market === market.label);
+              const corrected = corrections.filter((item) => item.market === market.label);
+              return (
+                <div key={market.label} className="flex flex-wrap items-start gap-2 rounded-md px-2 py-1.5 hover:bg-neutral-50 dark:hover:bg-neutral-800/40">
+                  {toggleButton(market.label)}
+                  <details className="group min-w-0 flex-1">
+                    <summary className="cursor-pointer list-none text-[11px] text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300">
+                      <span className="tabular-nums">
+                        중위 {market.midCount} · 하위 {market.leafCount} · 시드 {market.seedCount}
+                        {dropped.length > 0 ? ` · 제외 ${dropped.length}` : ""}
+                        {corrected.length > 0 ? ` · 보정 ${corrected.length}` : ""}
+                      </span>
+                      <span className="ml-2 text-neutral-400">{market.note}</span>
+                      <span className="ml-1 text-neutral-400 transition group-open:rotate-180">⌄</span>
+                    </summary>
+                    <div className="mt-2 space-y-2 text-[11px]">
+                      {market.tops.map((top) => (
+                        <div key={top.name}>
+                          <div className="font-medium text-neutral-600 dark:text-neutral-300">상위 · {top.name}</div>
+                          <ul className="ml-3 mt-1 space-y-1">
+                            {top.mids.map((mid) => (
+                              <li key={mid.name}>
+                                <span className="text-neutral-500">중위 · {mid.name}</span>
+                                <span className="ml-1 text-neutral-400">
+                                  — {mid.leaves.map((leaf) => leaf.name).join(" · ")}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
+                      {market.tops.length === 0 && (
+                        <p className="text-neutral-400">수집할 하위가 없습니다 — 아래 제외 사유를 확인하십시오.</p>
+                      )}
+                      {dropped.length > 0 && (
+                        <div className="rounded-md bg-neutral-50 p-2 dark:bg-neutral-800/40">
+                          <div className="font-medium text-neutral-600 dark:text-neutral-300">제외 {dropped.length}건</div>
+                          <ul className="mt-1 space-y-0.5">
+                            {dropped.map((item) => (
+                              <li key={item.path} className="text-neutral-500">
+                                {item.path} <span className="text-neutral-400">— {item.reason}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {corrected.length > 0 && (
+                        <div className="rounded-md bg-neutral-50 p-2 dark:bg-neutral-800/40">
+                          <div className="font-medium text-neutral-600 dark:text-neutral-300">
+                            보정 {corrected.length}건 — 규칙표에 걸렸지만 오탐으로 남긴 하위
+                          </div>
+                          <ul className="mt-1 space-y-0.5">
+                            {corrected.map((item) => (
+                              <li key={item.path} className="text-neutral-500">
+                                {item.path}{" "}
+                                <span className="text-neutral-400">
+                                  — 넘긴 규칙: {item.rules} · {item.kind === "keep" ? "하위 보정" : "시장 규칙 무시"}: {item.reason}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
                       )}
                     </div>
-                  ))}
+                  </details>
                 </div>
-              </details>
-            ))}
+              );
+            })}
           </div>
         )}
+        {treeNote && <p className="mt-2 text-[11px] text-amber-700 dark:text-amber-400">{treeNote}</p>}
       </div>
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <input
-          value={custom}
-          onChange={(e) => setCustom(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && addCustom()}
-          placeholder="직접 추가 — 예: 골프용품"
-          className="w-48 rounded-lg border border-neutral-300 px-3 py-1.5 text-xs dark:border-neutral-700 dark:bg-neutral-900"
-        />
-        <button
-          onClick={addCustom}
-          disabled={busy || !custom.trim()}
-          className="rounded-lg border border-neutral-300 px-3 py-1.5 text-xs disabled:opacity-40 dark:border-neutral-700"
-        >
-          추가
-        </button>
         <span className="flex-1" />
         <button
-          onClick={() => save([])}
-          disabled={busy || selected.length === 0}
+          onClick={() => setSelected([...labels])}
+          disabled={busy || selected.length === labels.length}
           className="rounded-lg border border-neutral-300 px-3 py-1.5 text-xs text-neutral-500 disabled:opacity-40 dark:border-neutral-700"
         >
-          전체 수집으로
+          모두 켜기
         </button>
         <button
-          onClick={() => save(selected)}
+          onClick={() => void save()}
           disabled={busy || !dirty}
           className="rounded-lg bg-neutral-900 px-4 py-1.5 text-xs font-medium text-white disabled:opacity-40 dark:bg-white dark:text-neutral-900"
         >
@@ -208,7 +248,11 @@ export default function FocusPicker({
         </button>
       </div>
 
-      {msg && <p className="mt-2 text-xs text-emerald-700 dark:text-emerald-400">{msg}</p>}
+      {msg && (
+        <p className={`mt-2 text-xs ${msg.ok ? "text-emerald-700 dark:text-emerald-400" : "text-red-600 dark:text-red-400"}`}>
+          {msg.text}
+        </p>
+      )}
     </section>
   );
 }

@@ -17,7 +17,7 @@ export interface SidebarSection {
   pages: SidebarPage[];
 }
 
-const STORAGE_KEY = "kaibra:sidebar-collapsed";
+const STORAGE_KEY = "kaibra:sidebar-collapsed"; // 내부 호환 키는 유지
 
 /**
  * 접을 수 있는 사이드바 — 접으면 아이콘만, 펼치면 라벨까지(대표님 2026-08-26).
@@ -72,7 +72,7 @@ export default function Sidebar({
       <div className={`mb-5 flex items-center ${collapsed ? "flex-col gap-2" : "gap-1"}`}>
       <Link
         href="/"
-        title={collapsed ? "카이브라 AI" : undefined}
+        title={collapsed ? "DDOL X 윙스" : undefined}
         className={`flex min-w-0 flex-1 items-center gap-2 font-semibold tracking-tight ${
           collapsed ? "justify-center px-0" : "px-2"
         }`}
@@ -94,7 +94,7 @@ export default function Sidebar({
         </span>
         {!collapsed && (
           <span className="whitespace-nowrap">
-            카이브라 <span className="text-[var(--accent)] dark:text-teal-400">AI</span>
+            <span className="font-extrabold tracking-[0.08em]">DDOL X</span>{" "}<span className="text-[var(--accent)] dark:text-teal-400">윙스</span>
           </span>
         )}
       </Link>

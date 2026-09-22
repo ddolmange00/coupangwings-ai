@@ -2,7 +2,7 @@
 //
 // 수집 자체(전 카테고리 시드 → 데이터랩 인기검색어 → 후속 수집·분류)는 앱 프로세스 안에서
 // 돈다(lib/sourcingCollector.runSourcingCollection). 여기서는 시작만 시키고 바로 끝나므로
-// 오케스트레이터 타임아웃과 무관하다. 앱이 꺼져 있으면 실패다 — 커맨드 센터 job 은
+// 오케스트레이터 타임아웃과 무관하다. 앱이 꺼져 있으면 실패다 — 커맨더센터 job 은
 // requires_health 로 그 경우를 먼저 걸러 "skipped" 로 남긴다(매일 실패 기록이 쌓이지 않게).
 //
 //   node scripts/collect-keywords.mjs        (관제 job: 매일 18:00)

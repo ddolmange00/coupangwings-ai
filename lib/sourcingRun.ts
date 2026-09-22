@@ -6,8 +6,11 @@ import { draftFrom, readDraft, recordReview, saveDraft, saveSections, type Produ
 import { reviewDraft, reviewNote, type DraftReview, type ReviewDeps } from "./draftReview.ts";
 import { env } from "./env.ts";
 import { gradeKeyword, keywordShape } from "./grade.ts";
+import { judge as legalJudge } from "./legalGate.ts";
 import { calcMargin } from "./margin.ts";
+import { KEYWORD_POLICY, PRODUCT_MARGIN_POLICY } from "./sourcingPolicy.ts";
 import { readMarketStats } from "./marketStats.ts";
+import { keywordLegalBlock } from "./sourcingSeeds.ts";
 import type { ProductDetail, ProductDetailDeps } from "./productResolve.ts";
 import { classifyMarket, resolveProductDetail, resolveProducts } from "./productResolve.ts";
 
@@ -66,7 +69,7 @@ export interface RunResult {
  */
 export function minAbsProfitKrw(): number {
   const v = Number(env().SOURCING_MIN_PROFIT_KRW);
-  return Number.isFinite(v) && v >= 0 ? v : 1_000;
+  return Number.isFinite(v) && v >= 0 ? v : PRODUCT_MARGIN_POLICY.minimumUnitProfitKrw;
 }
 
 /** 초안 가격(mid)에서의 개당 이익 — 판정기가 낸 값을 우선하고, 없으면 같은 산식(lib/margin.ts)으로 낸다. */
@@ -103,7 +106,10 @@ export interface RunInput {
   keyword: string;
   /** 상세까지 열 개수. 상세 한 건이 비싸므로 기본을 작게 둔다. */
   take?: number;
+  /** 위탁(도매매) 최소마진. 생략 시 정책값 10%. */
   minMarginRate?: number;
+  /** 사입(도매꾹) 최소마진. 생략 시 정책값 15% — MOQ×단가만큼 자본·재고가 묶인다. */
+  minMarginRateDome?: number;
   /** 개당 절대 이익 하한(원). 기본은 minAbsProfitKrw()(.env SOURCING_MIN_PROFIT_KRW, 없으면 1,000). 수동 실행·검증에서 바꾼다. */
   minProfitKrw?: number;
   /** 이미 본 상품의 이미지들 — 공급사 공통 배너를 가리는 데 쓴다(호출부가 누적해 넘긴다). */
@@ -346,7 +352,13 @@ export async function runSourcing(
 
     const detail = await resolveProductDetail(
       db,
-      { keyword, origin: origin as "supply" | "dome", no, minMarginRate: input.minMarginRate ?? 0.15 },
+      {
+        keyword,
+        origin: origin as "supply" | "dome",
+        no,
+        minMarginRate: input.minMarginRate ?? PRODUCT_MARGIN_POLICY.minimum,
+        minMarginRateDome: input.minMarginRateDome ?? PRODUCT_MARGIN_POLICY.minimumDome,
+      },
       deps,
     );
     if (!detail.ok) {
@@ -354,6 +366,14 @@ export async function runSourcing(
       continue;
     }
     opened += 1;
+
+    // 🔴 공급사 최소 재판매가 — 동일상품이 시장에서 그보다 싸게 팔리면 초안가(=시장 실판매가)로는
+    //    공급사 규정 위반이다. 신규등록 추천가는 productResolve 가 이미 이 값을 하한으로 올려 둔다.
+    const resaleMinimum = detail.data.operations?.resaleMinimum ?? null;
+    if (resaleMinimum != null && detail.data.sale && detail.data.sale.price < resaleMinimum) {
+      step.note = `초안 안 만듦 — 공급사 최소 재판매가 ${resaleMinimum.toLocaleString("ko-KR")}원 > 시장 실판매가 ${detail.data.sale.price.toLocaleString("ko-KR")}원`;
+      continue;
+    }
 
     // 🔴 초안의 시각도 실행의 시계(deps.now)를 따른다 — 검수·시도 기록·승인 대기함 출력이 같은 "오늘"을 봐야 한다.
     const draft = draftFrom(detail.data, keyword, deps.now ?? (() => new Date()));
@@ -399,7 +419,13 @@ export async function runSourcing(
 
 
 /**
- * **자동으로 키워드를 고른다** — 대표님 목표의 "카테고리 탐색 및 키워드 검색으로 상품 발굴까지".
+ * **키워드 점수화 → 상위권** — 대표님 2026-09-21: "데이터 수집된거에서 점수화해서 상위권 뽑는 느낌".
+ *
+ * 풀 = 최신 스냅샷 중 **큐레이션 범위**(발굴 시드가 seed_universe active=1)의 키워드만.
+ *   옛 부분일치 시드로 쌓인 행(출산/유아동 등)이나 꺼진 시장의 행은 여기서 빠진다.
+ * 점수 = lib/grade.ts gradeKeyword 그대로(화면 lib/keywordResolve.ts 와 같은 산식 — 상품 마진·매입가는 없다).
+ * 신뢰도 = 그 채점의 evidence.coverage(확인된 성분 가중치 비율). 기준 미만은 버리지 않고 "확인 대기"로 따로 낸다.
+ * 쿼터 = 같은 중위(쿠팡 depth2)에서 최대 KEYWORD_POLICY.maxPerMidCategory — 한 분야 몰림 방지.
  *
  * 🔴 저장된 분류(keyword_category)를 **1순위**로 쓴다. 접미사 규칙만으로는 턱없이 모자랐다 —
  *    실측(2026-09-03, 최신 스냅샷 상위 60건): 규칙 게이트가 막은 것은 **3건뿐**이었고
@@ -412,69 +438,96 @@ export async function runSourcing(
  *    남는 오분류는 사전에 잡으려 하지 않는다. 도매에 그 상품이 없으면 목록이 0건이라
  *    상세를 안 열고 넘어간다 — 비용은 도매 검색 1회다.
  *
- * 🔴 **카테고리 경로(cat_path)는 믿지 않는다.** 같은 실측에서 세탁세제→"김치통",
+ * 🔴 **키워드 분류 경로(keyword_category.cat_path)는 믿지 않는다.** 같은 실측에서 세탁세제→"김치통",
  *    리모와캐리어→"반려동물 이동용품", 루메나무선선풍기→"바인더" 로 나왔다.
- *    판정(is_product/sourcing_fit)만 쓰고 경로는 쓰지 않는다.
- *
- * 🔴 남은 오분류는 **파이프라인이 자연히 걸러낸다** — 도매에 그 상품이 없으면 목록이 0건이라
- *    상세를 안 연다. 비용은 도매 검색 1회다. 완벽한 사전 판정을 시도하는 것보다 싸다.
+ *    상위·중위는 LLM 분류가 아니라 **발굴 시드의 큐레이션 계보**(seed_universe.cat1·cat2)에서 읽는다.
  */
-export interface PickKeywordsInput {
+export type RecommendLane = "auto" | "screen";
+export type RecommendVerdict = "통과" | "확인 대기";
+
+export interface RecommendInput {
+  /** 판정별 최대 행 수(통과 limit + 확인 대기 limit) */
   limit?: number;
-  /** 검색량 하한 — 너무 작으면 팔아도 안 팔린다 */
-  minVolume?: number;
-  /**
-   * 검색량 상한 — 너무 크면 대기업·브랜드가 잡고 있어 신규 셀러가 못 뚫는다.
-   * 기본 6만은 실측 표본의 상위 구간을 보고 잡은 값이라 **근거가 약하다**(미검증).
-   */
-  maxVolume?: number;
+  /** auto = 자동 초안(신뢰도 ≥ autoDraftConfidence) · screen = 화면 추천(신뢰도 ≥ minConfidence) */
+  lane: RecommendLane;
   /** 이미 돌린 키워드는 건너뛴다 */
   exclude?: string[];
 }
 
-export function pickKeywords(db: DatabaseSync, input: PickKeywordsInput = {}): string[] {
+export interface KeywordRecommendation {
+  keyword: string;
+  score: number;
+  /** gradeKeyword evidence.coverage — 확인된 성분 가중치 ÷ 전체 가중치 */
+  coverage: number;
+  /** 상위 — 발굴 시드의 쿠팡 depth1. 사용자 추가 시드면 null */
+  top: string | null;
+  /** 중위 — 발굴 시드의 쿠팡 depth2(쿼터 단위). 사용자 추가 시드면 null */
+  mid: string | null;
+  verdict: RecommendVerdict;
+  /** 판정 사유 한 줄 — 근거 비율과 비어 있는 성분 */
+  reason: string;
+}
+
+export interface RecommendResult {
+  /** 통과(점수순·쿼터·limit) 뒤에 확인 대기(같은 규칙) */
+  rows: KeywordRecommendation[];
+  /** 풀 조건을 모두 넘어 채점한 키워드 수 */
+  poolSize: number;
+  /** 쿼터·limit 적용 전 판정별 수 · legalExcluded = 키워드 자체가 법무(BLOCK·GATE·CERT)에 걸려 뺀 수 */
+  totals: { passed: number; pending: number; legalExcluded: number };
+}
+
+const pct = (value: number) => `${Math.round(value * 100)}%`;
+
+export function recommendKeywords(db: DatabaseSync, input: RecommendInput): RecommendResult {
   const limit = input.limit ?? 10;
-  /**
-   * 🔴 검색량순이 아니라 **등급 점수순**이다(2026-09-05). 검색량만 보면 "검색은 많은데 도매에 없거나
-   *    리뷰 수천 건짜리가 1페이지를 잡은" 키워드가 먼저 온다. 화면(lib/keywordResolve.ts)과 같은 산식
-   *    (lib/grade.ts gradeKeyword)으로 채점해 고른다 — 사람이 화면에서 A 라 본 것과 자동화가 고른 것이 같아야 한다.
-   *    후보 풀은 검색량 상위 limit×6 이고, 도매 매물이 0건으로 확인된 것은 뺀다(팔 물건이 없다).
-   */
+  const threshold = input.lane === "auto" ? KEYWORD_POLICY.autoDraftConfidence : KEYWORD_POLICY.minConfidence;
   const rows = db
     .prepare(
       `SELECT d.keyword AS keyword, d.total_qc AS total_qc, d.pl_avg_depth AS depth,
               (COALESCE(d.mobile_clk, 0) + COALESCE(d.pc_clk, 0)) AS clicks,
               d.bid1 AS bid1, d.bid3 AS bid3, c.news_share AS news_share, c.adult AS adult,
+              su.cat1 AS top, su.cat2 AS mid, su.path AS seed_path,
               (SELECT s.supply_count FROM supply_daily s WHERE s.keyword = d.keyword
                 ORDER BY s.snapshot_date DESC LIMIT 1) AS supply_count
          FROM keyword_daily d
+         JOIN seed_universe su ON su.seed = d.seed AND su.active = 1
          JOIN keyword_category c ON c.keyword = d.keyword
         WHERE d.snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_daily)
           AND d.total_qc BETWEEN ? AND ?
           AND c.is_product = 1
           AND c.sourcing_fit = 1
-        ORDER BY d.total_qc DESC
-        LIMIT ?`,
+          AND (COALESCE(d.mobile_clk, 0) + COALESCE(d.pc_clk, 0)) > 0
+        ORDER BY d.total_qc DESC`,
     )
-    .all(input.minVolume ?? 3_000, input.maxVolume ?? 60_000, limit * 6) as {
+    .all(KEYWORD_POLICY.intakeMinMonthlyQc, KEYWORD_POLICY.maxMonthlyQc) as {
     keyword: string;
     total_qc: number;
     depth: number | null;
-    clicks: number | null;
+    clicks: number;
     bid1: number | null;
     bid3: number | null;
     news_share: number | null;
     adult: number | null;
+    top: string | null;
+    mid: string | null;
+    seed_path: string | null;
     supply_count: number | null;
   }[];
 
   const skip = new Set(input.exclude ?? []);
+  let legalExcluded = 0;
   const stats = readMarketStats(db, rows.map((r) => r.keyword));
-  const scored: { keyword: string; score: number }[] = [];
+  const scored: KeywordRecommendation[] = [];
   for (const row of rows) {
     if (skip.has(row.keyword)) continue;
     // 분류가 놓친 서비스·장소·정보탐색을 규칙이 한 번 더 거른다.
     if (keywordShape(row.keyword)) continue;
+    // 카테고리를 걸러도 그 아래 키워드 자체가 인증 품목일 수 있다(보조배터리·EMS마사지기) — 트리와 같은 수준으로 뺀다.
+    if (keywordLegalBlock(row.keyword, row.seed_path, legalJudge)) {
+      legalExcluded += 1;
+      continue;
+    }
     // 도매 매물이 0건으로 **확인된** 키워드는 뺀다 — 아무리 좋아도 팔 물건이 없다. (null 은 미확인이라 남긴다)
     if (row.supply_count === 0) continue;
     const stat = stats.get(row.keyword);
@@ -492,12 +545,60 @@ export function pickKeywords(db: DatabaseSync, input: PickKeywordsInput = {}): s
       marketMedianPrice: stat?.medianPrice ?? null,
     });
     if (graded.blocked) continue;
-    scored.push({ keyword: row.keyword, score: graded.score });
+    const coverage = graded.evidence.coverage;
+    const passed = coverage >= threshold;
+    const unknown = graded.components.filter((c) => c.value === null).map((c) => c.label);
+    scored.push({
+      keyword: row.keyword,
+      score: graded.score,
+      coverage,
+      top: row.top,
+      mid: row.mid,
+      verdict: passed ? "통과" : "확인 대기",
+      reason:
+        `근거 ${pct(coverage)} ${passed ? "≥" : "<"} 기준 ${pct(threshold)}(${input.lane})` +
+        (unknown.length ? ` — 미확인: ${unknown.join("·")}` : " — 전 성분 확인"),
+    });
   }
-  return scored
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit)
-    .map((x) => x.keyword);
+  // 점수 내림차순. 같은 점수는 SQL 순서(검색량 내림차순)를 유지한다(안정 정렬).
+  scored.sort((a, b) => b.score - a.score);
+
+  const pick = (group: KeywordRecommendation[]) => {
+    const perMid = new Map<string, number>();
+    const out: KeywordRecommendation[] = [];
+    for (const row of group) {
+      if (out.length >= limit) break;
+      const key = row.mid ?? "사용자 추가";
+      const taken = perMid.get(key) ?? 0;
+      if (taken >= KEYWORD_POLICY.maxPerMidCategory) continue;
+      perMid.set(key, taken + 1);
+      out.push(row);
+    }
+    return out;
+  };
+  const passedRows = scored.filter((row) => row.verdict === "통과");
+  const pendingRows = scored.filter((row) => row.verdict === "확인 대기");
+  return {
+    rows: [...pick(passedRows), ...pick(pendingRows)],
+    poolSize: scored.length,
+    totals: { passed: passedRows.length, pending: pendingRows.length, legalExcluded },
+  };
+}
+
+export interface PickKeywordsInput {
+  limit?: number;
+  /** 이미 돌린 키워드는 건너뛴다 */
+  exclude?: string[];
+}
+
+/**
+ * **자동으로 키워드를 고른다** — 자동 초안(lib/dailySourcing.ts)·수동 러너(scripts/run-sourcing.mjs)의 입구.
+ * recommendKeywords 의 auto 판정 "통과"만 쓴다 — 근거가 얇은 키워드로 상세·시세 비용을 쓰지 않는다.
+ */
+export function pickKeywords(db: DatabaseSync, input: PickKeywordsInput = {}): string[] {
+  return recommendKeywords(db, { limit: input.limit ?? 10, lane: "auto", exclude: input.exclude })
+    .rows.filter((row) => row.verdict === "통과")
+    .map((row) => row.keyword);
 }
 
 export interface RebuildResult {

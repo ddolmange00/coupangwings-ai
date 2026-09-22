@@ -430,3 +430,23 @@ test("스냅샷의 입찰가를 읽어 온다 — 컬럼만 추가하고 SELECT 
   assert.match(bidPart.raw, /14,650원/);
   database.close();
 });
+
+test("스냅샷의 도매 매물 수를 읽어 온다 — 추천 판정(recommendKeywords)과 화면 채점의 근거가 같아야 한다", async () => {
+  const database = db();
+  seedKeyword(database, "지퍼백");
+  database
+    .prepare("INSERT INTO supply_daily(snapshot_date, keyword, market, supply_count) VALUES(?,?,?,?)")
+    .run("2026-08-30", "지퍼백", "supply", 7);
+  database
+    .prepare("INSERT INTO supply_daily(snapshot_date, keyword, market, supply_count) VALUES(?,?,?,?)")
+    .run(DATE, "지퍼백", "supply", 41);
+
+  const result = await resolveKeywords(database, { mode: "list", snapshotDate: DATE, keywords: ["지퍼백"] }, deps());
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const [row] = result.data;
+  assert.equal(row.evidence.supplyCount, 41, "가장 최근 공급 스냅샷을 읽는다");
+  const supplyPart = row.scored.components.find((c) => c.key === "sourceability")!;
+  assert.ok(supplyPart.value !== null, "매입 가능성(가중 20) 성분이 채워져야 한다");
+  database.close();
+});

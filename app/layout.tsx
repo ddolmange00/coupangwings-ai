@@ -7,7 +7,7 @@ import Sidebar from "./Sidebar";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "카이브라 AI",
+  title: "DDOL X 윙스",
   description: "쿠팡 셀러 운영 자동화",
 };
 

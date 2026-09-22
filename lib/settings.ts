@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { dataPath } from "./paths.ts";
-import { RECOMMENDED_FOCUS } from "./sourcingSeeds.ts";
+import { CURATED_MARKET_LABELS } from "./sourcingSeeds.ts";
 
 /**
  * 사용자 설정 저장소 — `data/settings.json`.
@@ -16,14 +16,15 @@ export interface Settings {
   /** 이번달 목표 매출(원). 대표님이 직접 정한다 — 기본값을 사실로 취급하지 않는다. */
   monthlyTarget: number;
   updatedAt: string | null;
-  /** 전체 쿠팡 카테고리 외에 추가할 사용자 지정 상품군. */
+  /** 큐레이션 시장 시드 외에 추가할 사용자 지정 상품군. */
   sourcingSeeds: string[];
   /** 2부터 sourcingSeeds는 전체 범위가 아니라 사용자 추가분을 뜻한다. */
   sourcingScopeVersion: 2;
   /**
-   * 집중 수집 카테고리(최대 30). 수집이 이 카테고리에 걸리는 시드만 돈다 —
-   * 전 카테고리 수천 시드(60~90분) 대신 고른 시장만 몇 분 안에.
-   * 빈 배열 = 전체 수집. 파일에 필드가 없으면(구버전) 추천 30개가 기본이다.
+   * 켜진 수집 시장 — lib/sourcingSeeds.ts CURATED_MARKETS 의 라벨(정확 일치).
+   * 수집은 켜진 시장의 상위 > 중위 > 하위 트리에서 나온 시드만 돈다.
+   * 빈 배열 = 켜진 시장 없음(사용자 추가 시드만). 파일에 필드가 없으면(구버전) 16개 시장 전부가 기본이다.
+   * 모르는 라벨은 읽을 때 버리지 않는다 — 수집이 notes 에, 화면이 경고로 알린다.
    */
   sourcingFocus: string[];
   /**
@@ -67,14 +68,14 @@ function normalizedAdditionalSeeds(settings: Partial<Settings>): string[] {
 }
 
 function normalizedFocus(j: Partial<Settings>): string[] {
-  // 필드 부재(구버전 파일·신규 설치) = 추천 30개. 빈 배열 = 사용자가 전체 수집을 택한 것.
-  if (!Array.isArray(j.sourcingFocus)) return [...RECOMMENDED_FOCUS];
+  // 필드 부재(구버전 파일·신규 설치) = 16개 시장 전부. 빈 배열 = 사용자가 시장을 전부 끈 것.
+  if (!Array.isArray(j.sourcingFocus)) return [...CURATED_MARKET_LABELS];
   return [...new Set(
     j.sourcingFocus
       .filter((v): v is string => typeof v === "string")
       .map((v) => v.trim())
       .filter(Boolean),
-  )].slice(0, 30);
+  )];
 }
 
 /**
@@ -126,7 +127,7 @@ export function readSettings(): Settings {
       updatedAt: null,
       sourcingSeeds: DEFAULT_SOURCING_SEEDS,
       sourcingScopeVersion: 2,
-      sourcingFocus: [...RECOMMENDED_FOCUS],
+      sourcingFocus: [...CURATED_MARKET_LABELS],
       llmClassifyLimit: DEFAULT_LLM_CLASSIFY_LIMIT,
       adCvr: DEFAULT_AD_CVR,
     };
@@ -159,9 +160,12 @@ export function writeSourcingSeeds(seeds: string[]): Settings {
   return next;
 }
 
-/** 집중 수집 카테고리 저장 — 빈 배열은 "전체 수집"이라는 명시적 선택이다. */
+/**
+ * 켜진 수집 시장 저장 — 빈 배열은 "시장을 전부 끔"이라는 명시적 선택이다.
+ * 라벨 검증(CURATED_MARKETS 정확 일치)은 호출부(app/api/settings)가 한다.
+ */
 export function writeSourcingFocus(focus: string[]): Settings {
-  const normalized = [...new Set(focus.map((x) => x.trim()).filter(Boolean))].slice(0, 30);
+  const normalized = [...new Set(focus.map((x) => x.trim()).filter(Boolean))];
   const current = readSettings();
   const next: Settings = {
     ...current,

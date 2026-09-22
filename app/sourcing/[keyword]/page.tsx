@@ -8,15 +8,12 @@ import {
   type DbResult,
   type ProductMatch,
 } from "@/lib/db";
-import { calcMargin, calcAdvanced, workingCapital, DEFAULT_CATEGORY_FEE, PAYMENT_FEE_RATE, VAT_RATE } from "@/lib/margin";
-import { priceComparable, ordersNeeded, manwon } from "@/lib/goal";
-import PriceLadder from "./PriceLadder";
+
 import { sparklinePoints } from "@/lib/topicStats";
 import AdSimulator from "./AdSimulator";
 import { bidLadder, combineDevices } from "@/lib/adCost";
 import { performanceEstimate } from "@/lib/naver";
 import { readSettings } from "@/lib/settings";
-import { categoryFee, feeNote } from "@/lib/fees";
 import { averagePositionBid } from "@/lib/naver";
 import { cachedCall } from "@/lib/coupangCache";
 import SupplyDetailPanel from "../SupplyPanel";
@@ -35,7 +32,6 @@ import { todaySnapshotDate } from "@/lib/sourcingPipeline";
 export const dynamic = "force-dynamic";
 
 const won = (n: number) => n.toLocaleString("ko-KR");
-const FEE_PCT = ((DEFAULT_CATEGORY_FEE + PAYMENT_FEE_RATE) * (1 + VAT_RATE) * 100).toFixed(1);
 
 /**
  * URL 세그먼트 디코드. 잘못된 escape(`50%할인` 처럼 날것의 %)는 URIError 를 던져
@@ -130,74 +126,20 @@ export default async function KeywordDetail({
 
   const pmRes = productMatches(keyword);
   const pmRows = pmRes.ok ? pmRes.data.rows : [];
-  const best = pmRows
-    .filter((r) => r.verdict === "matched" && r.dome_price && r.market_price)
-    .sort((a, b) => (b.margin ?? -Infinity) - (a.margin ?? -Infinity))[0];
 
-  // 대표 시장가 = 현재 공급자 체인과 기존 가격비교 저장분 중 **가장 최근 것**.
-  // market 은 snapshot_date DESC 정렬이라 먼저 걸리는 것이 최신이다(적대 검수 B-23).
+  // 대표 시장 가격대 = 키워드의 **유사상품 시장 분포**일 뿐, 어떤 SKU의 판매가는 아니다.
   const marketQuote = market.find((x) =>
     ["brightdata_naver", "serpapi_naver", "danawa_live", "naver_shopping", "danawa", "enuri"].includes(x.source),
   ) ?? market[0];
   const marketDate = marketQuote?.snapshot_date;
   const marketLatest = market.filter((x) => x.snapshot_date === marketDate);
-  // 오늘 스냅샷이 이미 있으면 화면 진입 자동 수집을 걸지 않는다(외부 공급자 낭비 방지).
-  // 판정은 서버가 DB 로 한다 — 클라이언트가 추측하지 않는다.
   const marketFresh = market.some((x) => x.snapshot_date === todaySnapshotDate());
-
-  const cost = best?.dome_price ?? supply?.median_cost ?? supply?.min_cost ?? 0;
-  const shipFee = best?.deli_fee ?? supply?.ship_fee ?? 0;
-  // 부담주체는 'P'(셀러) | 'C'(구매자) 두 값만 신뢰한다 — 모르는 값은 지어내지 않고
-  // 공급 테이블의 값으로 떨어뜨린다.
-  const shipWho =
-    best?.deli_who === "P" || best?.deli_who === "C"
-      ? best.deli_who
-      : (supply?.ship_bearer ?? "C");
-  const shipBorne = shipWho === "P" ? shipFee : 0;
-  // 🔴 마진·손익 판정의 판매가 = **같은 상품으로 매칭된 실판매가**만(대표님 2026-08-26).
-  //    키워드 검색결과 평균은 다른 상품이 섞인 값이라 참고 표기만 한다.
-  const sell = best?.market_price ?? 0;
   const marketAvg = marketQuote?.median ?? 0;
 
-  const be = cost
-    ? calcMargin({
-        sellPrice: 0,
-        costPrice: cost,
-        shippingFee: shipFee,
-        shippingBearer: shipWho,
-      }).breakEvenPrice
-    : null;
-
-  // 상품단위 대조가 있으면 5배 게이트를 우회한다. 없으면 기존 휴리스틱이 남는다.
-  const cmp = priceComparable(cost, sell, { productMatched: Boolean(best) });
-  const m =
-    cost && sell && cmp.ok
-      ? calcMargin({
-          sellPrice: sell,
-          costPrice: cost,
-          shippingFee: shipFee,
-          shippingBearer: shipWho,
-        })
-      : null;
-  // 광고비 반영 마진(설계 C4/D14) — margin.ts 의 calcAdvanced 를 그대로 쓴다. 산식 재구현 금지.
-  const adv =
-    cost && sell && cmp.ok
-      ? calcAdvanced({
-          sellPrice: sell,
-          costPrice: cost,
-          shippingFee: shipFee,
-          shippingBearer: shipWho,
-        })
-      : null;
-
-  const target = readSettings().monthlyTarget;
-  // 참고용 카테고리 요율 — 판정은 margin.ts 의 보수적 15.2% 를 그대로 쓴다(RESEARCH §3.6)
+  // 키워드 단계에는 마진·손익분기·대표 SKU가 없다. 돈 계산은 아래 SKU별 product_match에서만 한다.
   const kc = keywordCategory(keyword);
   const kcPath = kc.ok && kc.data ? [kc.data.cat1, kc.data.cat2 ?? ""].filter(Boolean) : [];
-  // ⚖️ 합법성 — 판정 순서 1번(레포트 §7 P1-4). 키워드 단계에서 미리 걸러준다.
   const legal = judge({ keyword, categoryPath: kcPath });
-  const fee = kc.ok && kc.data ? categoryFee(kc.data.cat1, kc.data.cat2) : null;
-  const orders = m ? ordersNeeded(sell, target) : null;
   // 순위별 평균 입찰가(실측, 설계 Q1) — 광고비 통설의 시세 근거. 실패해도 화면은 살아 있게.
   const bidsCache = await cachedCall(`sourcing:bids:${keyword}`, () =>
     averagePositionBid([keyword], [1, 3]),
@@ -213,6 +155,11 @@ export default async function KeywordDetail({
     bidRows.find((row) => row.bid != null)?.bid ??
     null;
   const ladder = bidLadder(topBid);
+  // 메리트 판정의 수익성 증거 — 등급 산식(gradeKeyword)과 같은 관례로 3위 입찰가 우선, 없으면 1위.
+  const meritBid =
+    bidRows.find((row) => row.position === 3)?.bid ??
+    bidRows.find((row) => row.position === 1)?.bid ??
+    null;
   const adPerfCache = await cachedCall(`sourcing:adperf:${keyword}`, () =>
     performanceEstimate(keyword, ladder),
   );
@@ -241,14 +188,14 @@ export default async function KeywordDetail({
               title={watch.gate_note ?? undefined}
             >
               {watch.status === "confirmed"
-                ? "소싱 가능"
+                ? "키워드 통과"
                 : watch.status === "starred"
-                  ? "★ 내가 확정"
+                  ? "★ 키워드 확정"
                   : watch.status === "rejected"
-                    ? "공급 부족"
+                    ? "키워드 제외"
                     : watch.status === "excluded"
-                      ? "내가 숨김"
-                      : "확인 대기"}
+                      ? "키워드 숨김"
+                      : "키워드 확인 대기"}
             </span>
           )}
           {/* 사용자 판단 — 다음 수집 타깃에 누적된다(설계 B2). 자동 판정 근거는 게이트 배지가 말한다 */}
@@ -274,132 +221,57 @@ export default async function KeywordDetail({
         </Panel>
       )}
 
-      {/* ── 결론 ─────────────────────────────── */}
+      {/* ── 키워드 신호: 수요·경쟁·시장 가격대만. 마진은 SKU 단계에서만 ── */}
       <section className="rounded-2xl border border-neutral-200 bg-white p-6 dark:border-neutral-800 dark:bg-neutral-900">
-        {m && orders ? (
-          <>
-            <div className="flex flex-wrap items-baseline gap-2">
-              <span
-                className={`text-3xl font-semibold tabular-nums ${
-                  m.margin > 0
-                    ? "text-emerald-600 dark:text-emerald-400"
-                    : "text-rose-600 dark:text-rose-400"
-                }`}
-              >
-                {m.margin > 0 ? "+" : ""}
-                {won(m.margin)}원
-              </span>
-              <span className="text-neutral-500">/개 ({(m.marginRate * 100).toFixed(0)}%)</span>
-            </div>
-            <p className="mt-2 text-sm text-neutral-600 dark:text-neutral-400">
-              시장가 <strong>{won(sell)}원</strong>에 팔면 매입 {won(cost)}원 · 배송{" "}
-              {won(shipBorne)}원 · 수수료 {won(m.totalFee)}원을 뺀 값입니다.
-            </p>
-            <p className="mt-1.5 text-xs">
-              {best && (
-                <span className="rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400">
-                  상품단위 대조 [실측 가격 × 계산]
-                  {best.similarity != null && ` · 유사도 ${(best.similarity * 100).toFixed(0)}%`}
-                  {best.market_name ? ` · ${best.market_name}` : ""}
-                </span>
-              )}
-            </p>
-            <p className="mt-3 rounded-lg bg-neutral-50 px-3 py-2 text-sm dark:bg-neutral-800/50">
-              월매출 {manwon(target)}원까지 <strong>월 {Math.ceil(orders.monthly).toLocaleString()}개</strong>
-              {" · "}하루 {orders.daily.toFixed(1)}개
-              {m.margin > 0 && (
-                <span className="text-neutral-500">
-                  {" "}
-                  (그때 순이익 {won(m.margin * Math.ceil(orders.monthly))}원)
-                </span>
-              )}
-            </p>
-            {/* 광고비 반영 — "마진 25% = 좋음"이라는 오판을 막는다(설계 C4).
-                광고 10%를 넣으면 사라지는 이익이 가장 흔한 함정이다(marginTier 근거). */}
-            {adv && (
-              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
-                <span
-                  className={`rounded-full px-2 py-0.5 font-medium ${
-                    adv.tier.tier === "good"
-                      ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400"
-                      : adv.tier.tier === "adRisk"
-                        ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
-                        : "bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-400"
-                  }`}
-                  title={adv.tier.note}
-                >
-                  손익선: {adv.tier.label}
-                </span>
-                <span
-                  className={`tabular-nums ${
-                    adv.withAd > 0 ? "text-neutral-700 dark:text-neutral-300" : "text-rose-600 dark:text-rose-400"
-                  }`}
-                >
-                  광고 {Math.round(adv.adRateUsed * 100)}% 가정 시{" "}
-                  <strong className="font-semibold">{adv.withAd > 0 ? "+" : ""}{won(adv.withAd)}원</strong>/개
-                </span>
-                {adv.minRoas != null && (
-                  <span className="text-neutral-500 tabular-nums">
-                    최소 ROAS {Math.round(adv.minRoas * 100).toLocaleString()}%
-                  </span>
-                )}
-              </div>
-            )}
-            {/* 운전자본 — 규모 셀러의 병목은 현금흐름이다(설계 E1). 정산주기 실측 전 통설임을 함께 말한다. */}
-            {sell > 0 && cost > 0 && (
-              <p className="mt-2 text-[11px] text-neutral-400">
-                운전자본 추정: 월매출 {manwon(target)}원 × 원가율 {Math.round((cost / sell) * 100)}% × 정산지연
-                {" "}30일 ≈ <strong className="font-medium text-neutral-500">
-                  {won(workingCapital(target, cost / sell).amount)}원</strong> 매입 선결제분 묶임 [통설]
-              </p>
-            )}
-          </>
-        ) : be ? (
-          <>
-            {/* 🔴 키워드 평균 손익분기 헤드라인은 폐기(대표님 2026-08-26) — 테이블 안 상품이
-                제각각인데 평균으로 "얼마 이상에 팔아야"를 말하는 것 자체가 오판을 만든다.
-                손익분기는 아래 매입처 후보의 **상품별** 계산으로만 보여준다. */}
-            <p className="text-sm text-neutral-600 dark:text-neutral-400">
-              아직 <strong>같은 상품으로 확인된 매입·판매 짝</strong>이 없어 마진을 판정하지
-              않습니다. 아래 <strong>매입처 후보</strong>에서 상품별 손익분기를 확인하고,
-              [상품단위 대조 실행]으로 실판매가 짝을 붙이십시오.
-            </p>
-            {marketAvg > 0 && (
-              <p className="mt-2 text-xs text-neutral-400">
-                참고: 키워드 검색결과 시장가 평균 {won(marketAvg)}원 — 다른 상품이 섞인 값이라
-                판정에 쓰지 않습니다.
-              </p>
-            )}
-          </>
-        ) : (
-          <p className="text-sm text-neutral-500">
-            아래 <strong>매입처 후보</strong>에서 도매꾹을 지금 조회하고 있습니다 — 결과가 오면
-            원가·손익분기가 채워집니다.
-          </p>
-        )}
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-base font-semibold">키워드 신호</h2>
+          <span className="text-xs text-neutral-400">키워드 자체에는 마진이 없습니다</span>
+        </div>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-lg bg-neutral-50 p-3 dark:bg-neutral-800/50">
+            <div className="text-[11px] text-neutral-400">월 검색량</div>
+            <div className="mt-1 text-lg font-semibold tabular-nums">{latest.total_qc.toLocaleString()}회</div>
+          </div>
+          <div className="rounded-lg bg-neutral-50 p-3 dark:bg-neutral-800/50">
+            <div className="text-[11px] text-neutral-400">광고/경쟁 신호</div>
+            <div className="mt-1 text-lg font-semibold tabular-nums">깊이 {latest.pl_avg_depth ?? 0}</div>
+            <div className="text-[10px] text-neutral-400">경쟁도 {latest.comp_idx ?? "—"}</div>
+          </div>
+          <div className="rounded-lg bg-neutral-50 p-3 dark:bg-neutral-800/50">
+            <div className="text-[11px] text-neutral-400">공급 후보</div>
+            <div className="mt-1 text-lg font-semibold tabular-nums">{supply ? `${supply.supply_count.toLocaleString()}건` : "미수집"}</div>
+          </div>
+          <div className="rounded-lg bg-neutral-50 p-3 dark:bg-neutral-800/50">
+            <div className="text-[11px] text-neutral-400">유사시장 가격 중앙</div>
+            <div className="mt-1 text-lg font-semibold tabular-nums">{marketAvg > 0 ? `${won(marketAvg)}원` : "미수집"}</div>
+            {marketQuote && <div className="text-[10px] text-neutral-400">25~75% {won(marketQuote.p25)}~{won(marketQuote.p75)}원</div>}
+          </div>
+        </div>
+        <p className="mt-4 text-xs leading-relaxed text-neutral-500">
+          위 값은 <strong>어떤 상품을 팔지 고르는 시장 문맥</strong>입니다. 매입가·배송비·판매가·손익분기·마진은
+          아래 상품 대조에서 SKU별로 따로 계산합니다. 동일상품 확인 SKU는 {pmRows.filter((r) => r.verdict === "matched").length}건입니다.
+        </p>
       </section>
 
-      {/* ── 광고 단가 시뮬레이션(design-ad-cost.md) — 통설 10% 대신 실측 시세로 계산한다 */}
       {adRows.length > 0 && (
         <Panel
           title="키워드 메리트 판정"
-          note="네이버 검색광고 Estimate 실측으로 이 키워드가 진짜 좋은 키워드인지 판정합니다"
+          note="검색량·광고주 경쟁 등 키워드 시장 신호만 봅니다 — 상품 마진은 사용하지 않습니다"
         >
           <AdSimulator
             rows={adRows}
-            sellPrice={sell > 0 ? sell : null}
-            baseMargin={m ? m.margin : null}
             initialCvr={readSettings().adCvr ?? 0.02}
             totalQc={latest.total_qc}
             plAvgDepth={latest.pl_avg_depth ?? 0}
             compIdx={latest.comp_idx ?? ""}
+            bid={meritBid}
           />
         </Panel>
       )}
       {!adPerfRes.ok && (
         <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800/50 dark:bg-amber-950/30 dark:text-amber-400">
           입찰 성과 추정치를 가져오지 못했습니다 — {adPerfRes.reason ?? "알 수 없는 사유"}.
-          위 광고 마진은 기존 통설(10%) 가정으로 표시됩니다.
+          이 실패는 상품 마진 판정과 무관합니다.
         </p>
       )}
 
@@ -450,22 +322,6 @@ export default async function KeywordDetail({
           </div>
         )}
       </Panel>
-
-      {/* ── 판매가 시나리오 — "얼마에 팔아야 경쟁력인가"를 가격 사다리로 답한다(설계 C5) */}
-      {cost > 0 && segs.length > 0 && (
-        <Panel
-          title="얼마에 팔아야 하나 — 판매가 시나리오"
-          note={`매입 ${won(cost)}원 · 배송 ${won(shipBorne)}원 기준 · 광고 10%는 통설 가정이라 실제 입찰가로 달라집니다`}
-        >
-          <PriceLadder
-            cost={cost}
-            shipFee={shipFee}
-            shipWho={shipWho}
-            low={segs[0]?.low ?? null}
-            median={segs[0]?.median ?? null}
-          />
-        </Panel>
-      )}
 
       <div className="grid gap-4 lg:grid-cols-2">
         {/* ── 수요 ─────────────────────────── */}
@@ -537,22 +393,12 @@ export default async function KeywordDetail({
         <Panel title="공급과 가격" note="도매꾹 · 시장가 공급자 체인">
           <SupplySummary
             keyword={keyword}
-            feePct={FEE_PCT}
-            feeNote={
-              fee?.ok
-                ? `${feeNote(fee.data)} · 판정은 보수적 ${FEE_PCT}% 유지`
-                : null
-            }
             db={
               supply
                 ? {
                     supply_count: supply.supply_count,
-                    cost,
                     min_cost: supply.min_cost,
-                    ship_fee: supply.ship_fee,
-                    ship_bearer: supply.ship_bearer,
                     market: supply.market,
-                    breakEven: be,
                   }
                 : null
             }

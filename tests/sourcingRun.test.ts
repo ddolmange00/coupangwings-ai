@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 
-import { pickKeywords, rebuildDraft, runSourcing, type RunDeps } from "../lib/sourcingRun.ts";
+import { pickKeywords, rebuildDraft, recommendKeywords, runSourcing, type RunDeps } from "../lib/sourcingRun.ts";
 import { ensureSourcingSchema } from "../lib/sourcingSchema.ts";
 
 function db(): DatabaseSync {
@@ -13,15 +13,51 @@ function db(): DatabaseSync {
 
 /**
  * 키워드 테이블은 수집기(lib/sourcingCollector.ts)가 소유한다 — ensureSourcingSchema 에 없다.
- * pickKeywords 가 읽는 컬럼만 최소로 만든다.
+ * recommendKeywords 가 읽는 컬럼만 최소로 만든다. 기본 시드 '주방'은 큐레이션 범위(active=1)다.
  */
 function withKeywordTables(database: DatabaseSync): DatabaseSync {
   database.exec(`
     CREATE TABLE IF NOT EXISTS keyword_daily (snapshot_date TEXT, keyword TEXT, total_qc INTEGER, pl_avg_depth REAL DEFAULT 8,
-      mobile_clk REAL DEFAULT 10, pc_clk REAL DEFAULT 1, bid1 INTEGER, bid3 INTEGER);
+      mobile_clk REAL DEFAULT 10, pc_clk REAL DEFAULT 1, bid1 INTEGER, bid3 INTEGER, seed TEXT DEFAULT '주방');
     CREATE TABLE IF NOT EXISTS keyword_category (keyword TEXT PRIMARY KEY, is_product INTEGER, sourcing_fit INTEGER, news_share REAL, adult INTEGER);
+    CREATE TABLE IF NOT EXISTS seed_universe (seed TEXT PRIMARY KEY, cat1 TEXT, cat2 TEXT, active INTEGER, path TEXT);
+    INSERT OR IGNORE INTO seed_universe VALUES ('주방', '주방용품', '조리용품', 1, '주방용품 > 조리용품 > 조리도구');
   `);
   return database;
+}
+
+/**
+ * 근거가 다 갖춰진 키워드 한 줄 — 수요·광고(깊이·클릭·입찰가)·도매 매물·시세.
+ * 확인 성분 가중치 93/118 = 0.79 ≥ autoDraftConfidence(0.75). bid·supply·price 를 빼면 근거가 떨어진다.
+ */
+function addKeyword(
+  database: DatabaseSync,
+  keyword: string,
+  over: { qc?: number; bid?: number | null; supply?: number | null; price?: number | null; seed?: string; clicks?: number } = {},
+): void {
+  const clicks = over.clicks ?? 10;
+  database
+    .prepare(
+      `INSERT INTO keyword_daily(snapshot_date, keyword, total_qc, bid3, seed, mobile_clk, pc_clk)
+       VALUES('2026-09-01', ?, ?, ?, ?, ?, 0)`,
+    )
+    .run(keyword, over.qc ?? 12_000, over.bid === undefined ? 1_500 : over.bid, over.seed ?? "주방", clicks);
+  database.prepare("INSERT OR IGNORE INTO keyword_category(keyword, is_product, sourcing_fit) VALUES(?, 1, 1)").run(keyword);
+  const supply = over.supply === undefined ? 30 : over.supply;
+  if (supply != null) {
+    database
+      .prepare("INSERT INTO supply_daily(snapshot_date, keyword, market, supply_count) VALUES('2026-09-01', ?, 'supply', ?)")
+      .run(keyword, supply);
+  }
+  const price = over.price === undefined ? 20_000 : over.price;
+  if (price != null) {
+    database
+      .prepare(
+        `INSERT INTO market_price(snapshot_date, keyword, source, sample_n, median, p25, p75, low, high)
+         VALUES('2026-09-01', ?, 'danawa', 10, ?, ?, ?, ?, ?)`,
+      )
+      .run(keyword, price, price, price, price, price);
+  }
 }
 
 const SUPPLY = {
@@ -231,18 +267,8 @@ test("🔴 자동 키워드 선택 — 분류가 1순위, 접미사 규칙이 �
   // "고양이의날·장염증상·포메라니안"이 그대로 남았다. is_product/sourcing_fit 을 함께 쓰면
   // 상위 25건 중 비상품이 "속눈썹연장" 정도로 줄었다(약 92%).
   const database = withKeywordTables(db());
-  database.exec(`
-    INSERT INTO keyword_daily(snapshot_date, keyword, total_qc) VALUES
-      ('2026-09-01','경추베개',55200),
-      ('2026-09-01','속눈썹연장',55020),
-      ('2026-09-01','반도체',80000),
-      ('2026-09-01','소품샵',40000),
-      ('2026-09-01','모니터',45700),
-      ('2026-09-01','키링',45100),
-      ('2026-09-01','단체티주문제작',30000);
-    INSERT INTO keyword_category(keyword, is_product, sourcing_fit) VALUES
-      ('경추베개',1,1), ('속눈썹연장',1,1), ('반도체',0,0), ('소품샵',0,0), ('모니터',1,1), ('키링',1,1), ('단체티주문제작',1,1);
-  `);
+  for (const keyword of ["경추베개", "속눈썹연장", "반도체", "소품샵", "모니터", "단체티주문제작"]) addKeyword(database, keyword);
+  database.exec("UPDATE keyword_category SET is_product=0, sourcing_fit=0 WHERE keyword IN ('반도체','소품샵')");
   const picked = pickKeywords(database, { limit: 10 });
   assert.ok(picked.includes("경추베개"));
   assert.ok(picked.includes("모니터"));
@@ -257,26 +283,86 @@ test("🔴 자동 키워드 선택 — 분류가 1순위, 접미사 규칙이 �
   database.close();
 });
 
-test("검색량 창을 벗어나면 안 고른다 — 너무 크면 대기업이 잡고 있다", () => {
+test("풀 조건 — 검색량 창(1,000~60,000)·광고 클릭·확인된 공급 0건·이미 돌린 키워드", () => {
   const database = withKeywordTables(db());
-  database.exec(`
-    INSERT INTO keyword_daily(snapshot_date, keyword, total_qc) VALUES
-      ('2026-09-01','거대키워드',500000), ('2026-09-01','미세키워드',100), ('2026-09-01','적정키워드',20000);
-    INSERT INTO keyword_category(keyword, is_product, sourcing_fit) VALUES
-      ('거대키워드',1,1), ('미세키워드',1,1), ('적정키워드',1,1);
-  `);
-  assert.deepEqual(pickKeywords(database, { limit: 10 }), ["적정키워드"]);
+  addKeyword(database, "거대키워드", { qc: 500_000 });
+  addKeyword(database, "미세키워드", { qc: 900 });
+  addKeyword(database, "적정키워드", { qc: 1_000 });
+  addKeyword(database, "클릭없음", { clicks: 0 });
+  addKeyword(database, "매물없음", { supply: 0 });
+  addKeyword(database, "수저통");
+  const result = recommendKeywords(database, { limit: 10, lane: "screen", exclude: ["수저통"] });
+  assert.deepEqual(result.rows.map((row) => row.keyword), ["적정키워드"]);
+  assert.equal(result.poolSize, 1);
   database.close();
 });
 
-test("이미 돌린 키워드는 건너뛴다", () => {
+test("🔴 큐레이션 범위 밖 시드로 수집된 키워드는 추천하지 않는다", () => {
   const database = withKeywordTables(db());
-  database.exec(`
-    INSERT INTO keyword_daily(snapshot_date, keyword, total_qc) VALUES
-      ('2026-09-01','수저통',30000), ('2026-09-01','칼꽂이',20000);
-    INSERT INTO keyword_category(keyword, is_product, sourcing_fit) VALUES ('수저통',1,1), ('칼꽂이',1,1);
-  `);
-  assert.deepEqual(pickKeywords(database, { limit: 10, exclude: ["수저통"] }), ["칼꽂이"]);
+  database.exec(`INSERT INTO seed_universe VALUES ('유아수납', '출산/유아동', '유아가구/인테리어', 0, '출산/유아동 > 유아가구/인테리어 > 유아수납/정리함')`);
+  addKeyword(database, "유아수납함", { seed: "유아수납" });
+  addKeyword(database, "시드모름", { seed: "사라진시드" });
+  addKeyword(database, "수저통");
+  const keywords = recommendKeywords(database, { limit: 10, lane: "screen" }).rows.map((row) => row.keyword);
+  assert.deepEqual(keywords, ["수저통"]);
+  database.close();
+});
+
+test("🔴 카테고리가 맞아도 키워드 자체가 인증·판매금지 품목이면 추천하지 않는다 — 시장 보정은 키워드에도 똑같이", () => {
+  const database = withKeywordTables(db());
+  database.exec(`INSERT INTO seed_universe VALUES ('강아지분유', '반려/애완용품', '강아지 사료/간식/영양제', 1, '반려/애완용품 > 강아지 사료/간식/영양제 > 분유')`);
+  addKeyword(database, "맥세이프보조배터리"); // cert-electric "보조배터리"
+  addKeyword(database, "도검"); // block-sword
+  addKeyword(database, "강아지분유", { seed: "강아지분유" }); // cert-kids "분유" — 반려 시장 ignoreRules 로 보정
+  addKeyword(database, "수저통");
+  const result = recommendKeywords(database, { limit: 10, lane: "screen" });
+  assert.deepEqual(result.rows.map((row) => row.keyword).sort(), ["강아지분유", "수저통"]);
+  assert.equal(result.totals.legalExcluded, 2, "뺀 수를 숨기지 않는다");
+  assert.ok(!pickKeywords(database, { limit: 10 }).includes("맥세이프보조배터리"));
+  database.close();
+});
+
+test("신뢰도(근거 비율) 분리 — auto 0.75 · screen 0.60 미만은 '확인 대기'로 따로 나온다", () => {
+  const database = withKeywordTables(db());
+  addKeyword(database, "근거충분"); // 93/118 = 0.79
+  addKeyword(database, "시세없음", { price: null }); // 85/118 = 0.72
+  addKeyword(database, "입찰가없음", { bid: null }); // 68/118 = 0.58
+
+  const auto = recommendKeywords(database, { limit: 10, lane: "auto" });
+  const verdict = (rows: typeof auto.rows, keyword: string) => rows.find((row) => row.keyword === keyword)?.verdict;
+  assert.equal(verdict(auto.rows, "근거충분"), "통과");
+  assert.equal(verdict(auto.rows, "시세없음"), "확인 대기");
+  assert.equal(verdict(auto.rows, "입찰가없음"), "확인 대기");
+
+  const screen = recommendKeywords(database, { limit: 10, lane: "screen" });
+  assert.equal(verdict(screen.rows, "근거충분"), "통과");
+  assert.equal(verdict(screen.rows, "시세없음"), "통과");
+  assert.equal(verdict(screen.rows, "입찰가없음"), "확인 대기");
+
+  const pending = screen.rows.find((row) => row.keyword === "입찰가없음")!;
+  assert.ok(Math.abs(pending.coverage - 68 / 118) < 1e-9, String(pending.coverage));
+  assert.match(pending.reason, /광고 클릭단가/, "무엇이 비어서 대기인지 한 줄로 말한다");
+  assert.deepEqual([pending.top, pending.mid], ["주방용품", "조리용품"]);
+  // 통과가 먼저, 확인 대기가 뒤에 온다.
+  assert.equal(screen.rows.at(-1)?.verdict, "확인 대기");
+  // 자동 초안은 통과만 쓴다.
+  assert.deepEqual(pickKeywords(database, { limit: 10 }), ["근거충분"]);
+  database.close();
+});
+
+test("점수순 + 같은 중위에서 최대 3개 — 한 분야 몰림 방지", () => {
+  const database = withKeywordTables(db());
+  database.exec(`INSERT INTO seed_universe VALUES ('캠핑', '스포츠/레져', '캠핑', 1, '스포츠/레져 > 캠핑 > 캠핑의자')`);
+  // 광고 클릭단가(가중 25)만 다르게 — 비쌀수록 돈이 도는 키워드라 위로 간다.
+  addKeyword(database, "주방1", { bid: 7_000 });
+  addKeyword(database, "주방2", { bid: 5_000 });
+  addKeyword(database, "주방3", { bid: 3_000 });
+  addKeyword(database, "주방4", { bid: 2_000 });
+  addKeyword(database, "캠핑의자", { bid: 400, seed: "캠핑" });
+  const rows = recommendKeywords(database, { limit: 10, lane: "screen" }).rows;
+  assert.deepEqual(rows.map((row) => row.keyword), ["주방1", "주방2", "주방3", "캠핑의자"]);
+  assert.ok(rows.every((row, index) => index === 0 || rows[index - 1].score >= row.score));
+  assert.deepEqual(rows.map((row) => row.mid), ["조리용품", "조리용품", "조리용품", "캠핑"]);
   database.close();
 });
 
@@ -435,8 +521,16 @@ test("🔴 같은 제목의 상품이 번호만 다르게 두 번 오면 초안�
     { no: "1", title: "캠핑한상 휴대용 접이식 테이블", price: 5_000, thumb: "https://cdn1.domeggook.com/t1.jpg" },
     { no: "2", title: "캠핑한상  휴대용 접이식 테이블 ", price: 5_000, thumb: "https://cdn1.domeggook.com/t2.jpg" },
   ];
-  const r = await runSourcing(database, { keyword: "수저통", take: 2 }, deps({
+  // 이 테스트의 목적은 중복 제목 방지다. 절대이익 게이트는 별도 테스트가 검증하므로 여기서는 끈다.
+  const r = await runSourcing(database, { keyword: "수저통", take: 2, minProfitKrw: 0 }, deps({
     searchSupply: async (_kw, market) => ({ ok: true, data: { totalCount: market === "supply" ? 2 : 0, items: market === "supply" ? (items as never[]) : [] } }),
+    searchMarket: async (_kw, title) => ({
+      ok: true,
+      data: {
+        source: "brightdata_naver",
+        items: [{ title: title ?? items[0].title, price: 12_000, link: null, reviewCount: 300, rating: 4.7 }],
+      },
+    }),
     supplyDetail: async (no) => {
       const base = await deps().supplyDetail("1", "supply");
       return base.ok ? { ok: true, data: { ...base.data, no, title: items.find((i) => i.no === no)!.title } } : base;

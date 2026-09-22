@@ -66,50 +66,45 @@ test("bidLadder — 1위 평균입찰가의 0.5/1/2배, 하한 70원", () => {
   assert.deepEqual(bidLadder(50), [70, 70, 100]);
 });
 
-test("키워드 메리트: 수요 충분 + 경쟁 여유 + 광고비율 10% 이하 = 숨은 꿀", () => {
-  const v = keywordMerit({
-    totalQc: 12_000,
-    plAvgDepth: 5,
-    compIdx: "중간",
-    bestAdRate: 0.07,
-    adCostPerOrder: 2_000,
-    baseMargin: 8_000,
-  });
+test("키워드 메리트: 수요 충분 + 경쟁 여유면 숨은 꿀", () => {
+  const v = keywordMerit({ totalQc: 12_000, plAvgDepth: 5, compIdx: "중간", bid: null });
   assert.equal(v.grade, "숨은 꿀");
 });
 
-test("키워드 메리트: 건당 광고비가 마진을 넘으면 비추", () => {
-  const v = keywordMerit({
-    totalQc: 60_000,
-    plAvgDepth: 10,
-    compIdx: "높음",
-    bestAdRate: 0.509,
-    adCostPerOrder: 50_000,
-    baseMargin: 10_000,
-  });
-  assert.equal(v.grade, "비추");
+test("키워드 메리트 입력에는 상품 마진 economics가 존재하지 않는다", () => {
+  const v = keywordMerit({ totalQc: 60_000, plAvgDepth: 10, compIdx: "높음", bid: 7_312 });
+  assert.equal(v.grade, "좋음");
+  assert.doesNotMatch(v.reasons.join(" "), /마진|손익|상품 판매가/);
 });
 
-test("키워드 메리트: 시장가 미확정이면 지어내지 않고 판정 보류", () => {
-  const v = keywordMerit({
-    totalQc: 8_000,
-    plAvgDepth: 7,
-    compIdx: "중간",
-    bestAdRate: null,
-    adCostPerOrder: null,
-    baseMargin: null,
-  });
-  assert.equal(v.grade, "판정 보류");
+test("키워드 메리트는 수요·경쟁만으로 판정한다", () => {
+  const v = keywordMerit({ totalQc: 8_000, plAvgDepth: 7, compIdx: "중간", bid: null });
+  assert.equal(v.grade, "좋음");
 });
 
 test("키워드 메리트: 수요 미달은 비추", () => {
-  const v = keywordMerit({
-    totalQc: 900,
-    plAvgDepth: 3,
-    compIdx: "낮음",
-    bestAdRate: 0.05,
-    adCostPerOrder: 500,
-    baseMargin: 5_000,
-  });
+  const v = keywordMerit({ totalQc: 900, plAvgDepth: 3, compIdx: "낮음", bid: 5_000 });
   assert.equal(v.grade, "비추");
+});
+
+test("🔴 광고 입찰가는 우리 광고비가 아니라 수익성 증거 — 중앙(1,000원) 이상이면 가점", () => {
+  // 탐색 유입선만 넘은 수요(보통)라도, 광고주가 클릭 1회에 중앙 이상을 낸다면 돈이 도는 시장이다.
+  const base = keywordMerit({ totalQc: 2_000, plAvgDepth: 7, compIdx: "중간", bid: null });
+  assert.equal(base.grade, "보통");
+  assert.match(base.reasons.join(" "), /입찰가 미확인/);
+
+  const hot = keywordMerit({ totalQc: 2_000, plAvgDepth: 7, compIdx: "중간", bid: 1_500 });
+  assert.equal(hot.grade, "좋음");
+  const line = hot.reasons.find((r) => r.startsWith("광고 클릭단가"))!;
+  assert.match(line, /클릭 1회 1,500원/);
+  assert.match(line, /광고주가 이만큼 내고 데려간다/);
+  assert.match(line, /상위 \d+%/, "실측 분포(grade.ts ANCHORS.bid)에서의 위치를 말한다");
+});
+
+test("입찰가는 가점만 — 낮아도 깎지 않고, 우리 광고비 차감·광고 적자 판정을 하지 않는다", () => {
+  const cheap = keywordMerit({ totalQc: 12_000, plAvgDepth: 5, compIdx: "중간", bid: 300 });
+  assert.equal(cheap.grade, "숨은 꿀");
+  const pricey = keywordMerit({ totalQc: 12_000, plAvgDepth: 9, compIdx: "높음", bid: 20_000 });
+  assert.equal(pricey.grade, "좋음");
+  assert.doesNotMatch([...pricey.reasons, pricey.headline].join(" "), /적자|순익|주문당 광고비/);
 });

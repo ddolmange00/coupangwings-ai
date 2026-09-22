@@ -14,49 +14,37 @@ const won = (n: number) => n.toLocaleString("ko-KR");
  */
 export default function AdSimulator({
   rows,
-  sellPrice,
-  baseMargin,
   initialCvr,
   totalQc,
   plAvgDepth,
   compIdx,
+  bid,
 }: {
   rows: CombinedPerfRow[];
-  sellPrice: number | null;
-  baseMargin: number | null;
   initialCvr: number;
   /** 수요·경쟁 신호 — 메리트 판정 입력 */
   totalQc: number;
   plAvgDepth: number;
   compIdx: string;
+  /** 클릭 1회 예상 입찰가(3위 우선, 없으면 1위) — 우리 광고비가 아니라 수익성 증거. null = 미확인 */
+  bid: number | null;
 }) {
   const [cvrPct, setCvrPct] = useState(String(Math.round(initialCvr * 1000) / 10));
   const [saved, setSaved] = useState<"idle" | "saving" | "ok" | "failed">("idle");
 
   const cvr = Number(cvrPct.replace(/[^\d.]/g, "")) / 100;
   const valid = Number.isFinite(cvr) && cvr > 0 && cvr <= 1;
+  // 키워드 단계에서는 상품 판매가·상품 마진을 넣지 않는다. 광고 데이터는 시장 센서로만 쓴다.
   const scenarios = useMemo(
-    () => adScenarios(rows, { sellPrice, baseMargin, cvr: valid ? cvr : 0 }),
-    [rows, sellPrice, baseMargin, cvr, valid],
+    () => adScenarios(rows, { sellPrice: null, baseMargin: null, cvr: valid ? cvr : 0 }),
+    [rows, cvr, valid],
   );
 
   // 판정이 주인공(대표님 2026-08-26) — 광고를 하려는 게 아니라 이 키워드가
   // 좋은 키워드인지, 숨은 꿀인지를 광고 실측 신호로 읽는다. 산식은 lib/adCost SSOT.
-  const verdict = useMemo(() => {
-    const withRate = scenarios.filter((s) => s.adRateOfRevenue != null);
-    const best =
-      withRate.length > 0
-        ? [...withRate].sort((a, b) => (a.adRateOfRevenue ?? 9) - (b.adRateOfRevenue ?? 9))[0]
-        : null;
-    return keywordMerit({
-      totalQc,
-      plAvgDepth,
-      compIdx,
-      bestAdRate: best?.adRateOfRevenue ?? null,
-      adCostPerOrder: best?.adCostPerOrder ?? null,
-      baseMargin,
-    });
-  }, [scenarios, totalQc, plAvgDepth, compIdx, baseMargin]);
+  const verdict = useMemo(() =>
+    keywordMerit({ totalQc, plAvgDepth, compIdx, bid }),
+  [totalQc, plAvgDepth, compIdx, bid]);
 
   const gradeStyle =
     verdict.grade === "숨은 꿀"
@@ -140,15 +128,13 @@ export default function AdSimulator({
       </div>
 
       <div className="mt-3 overflow-x-auto">
-        <table className="w-full min-w-[620px] text-sm">
+        <table className="w-full min-w-[480px] text-sm">
           <thead className="border-b border-neutral-200 text-left text-xs text-neutral-500 dark:border-neutral-800">
             <tr>
               <th className="py-2 pr-3 font-medium">입찰가</th>
               <th className="py-2 pr-3 text-right font-medium" title="PC+모바일 합계 · 네이버 Estimate 추정치">월 예상 클릭</th>
               <th className="py-2 pr-3 text-right font-medium">실효 CPC</th>
-              <th className="py-2 pr-3 text-right font-medium" title="클릭 한 번에 한 명이 사지 않는다 — CPC ÷ 전환율이 한 건의 광고비다">주당 광고비</th>
-              <th className="py-2 pr-3 text-right font-medium">광고포함 순익</th>
-              <th className="py-2 pr-3 text-right font-medium" title="DEFAULT_AD_RATE(통설 10%)의 실측 대체재">매출대비 광고비율</th>
+              <th className="py-2 pr-3 text-right font-medium" title="CPC ÷ 전환율. 특정 상품의 마진과는 별개인 키워드 광고시장 신호입니다">예상 주문당 광고비</th>
             </tr>
           </thead>
           <tbody>
@@ -161,25 +147,9 @@ export default function AdSimulator({
                 </td>
                 <td className="py-2 pr-3 text-right tabular-nums">
                   {s.adCostPerOrder != null ? `${won(s.adCostPerOrder)}원` : "—"}
-                </td>
-                <td
-                  className={`py-2 pr-3 text-right font-semibold tabular-nums ${
-                    s.netProfit == null
-                      ? ""
-                      : s.netProfit > 0
-                        ? "text-emerald-600 dark:text-emerald-400"
-                        : s.netProfit === 0
-                          ? "text-neutral-500"
-                          : "text-rose-600 dark:text-rose-400"
-                  }`}
-                >
-                  {s.netProfit != null ? `${s.netProfit > 0 ? "+" : ""}${won(s.netProfit)}원` : "—"}
                   {s.note && s.note.includes("미달") && (
                     <span className="ml-1 text-[10px] font-normal text-neutral-400">(입찰 미달)</span>
                   )}
-                </td>
-                <td className="py-2 pr-3 text-right tabular-nums text-neutral-500">
-                  {s.adRateOfRevenue != null ? `${(s.adRateOfRevenue * 100).toFixed(1)}%` : "—"}
                 </td>
               </tr>
             ))}
@@ -187,22 +157,9 @@ export default function AdSimulator({
         </table>
       </div>
 
-      {/* 근거 한 줄 — 통설 10%와 실측 비율이 얼마나 어긋나는지 보여준다 */}
-      {(() => {
-        const withRate = scenarios.filter((s) => s.adRateOfRevenue != null);
-        if (withRate.length === 0) return null;
-        const best = [...withRate].sort(
-          (a, b) => (a.adRateOfRevenue ?? 9) - (b.adRateOfRevenue ?? 9),
-        )[0];
-        return (
-          <p className="mt-2 rounded-lg bg-neutral-50 px-3 py-2 text-[11px] text-neutral-500 dark:bg-neutral-800/40">
-            이 키워드는 매출의 {(best.adRateOfRevenue! * 100).toFixed(1)}% 만큼 광고비를 쓰게 됩니다
-            (기존 통설 10% 가정 대비).{" "}
-            {best.adRateOfRevenue != null && best.adRateOfRevenue > 0.1 &&
-              "통설보다 비싼 시장입니다 — 무광고 판매·다른 키워드 검토가 유리할 수 있습니다."}
-          </p>
-        );
-      })()}
+      <p className="mt-2 rounded-lg bg-neutral-50 px-3 py-2 text-[11px] text-neutral-500 dark:bg-neutral-800/40">
+        이 표는 키워드의 광고 경쟁을 보는 시장 센서입니다. 특정 SKU의 판매가·원가·마진은 섞지 않습니다.
+      </p>
         </div>
       </details>
     </div>

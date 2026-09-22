@@ -95,7 +95,7 @@ function seedKeyword(
 }
 
 function fakeDeps(): SourcingPipelineDeps {
-  const supplyCounts: Record<string, number> = { good: 250, bad: 12, noprice: 250 };
+  const supplyCounts: Record<string, number> = { good: 250, bad: 12, none: 0, noprice: 250 };
   return {
     now: () => new Date("2026-08-09T01:00:00.000Z"),
     delay: async () => undefined,
@@ -151,6 +151,9 @@ function fakeDeps(): SourcingPipelineDeps {
           mallName: "market",
           productId: String(index),
           reviewCount: index === 0 ? 320 : null,
+          rating: index === 0 ? 4.8 : null,
+          categoryPath: index === 0 ? "주방용품 / 칼/도마 / 도마" : null,
+          categoryCid: index === 0 ? "50000001" : null,
         })),
       },
     }),
@@ -178,18 +181,22 @@ test("소싱 화면이 소비하는 모든 테이블을 만들고 재실행해�
   db.close();
 });
 
-test("수요 게이트 통과분만 candidate가 된다", () => {
+test("키워드 유입은 넓게 잡되 상업 신호가 없는 것은 뺀다", () => {
   const db = database();
   seedKeyword(db, "good");
+  seedKeyword(db, "explore", { qc: 1_500, depth: 3 });
   seedKeyword(db, "depth-zero", { depth: 0 });
   seedKeyword(db, "no-click", { clicks: 0 });
-  seedKeyword(db, "low-volume", { qc: 2_999 });
-  assert.equal(refreshWatchlist(db, DATE), 1);
-  const rows = (db.prepare("SELECT keyword,status FROM watchlist").all() as unknown as {
+  seedKeyword(db, "below-floor", { qc: 999 });
+  assert.equal(refreshWatchlist(db, DATE), 2);
+  const rows = (db.prepare("SELECT keyword,status FROM watchlist ORDER BY keyword").all() as unknown as {
     keyword: string;
     status: string;
   }[]).map((row) => ({ ...row }));
-  assert.deepEqual(rows, [{ keyword: "good", status: "candidate" }]);
+  assert.deepEqual(rows, [
+    { keyword: "explore", status: "candidate" },
+    { keyword: "good", status: "candidate" },
+  ]);
   db.close();
 });
 
@@ -213,9 +220,9 @@ test("이전 스냅샷에서만 통과한 미판정 후보는 다음 공급 수�
   db.close();
 });
 
-test("공급 게이트는 통과·탈락·실패를 구분하고 실패를 0건으로 만들지 않는다", async () => {
+test("공급 게이트는 통과·보류·제외·실패를 구분한다", async () => {
   const db = database();
-  for (const keyword of ["good", "bad", "error", "noprice"]) seedKeyword(db, keyword);
+  for (const keyword of ["good", "bad", "none", "error", "noprice"]) seedKeyword(db, keyword);
   refreshWatchlist(db, DATE);
   const result = await collectSupplyStage(db, DATE, fakeDeps());
   const rows = (db.prepare("SELECT keyword,status FROM watchlist ORDER BY keyword").all() as unknown as {
@@ -223,15 +230,16 @@ test("공급 게이트는 통과·탈락·실패를 구분하고 실패를 0건�
     status: string;
   }[]).map((row) => ({ ...row }));
   assert.deepEqual(rows, [
-    { keyword: "bad", status: "rejected" },
+    { keyword: "bad", status: "candidate" },
     { keyword: "error", status: "candidate" },
     { keyword: "good", status: "confirmed" },
+    { keyword: "none", status: "rejected" },
     { keyword: "noprice", status: "candidate" },
   ]);
   assert.equal(result.failed, 2);
   assert.equal(
     (db.prepare("SELECT COUNT(*) AS n FROM supply_daily").get() as { n: number }).n,
-    3,
+    4,
   );
   db.close();
 });
@@ -261,9 +269,12 @@ test("시장가·상품매칭·신호를 같은 데이터 흐름에 영속한다
   };
   assert.equal(quote.product_total, 8_432);
   const firstReview = db.prepare(
-    "SELECT review_count FROM market_item ORDER BY price LIMIT 1",
-  ).get() as { review_count: number | null };
+    "SELECT review_count,rating,category_path,category_cid FROM market_item ORDER BY price LIMIT 1",
+  ).get() as { review_count: number | null; rating:number|null; category_path:string|null; category_cid:string|null };
   assert.equal(firstReview.review_count, 320);
+  assert.equal(firstReview.rating, 4.8);
+  assert.equal(firstReview.category_path, "주방용품 / 칼/도마 / 도마");
+  assert.equal(firstReview.category_cid, "50000001");
   assert.ok(
     (db.prepare("SELECT COUNT(*) AS n FROM market_segment").get() as { n: number }).n >= 1,
   );

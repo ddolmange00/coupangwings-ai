@@ -4,6 +4,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { calcMargin, type MarginResult } from "@/lib/margin";
+import { PRODUCT_MARGIN_POLICY, minMarginRateFor } from "@/lib/sourcingPolicy";
 import { SOURCE_LABEL, type MultiSourcePayload, type SourceItem } from "@/lib/multiSource";
 import { productSimilarity } from "@/lib/productMatch";
 import type { SupplyMatchRow, SupplyMatchVerdict } from "@/lib/supplyMatchInterpretation";
@@ -147,13 +148,15 @@ function MatchBadge({ row, llmReady }: { row: SupplyMatchRow; llmReady: boolean 
   );
 }
 
-function MarginCells({ margin, verdict }: { margin: MarginResult | null; verdict: SupplyMatchVerdict }) {
+/** 최소마진은 판매 방식별(위탁 10% · 사입·해외 15%). 초록은 최소선보다 한 단계 위 — 위탁은 우선검토 15%, 사입·해외는 강한 수익 20%. */
+function MarginCells({ margin, verdict, minRate }: { margin: MarginResult | null; verdict: SupplyMatchVerdict; minRate: number }) {
   if (!margin) return <td colSpan={3} className="px-3 py-3 text-center text-[var(--text-secondary)]">계산 불가</td>;
+  const goodRate = minRate >= PRODUCT_MARGIN_POLICY.priority ? PRODUCT_MARGIN_POLICY.strong : PRODUCT_MARGIN_POLICY.priority;
   const tone = verdict === "different"
     ? "text-[var(--text-secondary)]"
-    : margin.marginRate >= 0.15
+    : margin.marginRate >= goodRate
       ? "text-[var(--status-success)]"
-      : margin.marginRate > 0
+      : margin.marginRate >= minRate
         ? "text-[var(--status-warning)]"
         : "text-[var(--status-error)]";
   const evidenceLabel = verdict === "exact" ? "동일 가능 기준" : verdict === "similar" ? "조건부 계산" : "타상품 단순 산술";
@@ -472,7 +475,7 @@ export default function ProductAnalysisWorkspace({
                       <td className="px-3 py-3"><MatchBadge row={match} llmReady={llmReady} />{index === 0 && <span className="mt-1 block max-w-48 text-xs leading-5 text-[var(--text-secondary)]">{match.reason}</span>}</td>
                       <td className="px-3 py-3 text-right font-medium tabular-nums">{won(channel.cost)}<span className="mt-1 block text-xs font-normal text-[var(--text-secondary)]">배송 {won(result.item.shippingFee)}</span></td>
                       <td className="px-3 py-3 text-right tabular-nums">{channel.moq == null ? "미확인" : `${channel.moq}개`}<span className="mt-1 block text-xs text-[var(--text-secondary)]">{won(channel.capital)}</span></td>
-                      <MarginCells margin={channel.margin} verdict={match.verdict} />
+                      <MarginCells margin={channel.margin} verdict={match.verdict} minRate={minMarginRateFor(channel.key === "dome" ? "dome" : "supply")} />
                       <td className="px-3 py-3 text-center">
                         <div className="flex min-w-28 flex-col items-stretch gap-2">
                           <a href={result.item.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-10 items-center justify-center font-medium text-[var(--accent-hover)] hover:underline">원문 ↗</a>
@@ -514,7 +517,7 @@ export default function ProductAnalysisWorkspace({
                     <td className="px-3 py-3"><MatchBadge row={match} llmReady={llmReady} /><span className="mt-1 block max-w-48 text-xs leading-5 text-[var(--text-secondary)]">{match.reason}</span></td>
                     <td className="px-3 py-3 text-right tabular-nums">{row.priceValue == null ? "미확인" : `${row.currency || ""} ${row.priceValue.toLocaleString()}`}<span className="mt-1 block text-xs text-[var(--text-secondary)]">{won(row.krw)}</span></td>
                     <td className="px-3 py-3 text-right font-medium tabular-nums">{won(row.landedKrw)}<span className="mt-1 block text-xs text-[var(--status-warning)]">{row.shippingMissing ? "해외배송비 미포함" : row.dutyLabel || "관세 확인"}</span></td>
-                    <MarginCells margin={margin} verdict={match.verdict} />
+                    <MarginCells margin={margin} verdict={match.verdict} minRate={minMarginRateFor("overseas")} />
                     <td className="px-3 py-3 text-center">{row.url ? <a href={row.url} target="_blank" rel="noopener noreferrer" className="font-medium text-[var(--accent-hover)] hover:underline">열기 ↗</a> : "—"}</td>
                   </tr>;
                 })}

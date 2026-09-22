@@ -67,6 +67,10 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
       link TEXT NOT NULL DEFAULT '',
       product_id TEXT NOT NULL DEFAULT '',
       channel TEXT NOT NULL DEFAULT '',
+      review_count INTEGER,
+      rating REAL,
+      category_path TEXT,
+      category_cid TEXT,
       PRIMARY KEY (snapshot_date, keyword, source, name)
     );
 
@@ -249,8 +253,11 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
   addColumn(db, "market_item", "link", "TEXT NOT NULL DEFAULT ''");
   addColumn(db, "market_item", "product_id", "TEXT NOT NULL DEFAULT ''");
   addColumn(db, "market_item", "channel", "TEXT NOT NULL DEFAULT ''");
-  // 리뷰 수·등록 상품수는 공급자가 줄 때만 채워진다 — 미수집은 0이 아니라 NULL(모름)로 둔다.
+  // 품질·카테고리 근거는 공급자가 줄 때만 채워진다 — 미수집은 NULL(모름)로 둔다.
   addColumn(db, "market_item", "review_count", "INTEGER");
+  addColumn(db, "market_item", "rating", "REAL");
+  addColumn(db, "market_item", "category_path", "TEXT");
+  addColumn(db, "market_item", "category_cid", "TEXT");
   addColumn(db, "market_price", "product_total", "INTEGER");
   // 상품 목록에서 내부 분석 화면으로 이동한 뒤에도 선택한 판매가·판매처·원문을 복원한다.
   // 예전 DB는 제목만 보관하므로 JSON 스냅샷 열을 가산하고, 이후 수집분부터 채운다.

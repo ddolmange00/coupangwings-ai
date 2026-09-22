@@ -224,6 +224,8 @@ const product = (over: Partial<ProductGradeInput> = {}): ProductGradeInput => ({
   matchBasis: "image",
   supplierCount: 3,
   moq: 1,
+  inventory: null,
+  returnShippingFee: null,
   pricePosition: 0.25,
   registrationBlockers: [],
   minMarginRate: 0.15,
@@ -268,6 +270,53 @@ test("상품 하한 — 매입처 0곳과 마진 미달은 등급과 무관하�
 
   const thin = productFloors(product({ marginRate: 0.03 }));
   assert.ok(thin.some((f) => !f.ok && f.reason.includes("최소")));
+});
+
+const stabilityOf = (over: Partial<ProductGradeInput>) =>
+  gradeProduct(product(over)).components.find((c) => c.key === "stability")!;
+
+test("매입 안정성 — 목록 단계(재고·반품 모름)는 0 이 아니라 평균에서 뺀다", () => {
+  // 공급처 3곳(1) · MOQ 1(1) 만 확인됐으면 1 이다. 모르는 재고를 0 으로 넣으면 2/3 으로 깎인다.
+  const listStage = stabilityOf({ inventory: null, returnShippingFee: null });
+  assert.equal(listStage.value, 1);
+  assert.match(listStage.raw, /재고 미확인/);
+  assert.match(listStage.raw, /반품비 미확인/);
+  assert.equal(gradeProduct(product({ inventory: null })).blocked, null, "모름은 품절이 아니다");
+});
+
+test("매입 안정성 — 재고가 적을수록 낮고, 곡선이 가정값임을 밝힌다", () => {
+  const thin = stabilityOf({ inventory: 5 });
+  const ample = stabilityOf({ inventory: 500 });
+  assert.ok(thin.value! < ample.value!, `재고 5개(${thin.value}) < 재고 500개(${ample.value})`);
+  assert.equal(ample.value, 1, "200개 이상이면 재고 충분도 만점");
+  // 공급처 1 · MOQ 1 · 재고 log10(5)/log10(200)
+  assert.ok(Math.abs(thin.value! - (2 + Math.log10(5) / Math.log10(200)) / 3) < 1e-9);
+  assert.match(thin.raw, /재고 5개/);
+  assert.match(thin.formula, /\[가정\] 재고 충분도/);
+});
+
+test("재고 0 은 등록 게이트다 — 품절 취소는 위탁의 최대 사고다", () => {
+  const soldOut = gradeProduct(product({ marginRate: 0.6, inventory: 0 }));
+  assert.equal(soldOut.score, 0);
+  assert.match(soldOut.blocked ?? "", /공급사 재고 0 — 품절/);
+  assert.ok(
+    productFloors(product({ inventory: 0 })).some((f) => !f.ok && /공급사 재고 0 — 품절/.test(f.reason)),
+    "하한도 같은 게이트를 본다",
+  );
+});
+
+test("매입 안정성 — 반품 1건이 개당 이익 몇 건을 지우는지로 반품 부담을 본다", () => {
+  // 개당 이익 1,000원 · 반품배송비 5,000원 → 반품 1건 = 이익 5건 → [가정] 반품률 10% 면 이익의 절반이 사라진다.
+  const heavy = stabilityOf({ marginAmount: 1_000, returnShippingFee: 5_000 });
+  const free = stabilityOf({ marginAmount: 1_000, returnShippingFee: 0 });
+  assert.match(heavy.raw, /반품 1건 = 이익 5\.0건/);
+  assert.ok(Math.abs(heavy.value! - (1 + 1 + 0.5) / 3) < 1e-9, `실제 ${heavy.value}`);
+  assert.equal(free.value, 1);
+  assert.match(heavy.formula, /\[가정\] 반품 부담/);
+
+  const loss = stabilityOf({ marginAmount: -500, returnShippingFee: 3_000 });
+  assert.ok(Math.abs(loss.value! - 2 / 3) < 1e-9, "개당 이익이 없으면 반품비를 메울 수 없다 — 0점");
+  assert.match(loss.raw, /메울 수 없음/);
 });
 
 test("모든 성분이 원본 수치·출처·산출식을 함께 낸다 — 왜 이 등급인지 화면이 설명할 수 있어야 한다", () => {

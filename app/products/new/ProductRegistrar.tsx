@@ -415,7 +415,7 @@ export default function ProductRegistrar() {
   return (
     <div className="space-y-6">
       {(targetTitle || fromSourcing) && (
-        <section aria-labelledby="registration-origin-heading" className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)] px-5">
+        <section aria-labelledby="registration-origin-heading" className="overflow-hidden border-y border-[var(--border-subtle)] bg-[var(--surface)] px-1 sm:px-2">
           <header className="border-b border-[var(--border-subtle)] py-4">
             <h2 id="registration-origin-heading" className="text-base font-semibold">
               {targetTitle ? "등록할 상품 확인" : "등록 원천상품 확인"}
@@ -448,7 +448,7 @@ export default function ProductRegistrar() {
         </section>
       )}
 
-      <section className="rounded-xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
+      <section className="border-y border-neutral-200 bg-white px-1 py-4 sm:px-2 dark:border-neutral-800 dark:bg-neutral-900">
         <div className="flex flex-wrap items-end gap-3">
           <label className="flex-1 min-w-40">
             <span className="mb-1 block text-xs font-medium text-neutral-500">등록 원천 도매상품번호</span>
@@ -554,7 +554,7 @@ export default function ProductRegistrar() {
             </div>
           )}
 
-          <section className="rounded-xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
+          <section className="border-y border-neutral-200 bg-white px-1 py-4 sm:px-2 dark:border-neutral-800 dark:bg-neutral-900">
             <h2 className="text-sm font-semibold">원본 · 마진</h2>
             <div className="mt-2 flex items-start gap-4">
               {prep.source.heroImage && isHttpUrl(prep.source.heroImage) && (
@@ -621,7 +621,7 @@ export default function ProductRegistrar() {
             ) : null}
           </section>
 
-          <section className="rounded-xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
+          <section className="border-y border-neutral-200 bg-white px-1 py-4 sm:px-2 dark:border-neutral-800 dark:bg-neutral-900">
             <div className="flex items-baseline justify-between">
               <h2 className="text-sm font-semibold">이미지에서 추출한 사양</h2>
               {prep.vision.error ? (
@@ -653,7 +653,7 @@ export default function ProductRegistrar() {
           </section>
 
           {/* ── 🔴 필수 구매옵션 (MOTA_V2 노출제한 방지) ─────────────── */}
-          <section className="rounded-xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
+          <section className="border-y border-neutral-200 bg-white px-1 py-4 sm:px-2 dark:border-neutral-800 dark:bg-neutral-900">
             <div className="flex items-baseline justify-between">
               <h2 className="text-sm font-semibold">필수 구매옵션</h2>
               <span className="text-xs text-neutral-400">
@@ -706,7 +706,7 @@ export default function ProductRegistrar() {
           </section>
 
           {/* ── 🔴 등록 법무 (P2-6) ─────────────────────────── */}
-          <section className="rounded-xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
+          <section className="border-y border-neutral-200 bg-white px-1 py-4 sm:px-2 dark:border-neutral-800 dark:bg-neutral-900">
             <h2 className="text-sm font-semibold">등록 법무 — 빠지면 등록할 수 없습니다</h2>
 
             {/* ① 위탁판매 고지 — 끌 수 없다 */}
@@ -797,7 +797,7 @@ export default function ProductRegistrar() {
           </section>
 
           {/* ── 상세페이지 편집 (미리보기 = 실전송) ─────────────── */}
-          <section className="rounded-xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
+          <section className="border-y border-neutral-200 bg-white px-1 py-4 sm:px-2 dark:border-neutral-800 dark:bg-neutral-900">
             <div className="flex items-baseline justify-between">
               <h2 className="text-sm font-semibold">상세페이지</h2>
               <span className="text-xs text-neutral-400">
@@ -892,7 +892,7 @@ export default function ProductRegistrar() {
             </div>
           </section>
 
-          <section className="rounded-xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
+          <section className="border-y border-neutral-200 bg-white px-1 py-4 sm:px-2 dark:border-neutral-800 dark:bg-neutral-900">
             <h2 className="text-sm font-semibold">등록 설정</h2>
             <div className="mt-3 flex flex-wrap items-end gap-3">
               <label className="w-40">
@@ -974,7 +974,7 @@ export default function ProductRegistrar() {
           </section>
 
           {showHtml && (
-            <section className="overflow-hidden rounded-xl border border-neutral-200 bg-white dark:border-neutral-800">
+            <section className="overflow-hidden border-y border-neutral-200 bg-white dark:border-neutral-800">
               <div className="border-b border-neutral-200 px-4 py-2 text-xs font-medium text-neutral-500 dark:border-neutral-800">
                 상세페이지 미리보기 — 이 HTML 이 그대로 전송됩니다
               </div>

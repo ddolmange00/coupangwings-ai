@@ -22,12 +22,20 @@ export const SOURCE_LABEL: Record<SourcePlatform, string> = {
 };
 
 export const SELLING_PLATFORMS: readonly SourcePlatform[] = ["naver", "coupang"];
-export const SUPPLY_PLATFORMS: readonly SourcePlatform[] = [
-  "domeggook",
+export const DOMESTIC_SUPPLY_PLATFORMS: readonly SourcePlatform[] = ["domeggook"];
+export const OVERSEAS_DISCOVERY_PLATFORMS: readonly SourcePlatform[] = [
   "1688",
   "temu",
   "aliexpress",
 ];
+export const SUPPLY_PLATFORMS: readonly SourcePlatform[] = [
+  ...DOMESTIC_SUPPLY_PLATFORMS,
+  ...OVERSEAS_DISCOVERY_PLATFORMS,
+];
+
+export function isOverseasDiscoveryPlatform(platform: SourcePlatform): boolean {
+  return OVERSEAS_DISCOVERY_PLATFORMS.includes(platform);
+}
 
 export interface SourceItem {
   id: string;

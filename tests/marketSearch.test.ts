@@ -7,6 +7,7 @@ import {
   BrightDataPilotBudget,
   CrawlThrottle,
   parseBrightDataResponse,
+  parseDanawaCategoryPath,
   parseDanawaHtml,
   parseRobotsPolicy,
   parseSerpApiResponse,
@@ -48,6 +49,8 @@ test("Bright Data raw 네이버 응답의 INITIAL_STATE를 안전하게 정규�
     lowestPrice: 129_900,
     mallName: "공식몰",
     productId: "123456",
+    categoryPath: null,
+    categoryCid: null,
     channel: "naver",
     reviewCount: null,
     rating: null,
@@ -426,3 +429,8 @@ test("JS 전용 리터럴이 JSON 파싱을 죽이지 않는다", () => {
   assert.match(item.title, /상품/);
   assert.equal(parseBrightDataResponse(html).length, 1);
 });
+
+test("네이버 상품이 실제로 준 category1~4를 categoryPath로 보존한다",()=>{const items=parseSerpApiResponse({shopping_results:[{title:"수납 선반",price:12900,category1Name:"생활/건강",category2Name:"생활용품",category3Name:"수납/정리용품"}]});assert.equal(items[0].categoryPath,"생활/건강 / 생활용품 / 수납/정리용품");});
+test("네이버 상품 링크의 cat_id를 categoryCid로 보존한다",()=>{const items=parseSerpApiResponse({shopping_results:[{title:"세탁기",price:10000,link:"https://cr3.shopping.naver.com/v2/bridge/searchGate?nv_mid=1&cat_id=50002344&query=x"}]});assert.equal(items[0].categoryCid,"50002344");});
+test("다나와 상품 상세 meta Description에서 실제 카테고리 경로를 읽는다",()=>{const html='<meta name="Description" content="생활/주방/건강,냄비/팬/조리도구,도마,도마세트, 상품명, 요약정보 : 주방용품 / 칼/도마 / 도마" />';assert.equal(parseDanawaCategoryPath(html),"주방용품 / 칼 / 도마 / 도마");});
+test("다나와 검색결과 한 번에서 category·rating·review를 같이 읽는다",()=>{const html=`<li id="productItem303" class="prod_item"><input id="productItem_categoryInfo_303" value="생활/주방_냄비/프라이팬/조리도구"><input id="min_price_303" value="12900"><p class="prod_name"><a href="https://prod.danawa.com/info/?pcode=303&cate=1">테스트 도마</a></p><span class="text__score">4.8</span><span class="text__number">123</span><dl class="prod_category_location"><dd><a><span>냄비/팬/조리도구</span> &gt; <span>도마</span></a></dd></dl></li>`;const [x]=parseDanawaHtml(html);assert.equal(x.categoryPath,"생활/주방 / 냄비/프라이팬/조리도구 / 냄비/팬/조리도구 / 도마");assert.equal(x.rating,4.8);assert.equal(x.reviewCount,123);});

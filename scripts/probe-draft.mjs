@@ -14,6 +14,7 @@ const domeApi = await import("../lib/domeggook.ts");
 const { ensureSourcingSchema } = await import("../lib/sourcingSchema.ts");
 const { llmChat } = await import("../lib/llm.ts");
 const { realProductDeps } = await import("./productDeps.mjs");
+const { PRODUCT_MARGIN_POLICY } = await import("../lib/sourcingPolicy.ts");
 
 const db = new DatabaseSync(path.join(root, "data", "sourcing.db"));
 ensureSourcingSchema(db);
@@ -30,7 +31,7 @@ console.log(`목록 ${list.data.length}건 · 상위 ${take}건으로 초안을 
 
 for (const row of list.data.slice(0, take)) {
   const [origin, no] = row.id.split(":");
-  const d = await resolveProductDetail(db, { keyword, origin, no, minMarginRate: 0.15 }, deps);
+  const d = await resolveProductDetail(db, { keyword, origin, no, minMarginRate: PRODUCT_MARGIN_POLICY.minimum }, deps);
   if (!d.ok) { console.log(`  ✗ ${row.title.slice(0, 24)} — ${d.reason}`); continue; }
 
   let imageNote = "";

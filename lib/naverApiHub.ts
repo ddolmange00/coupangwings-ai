@@ -397,7 +397,7 @@ export async function keywordFingerprint(
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-// 검색어 트렌드 (기존 계약 유지 — /api/trend-buzz 가 소비한다)
+// 검색어 트렌드 (lib/keywordResolve.ts 가 소비한다)
 // ─────────────────────────────────────────────────────────────────────────
 
 export interface TrendSeries {

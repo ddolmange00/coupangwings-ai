@@ -4,8 +4,7 @@ import { shopItems, shopItemsForProduct, type MarketResult, type ShopItem, type 
 import { classifyShopChannel } from "./priceCompare.ts";
 import { classifyMarket, type MarketRow, type ProductCandidate } from "./productResolve.ts";
 import { calcMargin, DEFAULT_CATEGORY_FEE } from "./margin.ts";
-
-const SUPPLY_MIN = 200;
+import { KEYWORD_POLICY, keywordSupplyState } from "./sourcingPolicy.ts";
 const SUPPLY_THROTTLE_MS = 400;
 const MARKET_BETWEEN_REQUESTS_MS = 120;
 const MATCH_KEYWORD_LIMIT = 40;
@@ -165,8 +164,8 @@ export function refreshWatchlist(db: DatabaseSync, snapshotDate: string): number
             seed,total_qc,pl_avg_depth,1,'candidate'
      FROM keyword_daily
      WHERE snapshot_date=@date
-       AND total_qc>=3000
-       AND pl_avg_depth BETWEEN 5 AND 10
+       AND total_qc>=${KEYWORD_POLICY.intakeMinMonthlyQc}
+       AND pl_avg_depth BETWEEN ${KEYWORD_POLICY.minAdDepth} AND ${KEYWORD_POLICY.maxAdDepth}
        AND (mobile_clk>0 OR pc_clk>0)
       ON CONFLICT(keyword) DO UPDATE SET
         reason=excluded.reason,seed=excluded.seed,base_qc=excluded.base_qc,
@@ -318,18 +317,21 @@ async function runSupplyStage(
         continue;
       }
 
-      const status = result.data.totalCount >= SUPPLY_MIN ? "confirmed" : "rejected";
+      const status = keywordSupplyState(target.base_qc, result.data.totalCount);
+      const countText = result.data.totalCount.toLocaleString("ko-KR");
       const gateNote =
         status === "confirmed"
-          ? `자동확정: 공급 ${result.data.totalCount.toLocaleString("ko-KR")}건 (${snapshotDate} supply 측정)`
-          : `공급 ${result.data.totalCount.toLocaleString("ko-KR")}건 < ${SUPPLY_MIN} — 소싱 가능한 물건 부족 (${snapshotDate} supply 측정)`;
+          ? `키워드 통과: 검색 ${target.base_qc.toLocaleString("ko-KR")}회 · 공급 ${countText}건 — 상품 후보 검증으로 진행`
+          : status === "candidate"
+            ? `확인 대기: 검색 ${target.base_qc.toLocaleString("ko-KR")}회 · 공급 ${countText}건 — 신호는 있으나 자동 통과선 미달`
+            : `키워드 제외: 공급 0건 — 현재 매입 후보를 확인하지 못함 (${snapshotDate})`;
       db.prepare(
         `UPDATE watchlist SET
            status=CASE WHEN status='starred' THEN 'starred' ELSE ? END,
            gate_note=?,gated_at=?,
            active=CASE WHEN status='starred' THEN 1 ELSE ? END
          WHERE keyword=?`,
-      ).run(status, gateNote, snapshotDate, status === "confirmed" ? 1 : 0, target.keyword);
+      ).run(status, gateNote, snapshotDate, status === "rejected" ? 0 : 1, target.keyword);
       done += 1;
       rowsWritten += 1;
       progress();
@@ -450,8 +452,8 @@ export async function collectMarketForKeyword(
   ).run(snapshotDate, keyword);
   const insertItem = db.prepare(
     `INSERT OR REPLACE INTO market_item(
-       snapshot_date,keyword,source,name,price,mall_name,link,product_id,channel,review_count
-     ) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+       snapshot_date,keyword,source,name,price,mall_name,link,product_id,channel,review_count,rating,category_path,category_cid
+     ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   );
   const tagged = items.map((item) => {
     const inferred = item.channel ?? classifyShopChannel(item);
@@ -473,6 +475,9 @@ export async function collectMarketForKeyword(
       item.productId,
       item.channel,
       item.reviewCount ?? null,
+      item.rating ?? null,
+      item.categoryPath ?? null,
+      item.categoryCid ?? null,
     );
   }
   const platformTotal =

@@ -2,6 +2,14 @@ import type { Grade } from "./grade.ts";
 import type { ProductCandidate, ProductDetail } from "./productResolve.ts";
 
 /**
+ * 상품 단계 사업 최소마진 — 판매 방식별로 다르다(대표님 2026-09-21 확정).
+ * 위탁(도매매)은 재고·초기자본이 0이라 회전으로 남기므로 10%, 사입(도매꾹)은 MOQ×단가만큼
+ * 돈과 재고가 묶이므로 15%. criteria.ts는 클라이언트 공유 파일이라 값 import 없이 유지한다.
+ */
+export const CRITERIA_MIN_MARGIN_RATE = 0.10;
+export const CRITERIA_MIN_MARGIN_RATE_DOME = 0.15;
+
+/**
  * 소싱 조건 — **자동화와 검색이 같은 계약을 쓴다.**
  *
  * 대표님 지시(2026-09-02): 자동화는 "주어진 조건에 따라 진짜 S급 상품들 최적화해서 추출",
@@ -26,8 +34,10 @@ export type EvidenceLevel =
 export type StockRisk = "낮음" | "보통" | "높음" | "미확인";
 
 export interface SourcingCriteria {
-  /** 이 아래로는 팔지 않는다. 등급의 0점 기준이자 통과 조건. */
+  /** 위탁(도매매) — 이 아래로는 팔지 않는다. 등급의 0점 기준이자 통과 조건. */
   minMarginRate: number;
+  /** 사입(도매꾹) — 같은 뜻이되 MOQ×단가만큼 자본·재고가 묶이므로 따로 둔다. */
+  minMarginRateDome: number;
   /**
    * 매입가 범위.
    * 🔴 상한이 필요한 이유(대표님 지시): "노트북 중에서도 100만원 이하는 우리가 취급할 수 있고"
@@ -63,7 +73,8 @@ export interface SourcingCriteria {
  *    그래서 화면에 그대로 노출한다.
  */
 export const AUTO_CRITERIA: SourcingCriteria = {
-  minMarginRate: 0.25,
+  minMarginRate: CRITERIA_MIN_MARGIN_RATE,
+  minMarginRateDome: CRITERIA_MIN_MARGIN_RATE_DOME,
   cost: { min: 1_000, max: 300_000 },
   maxMoq: 10,
   maxInitialCapital: 300_000,
@@ -79,7 +90,8 @@ export const AUTO_CRITERIA: SourcingCriteria = {
  * 사람이 보면서 고르므로 후보를 넓게 보여주고 판단은 사람에게 맡긴다.
  */
 export const SEARCH_CRITERIA: SourcingCriteria = {
-  minMarginRate: 0.15,
+  minMarginRate: CRITERIA_MIN_MARGIN_RATE,
+  minMarginRateDome: CRITERIA_MIN_MARGIN_RATE_DOME,
   cost: { min: null, max: null },
   maxMoq: null,
   maxInitialCapital: null,
@@ -94,8 +106,11 @@ const GRADE_ORDER: Record<Grade, number> = { A: 4, B: 3, C: 2, D: 1 };
 const RISK_ORDER: Record<StockRisk, number> = { 낮음: 1, 보통: 2, 높음: 3, 미확인: 4 };
 
 export interface CriteriaFailure {
-  /** 어느 조건에 걸렸나 — 화면이 그 칸을 짚어 보여줄 수 있게 */
-  field: keyof SourcingCriteria | "evidence" | "moq" | "capital" | "risk";
+  /**
+   * 어느 조건에 걸렸나 — 화면이 그 칸을 짚어 보여줄 수 있게.
+   * resale = 공급사 최소 재판매가(조건이 아니라 공급사 규정이라 풀 수 없다).
+   */
+  field: keyof SourcingCriteria | "evidence" | "moq" | "capital" | "risk" | "resale";
   /** 사람이 읽는 사유. 무엇이 얼마여서 걸렸는지 숫자를 담는다. */
   why: string;
 }
@@ -108,6 +123,31 @@ export interface CriteriaVerdict {
 }
 
 const won = (n: number) => n.toLocaleString("ko-KR");
+
+/** 판매 방식 이름 — 사유 문장이 어느 기준에 걸렸는지 말하게. */
+export const SALES_MODE_LABEL: Record<ProductCandidate["origin"], string> = {
+  supply: "위탁",
+  dome: "사입",
+  overseas: "해외",
+};
+
+/**
+ * 후보의 판매 방식에 맞는 최소마진.
+ * supply=위탁 → criteria.minMarginRate · dome=사입 → criteria.minMarginRateDome ·
+ * overseas=해외 → 조건 화면이 아닌 정책값. sourcingPolicy.ts 의 PRODUCT_MARGIN_POLICY.minimumOverseas 가
+ * 바로 이 CRITERIA_MIN_MARGIN_RATE_DOME 을 가리킨다 — 이 파일은 값 import 가 금지라(클라이언트 공유 ·
+ * sourcingPolicy 가 이 파일을 import 하는 순환) 상수를 직접 쓴다. 두 값이 같은지는 테스트가 지킨다.
+ */
+export function criteriaMarginFloor(
+  criteria: Pick<SourcingCriteria, "minMarginRate" | "minMarginRateDome">,
+  origin: ProductCandidate["origin"],
+): number {
+  return origin === "dome"
+    ? criteria.minMarginRateDome
+    : origin === "overseas"
+      ? CRITERIA_MIN_MARGIN_RATE_DOME
+      : criteria.minMarginRate;
+}
 
 /**
  * 후보 하나를 조건에 비춘다.
@@ -150,13 +190,16 @@ export function judge(
   }
 
   // ── 마진: 확정 마진이 있으면 그것으로, 없으면 추천가 마진으로 보되 근거 수준에서 따로 본다.
+  //    기준은 판매 방식별이다 — 위탁 10% · 사입 15%(대표님 2026-09-21). 사입은 사입 칸으로 집계한다.
   const marginRate = candidate.margin?.rate ?? candidate.suggested?.marginRate ?? null;
+  const marginFloor = criteriaMarginFloor(criteria, origin);
+  const marginField = origin === "dome" ? "minMarginRateDome" : "minMarginRate";
   if (marginRate == null) {
-    unknown.push({ field: "minMarginRate", why: "마진도 추천가도 만들지 못했습니다" });
-  } else if (marginRate < criteria.minMarginRate) {
+    unknown.push({ field: marginField, why: "마진도 추천가도 만들지 못했습니다" });
+  } else if (marginRate < marginFloor) {
     failures.push({
-      field: "minMarginRate",
-      why: `마진 ${(marginRate * 100).toFixed(1)}% — 최소 ${(criteria.minMarginRate * 100).toFixed(0)}% 미만입니다`,
+      field: marginField,
+      why: `마진 ${(marginRate * 100).toFixed(1)}% — ${SALES_MODE_LABEL[origin]} 최소 ${(marginFloor * 100).toFixed(0)}% 미만입니다`,
     });
   }
 
@@ -206,6 +249,16 @@ export function judge(
     failures.push({ field: "risk", why: `품절 위험 ${ops.stockRisk} — ${criteria.maxStockRisk}까지만 봅니다` });
   }
 
+  // ── 공급사 최소 재판매가(상세에서만 안다). 동일상품이 시장에서 그보다 싸게 팔리면
+  //    규정상 그 값에 못 올린다 — 확정 마진이 있어도 실현할 수 없는 이익이다.
+  const resaleMinimum = ops?.resaleMinimum ?? null;
+  if (resaleMinimum != null && candidate.sale && candidate.sale.price < resaleMinimum) {
+    failures.push({
+      field: "resale",
+      why: `공급사 최소 재판매가 ${won(resaleMinimum)}원 > 시장 실판매가 ${won(candidate.sale.price)}원 — 그 가격엔 못 팝니다`,
+    });
+  }
+
   // ── 등록 게이트는 조건이 아니라 사실이다. 막혀 있으면 조건과 무관하게 못 판다.
   if (detail.listing?.blockers.length) {
     failures.push({ field: "evidence", why: `등록 불가 — ${detail.listing.blockers.join(" · ")}` });
@@ -253,6 +306,8 @@ export function normalizeCriteria(raw: unknown, base: SourcingCriteria): Sourcin
     v === null ? null : typeof v === "number" && Number.isFinite(v) ? v : fallback;
   return {
     minMarginRate: Math.min(0.95, Math.max(0, num(value.minMarginRate, base.minMarginRate))),
+    // 🔴 이 필드가 생기기 전 저장분에는 없다 — 위탁 값이 아니라 사입 기본값으로 메운다.
+    minMarginRateDome: Math.min(0.95, Math.max(0, num(value.minMarginRateDome, base.minMarginRateDome))),
     cost: {
       min: nullableNum(value.cost?.min, base.cost.min),
       max: nullableNum(value.cost?.max, base.cost.max),
@@ -282,8 +337,12 @@ export function normalizeCriteria(raw: unknown, base: SourcingCriteria): Sourcin
 // ─────────────────────────────────────────────────────────────────────────
 
 export interface ExtractionResult<T> {
-  /** 조건을 전부 통과하고 근거까지 확인된 것 */
+  /** 기존 S급 lane — 동일상품 근거까지 자동 조건을 전부 통과. */
   picked: T[];
+  /** 동일상품은 없지만 strong/viable 근거로 최소마진 가격이 성립하는 신규등록 검토 후보. */
+  newListings: T[];
+  /** 표본·판매흔적이 아직 부족한 관찰 후보. 자동 상세조회/신규등록 기회 수에서 분리한다. */
+  watch: { title: string; why: string }[];
   /** 몇 건을 보고 몇 건을 열었나 — 소요와 비용의 근거 */
   scanned: number;
   opened: number;
@@ -314,18 +373,47 @@ export async function extractTopProducts<C extends ProductCandidate, D extends P
   const startedAt = now();
   const maxOpen = options.maxOpen ?? 10;
 
-  // 1단 — 목록에서 확인 가능한 조건으로 좁힌다(매입가·마진·등급·경로).
+  // 1단 — exact S급 기준을 우선한다. 다만 동일상품이 없어도 가격을 만들 수 있는 후보가
+  // minGrade 하나 때문에 상세까지 못 가는 일이 없도록 신규등록 가능성 lane 을 뒤에 보충한다.
   const first = applyCriteria(candidates, criteria);
-  const blockedBy = { ...first.blockedBy };
-  const rejected = first.rejected.map((r) => ({
+  const discoveryCriteria: SourcingCriteria = { ...criteria, evidence: "any", minGrade: null };
+  const discovery = applyCriteria(candidates, discoveryCriteria);
+  const strictIds = new Set(first.passed.map((candidate) => candidate.id));
+  const watch = discovery.passed
+    .filter((candidate) => !strictIds.has(candidate.id) && candidate.suggested?.viability === "watch")
+    .map((candidate) => ({
+      title: candidate.title,
+      why: `관찰: 유사시장 표본/판매흔적이 strong·viable 기준에 아직 부족합니다`,
+    }));
+  const opportunistic = discovery.passed.filter((candidate) => {
+    if (strictIds.has(candidate.id)) return false;
+    const viability = candidate.suggested?.viability;
+    return viability === "strong" || viability === "viable";
+  });
+  const queue = [...first.passed, ...opportunistic];
+  const queueIds = new Set(queue.map((candidate) => candidate.id));
+  const watchIds = new Set(
+    discovery.passed
+      .filter((candidate) => !strictIds.has(candidate.id) && candidate.suggested?.viability === "watch")
+      .map((candidate) => candidate.id),
+  );
+  const firstRejected = first.rejected.filter(
+    (row) => !queueIds.has(row.candidate.id) && !watchIds.has(row.candidate.id),
+  );
+  const blockedBy: Record<string, number> = {};
+  for (const row of firstRejected) {
+    for (const failure of row.verdict.failures) blockedBy[failure.field] = (blockedBy[failure.field] ?? 0) + 1;
+  }
+  const rejected = firstRejected.map((r) => ({
     title: r.candidate.title,
     why: r.verdict.failures.map((f) => f.why).join(" · "),
   }));
 
   // 2단 — 남은 것만 열어 근거까지 확인한다. 여기가 비싼 자리라 상한을 둔다.
   const picked: D[] = [];
+  const newListings: D[] = [];
   let opened = 0;
-  for (const candidate of first.passed.slice(0, maxOpen)) {
+  for (const candidate of queue.slice(0, maxOpen)) {
     const detail = await openDetail(candidate);
     opened += 1;
     if (!detail) {
@@ -337,19 +425,42 @@ export async function extractTopProducts<C extends ProductCandidate, D extends P
       picked.push(detail);
       continue;
     }
+
+    // exact/image 근거는 없더라도, 유사시장 안에서 실제 최소마진 가격을 만들 수 있으면
+    // "탈락"으로 버리지 않고 신규등록 검토 lane 으로 분리한다. exact인 척하지 않는다.
+    const viability = detail.suggested?.viability;
+    const isPricedNewListing =
+      !detail.sale &&
+      (viability === "strong" || viability === "viable");
+    if (isPricedNewListing) {
+      const newListingVerdict = judge(detail, { ...criteria, evidence: "any", minGrade: null });
+      if (newListingVerdict.pass) {
+        newListings.push(detail);
+        continue;
+      }
+    }
+
+    if (!detail.sale && viability === "watch") {
+      watch.push({
+        title: detail.title,
+        why: "관찰: 상세 확인 후에도 유사시장 표본 또는 판매흔적이 strong·viable 기준에 부족합니다",
+      });
+      continue;
+    }
+
     for (const failure of verdict.failures) {
       blockedBy[failure.field] = (blockedBy[failure.field] ?? 0) + 1;
     }
     rejected.push({ title: candidate.title, why: verdict.failures.map((f) => f.why).join(" · ") });
   }
 
-  if (first.passed.length > maxOpen) {
-    // 🔴 자른 것을 침묵하지 않는다 — 전부 본 것처럼 읽히면 안 된다.
+  if (queue.length > maxOpen) {
+    // 🔴 자른 것을 침묵하지 않는다 — exact 우선 + 신규등록 보충을 합친 큐에도 같은 상한을 둔다.
     rejected.push({
-      title: `(외 ${first.passed.length - maxOpen}건)`,
-      why: `조건은 통과했으나 한 번에 여는 상한(${maxOpen}건)에 걸려 확인하지 않았습니다`,
+      title: `(외 ${queue.length - maxOpen}건)`,
+      why: `S급/신규등록 후보였으나 한 번에 여는 상한(${maxOpen}건)에 걸려 확인하지 않았습니다`,
     });
   }
 
-  return { picked, scanned: candidates.length, opened, blockedBy, rejected, tookMs: now() - startedAt };
+  return { picked, newListings, watch, scanned: candidates.length, opened, blockedBy, rejected, tookMs: now() - startedAt };
 }

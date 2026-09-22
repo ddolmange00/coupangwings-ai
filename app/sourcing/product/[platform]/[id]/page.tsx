@@ -1,7 +1,8 @@
 import Link from "next/link";
-import { isSourcePlatform } from "@/lib/multiSource";
+import { isOverseasDiscoveryPlatform, isSourcePlatform } from "@/lib/multiSource";
 import { sourceProductSnapshot } from "@/lib/multiSourceCache";
 import ProductAnalysisWorkspace from "./ProductAnalysisWorkspace";
+import OverseasDiscoveryWorkspace from "./OverseasDiscoveryWorkspace";
 
 export const dynamic = "force-dynamic";
 
@@ -34,5 +35,8 @@ export default async function ProductAnalysisPage({
     );
   }
 
+  if (isOverseasDiscoveryPlatform(snapshot.item.platform)) {
+    return <OverseasDiscoveryWorkspace keyword={keyword} snapshot={snapshot} />;
+  }
   return <ProductAnalysisWorkspace keyword={keyword} snapshot={snapshot} />;
 }

@@ -1,38 +1,30 @@
+import { judge } from "@/lib/legalGate";
 import { loadCoupangCategoryTree } from "@/lib/sourcingCategoryTree";
+import { buildCuratedTree, CURATED_MARKETS } from "@/lib/sourcingSeeds";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-interface CategoryBranch {
-  name: string;
-  /** 중분류 — 각각 소분류 이름 목록을 갖는다(선택 단위는 이름 문자열) */
-  children: { name: string; children: string[] }[];
-}
-
 /**
- * 수집 범위 선택기용 쿠팡 카테고리 계층(대분류 → 중분류 → 소분류 이름).
- * 선택값은 이름 문자열이고, 수집 필터(filterSeedsByFocus)가 경로 부분일치로 매칭한다 —
- * 대분류를 고르면 그 가지 전체가, 중분류를 고르면 그 아래만 걸린다.
+ * 수집 시장 화면(FocusPicker)용 — 16개 큐레이션 시장 전부의 상위 > 중위 > 하위 트리, 제외 목록,
+ * 보정 목록(규칙표에 걸렸지만 ignoreRules·keep 으로 남긴 하위 — 넘긴 규칙과 사유).
+ *
+ * 켜고 끄는 것은 시장 라벨 단위(settings.sourcingFocus, 정확 일치)이고, 트리는 수집기
+ * (lib/sourcingCollector.ts runSourcingCollection)와 같은 buildCuratedTree 로 만든다 —
+ * 화면이 보여 주는 하위·제외·보정이 곧 수집 범위다. 꺼진 시장도 구조를 보여 주려고 전부 해석한다.
  */
 export async function GET() {
   try {
     const { tree, note } = await loadCoupangCategoryTree();
-    const roots: CategoryBranch[] = [];
-    for (const d1 of tree.child ?? []) {
-      if (d1.status && d1.status !== "ACTIVE") continue;
-      roots.push({
-        name: d1.name,
-        children: (d1.child ?? [])
-          .filter((d2) => !d2.status || d2.status === "ACTIVE")
-          .map((d2) => ({
-            name: d2.name,
-            children: (d2.child ?? [])
-              .filter((d3) => !d3.status || d3.status === "ACTIVE")
-              .map((d3) => d3.name),
-          })),
-      });
-    }
-    return Response.json({ ok: true, roots, note });
+    const curated = buildCuratedTree(tree, CURATED_MARKETS, judge);
+    return Response.json({
+      ok: true,
+      markets: curated.markets,
+      excluded: curated.excluded,
+      corrections: curated.corrections,
+      seedsTotal: curated.seeds.length,
+      note,
+    });
   } catch (error) {
     return Response.json({
       ok: false,

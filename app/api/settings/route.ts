@@ -7,6 +7,7 @@ import {
   writeAdCvr,
   writeLlmClassifyLimit,
 } from "@/lib/settings";
+import { resolveFocusMarkets } from "@/lib/sourcingSeeds";
 
 export const dynamic = "force-dynamic";
 
@@ -72,8 +73,13 @@ export async function POST(req: NextRequest) {
 
   if (Array.isArray(focusInput)) {
     const focus = focusInput.filter((value): value is string => typeof value === "string");
-    if (focus.length > 30) {
-      return Response.json({ ok: false, reason: "집중 수집 카테고리는 최대 30개입니다" }, { status: 400 });
+    // 켜진 시장 = CURATED_MARKETS 라벨 정확 일치. 모르는 라벨은 저장하지 않고 거절한다 — 저장했다가 수집이 무시하면 조용한 누락이다.
+    const { unknown } = resolveFocusMarkets(focus);
+    if (unknown.length) {
+      return Response.json(
+        { ok: false, reason: `알 수 없는 수집 시장입니다 — ${unknown.join(", ")}` },
+        { status: 400 },
+      );
     }
     try {
       return Response.json({ ok: true, ...writeSourcingFocus(focus) });

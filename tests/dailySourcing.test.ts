@@ -17,18 +17,27 @@ function db(): DatabaseSync {
   ensureSourcingSchema(database);
   database.exec(`
     CREATE TABLE keyword_daily (snapshot_date TEXT, keyword TEXT, total_qc INTEGER, pc_qc INTEGER DEFAULT 0, mobile_qc INTEGER DEFAULT 0,
-      pl_avg_depth REAL DEFAULT 8, mobile_clk REAL DEFAULT 10, pc_clk REAL DEFAULT 1, comp_idx TEXT DEFAULT '높음', bid1 INTEGER, bid3 INTEGER);
+      pl_avg_depth REAL DEFAULT 8, mobile_clk REAL DEFAULT 10, pc_clk REAL DEFAULT 1, comp_idx TEXT DEFAULT '높음', bid1 INTEGER, bid3 INTEGER,
+      seed TEXT DEFAULT '주방');
     CREATE TABLE keyword_category (keyword TEXT PRIMARY KEY, is_product INTEGER, sourcing_fit INTEGER, news_share REAL, adult INTEGER, cat_path TEXT);
-    CREATE TABLE seed_universe (seed TEXT PRIMARY KEY, active INTEGER, last_yield INTEGER, tries INTEGER);
+    CREATE TABLE seed_universe (seed TEXT PRIMARY KEY, cat1 TEXT, cat2 TEXT, path TEXT, active INTEGER, last_yield INTEGER, tries INTEGER);
     CREATE TABLE collect_run (run_id INTEGER PRIMARY KEY AUTOINCREMENT, tier TEXT, snapshot_date TEXT, seeds_total INTEGER, seeds_ok INTEGER, seeds_failed INTEGER, rows_written INTEGER, started_at TEXT, finished_at TEXT, error_text TEXT);
   `);
-  const ins = database.prepare("INSERT INTO keyword_daily(snapshot_date, keyword, total_qc) VALUES('2026-09-05', ?, ?)");
+  // 자동 선택(pickKeywords = recommendKeywords auto)은 근거 비율 0.75 이상만 고른다 —
+  // 입찰가·도매 매물·시세까지 갖춰야 넘는다(93/118).
+  const ins = database.prepare("INSERT INTO keyword_daily(snapshot_date, keyword, total_qc, bid3) VALUES('2026-09-05', ?, ?, 1500)");
   const cat = database.prepare("INSERT INTO keyword_category(keyword, is_product, sourcing_fit) VALUES(?, 1, 1)");
+  const supply = database.prepare("INSERT INTO supply_daily(snapshot_date, keyword, market, supply_count) VALUES('2026-09-05', ?, 'supply', 30)");
+  const price = database.prepare(
+    "INSERT INTO market_price(snapshot_date, keyword, source, sample_n, median, p25, p75, low, high) VALUES('2026-09-05', ?, 'danawa', 10, 12000, 11000, 13000, 9000, 15000)",
+  );
   for (const [k, v] of [["수저통", 12_000], ["칼꽂이", 8_000], ["도검", 20_000]] as const) {
     ins.run(k, v);
     cat.run(k);
+    supply.run(k);
+    price.run(k);
   }
-  database.prepare("INSERT INTO seed_universe VALUES('주방', 1, 50, 1)").run();
+  database.prepare("INSERT INTO seed_universe(seed, cat1, cat2, path, active, last_yield, tries) VALUES('주방', '주방용품', '조리용품', '주방용품 > 조리용품 > 조리도구', 1, 50, 1)").run();
   return database;
 }
 
@@ -73,16 +82,26 @@ test("🔴 수집 뒤 한 번에 흐른다 — 두 갈래 후보 → 초안 → 
   const database = db();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kaibra-daily-"));
   const seen: string[] = [];
-  const r = await runDailySourcing(database, deps(), { date: "2026-09-05", keywordLimit: 2, supplyFirstLimit: 3, take: 1, approvalDir: dir }, (c) => seen.push(c));
+  // keywordLimit 1 — 도검은 추천 단계에서 법무로 빠지므로 키워드-퍼스트는 수저통 한 자리, 칼꽂이는 공급-퍼스트로 온다.
+  const r = await runDailySourcing(database, deps(), { date: "2026-09-05", keywordLimit: 1, supplyFirstLimit: 3, take: 1, approvalDir: dir }, (c) => seen.push(c));
   assert.ok(r.keywordFirst.includes("수저통"), JSON.stringify(r.keywordFirst));
   assert.ok(r.supplyFirst.some((c) => c.keyword === "칼꽂이"), JSON.stringify(r.supplyFirst));
-  // 도검은 법무 차단 — 상세를 열지 않는다
-  assert.ok(r.skipped.some((s) => s.keyword === "도검" && /법무 차단/.test(s.why)), JSON.stringify(r.skipped));
+  // 도검은 키워드 자체가 법무 차단(BLOCK) — 추천 단계에서 빠져 후보·상세 어디에도 오르지 않는다
+  assert.ok(!r.keywordFirst.includes("도검"), JSON.stringify(r.keywordFirst));
+  assert.ok(!r.runs.some((run) => run.keyword === "도검"), JSON.stringify(r.runs));
   assert.ok(r.runs.length >= 2, JSON.stringify(r.runs));
   assert.ok(r.drafted >= 1);
   const pending = listDrafts(database, "ai_reviewed");
   assert.ok(pending.length >= 1, "AI 재검증을 거친 초안이 없다");
-  assert.equal(r.exported.length, pending.filter((d) => d.updatedAt.startsWith("2026-09-05")).length);
+  const localDay = (iso: string) => {
+    const d = new Date(iso);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+  assert.equal(
+    r.exported.length,
+    pending.filter((d) => localDay(d.createdAt) === "2026-09-05" || localDay(d.updatedAt) === "2026-09-05").length,
+    "생산 코드와 같은 현지 날짜 + created/updated 기준으로 비교한다",
+  );
   for (const file of r.exported) assert.equal(fs.readFileSync(file, "utf-8").split("\n")[0], "승인: 대기");
   assert.ok(seen.includes("승인 대기함 동기화") && seen.includes("승인 대기함 출력"));
 });

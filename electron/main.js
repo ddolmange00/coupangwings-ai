@@ -1,4 +1,4 @@
-// 카이브라 AI — Electron 메인 프로세스.
+// DDOL X 윙스 — Electron 메인 프로세스.
 // Next.js standalone 서버를 Electron의 Node 런타임으로 실행해 별도 Node 설치 없이 동작한다.
 const { app, BrowserWindow, shell, dialog, Menu } = require("electron");
 const { spawn, spawnSync } = require("node:child_process");
@@ -21,6 +21,16 @@ if (userDataOverride) {
   fs.mkdirSync(isolatedLogs, { recursive: true });
   app.setPath("userData", isolatedUserData);
   app.setPath("logs", isolatedLogs);
+} else {
+  // 브랜드명을 DDOL X 윙스로 바꿔도 기존 카이브라 AI 데이터/설정은 그대로 읽는다.
+  // 새 설치는 새 productName 기본 경로를 쓰고, 기존 폴더가 있는 사용자만 호환 경로를 유지한다.
+  const legacyUserData = path.join(app.getPath("appData"), "카이브라 AI");
+  if (fs.existsSync(legacyUserData)) {
+    const legacyLogs = path.join(legacyUserData, "logs");
+    fs.mkdirSync(legacyLogs, { recursive: true });
+    app.setPath("userData", legacyUserData);
+    app.setPath("logs", legacyLogs);
+  }
 }
 
 // 🔴 중복 실행 잠금. quit()은 비동기라 whenReady 가 그 사이 실행돼 창을 만들다
@@ -44,7 +54,7 @@ function runtimeRoot() {
 }
 
 function logPath() {
-  return path.join(app.getPath("logs"), "카이브라-AI.log");
+  return path.join(app.getPath("logs"), "DDOL-X-Wings.log");
 }
 
 function log(message) {
@@ -169,7 +179,7 @@ function createWindow() {
     height: 860,
     minWidth: 960,
     minHeight: 640,
-    title: "카이브라 AI",
+    title: "DDOL X 윙스",
     ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" } : {}),
     // Windows: "파일 편집 보기" 네이티브 메뉴줄이 앱 상단에 상시 노출돼 사이드바와
     // 어긋나 보였다(대표님 실측 스크린샷). 메뉴는 숨기고 Alt 키로만 연다 —
@@ -198,10 +208,10 @@ function createWindow() {
 
 function buildMenu() {
   const appMenu = {
-    label: process.platform === "darwin" ? "카이브라 AI" : "파일",
+    label: process.platform === "darwin" ? "DDOL X 윙스" : "파일",
     submenu: [
       ...(process.platform === "darwin"
-        ? [{ role: "about", label: "카이브라 AI 정보" }, { type: "separator" }]
+        ? [{ role: "about", label: "DDOL X 윙스 정보" }, { type: "separator" }]
         : []),
       { role: "quit", label: "종료" },
     ],
@@ -249,7 +259,7 @@ app.whenReady().then(async () => {
     const window = createWindow();
     await window.loadURL(
       "data:text/html;charset=utf-8," +
-        encodeURIComponent(`<html><body style="margin:0;height:100vh;display:grid;place-items:center;background:#0a0a0a;color:#e5e5e5;font-family:system-ui,sans-serif"><div style="text-align:center"><div>카이브라 <span style="color:#60a5fa">AI</span></div><div style="margin-top:10px;font-size:12px;color:#737373">시작하는 중…</div></div></body></html>`),
+        encodeURIComponent(`<html><body style="margin:0;height:100vh;display:grid;place-items:center;background:#0a0a0a;color:#e5e5e5;font-family:system-ui,sans-serif"><div style="text-align:center"><div style="font-weight:800;letter-spacing:.08em">DDOL X <span style="color:#14b8a6">윙스</span></div><div style="margin-top:10px;font-size:12px;color:#737373">시작하는 중…</div></div></body></html>`),
     );
     startServer();
     await waitForServer();

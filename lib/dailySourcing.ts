@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { approvalDir, exportDrafts, pendingDrafts, syncApprovalFolder, type SyncResult } from "./approvalQueue.ts";
 import { judge as legalJudge } from "./legalGate.ts";
 import { pickKeywords, runSourcing, type RunDeps, type RunResult } from "./sourcingRun.ts";
+import { keywordLegalBlock } from "./sourcingSeeds.ts";
 import { activeSeedsForSupplyFirst, supplyFirstKeywords, type PopularSearch } from "./supplyFirst.ts";
 
 /**
@@ -170,9 +171,13 @@ export async function runDailySourcing(
       skipped.push({ keyword: item.keyword, why: `시간 예산(${Math.round(budgetMs / 60_000)}분) 소진 — 다음 날로` });
       continue;
     }
-    // 🔴 팔 수 없는 것을 열지 않는다 — 도검·의료기기처럼 판매 자체가 막힌 키워드는 상세 조회 비용도 아깝다.
-    const legal = legalJudge({ keyword: item.keyword });
-    const block = legal.hits.find((h) => h.level === "BLOCK");
+    // 🔴 팔 수 없거나 인허가·KC가 필요한 키워드는 열지 않는다 — 상세 조회 비용도 아깝다.
+    //    키워드-퍼스트는 recommendKeywords 가 같은 게이트(시장 보정 포함)로 이미 걸렀다. 공급-퍼스트만 여기서 본다.
+    const seedPath =
+      item.via === "supply" && item.seed
+        ? ((db.prepare("SELECT path FROM seed_universe WHERE seed=?").get(item.seed) as { path: string } | undefined)?.path ?? null)
+        : null;
+    const block = item.via === "supply" ? keywordLegalBlock(item.keyword, seedPath, legalJudge) : null;
     if (block) {
       skipped.push({ keyword: item.keyword, why: `법무 차단 — ${block.label}: ${block.action}` });
       continue;

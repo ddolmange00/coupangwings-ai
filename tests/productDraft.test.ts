@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import {
   draftFrom,
   listDrafts,
+  listRegistrationDrafts,
   readDraft,
   recordReview,
   saveDraft,
@@ -168,6 +169,32 @@ test("검수 자동화가 집을 수 있게 상태별로 뽑힌다", () => {
   assert.equal(listDrafts(database, "ai_reviewed").length, 1);
   assert.equal(listDrafts(database).length, 2);
   assert.equal(readDraft(database, b.id)!.reviewNotes, "가격 여전히 타당", "사유 없이 상태만 바꾸지 않는다");
+  database.close();
+});
+
+test("상품 등록 목록에는 자동 생성 draft·AI검수·승인 초안이 모두 보인다", () => {
+  const database = db();
+  const base = draftFrom(detail(), "수저통", AT)!;
+  const drafts: ProductDraft[] = [
+    base,
+    { ...base, id: "supply:2@2026-09-03", title: "AI 검수 상품" },
+    { ...base, id: "supply:3@2026-09-03", title: "승인 상품" },
+    { ...base, id: "supply:4@2026-09-03", title: "등록 완료 상품" },
+    { ...base, id: "supply:5@2026-09-03", title: "접은 상품" },
+  ];
+  for (const draft of drafts) saveDraft(database, draft);
+  recordReview(database, drafts[1].id, "ai_reviewed", "AI 검수 완료");
+  recordReview(database, drafts[2].id, "approved", "사람 승인");
+  recordReview(database, drafts[3].id, "listed", "쿠팡 등록 완료");
+  recordReview(database, drafts[4].id, "dropped", "접음");
+
+  const visible = listRegistrationDrafts(database);
+  assert.deepEqual(
+    visible.map((d) => d.status).sort(),
+    ["ai_reviewed", "approved", "draft"].sort(),
+  );
+  assert.ok(visible.some((d) => d.id === base.id), "자동 생성 직후 draft도 등록 페이지에서 보여야 한다");
+  assert.ok(!visible.some((d) => d.status === "listed" || d.status === "dropped"), "완료/접음은 기본 등록 목록에서 뺀다");
   database.close();
 });
 

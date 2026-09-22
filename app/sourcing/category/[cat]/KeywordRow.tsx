@@ -12,8 +12,8 @@ export interface RowData {
   pl_avg_depth: number;
   status: string | null;
   gate_note: string | null;
+  /** 이 키워드 아래에서 동일상품으로 확인된 SKU 수. 키워드 마진은 존재하지 않는다. */
   match_n: number | null;
-  match_margin: number | null;
 }
 
 interface Product {
@@ -33,9 +33,9 @@ interface Product {
 }
 
 const STATUS_LABEL: Record<string, string> = {
-  confirmed: "소싱 가능",
-  rejected: "제외됨",
-  candidate: "확인 대기",
+  confirmed: "키워드 통과",
+  rejected: "키워드 제외",
+  candidate: "키워드 확인 대기",
 };
 const STATUS_TONE: Record<string, string> = {
   confirmed: "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400",
@@ -122,14 +122,8 @@ export default function KeywordRow({ row }: { row: RowData }) {
           ) : row.match_n === 0 ? (
             <span className="text-neutral-400">없음</span>
           ) : (
-            <span
-              className={
-                row.match_margin != null && row.match_margin > 0
-                  ? "text-emerald-600 dark:text-emerald-400"
-                  : "text-neutral-600 dark:text-neutral-400"
-              }
-            >
-              {won(row.match_n)}건
+            <span className="text-neutral-600 dark:text-neutral-400">
+              동일상품 {won(row.match_n)}건
             </span>
           )}
         </td>

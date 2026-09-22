@@ -9,11 +9,11 @@ export const dynamic = "force-dynamic";
 const won = (n: number) => n.toLocaleString("ko-KR");
 
 const STATUS_LABEL: Record<string, string> = {
-  confirmed: "소싱 가능",
-  starred: "★ 확정",
-  candidate: "확인 대기",
-  rejected: "공급 부족",
-  excluded: "숨김",
+  confirmed: "키워드 통과",
+  starred: "★ 키워드 확정",
+  candidate: "키워드 확인 대기",
+  rejected: "키워드 제외",
+  excluded: "키워드 숨김",
 };
 const STATUS_TONE: Record<string, string> = {
   confirmed: "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400",
@@ -50,7 +50,7 @@ export default async function TopicPage({
     <div className="space-y-6">
       <SourcingChrome
         active="keywords"
-        subtitle={`'${seed}' 안의 세부 키워드 ${rows.length}개 — 키워드를 누르면 매입가와 마진을 심사합니다`}
+        subtitle={`'${seed}' 안의 세부 키워드 ${rows.length}개 — 키워드는 수요·경쟁을 보고, 마진은 상품 SKU를 정한 뒤 계산합니다`}
       />
 
       <nav aria-label="탐색 위치" className="text-xs text-neutral-400">

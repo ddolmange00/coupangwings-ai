@@ -354,6 +354,22 @@ export function listDrafts(db: DatabaseSync, status?: DraftStatus, limit = 50): 
   return rows.map(toDraft);
 }
 
+/**
+ * 상품 등록 화면에 보여 줄 자동 생성 초안.
+ *
+ * 등록이 끝난 listed 와 사람이 접은 dropped 는 기본 등록 목록에서 제외한다.
+ * 검수 전(draft)도 숨기지 않는다 — 자동으로 상세페이지를 만들었는데 목록에 안 보이면
+ * 사용자는 저장이 안 된 것으로 오해한다. 상태를 그대로 보여주고 승인 여부는 등록 게이트가 판단한다.
+ */
+export function listRegistrationDrafts(db: DatabaseSync, limit = 100): ProductDraft[] {
+  const rows = db
+    .prepare(
+      "SELECT * FROM product_draft WHERE status IN ('draft','ai_reviewed','approved') ORDER BY updated_at DESC LIMIT ?",
+    )
+    .all(limit) as unknown as Row[];
+  return rows.map(toDraft);
+}
+
 /** 상세페이지 조각을 갈아 끼운다. 조각 단위라 전부 다시 만들 필요가 없다. */
 export function saveSections(db: DatabaseSync, id: string, sections: DraftSection[], now = new Date()): void {
   db.prepare("UPDATE product_draft SET sections_json=?, updated_at=? WHERE id=?").run(

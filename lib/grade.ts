@@ -651,6 +651,13 @@ export interface ProductGradeInput {
   supplierCount: number;
   /** 최소 주문 수량. 1이면 위탁 가능 */
   moq: number | null;
+  /**
+   * 공급사 재고 수량(도매꾹 상세). **null = 모름** — 목록 단계는 상세를 안 열었다.
+   * 🔴 모르는 것을 0 으로 넣지 않는다. 0 은 "품절"이라는 사실이고 등록 게이트가 된다.
+   */
+  inventory: number | null;
+  /** 반품배송비(원, 도매꾹 상세). null = 모름(목록 단계). */
+  returnShippingFee: number | null;
   /** 시장 판매가 분포에서 내 진입가의 백분위(0=최저가, 1=최고가) */
   pricePosition: number | null;
   /** 등록을 막는 사유. 있으면 하드 게이트 */
@@ -659,10 +666,35 @@ export interface ProductGradeInput {
   minMarginRate: number;
 }
 
+/**
+ * 공급사 재고 0 — 주문이 들어와도 보낼 물건이 없다. 위탁의 최대 사고(품절 취소)라 등록 게이트다.
+ * 상세의 listing.blockers(lib/productResolve.ts)도 이 문구를 쓴다 — 두 곳이 다른 말을 하지 않게.
+ */
+export const OUT_OF_STOCK_BLOCKER = "공급사 재고 0 — 품절";
+
+/**
+ * [가정] 이 수량 이상이면 재고 충분도 1점. 근거 실측은 없다 —
+ * 상세의 품절 위험(stockRisk) '낮음' 경계와 같은 값을 써서 두 판정이 어긋나지 않게 한다.
+ */
+export const STOCK_AMPLE_UNITS = 200;
+
+/**
+ * [가정] 판매 1건당 반품 확률. 실측 반품률이 없어 가정값이다.
+ * 반품 부담 = 이 확률로 반품이 났을 때 개당 이익 중 반품배송비로 사라지는 몫.
+ */
+export const ASSUMED_RETURN_RATE = 0.1;
+
+/** 채점·하한이 같은 게이트를 보게 — 호출부가 넘긴 사유 + 재고 0. */
+function productBlockers(input: ProductGradeInput): string[] {
+  const outOfStock = input.inventory != null && input.inventory <= 0;
+  return outOfStock && !input.registrationBlockers.includes(OUT_OF_STOCK_BLOCKER)
+    ? [...input.registrationBlockers, OUT_OF_STOCK_BLOCKER]
+    : input.registrationBlockers;
+}
+
 export function gradeProduct(input: ProductGradeInput): Scored {
-  const blocked = input.registrationBlockers.length
-    ? `등록 불가 — ${input.registrationBlockers.join(" · ")}`
-    : null;
+  const blockers = productBlockers(input);
+  const blocked = blockers.length ? `등록 불가 — ${blockers.join(" · ")}` : null;
 
   // 마진율 — 최소 기준을 0점, 그 2.5배를 만점으로 둔다(사업 조건 기준의 상대 평가).
   const marginCeil = Math.max(input.minMarginRate * 2.5, input.minMarginRate + 0.1);
@@ -680,9 +712,50 @@ export function gradeProduct(input: ProductGradeInput): Scored {
         : null;
 
   // 매입 안정성 — 공급처가 여럿이면 한 곳이 품절나도 죽지 않는다. MOQ 1이면 재고 부담 0.
+  // 🔴 재고·반품은 상세에서만 안다. 목록 단계(null)는 0 으로 세지 않고 평균에서 뺀다 —
+  //    넣으면 안 본 것이 나쁜 것으로 둔갑한다(combine 과 같은 규칙).
   const suppliers = clamp01(input.supplierCount / 3);
   const moqEase = input.moq == null ? null : input.moq <= 1 ? 1 : clamp01(1 - Math.log10(input.moq) / 2);
-  const stability = moqEase == null ? suppliers : (suppliers + moqEase) / 2;
+  // 재고 충분도 [가정] — 1개 = 0 · STOCK_AMPLE_UNITS 이상 = 1, 그 사이는 로그.
+  const stock =
+    input.inventory == null
+      ? null
+      : input.inventory <= 0
+        ? 0
+        : clamp01(Math.log10(input.inventory) / Math.log10(STOCK_AMPLE_UNITS));
+  // 반품 부담 [가정] — 반품 1건이 개당 순이익 몇 건을 지우나(반품배송비 ÷ 개당 순이익)를
+  // 가정 반품률로 기대값 환산해, 이익 중 남는 몫을 점수로 둔다.
+  const unitProfit = input.marginAmount;
+  const returnWipes =
+    input.returnShippingFee == null || unitProfit == null || unitProfit <= 0
+      ? null
+      : input.returnShippingFee / unitProfit;
+  const returnBurden =
+    input.returnShippingFee == null
+      ? null
+      : input.returnShippingFee <= 0
+        ? 1
+        : unitProfit == null
+          ? null
+          : unitProfit <= 0
+            ? 0
+            : clamp01(1 - ASSUMED_RETURN_RATE * (returnWipes ?? 0));
+  const stabilityParts = [suppliers, moqEase, stock, returnBurden].filter((v): v is number => v != null);
+  const stability = stabilityParts.reduce((sum, v) => sum + v, 0) / stabilityParts.length;
+  const stabilityRaw = [
+    `공급처 ${input.supplierCount}곳`,
+    input.moq != null ? `최소주문 ${input.moq.toLocaleString()}개` : null,
+    input.inventory == null ? "재고 미확인" : `재고 ${input.inventory.toLocaleString()}개`,
+    input.returnShippingFee == null
+      ? "반품비 미확인"
+      : input.returnShippingFee <= 0
+        ? "반품배송비 0원"
+        : returnWipes != null
+          ? `반품 1건 = 이익 ${returnWipes.toFixed(1)}건`
+          : unitProfit != null && unitProfit <= 0
+            ? `반품배송비 ${Math.round(input.returnShippingFee).toLocaleString()}원 — 개당 이익이 없어 메울 수 없음`
+            : `반품배송비 ${Math.round(input.returnShippingFee).toLocaleString()}원 — 개당 이익 미확인`,
+  ].filter((part): part is string => part != null);
 
   // 가격 경쟁력 — 최저가 경쟁은 피하고 중앙값 아래가 유리하다. 0.25 지점이 최적.
   const price =
@@ -721,9 +794,12 @@ export function gradeProduct(input: ProductGradeInput): Scored {
         label: "매입 안정성",
         value: stability,
         weight: 20,
-        raw: `공급처 ${input.supplierCount}곳${input.moq != null ? ` · 최소주문 ${input.moq.toLocaleString()}개` : ""}`,
-        source: "도매꾹·도매매·해외 매입 후보",
-        formula: "(min(공급처수÷3, 1) + MOQ 용이도) ÷ 2",
+        raw: stabilityRaw.join(" · "),
+        source: "도매꾹·도매매·해외 매입 후보 + 도매꾹 상세(재고·반품배송비)",
+        formula:
+          `min(공급처수÷3, 1) · MOQ 용이도 · 재고 충분도 · 반품 부담 중 확인된 것의 평균 — ` +
+          `[가정] 재고 충분도 = log₁₀(재고) ÷ log₁₀(${STOCK_AMPLE_UNITS}) (${STOCK_AMPLE_UNITS}개↑ = 1, 0개 = 등록 불가) · ` +
+          `[가정] 반품 부담 = 1 − 반품률 ${(ASSUMED_RETURN_RATE * 100).toFixed(0)}% × (반품배송비 ÷ 개당 순이익)`,
       },
       {
         key: "price",
@@ -744,10 +820,11 @@ export function gradeProduct(input: ProductGradeInput): Scored {
 
 /** 상품 단계의 절대 하한 — 여기서만 실제 탈락이 일어난다. */
 export function productFloors(input: ProductGradeInput): { ok: boolean; reason: string }[] {
+  const blockers = productBlockers(input);
   return [
     {
-      ok: input.registrationBlockers.length === 0,
-      reason: `등록 불가: ${input.registrationBlockers.join(" · ")}`,
+      ok: blockers.length === 0,
+      reason: `등록 불가: ${blockers.join(" · ")}`,
     },
     {
       ok: input.marginRate != null && input.marginRate >= input.minMarginRate,

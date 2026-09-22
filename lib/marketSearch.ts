@@ -51,6 +51,10 @@ export interface ShopItem {
   lowestPrice: number;
   mallName: string;
   productId: string;
+  /** 네이버 상품 링크/응답이 실제로 준 쇼핑 카테고리 cid. 미수집은 null. */
+  categoryCid?: string | null;
+  /** 네이버가 실제로 준 카테고리 경로. 미제공 공급자는 null — seed/category 추정값으로 채우지 않는다. */
+  categoryPath?: string | null;
   channel?: ShopChannel;
   /** 공급자가 줄 때만 채운다. 미수집은 0이 아니라 NULL(모름) — 신규 상품(리뷰 0)과 다른 정보다. */
   reviewCount?: number | null;
@@ -136,6 +140,15 @@ function nestedString(value: unknown, ...keys: string[]): string {
   let current: unknown = value;
   for (const key of keys) current = record(current)?.[key];
   return typeof current === "string" ? current : "";
+}
+
+function naverCategoryCid(value: Record<string, unknown>, link: string): string | null {
+  const direct = [value.category4Id, value.category3Id, value.categoryId, value.catId, value.cat_id]
+    .map((candidate) => String(candidate ?? "").trim())
+    .find((candidate) => /^\d{5,12}$/.test(candidate));
+  if (direct) return direct;
+  const decoded = decodeURIComponent(link.replace(/&amp;/g, "&"));
+  return /(?:[?&])cat_id=(\d{5,12})/i.exec(decoded)?.[1] ?? null;
 }
 
 function stableProductId(item: Pick<ShopItem, "title" | "link" | "lowestPrice">): string {
@@ -308,6 +321,9 @@ function normalizeNaverProduct(value: Record<string, unknown>): ShopItem | null 
     nestedString(images[0], "imageUrl") ||
     String(value.thumbnail ?? value.image ?? value.imageUrl ?? "");
   const productId = String(value.nvMid ?? value.productId ?? value.product_id ?? "");
+  const categoryParts=[value.category1Name,value.category2Name,value.category3Name,value.category4Name].map(cleanText).filter(Boolean);
+  const categoryPath=categoryParts.length?categoryParts.join(" / "):typeof value.category==="string"&&cleanText(value.category)?cleanText(value.category):null;
+  const categoryCid=naverCategoryCid(value,link);
   // 🔴 `??` 를 쓰면 안 된다. nestedString 은 못 찾을 때 **빈 문자열**을 주는데 그건 nullish 가
   //    아니라서 체인이 거기서 끊긴다 — 그래서 SerpApi 의 `stores`(판매처명)가 한 번도
   //    읽히지 않았다(실측 2026-09-03: mallName 이 항상 ""). 빈 값은 건너뛰어야 한다.
@@ -374,6 +390,8 @@ function normalizeNaverProduct(value: Record<string, unknown>): ShopItem | null 
     lowestPrice,
     mallName,
     productId,
+    categoryPath,
+    categoryCid,
     // 이 파서는 네이버 공급자 응답만 받는다. 링크 근거가 없을 때도 출처는 네이버다.
     channel: inferredChannel === "other" ? "naver" : inferredChannel,
     reviewCount,
@@ -454,6 +472,15 @@ export function parseDanawaHtml(html: string, limit = 40): ShopItem[] {
     const hiddenPrice = new RegExp(`id=["']min_price_${productId}["'][^>]*value=["']([0-9,]+)["']`, "i").exec(block)?.[1];
     const visiblePrice = /<p\b[^>]*class=["'][^"']*\bprice_sect\b[^"']*["'][^>]*>[\s\S]*?<strong[^>]*>([0-9,]+)<\/strong>/i.exec(block)?.[1];
     const image = /<img\b[^>]*(?:data-original|src)=["']([^"']+)["']/i.exec(block)?.[1] ?? "";
+    const hiddenCategory = new RegExp(`id=["']productItem_categoryInfo_${productId}["'][^>]*value=["']([^"']+)["']`,"i").exec(block)?.[1] ?? "";
+    const locationHtml = /<dl\b[^>]*class=["'][^"']*\bprod_category_location\b[^"']*["'][^>]*>[\s\S]*?<dd[^>]*>[\s\S]*?<a[^>]*>([\s\S]*?)<\/a>/i.exec(block)?.[1] ?? "";
+    const hiddenParts=decodeHtml(hiddenCategory).split("_").map(cleanText).filter(Boolean);
+    const location=cleanText(locationHtml).replace(/\s*>\s*/g," / ");
+    const categoryPath=[...hiddenParts,location].filter(Boolean).join(" / ") || null;
+    const rawRating=Number(/class=["'][^"']*text__score[^"']*["'][^>]*>\s*([0-9.]+)/i.exec(block)?.[1] ?? NaN);
+    const reviewToken=/class=["'][^"']*text__number[^"']*["'][^>]*>\s*([0-9,]+)/i.exec(block)?.[1];
+    const reviewCount=reviewToken?Number(reviewToken.replace(/,/g,"")):null;
+    const rating=Number.isFinite(rawRating)&&rawRating>0&&rawRating<=5?rawRating:null;
     items.push({
       title,
       link: decodeHtml(href),
@@ -461,6 +488,9 @@ export function parseDanawaHtml(html: string, limit = 40): ShopItem[] {
       lowestPrice: parsePrice(hiddenPrice ?? visiblePrice),
       mallName: "다나와 가격비교",
       productId,
+      categoryPath,
+      reviewCount:Number.isFinite(reviewCount)?reviewCount:null,
+      rating,
     });
   }
   return uniqueItems(items, limit);
@@ -668,6 +698,7 @@ export async function runMarketProviderWaterfall(
 }
 
 const danawaThrottle = new CrawlThrottle(DANAWA_MIN_CRAWL_DELAY_MS);
+const danawaCategoryCache = new Map<string,string|null>();
 let danawaRobots: Promise<MarketResult<RobotsPolicy>> | null = null;
 
 async function fetchDanawaRobots(fetchImpl: typeof fetch): Promise<MarketResult<RobotsPolicy>> {
@@ -850,6 +881,16 @@ export function parseDanawaImage(html: string): string | null {
   return url.replace(/shrink=\d+:[\d*]+/, "shrink=500:*");
 }
 
+/** 다나와 상품 페이지의 meta Description에서 실제 상품 카테고리 경로를 읽는다. */
+export function parseDanawaCategoryPath(html:string):string|null {
+  const description =
+    /<meta\s+name=["']Description["'][^>]*content=["']([^"']+)/i.exec(html)?.[1] ??
+    /<meta\s+content=["']([^"']+)["'][^>]*name=["']Description["']/i.exec(html)?.[1] ?? "";
+  const summary=/요약정보\s*:\s*(.+)$/i.exec(cleanText(description))?.[1]?.trim() ?? "";
+  if(!summary)return null;
+  return summary.split("/").map(x=>x.trim()).filter(Boolean).join(" / ") || null;
+}
+
 export function parseDanawaOffers(html: string, pcode: string): ProductOffers {
   const offers: MallOffer[] = [];
   // diff_item 하나가 판매처 하나다.
@@ -969,6 +1010,17 @@ export async function productImage(
       return null;
     }
   });
+}
+
+/** 다나와 상세의 실제 상품 카테고리. market-fit 검증에서 seed 추정보다 우선한다. */
+export async function productCategoryPath(
+  pcode:string,
+  fetchImpl:typeof fetch=fetch,
+):Promise<MarketResult<string>> {
+  if(!/^\d{4,}$/.test(pcode))return{ok:false,status:null,reason:`다나와 상품번호가 아닙니다 — "${pcode}"`};
+  if(danawaCategoryCache.has(pcode)){const cached=danawaCategoryCache.get(pcode);return cached?{ok:true,data:cached}:{ok:false,status:200,reason:"다나와 카테고리 메타 없음"};}
+  const robots=await fetchDanawaRobots(fetchImpl);if(!robots.ok)return robots;
+  return danawaThrottle.schedule(async()=>{try{const response=await fetchImpl(`https://prod.danawa.com/info/?pcode=${encodeURIComponent(pcode)}`,{headers:{"User-Agent":HONEST_USER_AGENT,"Accept-Language":"ko-KR,ko;q=0.9"},cache:"no-store",signal:AbortSignal.timeout(REQUEST_TIMEOUT_MS)});if(!response.ok)return{ok:false,status:response.status,reason:`다나와 상품 상세 조회 실패 (${response.status})`};const path=parseDanawaCategoryPath(await response.text());danawaCategoryCache.set(pcode,path);return path?{ok:true,data:path}:{ok:false,status:200,reason:"다나와 카테고리 메타 없음"};}catch(error){return{ok:false,status:null,reason:`다나와 카테고리 조회 실패 — ${reasonOf(error)}`};}});
 }
 
 /**

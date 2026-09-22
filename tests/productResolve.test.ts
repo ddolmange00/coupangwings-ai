@@ -7,6 +7,7 @@ import {
   resolveOverseas,
   classifyMarket,
   priceBand,
+  marketPriceEvidence,
   pairWithMarket,
   resolveProductDetail,
   resolveProducts,
@@ -26,6 +27,7 @@ import {
   quantityVerdict,
 } from "../lib/productMatch.ts";
 import { productSearchQueries } from "../lib/marketSearch.ts";
+import { SEARCH_CRITERIA, judge } from "../lib/criteria.ts";
 
 const DATE = "2026-09-02";
 
@@ -34,7 +36,8 @@ function db(): DatabaseSync {
   database.exec(`
     CREATE TABLE market_item (
       snapshot_date TEXT NOT NULL, keyword TEXT NOT NULL, source TEXT, name TEXT,
-      price INTEGER, mall_name TEXT, link TEXT, product_id TEXT, channel TEXT, review_count INTEGER);
+      price INTEGER, mall_name TEXT, link TEXT, product_id TEXT, channel TEXT,
+      review_count INTEGER, rating REAL, category_path TEXT, category_cid TEXT);
   `);
   return database;
 }
@@ -96,6 +99,7 @@ function detailDeps(over: Partial<ProductDetailDeps> = {}): ProductDetailDeps {
         inventory: 500,
         domeMoq: 1,
         returnShippingFee: 3_000,
+        resaleMinimum: 0,
         priceSupply: 5_900,
         priceDome: 5_500,
         priceSupplyTiers: [],
@@ -232,6 +236,13 @@ test("목록은 추천가 기준으로 등급을 매긴다 — 정밀 조회 전
   const cheap = result.data.find((r) => r.supply?.price === 3_000)!;
   const pricey = result.data.find((r) => r.supply?.price === 5_900)!;
   assert.ok(cheap.suggested!.marginRate > pricey.suggested!.marginRate, "같은 자리에 걸면 싸게 산 쪽이 더 남는다");
+  assert.equal(cheap.suggested!.marketEvidence!.source, "keyword", "동일상품이 없어도 키워드 시세를 가격 근거로 남긴다");
+  assert.equal(cheap.suggested!.marketEvidence!.sampleN, 4);
+  assert.equal(cheap.suggested!.marketEvidence!.median, 16_000, "짝수 표본도 진짜 중앙값을 쓴다");
+  assert.equal(cheap.suggested!.marketEvidence!.p75, 20_000);
+  assert.equal(cheap.suggested!.viability, "watch", "판매흔적이 없으면 확정 기회가 아니라 관찰 후보로 둔다");
+  assert.equal(cheap.suggested!.low, 15_200, "시장 중앙값 ±5% 규칙을 지킨다");
+  assert.equal(cheap.suggested!.high, 16_800, "sellPricePercentile을 ±폭으로 잘못 쓰지 않는다");
   database.close();
 });
 
@@ -318,6 +329,19 @@ test("권장가는 비슷한 상품들이 팔리는 자리(중앙값)에 맞추�
   assert.match(r!.basis, /중앙값 2,000원 자리에 겁니다/);
 });
 
+test("신규등록 가격은 유사상품의 사분위 가격대를 함께 남긴다", () => {
+  const market: MarketRow[] = [8_000, 12_000, 20_000, 30_000].map((price) => ({
+    name: "x", price, source: "danawa_live", link: null,
+  }));
+  const e = marketPriceEvidence(market);
+  assert.equal(e.sampleN, 4);
+  assert.equal(e.low, 8_000);
+  assert.equal(e.p25, 8_000);
+  assert.equal(e.median, 16_000, "짝수 표본은 가운데 두 값의 평균");
+  assert.equal(e.p75, 20_000);
+  assert.equal(e.high, 30_000);
+});
+
 test("최소 마진 하한이 폭보다 높으면 가격 경쟁이 어렵다고 말한다", () => {
   const market: MarketRow[] = [1_800, 1_900, 2_000, 2_100, 2_200].map((price) => ({
     name: "x", price, source: "danawa_live", link: null,
@@ -370,7 +394,7 @@ test("판매가는 검색 대표가가 아니라 쿠팡 실판매가를 쓴다",
           title: "모벵스턴 스텐레스 수저통 조리도구 홀더",
           thumbOriginal: "https://cdn/y.jpg", imageReusable: true, optionCount: 1,
           categoryPath: ["주방"], countryName: "중국", manufacturer: "모벵스턴", model: "",
-          inventory: 300, domeMoq: 1, returnShippingFee: 3_000,
+          inventory: 300, domeMoq: 1, returnShippingFee: 3_000, resaleMinimum: 0,
           priceSupply: 6_000, priceDome: 6_000, priceSupplyTiers: [], priceDomeTiers: [],
           shippingFee: 0, shippingBearer: "C",
         },
@@ -426,7 +450,7 @@ test("쿠팡에 안 걸린 상품은 전 판매처 최저가로 내리고 출처
           title: "모벵스턴 스텐레스 수저통",
           thumbOriginal: "https://cdn/y.jpg", imageReusable: true, optionCount: 1,
           categoryPath: ["주방"], countryName: "중국", manufacturer: "모벵스턴", model: "",
-          inventory: 300, domeMoq: 1, returnShippingFee: 3_000,
+          inventory: 300, domeMoq: 1, returnShippingFee: 3_000, resaleMinimum: 0,
           priceSupply: 6_000, priceDome: 6_000, priceSupplyTiers: [], priceDomeTiers: [],
           shippingFee: 0, shippingBearer: "C",
         },
@@ -505,7 +529,7 @@ test("이미지 사용 불가·재고 0 은 경고가 아니라 등록 게이트
         data: {
           title: "로에드 스테인레스 칼블럭", thumbOriginal: "", imageReusable: false,
           optionCount: 1, categoryPath: [], countryName: "중국", manufacturer: "", model: "",
-          inventory: 0, domeMoq: 1, returnShippingFee: 0,
+          inventory: 0, domeMoq: 1, returnShippingFee: 0, resaleMinimum: 0,
           priceSupply: 5_900, priceDome: 5_900, priceSupplyTiers: [], priceDomeTiers: [],
           shippingFee: 3_000, shippingBearer: "P",
         },
@@ -517,7 +541,125 @@ test("이미지 사용 불가·재고 0 은 경고가 아니라 등록 게이트
   const blockers = result.data.listing!.blockers;
   assert.equal(blockers.length, 3, `이미지 사용권·대표이미지·재고 — 실제: ${JSON.stringify(blockers)}`);
   assert.match(blockers[0], /이미지 외부 사용/);
+  assert.ok(blockers.includes("공급사 재고 0 — 품절"), "재고 0 은 품절 게이트다");
   assert.equal(result.data.operations?.stockRisk, "미확인");
+  // 채점도 같은 게이트를 본다 — 목록에서 좋아 보여도 상세에서 품절이면 최하위다.
+  assert.match(result.data.scored.blocked ?? "", /공급사 재고 0 — 품절/);
+  assert.equal(result.data.grade, "D");
+  assert.equal(result.data.operations?.resaleMinimum, null, "최소 재판매가 0 은 '없음'이다");
+});
+
+test("공급사 최소 재판매가는 신규등록 하한을 올리고 그 하한으로 사업성을 다시 판다", async () => {
+  const database = db();
+  const band = [
+    { title: "웰굿즈 싱크대 칼 꽂이 칼 블럭 부착식", price: 8_400, link: null },
+    { title: "키밍 싱크대 칼 꽂이 칼 블럭 걸이형", price: 9_900, link: null },
+    { title: "우일 씽크대 위생 칼집 칼 꽂이", price: 11_200, link: null },
+  ];
+  const cheap = (resaleMinimum: number) =>
+    detailDeps({
+      searchMarket: async () => ({ ok: true, data: { source: "danawa_live", items: band } }),
+      supplyDetail: async () => ({
+        ok: true,
+        data: {
+          title: "로에드 스테인레스 칼블럭 칼꽂이 칼집", thumbOriginal: "https://cdn/x.jpg", imageReusable: true,
+          optionCount: 1, categoryPath: [], countryName: "중국", manufacturer: "로에드", model: "",
+          inventory: 500, domeMoq: 1, returnShippingFee: 3_000, resaleMinimum,
+          priceSupply: 3_000, priceDome: 3_000, priceSupplyTiers: [], priceDomeTiers: [],
+          shippingFee: 0, shippingBearer: "C",
+        },
+      }),
+    });
+
+  const free = await resolveProductDetail(database, { keyword: "칼꽂이", origin: "supply", no: "1" }, cheap(0));
+  assert.ok(free.ok && free.data.suggested);
+  if (!free.ok || !free.data.suggested) return;
+  assert.ok(free.data.suggested.floor < 9_900, `마진 하한만이면 시세 안이다 — 실제 ${free.data.suggested.floor}`);
+  assert.notEqual(free.data.suggested.viability, "uncompetitive");
+
+  const bound = await resolveProductDetail(database, { keyword: "칼꽂이", origin: "supply", no: "1" }, cheap(12_000));
+  assert.ok(bound.ok && bound.data.suggested);
+  if (!bound.ok || !bound.data.suggested) return;
+  assert.equal(bound.data.operations?.resaleMinimum, 12_000);
+  assert.equal(bound.data.suggested.floor, 12_000, "하한 = max(최소마진 하한, 최소 재판매가)");
+  assert.ok(bound.data.suggested.price >= 12_000 && bound.data.suggested.low >= 12_000, "공급사 규정 아래로 권하지 않는다");
+  assert.match(bound.data.suggested.basis, /공급사 최소 재판매가 12,000원/);
+  assert.equal(bound.data.suggested.viability, "uncompetitive", "하한이 유사상품 상위 25%(9,900원)보다 비싸다");
+  database.close();
+});
+
+test("동일상품 실판매가가 공급사 최소 재판매가보다 낮으면 조건에서 떨어진다 — 그 가격엔 못 판다", async () => {
+  const database = db();
+  const result = await resolveProductDetail(database, { keyword: "칼꽂이", origin: "supply", no: "1" }, detailDeps({
+    // "네 갈래 판정" ① 과 같은 표본 — 브랜드가 같은 1건이 확정 짝, 나머지는 밴드다.
+    searchMarket: async () => ({ ok: true, data: { source: "danawa_live", items: [
+      { title: "로에드 스테인레스 칼 블럭 칼 꽂이 칼집", price: 7_920, link: null },
+      { title: "웰굿즈 싱크대 칼 꽂이 칼 블럭 부착식", price: 8_400, link: null },
+      { title: "키밍 싱크대 칼 꽂이 칼 블럭 걸이형", price: 9_900, link: null },
+      { title: "우일 씽크대 위생 칼집 칼 꽂이", price: 11_200, link: null },
+    ] } }),
+    supplyDetail: async () => ({
+      ok: true,
+      data: {
+        title: "로에드 스테인레스 칼블럭 칼꽂이 칼집", thumbOriginal: "https://cdn/x.jpg", imageReusable: true,
+        optionCount: 1, categoryPath: [], countryName: "중국", manufacturer: "로에드", model: "",
+        inventory: 500, domeMoq: 1, returnShippingFee: 3_000, resaleMinimum: 9_000,
+        priceSupply: 3_000, priceDome: 3_000, priceSupplyTiers: [], priceDomeTiers: [],
+        shippingFee: 0, shippingBearer: "C",
+      },
+    }),
+  }));
+  assert.ok(result.ok && result.data.sale, `확정 짝이어야 한다 — ${result.ok ? result.data.quadrant : result.reason}`);
+  if (!result.ok) return;
+  const v = judge(result.data, SEARCH_CRITERIA);
+  assert.equal(v.pass, false);
+  assert.ok(
+    v.failures.some((f) => /공급사 최소 재판매가 9,000원 > 시장 실판매가 7,920원/.test(f.why)),
+    JSON.stringify(v.failures),
+  );
+  database.close();
+});
+
+test("판매 방식별 최소마진 — 사입은 사입 기준으로 하한·등급을 매기고, 생략하면 위탁 기준을 따른다", async () => {
+  const database = db();
+  seedMarket(database, "칼꽂이", [
+    ["칼블럭 A", 8_000],
+    ["칼블럭 B", 12_000],
+    ["칼블럭 C", 20_000],
+    ["칼블럭 D", 30_000],
+  ]);
+  const both = deps({
+    searchSupply: async () => ({
+      ok: true,
+      data: { totalCount: 1, items: [{ no: "1", title: "로에드 스테인레스 칼블럭 칼꽂이 칼집", price: 5_900, moq: 1, shipFee: 3_000, shipBearer: "P", url: null }] },
+    }),
+  });
+  const floors = (rows: { id: string; suggested: { floor: number } | null; scored: { components: { key: string; formula: string }[] } }[]) => {
+    const supply = rows.find((r) => r.id === "supply:1")!;
+    const dome = rows.find((r) => r.id === "dome:1")!;
+    return {
+      supply: supply.suggested!.floor,
+      dome: dome.suggested!.floor,
+      domeFormula: dome.scored.components.find((c) => c.key === "margin")!.formula,
+      supplyFormula: supply.scored.components.find((c) => c.key === "margin")!.formula,
+    };
+  };
+
+  const split = await resolveProducts(database, { keyword: "칼꽂이", minMarginRate: 0.10, minMarginRateDome: 0.15 }, both);
+  assert.ok(split.ok);
+  if (!split.ok) return;
+  const s = floors(split.data);
+  assert.ok(s.dome > s.supply, `사입 15% 하한(${s.dome})이 위탁 10% 하한(${s.supply})보다 높다`);
+  assert.match(s.domeFormula, /최소 15%/);
+  assert.match(s.supplyFormula, /최소 10%/);
+
+  // 기존 호출(minMarginRate=0 으로 전부 보기)은 사입도 같은 값을 쓴다.
+  const all = await resolveProducts(database, { keyword: "칼꽂이", minMarginRate: 0 }, both);
+  assert.ok(all.ok);
+  if (!all.ok) return;
+  const a = floors(all.data);
+  assert.equal(a.dome, a.supply);
+  database.close();
 });
 
 test("5배 차이 나는 후보는 짝이 아니라 시세 밴드로 간다", async () => {
@@ -591,6 +733,12 @@ test("네 갈래 판정 — 확정 / 시세 / 미지", async () => {
   assert.ok(b.ok && b.data.band, "밴드가 채워진다");
   assert.ok(b.ok && b.data.suggested, "밴드에서 추천가가 나온다");
   assert.equal(b.ok && b.data.sale, null, "확정 짝은 없다");
+  if (b.ok && b.data.suggested) {
+    assert.equal(b.data.suggested.marketEvidence!.source, "band", "동일상품 대신 직접검색 유사상품 밴드를 우선한다");
+    assert.equal(b.data.suggested.marketEvidence!.sampleN, 3);
+    assert.equal(b.data.suggested.marketEvidence!.median, 9_900);
+    assert.equal(b.data.suggested.viability, "uncompetitive", "최소마진가가 유사상품 상위 25%보다 비싸면 내린다");
+  }
 
   // ③ 미지 — 비슷한 것조차 없다
   const c = await resolveProductDetail(database, { keyword: "칼꽂이", origin: "supply", no: "1" }, detailDeps({
@@ -642,12 +790,12 @@ test("해외 후보에 국내 시세를 붙여 기회인지 판정한다", async
   assert.equal(out[0].domestic?.entryPrice, 12_000, "국내 하위 25% 지점에 건다고 본다");
   assert.equal(out[0].domestic?.sampleN, 4);
   assert.ok(out[0].domestic!.marginRate > 0.5, `해외 3,560 → 국내 12,000 = ${(out[0].domestic!.marginRate*100).toFixed(1)}%`);
-  assert.equal(out[0].domestic?.worth, true, "최소 마진을 넘기고 배수도 현실적이면 해외 매입이 답이다");
+  assert.equal(out[0].domestic?.worth, true, "최소 마진을 넘기면 해외 신규상품 후보로 유지한다");
   // 원가를 모르는 후보는 국내 시세를 붙여도 판정할 수 없다 — 지어내지 않는다.
   assert.equal(out[1].domestic, null);
 });
 
-test("배수가 비현실적이면 '해볼 만함'이라 하지 않는다 — 다른 물건일 수 있다", async () => {
+test("가격 격차가 커도 해외 신규상품 후보는 죽이지 않고 경고만 남긴다", async () => {
   // 🔴 실사고(2026-09-02): "칼꽂이"가 Exa 번역에서 "knife sharpener"(칼갈이)로 오역돼
   //    831원짜리 숫돌이 12,370원짜리 칼꽂이 시세와 붙어 "마진 78.1% 해볼 만함"으로 나왔다.
   //    번역 오류는 여기서 못 잡지만, 비현실적인 배수는 잡아 판정을 보류할 수 있다.
@@ -666,9 +814,8 @@ test("배수가 비현실적이면 '해볼 만함'이라 하지 않는다 — �
   );
   const d = out[0].domestic!;
   assert.ok(d.ratio > 8, `국내 12,370 ÷ 해외 831 = ${d.ratio.toFixed(1)}배`);
-  assert.equal(d.implausible, true);
-  assert.equal(d.worth, false, "마진율이 높아도 배수가 비현실적이면 보류한다");
-  // 마진 자체는 지우지 않는다 — 숫자는 보여주되 판정만 보류한다.
+  assert.equal(d.implausible, true, "가격 격차가 큰 것은 경고 신호로 남긴다");
+  assert.equal(d.worth, true, "신규상품 발굴은 동일 SKU 매칭이 아니므로 가격 격차만으로 기회를 죽이지 않는다");
   assert.ok(d.marginRate > 0.5);
 });
 
@@ -937,4 +1084,28 @@ test("🔴 일반명사 세 마디짜리 제목은 유사도가 1.0 이어도 �
     matchSignal("모벵스턴 스텐레스 수저통", "모벵스턴 스텐 수저통 홀더").confidence,
     "same",
   );
+});
+
+test("네이버 nvMid를 다나와 pcode로 사용하지 않는다", async()=>{
+  const database=db();let offersCalled=false;
+  const result=await resolveProductDetail(database,{keyword:"수저통",origin:"supply",no:"9",supplyPreference:{maxMoq:null,maxInitialCapital:null,allow:{consign:true,purchase:true,overseas:false}}},detailDeps({
+    supplyDetail:async()=>({ok:true,data:{title:"모벵스턴 스텐레스 수저통 조리도구 홀더",thumbOriginal:"",imageReusable:true,optionCount:1,categoryPath:["주방"],countryName:"중국",manufacturer:"",model:"",inventory:10,domeMoq:1,returnShippingFee:3000,resaleMinimum:0,priceSupply:6000,priceDome:6000,priceSupplyTiers:[],priceDomeTiers:[],shippingFee:0,shippingBearer:"C"}}),
+    searchMarket:async()=>({ok:true,data:{source:"brightdata_naver",items:[{title:"모벵스턴 스텐 수저통 조리도구 홀더",price:9900,link:null,productId:"8899001122",reviewCount:10,rating:4.8}]}}),
+    fetchOffers:async()=>{offersCalled=true;throw new Error("Naver id must not reach Danawa offers");}
+  }));
+  assert.equal(result.ok,true);assert.equal(offersCalled,false);database.close();
+});
+
+test("리뷰 0 동일상품 등록가는 랭킹 마진이 아니라 팔린 동종 밴드로 채점한다",async()=>{
+  const database=db();const result=await resolveProductDetail(database,{keyword:"칼꽂이",origin:"supply",no:"9",supplyPreference:{maxMoq:null,maxInitialCapital:null,allow:{consign:true,purchase:true,overseas:false}}},detailDeps({
+    supplyDetail:async()=>({ok:true,data:{title:"브랜드X 스텐 칼꽂이",thumbOriginal:"",imageReusable:true,optionCount:1,categoryPath:["주방"],countryName:"중국",manufacturer:"브랜드X",model:"",inventory:100,domeMoq:1,returnShippingFee:3000,resaleMinimum:0,priceSupply:5900,priceDome:5500,priceSupplyTiers:[],priceDomeTiers:[],shippingFee:3000,shippingBearer:"P"}}),
+    searchMarket:async()=>({ok:true,data:{source:"brightdata_naver",items:[{title:"브랜드X 스텐 칼꽂이",price:20000,link:null,productId:"n1",reviewCount:0},{title:"푸코 스텐 칼꽂이",price:9000,link:null,reviewCount:100},{title:"대건 스텐 칼꽂이",price:9500,link:null,reviewCount:80},{title:"모던 스텐 칼꽂이",price:10000,link:null,reviewCount:60}]}})
+  }));assert.equal(result.ok,true);if(!result.ok)return;assert.equal(result.data.sale?.priceEvidence,"listed");assert.ok((result.data.margin?.rate??-1)>0,"등록가 자체 마진은 표시한다");const raw=result.data.scored.components.find(x=>x.key==="margin")?.raw??"";assert.match(raw,/-/);assert.equal(result.data.grade,"D");database.close();
+});
+
+test("리뷰 0 동일상품이고 팔린 동종 밴드도 없으면 등급은 모름(null)이다",async()=>{
+  const database=db();const result=await resolveProductDetail(database,{keyword:"칼꽂이",origin:"supply",no:"9",supplyPreference:{maxMoq:null,maxInitialCapital:null,allow:{consign:true,purchase:true,overseas:false}}},detailDeps({
+    supplyDetail:async()=>({ok:true,data:{title:"브랜드X 스텐 칼꽂이",thumbOriginal:"",imageReusable:true,optionCount:1,categoryPath:["주방"],countryName:"중국",manufacturer:"브랜드X",model:"",inventory:100,domeMoq:1,returnShippingFee:3000,resaleMinimum:0,priceSupply:3000,priceDome:2800,priceSupplyTiers:[],priceDomeTiers:[],shippingFee:0,shippingBearer:"C"}}),
+    searchMarket:async()=>({ok:true,data:{source:"brightdata_naver",items:[{title:"브랜드X 스텐 칼꽂이",price:20000,link:null,productId:"n1",reviewCount:0}]}}),searchMarketByKeyword:undefined
+  }));assert.equal(result.ok,true);if(!result.ok)return;assert.equal(result.data.sale?.priceEvidence,"listed");assert.ok(result.data.margin!=null);assert.equal(result.data.band,null);assert.equal(result.data.grade,null);database.close();
 });

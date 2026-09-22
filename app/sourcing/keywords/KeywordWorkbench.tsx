@@ -4,6 +4,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { DatalabCategoryContext } from "@/lib/datalabCategories";
 import type { KeywordCandidate } from "@/lib/keywordResolve";
+import type { SourceItem } from "@/lib/multiSource";
+import MultiSourceSourcing from "../[keyword]/MultiSourceSourcing";
+import ProductAnalysisDrawer from "../ProductAnalysisDrawer";
 
 /**
  * 키워드 결과 작업대 — 직접 검색·분야 드릴다운·스냅샷 목록이 **한 컴포넌트**를 쓴다.
@@ -312,6 +315,83 @@ function Metric({ label, value, fallback = "—" }: { label: string; value: stri
   );
 }
 
+export function KeywordAnalysisDrawer({
+  row,
+  onClose,
+}: {
+  row: KeywordCandidate;
+  onClose: () => void;
+}) {
+  const [product, setProduct] = useState<SourceItem | null>(null);
+
+  useEffect(() => {
+    const close = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !product) onClose();
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [onClose, product]);
+
+  return (
+    <>
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${row.keyword} 키워드 분석`}
+        className="fixed inset-y-0 right-0 z-[60] w-full overscroll-contain overflow-y-auto border-l border-[var(--border-subtle)] bg-[var(--background)] shadow-[-18px_0_50px_rgba(15,35,30,0.12)] md:max-w-[64rem]"
+      >
+        <div className="sticky top-0 z-20 flex min-h-14 items-center justify-between border-b border-[var(--border-subtle)] bg-white/95 px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur dark:bg-neutral-950/95">
+          <div className="min-w-0">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[var(--accent)]">
+              KEYWORD ANALYSIS
+            </p>
+            <p className="truncate text-xs text-[var(--text-secondary)]">
+              {[row.category?.path, row.keyword].filter(Boolean).join(" › ")}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="grid size-11 shrink-0 place-items-center border-l border-[var(--border-subtle)] text-xl text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--foreground)]"
+            aria-label="키워드 분석 닫기"
+          >
+            ×
+          </button>
+        </div>
+
+        <div className="mx-auto w-full max-w-6xl space-y-5 p-4 sm:p-6">
+          <div className="overflow-hidden border-b border-[var(--border-subtle)] bg-[var(--surface)]">
+            <Detail row={row} />
+          </div>
+
+          <div>
+            <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold">상품 모니터</h2>
+                <p className="text-[11px] text-[var(--text-secondary)]">
+                  국내 상품 후보와 해외 신규상품 후보를 같은 키워드 문맥에서 봅니다.
+                </p>
+              </div>
+              <span className="text-[10px] text-[var(--text-secondary)]">
+                해외 신규상품은 국내 동일 SKU일 필요 없음
+              </span>
+            </div>
+            <MultiSourceSourcing keyword={row.keyword} onAnalyze={setProduct} />
+          </div>
+        </div>
+      </aside>
+
+      {product && (
+        <ProductAnalysisDrawer
+          keyword={row.keyword}
+          item={product}
+          onClose={() => setProduct(null)}
+        />
+      )}
+    </>
+  );
+}
+
 /**
  * 분야 계보 네비게이터 — 뿌리부터 말단까지 타고 내려간다.
  *
@@ -433,7 +513,7 @@ export default function KeywordWorkbench({
         return;
       }
       setRows(json.rows ?? []);
-      setSelected((json.rows ?? []).find((r) => !r.scored.blocked)?.keyword ?? null);
+      setSelected(null);
       setStatus("idle");
     } catch (error) {
       if (id !== requestId.current) return;
@@ -503,8 +583,8 @@ export default function KeywordWorkbench({
         </button>
       </form>
 
-      <div className="grid items-start gap-2 xl:grid-cols-[34rem_minmax(0,1fr)]">
-        <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)]">
+      <div>
+        <div className="overflow-hidden border-y border-[var(--border-subtle)] bg-[var(--surface)]">
           <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--background)] px-2 py-1.5">
             <div className="flex gap-0.5 rounded-md bg-[var(--border-subtle)] p-0.5" role="group" aria-label="진입 경로">
               {(["list", "category", "search"] as const).map((m) => (
@@ -560,11 +640,11 @@ export default function KeywordWorkbench({
             </>
           )}
         </div>
-
-        <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)]">
-          <Detail row={current} />
-        </div>
       </div>
+
+      {current && (
+        <KeywordAnalysisDrawer row={current} onClose={() => setSelected(null)} />
+      )}
     </div>
   );
 }

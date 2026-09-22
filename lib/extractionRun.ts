@@ -31,21 +31,35 @@ export interface ExtractionProgress {
   result: ExtractionOutcome | null;
 }
 
+export interface ExtractionItem {
+  id: string;
+  title: string;
+  grade: string | null;
+  score: number;
+  cost: number | null;
+  sellPrice: number | null;
+  marginRate: number | null;
+  basis: string | null;
+  /** exact=동일상품 실판매가, new_listing=유사상품 시세 기반 신규등록가 */
+  pricingMode?: "exact" | "new_listing" | null;
+  pricingViability?: "strong" | "viable" | "watch" | "uncompetitive" | "floor_only" | null;
+  marketMedian?: number | null;
+  marketP75?: number | null;
+  marketSampleN?: number | null;
+  soldSampleN?: number | null;
+  image: string | null;
+  marketImage: string | null;
+  sellerCount: number | null;
+  url: string;
+}
+
 export interface ExtractionOutcome {
-  picked: {
-    id: string;
-    title: string;
-    grade: string | null;
-    score: number;
-    cost: number | null;
-    sellPrice: number | null;
-    marginRate: number | null;
-    basis: string | null;
-    image: string | null;
-    marketImage: string | null;
-    sellerCount: number | null;
-    url: string;
-  }[];
+  /** exact/image 근거까지 통과한 기존 S급 */
+  picked: ExtractionItem[];
+  /** 동일상품 없음 + strong/viable 유사시장 가격으로 경제성이 성립하는 신규등록 검토 lane */
+  newListings: ExtractionItem[];
+  /** 표본/판매흔적 부족으로 자동 승격하지 않는 관찰 lane */
+  watch: { title: string; why: string }[];
   blockedBy: Record<string, number>;
   rejected: { title: string; why: string }[];
   tookMs: number;

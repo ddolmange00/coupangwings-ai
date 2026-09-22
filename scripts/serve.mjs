@@ -1,6 +1,6 @@
 // 카이브라 AI 내장 서버(Next standalone)를 Electron 창 없이 :3000 에 올리고 내린다.
 //
-// 커맨드 센터 '쿠팡윙스 대시보드 켜기/끄기' 위임 경로(2026-09-05). 환경 변수는 electron/main.js
+// 커맨더센터 '쿠팡윙스 대시보드 켜기/끄기' 위임 경로(2026-09-05). 환경 변수는 electron/main.js
 // startServer 와 같은 값(HOST·PORT·KAIBRA_CONFIG_DIR·KAIBRA_DATA_DIR·크롤러 경로)을 쓴다 —
 // 앱과 이 스크립트가 같은 sourcing.db 를 보게 하려는 것이지, 별도 진실을 만들려는 것이 아니다.
 //
