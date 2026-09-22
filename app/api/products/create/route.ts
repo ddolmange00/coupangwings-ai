@@ -534,7 +534,7 @@ export async function POST(req: Request) {
     action: "product-create",
     worker,
     target: String(b.no),
-    before: { market, title, sellPrice: b.sellPrice, costPrice, shippingFee, draftId: b.draftId ?? null, requestApproval: Boolean(b.requestApproval) },
+    before: { market, title, sellPrice: b.sellPrice, costPrice, shippingFee, categoryCode: b.categoryCode, draftId: b.draftId ?? null, requestApproval: Boolean(b.requestApproval) },
   } as const;
   appendApprovalLog({ ...logBase, at: new Date().toISOString(), result: "attempt" });
 

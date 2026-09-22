@@ -38,6 +38,29 @@ export function appendApprovalLog(record: ApprovalRecord): void {
 }
 
 /**
+ * 장부 전량을 읽는다 — 운영 원장(lib/opsLedger.ts)이 "등록 상품 → 초안" 연결을 여기서 되찾는다.
+ * 🔴 깨진 줄은 건너뛰되 **몇 번째 줄이 왜 깨졌는지** issues 로 돌려준다(조용히 버리지 않는다).
+ *    파일이 없으면 아직 기록이 없는 정상 상태다. 읽기 자체가 실패하면(권한 등) 예외를 그대로 올린다.
+ */
+export function readApprovalLog(): { records: ApprovalRecord[]; issues: string[] } {
+  const file = LOG_FILE();
+  if (!fs.existsSync(file)) return { records: [], issues: [] };
+  const records: ApprovalRecord[] = [];
+  const issues: string[] = [];
+  fs.readFileSync(file, "utf-8")
+    .split("\n")
+    .forEach((line, index) => {
+      if (!line.trim()) return;
+      try {
+        records.push(JSON.parse(line) as ApprovalRecord);
+      } catch (error) {
+        issues.push(`approvals.log ${index + 1}번째 줄을 읽지 못했습니다 — ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+  return { records, issues };
+}
+
+/**
  * 시도 → 실행 → 결과 기록을 한 번에. 실패해도 기록은 남는다(조용히 삼키지 않는다).
  */
 export async function withApprovalLog<T extends { ok: boolean; reason?: string }>(

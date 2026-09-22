@@ -15,7 +15,7 @@ process.env.KAIBRA_CONFIG_DIR = root;
 process.env.KAIBRA_DATA_DIR = path.join(root, "data");
 
 const { runSourcing, pickKeywords } = await import("../lib/sourcingRun.ts");
-const { ensureSourcingSchema } = await import("../lib/sourcingSchema.ts");
+const { ensureSourcingDb } = await import("../lib/sourcingCollector.ts");
 const { realRunDeps } = await import("../lib/sourcingDeps.ts");
 
 const args = process.argv.slice(2);
@@ -25,8 +25,10 @@ const autoAt = args.indexOf("--auto");
 const autoN = autoAt >= 0 ? Number(args[autoAt + 1]) || 5 : 0;
 const given = args.filter((a, i) => !a.startsWith("--") && i !== takeAt + 1 && i !== autoAt + 1);
 
+// 수집기 초기화 — 키워드·채점 표까지 최신 열로 맞춘다(ensureSourcingSchema 포함). 화면·자동 소싱과 같은 입구다.
+// ensureSourcingDb 는 KAIBRA_DATA_DIR(위에서 지정)의 sourcing.db 를 연다 — 아래 db 와 같은 파일이다.
+ensureSourcingDb();
 const db = new DatabaseSync(path.join(root, "data", "sourcing.db"));
-ensureSourcingSchema(db);
 
 const picked = autoN ? pickKeywords(db, { limit: autoN, exclude: given }) : { keywords: given, reason: null };
 const keywords = picked.keywords;

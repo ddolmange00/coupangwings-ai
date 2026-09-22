@@ -109,6 +109,23 @@ export function parseCategoryTree(value: unknown): CoupangCategoryNode {
   throw new Error("쿠팡 카테고리 응답에 유효한 루트 노드가 없습니다");
 }
 
+/**
+ * 전시카테고리 코드 → 전체 경로(루트 제외, depth1 부터). 쿠팡 카테고리 추천 API 는 코드만 주므로
+ * 이 색인으로 "상위 > 중위 > 하위 > …" 를 만든다. 코드는 트리 안에서 유일하다(실측 2026-09-23 캐시 19,473노드 중복 0).
+ */
+export function indexCategoryPaths(root: CoupangCategoryNode): Map<string, string[]> {
+  const index = new Map<string, string[]>();
+  const walk = (node: CoupangCategoryNode, trail: string[]) => {
+    for (const child of node.child ?? []) {
+      const path = [...trail, child.name];
+      index.set(String(child.displayItemCategoryCode), path);
+      walk(child, path);
+    }
+  };
+  walk(root, []);
+  return index;
+}
+
 // ─────────────────────────────────────────────────────────────────────────
 // 큐레이션 시장 — 미리 짜둔 상위 > 중위 > 하위 3단 트리
 // ─────────────────────────────────────────────────────────────────────────
@@ -398,6 +415,12 @@ export interface CuratedTreeExclusion {
   market: string;
   path: string;
   reason: string;
+  /**
+   * policy = 팔지 않기로 한 하위(수동 제외 exclude · 규칙표 BLOCK/GATE/CERT) ·
+   * structural = 트리·시드 사정(앵커 끊김·하위 없음·시드 못 만듦 — 랩·꽃)이라 팔아도 되는 하위.
+   * 예측 카테고리 범위 판정(categoryScopeBlock)은 policy 만 막는다.
+   */
+  kind: "policy" | "structural";
 }
 
 export interface CuratedTreeCorrection {
@@ -490,9 +513,9 @@ export function buildCuratedTree(
     const tops: CuratedTop[] = [];
     const marketSeeds = new Set<string>();
     // 쿠팡 트리에는 같은 이름·경로의 노드가 코드만 달리 두 번 있는 곳이 있다(예: 욕실용품 > 샤워/세면대/수전).
-    const exclude = (path: string, reason: string) => {
+    const exclude = (path: string, reason: string, kind: CuratedTreeExclusion["kind"]) => {
       if (!excluded.some((item) => item.market === market.label && item.path === path)) {
-        excluded.push({ market: market.label, path, reason });
+        excluded.push({ market: market.label, path, reason, kind });
       }
     };
 
@@ -500,7 +523,7 @@ export function buildCuratedTree(
       const path = segments.join(" > ");
       const name = segments.at(-1) ?? "";
       const manual = market.exclude.find((entry) => underPath(path, entry.path));
-      if (manual) return exclude(path, manual.reason);
+      if (manual) return exclude(path, manual.reason, "policy");
 
       const verdict = judgeFn({ keyword: name, categoryPath: [name] });
       if (verdict.reason) {
@@ -516,7 +539,7 @@ export function buildCuratedTree(
           const ignoredRules = market.ignoreRules.filter((rule) => hits.some((h) => h.id === rule.ruleId));
           const remaining = hits.filter((h) => !ignoredRules.some((rule) => rule.ruleId === h.id));
           // hits 는 심각도순이다(legalGate.judge) — 남은 것 중 첫 번째가 가장 무겁다.
-          if (remaining.length) return exclude(path, describeHits([remaining[0]]));
+          if (remaining.length) return exclude(path, describeHits([remaining[0]]), "policy");
           correction = {
             market: market.label,
             path,
@@ -539,7 +562,7 @@ export function buildCuratedTree(
       const seeds = expandCategorySeed(name, context)
         .map((seed) => (overridden?.has(seed) ? prefixContext(seed, context) : seed))
         .filter((seed) => seed.length >= 2);
-      if (seeds.length === 0) return exclude(path, "검색 시드를 만들 수 없음 — 이름이 2글자 미만");
+      if (seeds.length === 0) return exclude(path, "검색 시드를 만들 수 없음 — 이름이 2글자 미만", "structural");
 
       let top = tops.find((t) => t.name === topName);
       if (!top) tops.push((top = { name: topName, mids: [] }));
@@ -578,7 +601,7 @@ export function buildCuratedTree(
         node = next;
       }
       if (broken) {
-        exclude(anchor, broken);
+        exclude(anchor, broken, "structural");
         continue;
       }
 
@@ -591,7 +614,7 @@ export function buildCuratedTree(
         const midSegments = segments.length === 1 ? [...segments, mid.name] : segments;
         const leaves = (mid.child ?? []).filter(isActive);
         if (leaves.length === 0) {
-          exclude(midSegments.join(" > "), "하위(depth3) 카테고리가 없음");
+          exclude(midSegments.join(" > "), "하위(depth3) 카테고리가 없음", "structural");
           continue;
         }
         for (const leaf of leaves) place([...midSegments, leaf.name]);
@@ -609,6 +632,37 @@ export function buildCuratedTree(
   }
 
   return { markets: trees, seeds: [...bySeed.values()], excluded, corrections };
+}
+
+/**
+ * **실제 카테고리 범위 판정** — 쿠팡 카테고리 추천 API 가 준 경로가 켜진 큐레이션 시장 안에 있는가.
+ *
+ * 키워드의 상위·중위는 원래 "그 키워드를 발견한 수집 시드"의 계보였다. 네이버 연관어 수집 특성상 계보가
+ * 어긋난다(실측 2026-09-23: 층간소음매트·돗자리 → 자동차용품 › 매트/시트/쿠션, 현관문도어락 → 차량용디지털기기).
+ * 예측 경로가 나오면 트리와 **같은 잣대**(앵커·제외 하위)로 다시 본다.
+ *
+ * - 켜진 시장 앵커 어디에도 안 들어가면 큐레이션 밖. 단 발굴 시드가 사용자 추가(customSeed)면 막지 않는다 —
+ *   사용자 시드는 원래 큐레이션에 빠진 상품군을 보강하려고 넣는 것이다(mergeCustomSeeds).
+ * - 앵커 안이어도 그 시장이 **팔지 않기로 뺀 하위**(excluded 중 kind=policy — 법무·조사 근거)면 막는다.
+ *   여러 시장이 겹치면(문구/오피스 ⊃ 포장/파티용품) 한 시장이라도 받아 주면 범위 안이다 — 트리가 시드를 만드는 규칙과 같다.
+ *
+ * @param excluded buildCuratedTree(같은 markets).excluded
+ * @returns 막을 사유 한 줄, 범위 안이면 null
+ */
+export function categoryScopeBlock(
+  path: string,
+  markets: CuratedMarket[],
+  excluded: CuratedTreeExclusion[],
+  customSeed: boolean,
+): string | null {
+  const covering = markets.filter((market) => market.anchors.some((anchor) => underPath(path, anchor)));
+  if (covering.length === 0) return customSeed ? null : `실제 카테고리 ${path} — 큐레이션 밖`;
+  const blocks = covering.map((market) =>
+    excluded.find((item) => item.kind === "policy" && item.market === market.label && underPath(path, item.path)),
+  );
+  const [block] = blocks;
+  if (!block || blocks.some((item) => !item)) return null;
+  return `실제 카테고리가 제외 하위(${block.path} — ${block.reason})`;
 }
 
 /** 사용자 입력은 큐레이션 시드를 대체하지 않고 빠진 상품군을 보강한다. */

@@ -8,6 +8,7 @@ import type { SourceItem } from "@/lib/multiSource";
 import MultiSourceSourcing from "../[keyword]/MultiSourceSourcing";
 import ProductAnalysisDrawer from "../ProductAnalysisDrawer";
 import KeywordTable, { type KeywordTableRow } from "../KeywordTable";
+import { lineageLabel } from "@/lib/lineageLabel";
 
 /**
  * 키워드 결과 작업대 — 직접 검색·분야 드릴다운·스냅샷 목록이 **한 컴포넌트**를 쓴다.
@@ -88,7 +89,8 @@ function GradeChip({ grade, score }: { grade: string | null; score?: number }) {
 
 /**
  * 검색·분야·목록 결과 → 공용 키워드 표의 행(../KeywordTable).
- * 상위·중위는 저장된 계보(category.path)에서 읽는다 — 추천 화면과 같은 열을 보여주기 위해서다.
+ * 상위·중위는 category.path(쿠팡 판정 → 수집 계보, lib/db.ts keywordLineageSql)에서 읽는다 — 추천·카테고리 화면과 같은 소속.
+ * 채점이 법무·범위로 뺀 키워드(row.exclusion)는 추천·카테고리 화면처럼 "제외"와 그 사유로 보인다.
  */
 function toTableRow(row: KeywordCandidate): KeywordTableRow {
   const path = row.category?.path?.split(" > ").map((part) => part.trim()).filter(Boolean) ?? [];
@@ -96,13 +98,14 @@ function toTableRow(row: KeywordCandidate): KeywordTableRow {
     keyword: row.keyword,
     top: path[0] ?? null,
     mid: path[1] ?? null,
+    categorySource: lineageLabel(row.category?.source),
     monthlyQc: row.evidence.monthlyQc,
     supplyCount: row.evidence.supplyCount,
     coverage: row.scored.evidence.coverage,
     score: row.score,
     grade: row.grade,
-    lane: row.scored.blocked ? "제외" : null,
-    reason: row.scored.blocked ?? row.action ?? null,
+    lane: row.scored.blocked || row.exclusion ? "제외" : null,
+    reason: row.scored.blocked ?? row.exclusion?.reason ?? row.action ?? null,
   };
 }
 

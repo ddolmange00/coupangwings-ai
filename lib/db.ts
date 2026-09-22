@@ -2,6 +2,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dataPath } from "./paths.ts";
+import { LINEAGE_SOURCE_LABEL } from "./lineageLabel.ts";
 import { KEYWORD_POLICY } from "./sourcingPolicy.ts";
 
 // ⚠️ 파이프라인(scripts/pipeline.py)이 쓰는 저장소와 **반드시 같아야 한다.**
@@ -142,6 +143,44 @@ function latestSnapshot(db: DB): string | null {
     d: string | null;
   };
   return r?.d ?? null;
+}
+
+/** 소속 출처 → 화면 말은 lib/lineageLabel.ts 가 SSOT 다(화면 컴포넌트도 같은 말을 쓴다). */
+export { LINEAGE_SOURCE_LABEL } from "./lineageLabel.ts";
+
+/**
+ * 🔴 **키워드 소속(상위·중위) 한 기준** — 추천·키워드 검색·카테고리 세 화면이 이 식 하나를 쓴다
+ *    (대표님: "화면통일 매우 중요"). 화면마다 다른 표를 읽던 동안 층간소음매트가 카테고리 화면에서는
+ *    "자동차용품 › 매트/시트/쿠션" 구역에, 같은 줄의 상위 칸에는 "생활용품"으로 나왔다.
+ *
+ *   ① 쿠팡 카테고리 추천(keyword_category_predict status=ok — 상위·중위가 있는 2단계 이상만 ok 로 적힌다)
+ *   ② 키워드를 발견한 수집 시드의 큐레이션 계보(seed_universe.cat1·cat2·path). 사용자 추가 시드는 계보가 없다(null).
+ *
+ * LLM 분류(keyword_category.cat1·cat2·cat_path)는 소속에 쓰지 않는다 — 세탁세제→"김치통" 처럼 틀렸다(lib/sourcingRun.ts).
+ * 추천의 keyword_score.top/mid_category 는 이 규칙을 수집 끝에 굳힌 값이다(lib/sourcingCollector.ts applyPredictedCategories).
+ * 예측 표가 아직 없으면(수집 전 DB) 예측이 한 건도 없는 것이라 ②만 쓴다.
+ *
+ * @param kd keyword_daily 별칭(keyword·seed 열을 가진 행)
+ * @returns joins(FROM … 뒤에 붙일 LEFT JOIN, 별칭 lp·ls) · top · mid · path · source(SQL 식)
+ */
+export function keywordLineageSql(
+  db: DatabaseSync,
+  kd: string,
+): { joins: string; top: string; mid: string; path: string; source: string } {
+  const seedJoin = `LEFT JOIN seed_universe ls ON ls.seed = ${kd}.seed`;
+  const seedPath = "CASE WHEN ls.cat1 IS NOT NULL THEN ls.path END";
+  const seedSource = "CASE WHEN ls.cat1 IS NOT NULL THEN 'seed' END";
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='keyword_category_predict'").get()) {
+    return { joins: seedJoin, top: "ls.cat1", mid: "ls.cat2", path: seedPath, source: seedSource };
+  }
+  const predicted = "lp.keyword IS NOT NULL";
+  return {
+    joins: `LEFT JOIN keyword_category_predict lp ON lp.keyword = ${kd}.keyword AND lp.status = 'ok' ${seedJoin}`,
+    top: `CASE WHEN ${predicted} THEN lp.top_category ELSE ls.cat1 END`,
+    mid: `CASE WHEN ${predicted} THEN lp.mid_category ELSE ls.cat2 END`,
+    path: `CASE WHEN ${predicted} THEN lp.category_path ELSE ${seedPath} END`,
+    source: `CASE WHEN ${predicted} THEN 'coupang-predict' ELSE ${seedSource} END`,
+  };
 }
 
 export function dbStatus():
@@ -762,7 +801,7 @@ export interface CategoryReport {
   classified: number;
   /** 최신 스냅샷의 전체 키워드 수 */
   totalKeywords: number;
-  /** 범위 안에서의 seed/llm 분류 출처별 건수 */
+  /** 범위 안에서 소속을 정한 출처별 건수 — 쿠팡 판정 / 수집 계보(keywordLineageSql) */
   bySource: Record<string, number>;
   /** product_match 를 못 읽은 사유. null 이면 matched 수치가 유효하다 */
   matchReason: string | null;
@@ -785,20 +824,25 @@ const NO_CAT2 = "(중분류 없음)";
 export const REPORT_SCOPE_LABEL = `월 ${KEYWORD_POLICY.intakeMinMonthlyQc.toLocaleString("ko-KR")}회 이상 · 광고 클릭이 있는 탐색 키워드`;
 const SCOPE_SQL = `k.total_qc >= ${KEYWORD_POLICY.intakeMinMonthlyQc} AND (k.pc_clk > 0 OR k.mobile_clk > 0)`;
 
-/** cat1 × cat2 집계 + 대표 키워드. keyword_category 가 없으면 사유를 돌려준다. */
+/**
+ * 상위 × 중위 집계 + 대표 키워드. 소속은 keywordLineageSql(쿠팡 판정 → 수집 계보) — 목록(categoryKeywords)과 같은 식이라
+ * 카드 숫자와 목록 수가 어긋나지 않는다. 계보가 없는 키워드(사용자 추가 시드, 예측 전)는 카드에 들어가지 않는다.
+ */
 export function categoryReport(): DbResult<CategoryReport> {
   return withDb((db) => {
     const snap = latestSnapshot(db);
     const hasWatch = tableExists(db, "watchlist");
     const watchJoin = hasWatch ? "LEFT JOIN watchlist w ON w.keyword = k.keyword" : "";
     const confirmedExpr = hasWatch ? "w.status='confirmed'" : "0";
+    const lin = keywordLineageSql(db, "k");
 
     // ⚠️ 반드시 keyword_daily 를 주 테이블로 둔다 — idx_date_qc(snapshot_date,total_qc)
-    //    범위 스캔 후 keyword_category PK 를 찍는 순서라야 빠르다(실측: 반대 순서 24초).
+    //    범위 스캔 후 keyword_category·계보 표 PK 를 찍는 순서라야 빠르다(실측: 반대 순서 24초).
+    //    keyword_category 는 비상품 필터(is_product·sourcing_fit)에만 쓴다 — 소속은 계보 식이 정한다.
     const agg = db
       .prepare(
-        `SELECT c.cat1 AS c1,
-                COALESCE(NULLIF(TRIM(c.cat2),''), @nocat2) AS c2,
+        `SELECT ${lin.top} AS c1,
+                COALESCE(NULLIF(TRIM(${lin.mid}),''), @nocat2) AS c2,
                 COUNT(*) AS n,
                 SUM(COALESCE(k.total_qc,0)) AS qc,
                 SUM(CASE WHEN ${confirmedExpr} THEN 1 ELSE 0 END) AS confirmed,
@@ -807,10 +851,11 @@ export function categoryReport(): DbResult<CategoryReport> {
                 SUM(CASE WHEN k.pl_avg_depth BETWEEN 5 AND 7 THEN 1 ELSE 0 END) AS room,
                 AVG(COALESCE(k.pl_avg_depth,0)) AS depth
          FROM keyword_daily k
-         JOIN keyword_category c ON c.keyword = k.keyword
+         LEFT JOIN keyword_category c ON c.keyword = k.keyword
+         ${lin.joins}
          ${watchJoin}
          WHERE k.snapshot_date = @snap AND ${SCOPE_SQL}
-           AND TRIM(COALESCE(c.cat1,'')) <> ''${productFilter(db, "c")}
+           AND ${lin.top} IS NOT NULL${productFilter(db, "c")}
          GROUP BY 1, 2`,
       )
       .all({ snap, nocat2: NO_CAT2 }) as {
@@ -827,12 +872,13 @@ export function categoryReport(): DbResult<CategoryReport> {
     const tops = db
       .prepare(
         `SELECT c1, keyword, total_qc FROM (
-           SELECT c.cat1 AS c1, k.keyword AS keyword, k.total_qc AS total_qc,
-                  ROW_NUMBER() OVER (PARTITION BY c.cat1 ORDER BY k.total_qc DESC) AS rn
+           SELECT ${lin.top} AS c1, k.keyword AS keyword, k.total_qc AS total_qc,
+                  ROW_NUMBER() OVER (PARTITION BY ${lin.top} ORDER BY k.total_qc DESC) AS rn
            FROM keyword_daily k
-           JOIN keyword_category c ON c.keyword = k.keyword
+           LEFT JOIN keyword_category c ON c.keyword = k.keyword
+           ${lin.joins}
            WHERE k.snapshot_date = @snap AND ${SCOPE_SQL}
-             AND TRIM(COALESCE(c.cat1,'')) <> ''${productFilter(db, "c")}
+             AND ${lin.top} IS NOT NULL${productFilter(db, "c")}
          ) WHERE rn <= 5`,
       )
       .all({ snap }) as { c1: string; keyword: string; total_qc: number }[];
@@ -843,17 +889,19 @@ export function categoryReport(): DbResult<CategoryReport> {
     const matchMap = new Map<string, number>();
     if (tableExists(db, "product_match")) {
       try {
+        // 소속은 카드와 같은 계보 식 — 계보는 최신 스냅샷의 발굴 시드에서 읽으므로 그 스냅샷에 있는 키워드만 센다.
         const rows = db
           .prepare(
-            `SELECT c.cat1 AS c1,
-                    COALESCE(NULLIF(TRIM(c.cat2),''), @nocat2) AS c2,
+            `SELECT ${lin.top} AS c1,
+                    COALESCE(NULLIF(TRIM(${lin.mid}),''), @nocat2) AS c2,
                     COUNT(*) AS n
              FROM product_match pm
-             JOIN keyword_category c ON c.keyword = pm.keyword
-             WHERE pm.verdict = 'matched'
+             JOIN keyword_daily k ON k.keyword = pm.keyword AND k.snapshot_date = @snap
+             ${lin.joins}
+             WHERE pm.verdict = 'matched' AND ${lin.top} IS NOT NULL
              GROUP BY 1, 2`,
           )
-          .all({ nocat2: NO_CAT2 }) as { c1: string; c2: string; n: number }[];
+          .all({ snap, nocat2: NO_CAT2 }) as { c1: string; c2: string; n: number }[];
         for (const r of rows) matchMap.set(`${r.c1}\u001F${r.c2}`, r.n);
         matchReason = null;
       } catch (e) {
@@ -913,17 +961,18 @@ export function categoryReport(): DbResult<CategoryReport> {
         .get(snap) as { n: number }
     ).n;
     // 출처는 **화면에 오른 키워드 기준**으로 센다 — 전수 스캔(380k)을 피하면서
-    // "지금 보고 있는 숫자가 얼마나 믿을 만한가"에 답한다.
+    // "지금 보고 있는 소속이 쿠팡 판정인지 수집 계보인지"에 답한다.
     const srcRows = db
       .prepare(
-        `SELECT COALESCE(c.source,'(미상)') AS s, COUNT(*) AS n
+        `SELECT ${lin.source} AS s, COUNT(*) AS n
          FROM keyword_daily k
-         JOIN keyword_category c ON c.keyword = k.keyword
+         LEFT JOIN keyword_category c ON c.keyword = k.keyword
+         ${lin.joins}
          WHERE k.snapshot_date = @snap AND ${SCOPE_SQL}
-           AND TRIM(COALESCE(c.cat1,'')) <> ''${productFilter(db, "c")}
+           AND ${lin.top} IS NOT NULL${productFilter(db, "c")}
          GROUP BY 1`,
       )
-      .all({ snap }) as { s: string; n: number }[];
+      .all({ snap }) as { s: "coupang-predict" | "seed"; n: number }[];
 
     // 🔴 정렬도 기회 강도 순 — 검색량 큰 순은 "팔 수 있나"와 무관하다(대표님 2026-08-03).
     //    유력 후보 → 매칭 기회 → 검색량 순으로 tie-break.
@@ -938,7 +987,7 @@ export function categoryReport(): DbResult<CategoryReport> {
       inScope: groups.reduce((n, g) => n + g.keywords, 0),
       classified,
       totalKeywords,
-      bySource: Object.fromEntries(srcRows.map((r) => [r.s, r.n])),
+      bySource: Object.fromEntries(srcRows.map((r) => [LINEAGE_SOURCE_LABEL[r.s], r.n])),
       matchReason,
     };
   });
@@ -946,10 +995,12 @@ export function categoryReport(): DbResult<CategoryReport> {
 
 export interface CategoryKeywordRow {
   keyword: string;
+  /** 중위 — keywordLineageSql(쿠팡 판정 → 수집 계보). 목록의 구역이자 표의 중위 칸 */
   cat2: string | null;
+  /** 소속 경로 전체 — 쿠팡 판정 경로 또는 발굴 시드의 큐레이션 경로 */
   cat_path: string | null;
-  source: string | null;
-  confidence: number | null;
+  /** 소속 출처 */
+  source: "coupang-predict" | "seed";
   total_qc: number;
   pl_avg_depth: number;
   comp_idx: string;
@@ -969,6 +1020,9 @@ export interface KeywordScoreRow {
   supplyCount: number | null;
   legalBlocked: boolean;
   blockedReason: string | null;
+  /** 쿠팡 예측 카테고리가 켜진 큐레이션 밖이거나 제외 하위 — 추천과 같은 규칙으로 제외 */
+  scopeBlocked: boolean;
+  scopeReason: string | null;
 }
 
 /**
@@ -982,9 +1036,14 @@ export function keywordScores(keywords: string[]): DbResult<Record<string, Keywo
     const snap = (db.prepare("SELECT MAX(snapshot_date) AS d FROM keyword_score").get() as { d?: string } | undefined)?.d;
     if (!snap) return {};
     const out: Record<string, KeywordScoreRow> = {};
+    // scope_* 는 카테고리 판정(2026-09-23)이 더한 열이다 — 그 전 DB 에는 없으므로 열이 있을 때만 읽는다.
+    const hasScope = (db.prepare("PRAGMA table_info(keyword_score)").all() as { name: string }[]).some(
+      (column) => column.name === "scope_blocked",
+    );
     const read = db.prepare(
       `SELECT keyword, score, coverage, verdict_screen, reason_screen, top_category, mid_category,
-              supply_count, legal_blocked, blocked_reason
+              supply_count, legal_blocked, blocked_reason,
+              ${hasScope ? "scope_blocked, scope_reason" : "0 AS scope_blocked, NULL AS scope_reason"}
          FROM keyword_score WHERE snapshot_date = ? AND keyword = ?`,
     );
     for (const keyword of keywords) {
@@ -993,6 +1052,7 @@ export function keywordScores(keywords: string[]): DbResult<Record<string, Keywo
             score: number; coverage: number; verdict_screen: string | null; reason_screen: string | null;
             top_category: string | null; mid_category: string | null; supply_count: number | null;
             legal_blocked: number; blocked_reason: string | null;
+            scope_blocked: number; scope_reason: string | null;
           }
         | undefined;
       if (!row) continue;
@@ -1006,13 +1066,18 @@ export function keywordScores(keywords: string[]): DbResult<Record<string, Keywo
         supplyCount: row.supply_count,
         legalBlocked: row.legal_blocked === 1,
         blockedReason: row.blocked_reason,
+        scopeBlocked: row.scope_blocked === 1,
+        scopeReason: row.scope_reason,
       };
     }
     return out;
   });
 }
 
-/** 대분류(+선택 중분류)에 속한 키워드 목록. */
+/**
+ * 상위(+선택 중위)에 속한 키워드 목록. 소속은 카드(categoryReport)와 같은 keywordLineageSql —
+ * 쿠팡 판정이 있으면 그 경로, 없으면 발굴 시드의 큐레이션 계보. 구역(중위)과 표의 상위·중위 칸이 같은 값이다.
+ */
 export function categoryKeywords(
   cat1: string,
   cat2?: string,
@@ -1027,14 +1092,15 @@ export function categoryKeywords(
     const snap = latestSnapshot(db);
     const hasMatch = tableExists(db, "product_match");
     const hasWatch = tableExists(db, "watchlist");
+    const lin = keywordLineageSql(db, "k");
     const matchCols = hasMatch
       ? `(SELECT COUNT(*) FROM product_match pm
-           WHERE pm.keyword = c.keyword AND pm.verdict='matched') AS match_n`
+           WHERE pm.keyword = k.keyword AND pm.verdict='matched') AS match_n`
       : `NULL AS match_n`;
 
     // 카드 숫자와 같은 범위를 쓴다 — 카드가 500개라는데 목록이 3만개면 둘 다 못 믿는다.
     const where = [
-      "TRIM(COALESCE(c.cat1,'')) = @cat1",
+      `${lin.top} = @cat1`,
       "k.snapshot_date = @snap",
       SCOPE_SQL,
       // 카드 집계와 동일한 비상품 제외 — 빠지면 카드 수와 목록 수가 어긋난다(적대 검수 B-4)
@@ -1044,23 +1110,24 @@ export function categoryKeywords(
     const params: Record<string, string | number | null> = { cat1, snap, limit };
     if (cat2 !== undefined) {
       if (cat2 === NO_CAT2) {
-        where.push("TRIM(COALESCE(c.cat2,'')) = ''");
+        where.push(`TRIM(COALESCE(${lin.mid},'')) = ''`);
       } else {
-        where.push("TRIM(COALESCE(c.cat2,'')) = @cat2");
+        where.push(`TRIM(COALESCE(${lin.mid},'')) = @cat2`);
         params.cat2 = cat2;
       }
     }
 
     const rows = db
       .prepare(
-        `SELECT c.keyword, c.cat2, c.cat_path, c.source, c.confidence,
+        `SELECT k.keyword AS keyword, ${lin.mid} AS cat2, ${lin.path} AS cat_path, ${lin.source} AS source,
                 COALESCE(k.total_qc,0) AS total_qc,
                 COALESCE(k.pl_avg_depth,0) AS pl_avg_depth,
                 COALESCE(k.comp_idx,'—') AS comp_idx,
                 ${hasWatch ? "w.status, w.gate_note" : "NULL AS status, NULL AS gate_note"},
                 ${matchCols}
          FROM keyword_daily k
-         JOIN keyword_category c ON c.keyword = k.keyword
+         LEFT JOIN keyword_category c ON c.keyword = k.keyword
+         ${lin.joins}
          ${hasWatch ? "LEFT JOIN watchlist w ON w.keyword = k.keyword" : ""}
          WHERE ${where.join(" AND ")}
          ORDER BY total_qc DESC
@@ -1072,10 +1139,11 @@ export function categoryKeywords(
       db
         .prepare(
           // 범위 안에 실제로 키워드가 있는 중분류만 — 눌러도 빈 화면인 칩을 만들지 않는다
-          `SELECT DISTINCT COALESCE(NULLIF(TRIM(c.cat2),''), @nocat2) AS c2
+          `SELECT DISTINCT COALESCE(NULLIF(TRIM(${lin.mid}),''), @nocat2) AS c2
            FROM keyword_daily k
-           JOIN keyword_category c ON c.keyword = k.keyword
-           WHERE TRIM(COALESCE(c.cat1,'')) = @cat1
+           LEFT JOIN keyword_category c ON c.keyword = k.keyword
+           ${lin.joins}
+           WHERE ${lin.top} = @cat1
              AND k.snapshot_date = @snap AND ${SCOPE_SQL}${productFilter(db, "c")}
            ORDER BY 1`,
         )

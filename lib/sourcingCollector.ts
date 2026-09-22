@@ -6,14 +6,21 @@ import { judge } from "./legalGate.ts";
 import { classifyKeywords, llmStatus } from "./llm.ts";
 import { keywordTool, toInt, type KeywordRow } from "./naver.ts";
 import { readSettings, DEFAULT_LLM_CLASSIFY_LIMIT } from "./settings.ts";
+import type { CoupangResult } from "./coupang.ts";
+import type { CategoryPrediction } from "./coupangOps.ts";
 import { loadCoupangCategoryTree } from "./sourcingCategoryTree.ts";
 import { KEYWORD_POLICY } from "./sourcingPolicy.ts";
 import {
   assignTopicSeed,
   prepareTopicIndex,
   buildCuratedTree,
+  categoryScopeBlock,
+  indexCategoryPaths,
   mergeCustomSeeds,
   resolveFocusMarkets,
+  type CoupangCategoryNode,
+  type CuratedMarket,
+  type CuratedTreeExclusion,
   type SourcingSeed,
 } from "./sourcingSeeds.ts";
 import { scoreKeywordSnapshot } from "./sourcingRun.ts";
@@ -47,7 +54,8 @@ export interface CollectionResult {
 }
 
 export interface CollectionProgress {
-  phase: "keywords" | "category" | "bids" | DownstreamPhase;
+  /** categoryPredict = 채점 뒤 쿠팡 카테고리 추천으로 실제 카테고리를 묻는 단계 */
+  phase: "keywords" | "category" | "bids" | "categoryPredict" | DownstreamPhase;
   /** 지금 처리 중인 시드/키워드 — 작업 현황 시각화용 */
   currentItem?: string;
   seedsTotal: number;
@@ -135,14 +143,9 @@ export function ensureSourcingDb(): void {
       );
     `);
     ensureKeywordScoreTables(db);
-    const columns = (table: string) =>
-      new Set(
-        (db.prepare(`PRAGMA table_info(${JSON.stringify(table)})`).all() as unknown as { name: string }[])
-          .map((column) => column.name),
-      );
-    const addColumn = (table: string, name: string, declaration: string) => {
-      if (!columns(table).has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${declaration}`);
-    };
+    ensureCategoryPredictTable(db);
+    const addColumn = (table: string, name: string, declaration: string) =>
+      addColumnIfMissing(db, table, name, declaration);
     addColumn("keyword_category", "product_note", "TEXT");
     addColumn("keyword_category", "sourcing_fit", "INTEGER");
     addColumn("keyword_category", "topic_seed", "TEXT");
@@ -176,6 +179,44 @@ export function ensureSourcingDb(): void {
   schemaState[SCHEMA_STATE_KEY] = DB_PATH;
 }
 
+/** 이미 있는 표에 컬럼을 늘린다 — CREATE TABLE IF NOT EXISTS 는 옛 표에 새 컬럼을 넣어 주지 않는다. */
+function addColumnIfMissing(db: DatabaseSync, table: string, name: string, declaration: string): void {
+  const columns = new Set(
+    (db.prepare(`PRAGMA table_info(${JSON.stringify(table)})`).all() as unknown as { name: string }[]).map(
+      (column) => column.name,
+    ),
+  );
+  if (!columns.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${declaration}`);
+}
+
+/**
+ * **키워드 → 쿠팡 실제 카테고리 예측 캐시** — 키워드당 한 번만 묻고 재사용한다(키워드 표 소유자가 만든다).
+ *
+ * status = ok(경로 확정 — 상위·중위까지 있는 2단계 이상 경로만) · failed(사유와 함께 남긴다).
+ * category_path 는 쿠팡 전체 카테고리 트리로 푼 " > " 경로(depth1 부터), top/mid_category 는 그 depth1·2 —
+ * 소속 판정(lib/db.ts keywordLineageSql)이 경로를 다시 쪼개지 않고 이 두 열을 읽는다.
+ * retry_after = 실패를 다시 물을 수 있는 시각. NULL 이면 다음 수집 때 다시 묻는다(일시 오류),
+ * 값이 있으면 그 시각까지 묻지 않는다(트리에 없음·추천 못 함 같은 확정 실패).
+ */
+export function ensureCategoryPredictTable(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS keyword_category_predict (
+      keyword TEXT PRIMARY KEY,
+      category_id TEXT,
+      category_path TEXT,
+      top_category TEXT,
+      mid_category TEXT,
+      predicted_at TEXT NOT NULL,
+      status TEXT NOT NULL,
+      reason TEXT,
+      retry_after TEXT
+    );
+  `);
+  addColumnIfMissing(db, "keyword_category_predict", "top_category", "TEXT");
+  addColumnIfMissing(db, "keyword_category_predict", "mid_category", "TEXT");
+  addColumnIfMissing(db, "keyword_category_predict", "retry_after", "TEXT");
+}
+
 /**
  * **키워드 점수 저장 표** — 수집이 끝날 때 한 번 채점해 굳혀 두고, 화면은 읽기만 한다.
  *
@@ -186,6 +227,10 @@ export function ensureSourcingDb(): void {
  * 판정이 레인별로 갈리므로(auto 0.75 · screen 0.60) 두 레인의 판정·사유를 **키워드 한 줄에 함께** 굳힌다 —
  * 읽는 쪽이 기준값을 다시 들고 있을 이유가 없다.
  * 법무에 걸려 뺀 키워드도 `legal_blocked=1` 로 남긴다 — 뺀 수를 화면이 셀 수 있어야 한다.
+ *
+ * 상위·중위(top/mid_category)는 채점 때 발굴 시드 계보(category_source='seed')로 들어가고, 쿠팡 예측이 있으면
+ * applyPredictedCategories 가 예측 경로의 depth1·2 로 갈아 끼운다(category_source='coupang-predict').
+ * 예측 경로가 켜진 큐레이션 밖이거나 제외 하위면 `scope_blocked=1` + 사유 — 법무 차단과 같은 방식으로 추천에서 빠진다.
  */
 function ensureKeywordScoreTables(db: DatabaseSync): void {
   db.exec(`
@@ -200,10 +245,13 @@ function ensureKeywordScoreTables(db: DatabaseSync): void {
       reason_screen TEXT,
       top_category TEXT,
       mid_category TEXT,
+      category_source TEXT,
       monthly_qc INTEGER NOT NULL DEFAULT 0,
       supply_count INTEGER,
       legal_blocked INTEGER NOT NULL DEFAULT 0,
       blocked_reason TEXT,
+      scope_blocked INTEGER NOT NULL DEFAULT 0,
+      scope_reason TEXT,
       components TEXT NOT NULL DEFAULT '[]',
       scored_at TEXT NOT NULL DEFAULT '',
       PRIMARY KEY (snapshot_date, keyword)
@@ -223,6 +271,9 @@ function ensureKeywordScoreTables(db: DatabaseSync): void {
       elapsed_ms INTEGER NOT NULL DEFAULT 0
     );
   `);
+  addColumnIfMissing(db, "keyword_score", "category_source", "TEXT");
+  addColumnIfMissing(db, "keyword_score", "scope_blocked", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing(db, "keyword_score", "scope_reason", "TEXT");
 }
 
 export interface KeywordScoreWriteResult {
@@ -250,9 +301,10 @@ export function storeKeywordScores(db: DatabaseSync, snapshotDate: string): Keyw
   const insert = db.prepare(`
     INSERT INTO keyword_score(
       snapshot_date, keyword, score, coverage, verdict_auto, verdict_screen, reason_auto, reason_screen,
-      top_category, mid_category, monthly_qc, supply_count, legal_blocked, blocked_reason, components, scored_at
+      top_category, mid_category, category_source, monthly_qc, supply_count, legal_blocked, blocked_reason,
+      components, scored_at
     ) VALUES(@snapshotDate, @keyword, @score, @coverage, @verdictAuto, @verdictScreen, @reasonAuto, @reasonScreen,
-             @top, @mid, @monthlyQc, @supplyCount, @legalBlocked, @blockedReason, @components, @scoredAt)
+             @top, @mid, @categorySource, @monthlyQc, @supplyCount, @legalBlocked, @blockedReason, @components, @scoredAt)
   `);
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -269,6 +321,8 @@ export function storeKeywordScores(db: DatabaseSync, snapshotDate: string): Keyw
         reasonScreen: row.reasonScreen,
         top: row.top,
         mid: row.mid,
+        // 채점은 발굴 시드 계보로 적는다 — 쿠팡 예측으로 갈아 끼우는 것은 applyPredictedCategories 몫이다.
+        categorySource: "seed",
         monthlyQc: row.monthlyQc,
         supplyCount: row.supplyCount,
         legalBlocked: 0,
@@ -289,6 +343,7 @@ export function storeKeywordScores(db: DatabaseSync, snapshotDate: string): Keyw
         reasonScreen: null,
         top: null,
         mid: null,
+        categorySource: null,
         monthlyQc: 0,
         supplyCount: null,
         legalBlocked: 1,
@@ -323,6 +378,226 @@ export function storeKeywordScores(db: DatabaseSync, snapshotDate: string): Keyw
     unclassified: snapshot.unclassified,
     elapsedMs: Date.now() - started,
   };
+}
+
+/** 한 수집에서 쿠팡 카테고리 추천을 물을 키워드 상한 [가정 300] — 점수 높은 것부터, 예측 캐시가 없거나 다시 물을 때가 된 것만. */
+export const CATEGORY_PREDICT_LIMIT = 300;
+/** 쿠팡 카테고리 추천 호출 사이 간격 [가정 1초 — 쿠팡 공식 호출 한도 수치는 미확인]. 300건 ≈ 5분. */
+export const CATEGORY_PREDICT_THROTTLE_MS = 1_000;
+/**
+ * 확정 실패(트리에 없는 id · 1단계뿐인 경로 · 쿠팡이 추천 못 함 · 그 밖의 4xx)를 다시 묻기까지 기다리는 날 수 [가정 30일].
+ * 같은 키워드에 같은 답이 돌아올 실패라 매 수집마다 물으면 상한(300)만 깎인다. 일시 오류(네트워크·429·5xx)는 다음 수집 때 다시 묻는다.
+ */
+export const CATEGORY_PREDICT_RETRY_DAYS = 30;
+
+/** 실패가 일시적인가 — 네트워크(상태 없음)·429·5xx·인증/키 문제(키워드 탓이 아니다)는 다음 수집 때 다시 묻는다. */
+function transientPredictFailure(status: number | null): boolean {
+  return status == null || status === 401 || status === 403 || status === 429 || status >= 500;
+}
+
+export interface CategoryPredictDeps {
+  /** 쿠팡 카테고리 추천(lib/coupangOps.ts predictCategory) — 테스트는 가짜를 넣는다 */
+  predict: (productName: string) => Promise<CoupangResult<CategoryPrediction>>;
+  /** 쿠팡 전체 카테고리 트리 — 예측 id 를 전체 경로로 푼다 */
+  tree: CoupangCategoryNode;
+  /** 호출 사이 대기 — 기본은 실제 대기 */
+  wait?: (milliseconds: number) => Promise<void>;
+  limit?: number;
+  throttleMs?: number;
+  now?: () => Date;
+}
+
+export interface CategoryPredictResult {
+  /** 이번에 물은 대상 수(캐시 없음·다시 물을 때가 된 실패분, 점수순 상한까지) */
+  targets: number;
+  predicted: number;
+  failed: number;
+  /** 인증·키 오류로 멈췄으면 그 사유 — 그 뒤 키워드는 묻지 않았다(다음 수집이 이어 묻는다) */
+  stopped: string | null;
+  note: string;
+}
+
+/**
+ * **키워드의 실제 쿠팡 카테고리를 묻는다** — 채점 저장 다음에 돈다.
+ *
+ * 🔴 대표님 2026-09-23: "계보 어긋나 보이는 것들도 좀 제대로 분류할 수 있게 바꿔봐. 최종적으로 그 키워드
+ *    상세정보 들어가면 관련 카테고리가 있을 거 아니야." 상위·중위는 발굴 시드 계보라 어긋난다(층간소음매트 →
+ *    자동차용품 › 매트/시트/쿠션). keyword_category 의 경로도 38만 건 중 38만 건이 그 시드 계보 복사본이라 쓸 수 없다.
+ *
+ * 대상 = 이 스냅샷 채점 중 법무 차단이 아닌 키워드, 점수순, 예측 캐시가 없거나 다시 물을 때가 된 실패분만 상한까지.
+ * 키워드당 한 번 확정되면 다시 묻지 않는다. 실패는 사유와 함께 남긴다 — 일시 오류는 다음 수집 때,
+ * 확정 실패는 CATEGORY_PREDICT_RETRY_DAYS 뒤에 다시 묻는다(retry_after).
+ * 상위·중위를 정할 수 없는 1단계 경로는 확정으로 보지 않는다 — 계보로 쓰면 추천 화면(상위만)과 다른 화면(시드 계보)이 갈린다.
+ * 인증 오류(401·403)·키 없음은 남은 키워드도 같은 이유로 실패하므로 즉시 멈춘다. 그 밖의 실패는 행마다 적고 계속한다.
+ */
+export async function predictKeywordCategories(
+  db: DatabaseSync,
+  snapshotDate: string,
+  deps: CategoryPredictDeps,
+  onProgress?: (done: number, total: number, failed: number, keyword: string) => void,
+): Promise<CategoryPredictResult> {
+  ensureCategoryPredictTable(db);
+  const now = deps.now ?? (() => new Date());
+  const wait = deps.wait ?? delay;
+  const throttleMs = deps.throttleMs ?? CATEGORY_PREDICT_THROTTLE_MS;
+  const rows = db
+    .prepare(
+      `SELECT s.keyword FROM keyword_score s
+         LEFT JOIN keyword_category_predict p ON p.keyword = s.keyword
+        WHERE s.snapshot_date = ? AND s.legal_blocked = 0
+          AND (p.keyword IS NULL OR (p.status <> 'ok' AND (p.retry_after IS NULL OR p.retry_after <= ?)))
+        ORDER BY s.score DESC, s.monthly_qc DESC, s.keyword ASC
+        LIMIT ?`,
+    )
+    .all(snapshotDate, now().toISOString(), deps.limit ?? CATEGORY_PREDICT_LIMIT) as { keyword: string }[];
+  if (rows.length === 0) {
+    return { targets: 0, predicted: 0, failed: 0, stopped: null, note: "카테고리 예측 — 새로 물을 키워드 없음(확정 캐시·재시도 대기)" };
+  }
+
+  const paths = indexCategoryPaths(deps.tree);
+  const upsert = db.prepare(`
+    INSERT INTO keyword_category_predict(
+      keyword, category_id, category_path, top_category, mid_category, predicted_at, status, reason, retry_after
+    )
+    VALUES(@keyword, @categoryId, @categoryPath, @top, @mid, @at, @status, @reason, @retryAfter)
+    ON CONFLICT(keyword) DO UPDATE SET
+      category_id=excluded.category_id, category_path=excluded.category_path,
+      top_category=excluded.top_category, mid_category=excluded.mid_category,
+      predicted_at=excluded.predicted_at, status=excluded.status, reason=excluded.reason,
+      retry_after=excluded.retry_after
+  `);
+  let predicted = 0;
+  let failed = 0;
+  let stopped: string | null = null;
+  let firstFailure: string | null = null;
+  onProgress?.(0, rows.length, 0, "");
+  for (const [index, { keyword }] of rows.entries()) {
+    if (index > 0) await wait(throttleMs);
+    const result = await deps.predict(keyword);
+    const answeredAt = now();
+    const at = answeredAt.toISOString();
+    const definiteRetry = new Date(answeredAt.getTime() + CATEGORY_PREDICT_RETRY_DAYS * 86_400_000).toISOString();
+    const fail = (categoryId: string | null, categoryPath: string | null, reason: string, retryAfter: string | null) => {
+      upsert.run({ keyword, categoryId, categoryPath, top: null, mid: null, at, status: "failed", reason, retryAfter });
+      failed += 1;
+      firstFailure ??= reason;
+    };
+    if (result.ok) {
+      const path = paths.get(result.data.id);
+      if (!path) {
+        fail(result.data.id, null, `예측 카테고리 ${result.data.id}(${result.data.name})가 쿠팡 카테고리 트리에 없어 경로를 만들 수 없음`, definiteRetry);
+      } else if (path.length < 2) {
+        fail(result.data.id, path.join(" > "), `예측 카테고리가 1단계(${path.join(" > ")})뿐이라 상위·중위를 정할 수 없음`, definiteRetry);
+      } else {
+        upsert.run({
+          keyword,
+          categoryId: result.data.id,
+          categoryPath: path.join(" > "),
+          top: path[0],
+          mid: path[1],
+          at,
+          status: "ok",
+          reason: null,
+          retryAfter: null,
+        });
+        predicted += 1;
+      }
+    } else {
+      const reason = (result.status == null ? result.reason : `HTTP ${result.status} — ${result.reason}`).slice(0, 300);
+      fail(null, null, reason, transientPredictFailure(result.status) ? null : definiteRetry);
+      if (result.status === 401 || result.status === 403 || result.reason.includes("키가 .env 에 없습니다")) {
+        stopped = reason;
+      }
+    }
+    onProgress?.(index + 1, rows.length, failed, keyword);
+    if (stopped) break;
+  }
+
+  return {
+    targets: rows.length,
+    predicted,
+    failed,
+    stopped,
+    note:
+      `카테고리 예측 — 대상 ${rows.length.toLocaleString("ko-KR")}건 · 확정 ${predicted.toLocaleString("ko-KR")}건` +
+      (failed ? ` · 실패 ${failed.toLocaleString("ko-KR")}건` : "") +
+      (stopped
+        ? ` · 중단(인증·키 오류, 남은 ${(rows.length - predicted - failed).toLocaleString("ko-KR")}건은 다음 수집): ${stopped}`
+        : firstFailure
+          ? ` · 첫 실패: ${firstFailure}`
+          : ""),
+  };
+}
+
+export interface CategoryApplyResult {
+  /** 쿠팡 예측 경로로 상위·중위를 갈아 끼운 수 */
+  predicted: number;
+  /** 예측이 없어 발굴 시드 계보를 그대로 둔 수(법무 차단 제외) */
+  seed: number;
+  /** 예측 경로가 큐레이션 밖·제외 하위라 추천에서 뺀 수 */
+  scopeExcluded: number;
+}
+
+/**
+ * **계보를 실제 카테고리로 갈아 끼운다** — 예측 직후 한 번. 점수·판정은 건드리지 않는다.
+ *
+ * 예측이 확정된 키워드는 top/mid_category 를 예측 경로의 depth1·2 로 바꾸고 category_source='coupang-predict'.
+ * 그 경로를 트리와 같은 잣대(lib/sourcingSeeds.ts categoryScopeBlock)로 다시 재서 켜진 큐레이션 밖이거나
+ * 팔지 않기로 뺀 하위면 scope_blocked=1 + 사유 — recommendKeywords 가 법무 차단과 같은 방식으로 뺀다.
+ * 예측이 없으면 채점 때 적은 시드 계보(category_source='seed')를 그대로 둔다.
+ *
+ * @param scope 이번 수집의 켜진 시장과 그 트리의 제외 목록(buildCuratedTree(같은 markets).excluded)
+ */
+export function applyPredictedCategories(
+  db: DatabaseSync,
+  snapshotDate: string,
+  scope: { markets: CuratedMarket[]; excluded: CuratedTreeExclusion[] },
+): CategoryApplyResult {
+  ensureKeywordScoreTables(db);
+  ensureCategoryPredictTable(db);
+  const rows = db
+    .prepare(
+      `SELECT s.keyword AS keyword, p.category_path AS category_path, p.top_category AS top, p.mid_category AS mid,
+              su.source AS seed_source
+         FROM keyword_score s
+         JOIN keyword_category_predict p ON p.keyword = s.keyword AND p.status = 'ok'
+         LEFT JOIN keyword_daily d ON d.snapshot_date = s.snapshot_date AND d.keyword = s.keyword
+         LEFT JOIN seed_universe su ON su.seed = d.seed
+        WHERE s.snapshot_date = ? AND s.legal_blocked = 0`,
+    )
+    .all(snapshotDate) as { keyword: string; category_path: string; top: string; mid: string; seed_source: string | null }[];
+  const update = db.prepare(
+    `UPDATE keyword_score
+        SET top_category = ?, mid_category = ?, category_source = 'coupang-predict', scope_blocked = ?, scope_reason = ?
+      WHERE snapshot_date = ? AND keyword = ?`,
+  );
+  let scopeExcluded = 0;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    // 범위는 켜진 시장에 따라 달라진다 — 이전 판정을 지우고 새로 잰다.
+    db.prepare("UPDATE keyword_score SET scope_blocked = 0, scope_reason = NULL WHERE snapshot_date = ?").run(snapshotDate);
+    // status=ok 는 상위·중위가 있는 2단계 이상 경로뿐이다(predictKeywordCategories) — 1단계 예측은 계보로 쓰지 않고 시드 계보로 둔다.
+    for (const row of rows) {
+      const reason = categoryScopeBlock(row.category_path, scope.markets, scope.excluded, row.seed_source === "custom");
+      update.run(row.top, row.mid, reason ? 1 : 0, reason, snapshotDate, row.keyword);
+      if (reason) scopeExcluded += 1;
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  const seed = Number(
+    (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM keyword_score
+            WHERE snapshot_date = ? AND legal_blocked = 0 AND category_source = 'seed'`,
+        )
+        .get(snapshotDate) as { n: number }
+    ).n,
+  );
+  return { predicted: rows.length, seed, scopeExcluded };
 }
 
 function writeRows(
@@ -1047,6 +1322,47 @@ export async function runSourcingCollection(onProgress?: ProgressListener): Prom
       );
     } catch (error) {
       notes.push(`키워드 채점 저장 실패: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    /**
+     * 🔴 계보를 실제 카테고리로 — 채점이 굳힌 상위·중위는 발굴 시드 계보라 어긋난다(층간소음매트 → 자동차용품).
+     *    쿠팡 카테고리 추천으로 실제 경로를 묻고(키워드당 한 번, 캐시), 그 경로로 상위·중위를 갈아 끼우며
+     *    켜진 큐레이션 밖·제외 하위면 추천에서 뺀다. 예측이 실패해도 수집은 살리고 사유는 notes 에 남긴다.
+     *    갈아 끼우기는 예측이 멈췄어도 돈다 — 채점 저장이 스냅샷 행을 시드 계보로 다시 썼으므로 캐시를 다시 입혀야 한다.
+     */
+    try {
+      const { predictCategory } = await import("./coupangOps.ts");
+      const predictRun = await predictKeywordCategories(
+        db,
+        snapshotDate,
+        { predict: (productName) => predictCategory(productName), tree: categoryTree.tree },
+        (done, total, failed, keyword) =>
+          onProgress?.({
+            phase: "categoryPredict",
+            currentItem: keyword || undefined,
+            seedsTotal: seeds.length,
+            seedsOk,
+            seedsFailed,
+            unitsTotal: total,
+            unitsDone: done,
+            unitsFailed: failed,
+            rowsWritten,
+            classified,
+            classificationTotal,
+            startedAt,
+          }),
+      );
+      notes.push(predictRun.note);
+    } catch (error) {
+      notes.push(`카테고리 예측 생략: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    try {
+      const applied = applyPredictedCategories(db, snapshotDate, { markets: focus.markets, excluded: curated.excluded });
+      notes.push(
+        `계보 교체: 쿠팡 예측 ${applied.predicted.toLocaleString("ko-KR")}건 · 시드 계보 ${applied.seed.toLocaleString("ko-KR")}건` +
+          ` · 큐레이션 범위 제외 ${applied.scopeExcluded.toLocaleString("ko-KR")}건`,
+      );
+    } catch (error) {
+      notes.push(`계보 교체 실패: ${error instanceof Error ? error.message : String(error)}`);
     }
     return {
       snapshotDate,

@@ -10,6 +10,7 @@ import {
   recordCollectionProgress,
   sourcingCollectionState as state,
 } from "@/lib/sourcingCollectionState";
+import { snapshotOpsLedger } from "@/lib/opsLedger";
 
 export const dynamic = "force-dynamic";
 
@@ -48,6 +49,13 @@ function startCollection() {
     })
     .finally(() => {
       state.promise = null;
+      // 🔴 판매 데이터(주문·반품·매출) 적재 — 키워드 수집 성공 여부와 무관하게 매일 쌓는다.
+      //    운영 화면(/ops)의 카테고리별 판매·실마진·반품률은 이 적재분만 읽는다. 실패는 사유를 로그에 남긴다.
+      void snapshotOpsLedger("collection")
+        .then((r) => {
+          if (r.failures.length > 0) console.log(`[ops-snapshot] ${r.failures.join(" | ")}`);
+        })
+        .catch((e) => console.error(`[ops-snapshot] ${e instanceof Error ? e.message : String(e)}`));
       // 🔴 수집이 끝나면 **초안까지 이어 간다** — 18:00 수집이 키워드에서 끝나던 것을 여기서 잇는다.
       //    promise 를 비운 **뒤**에 불러야 한다: startDailySourcing 은 수집 중이면 시작하지 않는다.
       //    같은 날 이미 돌았으면 스스로 건너뛴다(collect_run tier='sourcing' 기준).

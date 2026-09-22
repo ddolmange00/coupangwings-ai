@@ -34,6 +34,24 @@ export function readCosts(): CostBook {
   }
 }
 
+/**
+ * 장부 파일이 **깨진** 것인지 진단한다(lib/listings.ts listingsFileIssue 와 같은 방식) —
+ * readCosts 의 빈 장부가 "원가를 아직 안 넣음"인지 "파일 손상"인지 구분해 사유로 올리기 위한 것.
+ * 파일이 아예 없으면 정상(null)이다.
+ */
+export function costsFileIssue(): string | null {
+  const file = FILE();
+  if (!fs.existsSync(file)) return null;
+  try {
+    const j = JSON.parse(fs.readFileSync(file, "utf-8")) as unknown;
+    return j && typeof j === "object" && !Array.isArray(j)
+      ? null
+      : "costs.json 이 상품별 객체 형식이 아닙니다 — 원가 장부가 손상됐습니다";
+  } catch (e) {
+    return `costs.json 을 읽지 못했습니다 — ${e instanceof Error ? e.message : String(e)}`;
+  }
+}
+
 export function writeCost(key: string, entry: Omit<CostEntry, "updatedAt">): CostBook {
   const book = readCosts();
   book[key] = { ...entry, updatedAt: new Date().toISOString() };

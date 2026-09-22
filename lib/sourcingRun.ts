@@ -439,7 +439,7 @@ export async function runSourcing(
  *   옛 부분일치 시드로 쌓인 행(출산/유아동 등)이나 꺼진 시장의 행은 여기서 빠진다.
  * 점수 = lib/grade.ts gradeKeyword 그대로(화면 lib/keywordResolve.ts 와 같은 산식 — 상품 마진·매입가는 없다).
  * 신뢰도 = 그 채점의 evidence.coverage(확인된 성분 가중치 비율). 기준 미만은 버리지 않고 "확인 대기"로 따로 낸다.
- * 쿼터 = 같은 중위(쿠팡 depth2)에서 최대 KEYWORD_POLICY.maxPerMidCategory — 한 분야 몰림 방지.
+ * 쿼터 = 같은 "상위 › 중위"(쿠팡 depth1·2)에서 최대 KEYWORD_POLICY.maxPerMidCategory — 한 분야 몰림 방지.
  *
  * 🔴 저장된 분류(keyword_category)를 **1순위**로 쓴다. 접미사 규칙만으로는 턱없이 모자랐다 —
  *    실측(2026-09-03, 최신 스냅샷 상위 60건): 규칙 게이트가 막은 것은 **3건뿐**이었고
@@ -455,6 +455,9 @@ export async function runSourcing(
  * 🔴 **키워드 분류 경로(keyword_category.cat_path)는 믿지 않는다.** 같은 실측에서 세탁세제→"김치통",
  *    리모와캐리어→"반려동물 이동용품", 루메나무선선풍기→"바인더" 로 나왔다.
  *    상위·중위는 LLM 분류가 아니라 **발굴 시드의 큐레이션 계보**(seed_universe.cat1·cat2)에서 읽는다.
+ *    다만 시드 계보도 네이버 연관어 특성상 어긋난다(층간소음매트 → 자동차용품) — 채점 저장 뒤
+ *    lib/sourcingCollector.ts applyPredictedCategories 가 쿠팡 카테고리 추천 경로(depth1·2)로 갈아 끼우고,
+ *    그 경로가 켜진 큐레이션 밖·제외 하위면 scope_blocked 로 추천에서 뺀다(법무 차단과 같은 방식).
  */
 export type RecommendLane = "auto" | "screen";
 export type RecommendVerdict = "통과" | "확인 대기";
@@ -503,9 +506,9 @@ export interface KeywordRecommendation {
   score: number;
   /** gradeKeyword evidence.coverage — 확인된 성분 가중치 ÷ 전체 가중치 */
   coverage: number;
-  /** 상위 — 발굴 시드의 쿠팡 depth1. 사용자 추가 시드면 null */
+  /** 상위 — 쿠팡 카테고리 추천 경로의 depth1, 예측이 없으면 발굴 시드의 쿠팡 depth1. 사용자 추가 시드면 null */
   top: string | null;
-  /** 중위 — 발굴 시드의 쿠팡 depth2(쿼터 단위). 사용자 추가 시드면 null */
+  /** 중위 — 같은 출처의 depth2(쿼터 단위). 사용자 추가 시드면 null */
   mid: string | null;
   verdict: RecommendVerdict;
   /** 판정 사유 한 줄 — 근거 비율과 비어 있는 성분 */
@@ -530,14 +533,15 @@ export interface RecommendResult {
    * "아직 채점 전"과 "조건에 맞는 키워드 없음"을 화면이 구별해야 한다.
    */
   reason: string | null;
-  /** 저장된 채점 중 조건검색 전 후보 수(법무 차단·exclude 제외) */
+  /** 저장된 채점 중 조건검색 전 후보 수(법무 차단·범위 제외·exclude 제외) */
   poolSize: number;
   /**
    * 쿼터·limit 적용 전 판정별 수(조건검색 적용 후).
    * legalExcluded = 키워드 자체가 법무(BLOCK·GATE·CERT)에 걸려 뺀 수.
+   * scopeExcluded = 쿠팡 예측 실제 카테고리가 켜진 큐레이션 밖이거나 제외 하위라 뺀 수(법무 차단분은 legalExcluded 에만 센다).
    * unclassified = 상품성 분류(LLM)를 아직 못 받아 풀에 못 들어온 수 — 0건일 때 "후보가 없다"와 구별해야 한다.
    */
-  totals: { passed: number; pending: number; legalExcluded: number; unclassified: number };
+  totals: { passed: number; pending: number; legalExcluded: number; scopeExcluded: number; unclassified: number };
 }
 
 const pct = (value: number) => `${Math.round(value * 100)}%`;
@@ -785,7 +789,7 @@ export function recommendKeywords(db: DatabaseSync, input: RecommendInput): Reco
     scoredAt: null,
     reason,
     poolSize: 0,
-    totals: { passed: 0, pending: 0, legalExcluded: 0, unclassified: 0 },
+    totals: { passed: 0, pending: 0, legalExcluded: 0, scopeExcluded: 0, unclassified: 0 },
   });
 
   if (!hasTable(db, "keyword_score") || !hasTable(db, "keyword_score_run")) {
@@ -805,12 +809,25 @@ export function recommendKeywords(db: DatabaseSync, input: RecommendInput): Reco
       `아직 채점 전입니다 — ${snapshotDate} 스냅샷의 저장된 점수가 없습니다(수집이 끝나면 저장됩니다)`,
     );
   }
+  // 범위 제외 열(scope_blocked)은 카테고리 판정(2026-09-23)이 더한 열이다. 옛 표를 그대로 읽으면
+  // "no such column" 으로 죽거나, 열을 빼고 읽으면 범위 밖 키워드가 추천에 섞인다 — 둘 다 하지 않고 사유를 낸다.
+  // 표를 늘리는 것은 수집기 초기화(lib/sourcingCollector.ts ensureSourcingDb)다. 라우트·자동 소싱·수동 러너가 먼저 부른다.
+  const scoreColumns = new Set(
+    (db.prepare("PRAGMA table_info(keyword_score)").all() as { name: string }[]).map((column) => column.name),
+  );
+  if (!scoreColumns.has("scope_blocked")) {
+    return empty(
+      snapshotDate,
+      "채점 표가 옛 형식입니다 — 범위 제외 열(scope_blocked)이 없습니다. 수집기 초기화(ensureSourcingDb)를 거친 뒤 다시 읽으십시오",
+    );
+  }
 
   const exclude = [...new Set(input.exclude ?? [])];
   const verdictColumn = input.lane === "auto" ? "verdict_auto" : "verdict_screen";
   const reasonColumn = input.lane === "auto" ? "reason_auto" : "reason_screen";
   const base = poolFilter(exclude, filters);
-  const poolWhere = `snapshot_date = ? AND legal_blocked = 0${base.sql}`;
+  // 법무 차단과 실제 카테고리 범위 제외(scope_blocked — 쿠팡 예측 경로가 큐레이션 밖·제외 하위)는 같은 방식으로 뺀다.
+  const poolWhere = `snapshot_date = ? AND legal_blocked = 0 AND scope_blocked = 0${base.sql}`;
   const poolParams = [snapshotDate, ...base.params];
 
   const count = (where: string, params: (string | number)[]) =>
@@ -818,14 +835,17 @@ export function recommendKeywords(db: DatabaseSync, input: RecommendInput): Reco
 
   // 조건검색 전 후보 수 — 화면이 "저장분 N건 중 조건에 맞는 것 M건"을 말할 수 있게 한다.
   const beforeFilters = poolFilter(exclude, {});
-  const poolSize = count(`snapshot_date = ? AND legal_blocked = 0${beforeFilters.sql}`, [snapshotDate, ...beforeFilters.params]);
-  const legalExcluded = count(`snapshot_date = ? AND legal_blocked = 1${beforeFilters.sql}`, [snapshotDate, ...beforeFilters.params]);
+  const beforeParams = [snapshotDate, ...beforeFilters.params];
+  const poolSize = count(`snapshot_date = ? AND legal_blocked = 0 AND scope_blocked = 0${beforeFilters.sql}`, beforeParams);
+  const legalExcluded = count(`snapshot_date = ? AND legal_blocked = 1${beforeFilters.sql}`, beforeParams);
+  const scopeExcluded = count(`snapshot_date = ? AND legal_blocked = 0 AND scope_blocked = 1${beforeFilters.sql}`, beforeParams);
   const passed = count(`${poolWhere} AND ${verdictColumn} = '통과'`, poolParams);
   const pending = count(`${poolWhere} AND ${verdictColumn} = '확인 대기'`, poolParams);
 
   /**
-   * 점수 내림차순 + 같은 중위(쿠팡 depth2)에서 최대 KEYWORD_POLICY.maxPerMidCategory —
+   * 점수 내림차순 + 같은 "상위 › 중위"에서 최대 KEYWORD_POLICY.maxPerMidCategory —
    * 한 분야 몰림 방지. 같은 점수는 검색량 내림차순으로 갈라 순서를 고정한다.
+   * 쿼터 키가 중위 이름만이면 안 된다 — 쿠팡 판정 중위는 전체 트리에서 오므로 다른 상위 아래 같은 이름이 있다.
    */
   const select = db.prepare(
     `WITH pool AS (
@@ -836,7 +856,7 @@ export function recommendKeywords(db: DatabaseSync, input: RecommendInput): Reco
      ),
      ranked AS (
        SELECT *, ROW_NUMBER() OVER (
-                   PARTITION BY COALESCE(mid_category, '사용자 추가')
+                   PARTITION BY COALESCE(top_category, ''), COALESCE(mid_category, '사용자 추가')
                    ORDER BY score DESC, monthly_qc DESC, keyword ASC) AS rn
          FROM pool
      )
@@ -869,7 +889,7 @@ export function recommendKeywords(db: DatabaseSync, input: RecommendInput): Reco
     scoredAt: run.scored_at,
     reason: null,
     poolSize,
-    totals: { passed, pending, legalExcluded, unclassified: Number(run.unclassified ?? 0) },
+    totals: { passed, pending, legalExcluded, scopeExcluded, unclassified: Number(run.unclassified ?? 0) },
   };
 }
 

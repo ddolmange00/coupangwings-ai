@@ -5,6 +5,7 @@ import Link from "next/link";
 import type { RecommendedCandidate } from "@/lib/keywordResolve";
 import { KEYWORD_POLICY } from "@/lib/sourcingPolicy";
 import KeywordTable, { type KeywordTableRow } from "./KeywordTable";
+import { lineageLabel } from "@/lib/lineageLabel";
 import { KeywordAnalysisDrawer } from "./keywords/KeywordWorkbench";
 
 type Payload = {
@@ -13,7 +14,7 @@ type Payload = {
   snapshotDate?: string | null;
   scoredAt?: string | null;
   poolSize?: number;
-  totals?: { passed: number; pending: number; legalExcluded: number; unclassified: number };
+  totals?: { passed: number; pending: number; legalExcluded: number; unclassified: number; scopeExcluded?: number };
   rows?: RecommendedCandidate[];
 };
 
@@ -34,6 +35,7 @@ const toTableRow = (row: RecommendedCandidate): KeywordTableRow => ({
   keyword: row.keyword,
   top: row.topCategory,
   mid: row.midCategory,
+  categorySource: lineageLabel(row.category?.source),
   monthlyQc: row.evidence.monthlyQc,
   supplyCount: row.evidence.supplyCount,
   coverage: row.coverage,
@@ -76,13 +78,14 @@ export default function KeywordRecommendations() {
   const [reason, setReason] = useState("");
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
   const [applied, setApplied] = useState<Filters>(EMPTY_FILTERS);
-  const [meta, setMeta] = useState<{ snapshot: string | null; scoredAt: string | null; pool: number; passed: number; pending: number; legal: number; unclassified: number }>({
+  const [meta, setMeta] = useState<{ snapshot: string | null; scoredAt: string | null; pool: number; passed: number; pending: number; legal: number; scope: number; unclassified: number }>({
     snapshot: null,
     scoredAt: null,
     pool: 0,
     passed: 0,
     pending: 0,
     legal: 0,
+    scope: 0,
     unclassified: 0,
   });
 
@@ -106,6 +109,7 @@ export default function KeywordRecommendations() {
           passed: payload.totals?.passed ?? 0,
           pending: payload.totals?.pending ?? 0,
           legal: payload.totals?.legalExcluded ?? 0,
+          scope: payload.totals?.scopeExcluded ?? 0,
           unclassified: payload.totals?.unclassified ?? 0,
         });
         setStatus("ready");
@@ -143,6 +147,7 @@ export default function KeywordRecommendations() {
             {status === "ready" && (
               <p className="text-[11px] tabular-nums text-[var(--text-secondary)]">
                 채점 {n(meta.pool)} · 통과 {n(meta.passed)} · 확인 대기 {n(meta.pending)} · 인증·인허가 제외 {n(meta.legal)}
+                {meta.scope > 0 ? ` · 실제 카테고리 범위 밖 ${n(meta.scope)}` : ""}
                 {meta.unclassified > 0 ? ` · 분류 대기 ${n(meta.unclassified)}` : ""}
               </p>
             )}

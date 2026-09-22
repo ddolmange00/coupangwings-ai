@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { ensureSourcingSchema } from "../lib/sourcingSchema.ts";
+import { ensureCategoryPredictTable } from "../lib/sourcingCollector.ts";
 import {
   applyGrades,
   collectLive,
@@ -28,8 +29,16 @@ function db(): DatabaseSync {
       bid1 INTEGER, bid3 INTEGER, bid_at TEXT,
       PRIMARY KEY (snapshot_date, keyword));
     CREATE TABLE keyword_category (
-      keyword TEXT PRIMARY KEY, cat1 TEXT, cat_path TEXT,
+      keyword TEXT PRIMARY KEY, cat1 TEXT, cat2 TEXT, cat_path TEXT, source TEXT,
       news_share REAL, adult INTEGER, sourcing_fit INTEGER, screened_at TEXT);
+    CREATE TABLE seed_universe (
+      seed TEXT PRIMARY KEY, source TEXT NOT NULL, path TEXT NOT NULL DEFAULT '', cat1 TEXT, cat2 TEXT,
+      first_seen TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1);
+    INSERT INTO seed_universe(seed, source, path, cat1, cat2) VALUES
+      ('차량매트', 'd3', '자동차용품 > 매트/시트/쿠션 > 바닥매트/카매트', '자동차용품', '매트/시트/쿠션'),
+      ('차량용거치대', 'd3', '자동차용품 > 차량용디지털기기 > 차량용거치대', '자동차용품', '차량용디지털기기'),
+      ('주방장갑', 'd3', '주방용품 > 조리용품 > 주방장갑', '주방용품', '조리용품'),
+      ('캠핑랜턴', 'custom', '사용자 추가', NULL, NULL);
   `);
   ensureSourcingSchema(database);
   return database;
@@ -38,19 +47,32 @@ function db(): DatabaseSync {
 function seedKeyword(
   database: DatabaseSync,
   keyword: string,
-  over: Partial<{ qc: number; depth: number; clk: number; catPath: string; newsShare: number; fit: number }> = {},
+  over: Partial<{
+    qc: number; depth: number; clk: number; catPath: string; newsShare: number; fit: number;
+    cat1: string; cat2: string; source: string; seed: string;
+  }> = {},
 ) {
   database
     .prepare(
       `INSERT INTO keyword_daily(snapshot_date, keyword, pc_qc, mobile_qc, total_qc, comp_idx, pl_avg_depth, mobile_clk, pc_clk, seed)
-       VALUES(?,?,?,?,?,?,?,?,?,'')`,
+       VALUES(?,?,?,?,?,?,?,?,?,?)`,
     )
-    .run(DATE, keyword, 1000, 2000, over.qc ?? 8_200, "낮음", over.depth ?? 4, over.clk ?? 200, 50);
+    .run(DATE, keyword, 1000, 2000, over.qc ?? 8_200, "낮음", over.depth ?? 4, over.clk ?? 200, 50, over.seed ?? "");
   database
     .prepare(
-      "INSERT OR REPLACE INTO keyword_category(keyword, cat1, cat_path, news_share, adult, sourcing_fit) VALUES(?,?,?,?,?,?)",
+      `INSERT OR REPLACE INTO keyword_category(keyword, cat1, cat2, cat_path, source, news_share, adult, sourcing_fit)
+       VALUES(?,?,?,?,?,?,?,?)`,
     )
-    .run(keyword, "생활", over.catPath ?? null, over.newsShare ?? null, null, over.fit ?? null);
+    .run(
+      keyword,
+      over.cat1 ?? "생활",
+      over.cat2 ?? null,
+      over.catPath ?? null,
+      over.source ?? null,
+      over.newsShare ?? null,
+      null,
+      over.fit ?? null,
+    );
 }
 
 function deps(over: Partial<ResolveDeps> = {}): ResolveDeps {
@@ -157,7 +179,7 @@ test("검색량조차 못 얻으면 빈 결과가 아니라 사유를 돌려준�
 
 test("스냅샷에 있으면 그 값을 쓰고 비어 있는 축만 실시간으로 채운다", async () => {
   const database = db();
-  seedKeyword(database, "주방장갑", { qc: 8_200, depth: 4, catPath: "생활 > 주방" });
+  seedKeyword(database, "주방장갑", { qc: 8_200, depth: 4, catPath: "생활 > 주방", seed: "주방장갑" });
 
   const result = await resolveKeywords(database, { mode: "search", query: "주방장갑" }, deps());
   assert.equal(result.ok, true);
@@ -165,9 +187,111 @@ test("스냅샷에 있으면 그 값을 쓰고 비어 있는 축만 실시간으
   const [row] = result.data;
 
   assert.equal(row.origin, "snapshot");
-  assert.equal(row.category?.path, "생활 > 주방", "분류 결과가 붙는다");
+  assert.equal(row.category?.path, "주방용품 > 조리용품 > 주방장갑", "발굴 시드의 계보가 붙는다(LLM 분류 경로가 아니다)");
   // 도매 매물수는 스냅샷에 없는 축이라 실시간 값이 들어온다.
   assert.equal(row.evidence.supplyCount, 312);
+  database.close();
+});
+
+test("🔴 키워드 상세의 관련 카테고리 — 추천·카테고리 화면과 같은 기준: ① 쿠팡 판정 ② 수집 계보, LLM 분류는 쓰지 않는다", async () => {
+  const database = db();
+  ensureCategoryPredictTable(database);
+  // 시드 계보 — 네이버 연관어로 차량 매트 시드에서 발견됐다.
+  seedKeyword(database, "층간소음매트", { seed: "차량매트" });
+  seedKeyword(database, "돗자리", { seed: "차량매트" });
+  // LLM 분류가 다른 경로를 적어 두었어도 소속은 수집 계보다.
+  seedKeyword(database, "현관문도어락", {
+    seed: "차량용거치대", cat1: "보안용품", cat2: "도어락", catPath: "보안용품 > 도어락", source: "ollama:gemma4:12b",
+  });
+  // 사용자 추가 시드는 계보가 없다 — LLM 경로가 있어도 소속은 비어 있다(쿠팡 판정이 오면 그것).
+  seedKeyword(database, "캠핑랜턴", { seed: "캠핑랜턴", cat1: "캠핑", catPath: "캠핑 > 랜턴", source: "ollama:gemma4:12b" });
+  const predicted = database.prepare(
+    `INSERT INTO keyword_category_predict(keyword, category_id, category_path, top_category, mid_category, predicted_at, status, reason)
+     VALUES(?,?,?,?,?,?,?,?)`,
+  );
+  predicted.run("층간소음매트", "23", "생활용품 > 생활잡화 > 매트 > 층간소음매트", "생활용품", "생활잡화", AT.toISOString(), "ok", null);
+  predicted.run("돗자리", null, null, null, null, AT.toISOString(), "failed", "HTTP 500 — 일시 장애");
+
+  const list = await resolveKeywords(
+    database,
+    { mode: "list", snapshotDate: DATE, keywords: ["층간소음매트", "돗자리", "현관문도어락", "캠핑랜턴"], trends: false },
+    deps(),
+  );
+  assert.ok(list.ok);
+  if (!list.ok) return;
+  const category = (keyword: string) => list.data.find((row) => row.keyword === keyword)?.category;
+  assert.deepEqual(category("층간소음매트"), {
+    cid: null,
+    path: "생활용품 > 생활잡화 > 매트 > 층간소음매트",
+    rank: null,
+    source: "coupang-predict",
+  });
+  assert.deepEqual(
+    category("돗자리"),
+    { cid: null, path: "자동차용품 > 매트/시트/쿠션 > 바닥매트/카매트", rank: null, source: "seed" },
+    "예측이 실패했으면 수집 계보",
+  );
+  assert.deepEqual(
+    category("현관문도어락"),
+    { cid: null, path: "자동차용품 > 차량용디지털기기 > 차량용거치대", rank: null, source: "seed" },
+    "LLM 분류(보안용품 > 도어락)는 소속에 쓰지 않는다",
+  );
+  assert.equal(category("캠핑랜턴"), null);
+
+  // 직접 검색(키워드 상세 진입)도 같은 우선순위다.
+  const search = await resolveKeywords(database, { mode: "search", query: "층간소음매트" }, deps());
+  assert.ok(search.ok);
+  if (!search.ok) return;
+  assert.equal(search.data[0].category?.path, "생활용품 > 생활잡화 > 매트 > 층간소음매트");
+  assert.equal(search.data[0].category?.source, "coupang-predict");
+  database.close();
+});
+
+test("예측 캐시 표가 아직 없으면(수집 전 DB) 수집 계보 그대로 — 표 없음으로 죽지 않는다", async () => {
+  const database = db();
+  seedKeyword(database, "주방장갑", { seed: "주방장갑" });
+  const list = await resolveKeywords(database, { mode: "list", snapshotDate: DATE, keywords: ["주방장갑"], trends: false }, deps());
+  assert.ok(list.ok);
+  if (!list.ok) return;
+  assert.deepEqual(list.data[0].category, { cid: null, path: "주방용품 > 조리용품 > 주방장갑", rank: null, source: "seed" });
+  assert.equal(list.data[0].exclusion, null, "채점 표가 없으면 아직 아무것도 빼지 않았다");
+  database.close();
+});
+
+test("🔴 채점이 법무·범위로 뺀 키워드는 검색 화면에서도 '제외'와 사유로 보인다 — 추천·카테고리 화면과 같은 판정", async () => {
+  const database = db();
+  seedKeyword(database, "층간소음매트", { seed: "차량매트" });
+  seedKeyword(database, "맥세이프보조배터리", { seed: "차량용거치대" });
+  seedKeyword(database, "주방장갑", { seed: "주방장갑" });
+  // 채점 표(수집기 소유)에서 이 함수가 읽는 열만 — 제외 판정과 사유
+  database.exec(`
+    CREATE TABLE keyword_score (snapshot_date TEXT, keyword TEXT, legal_blocked INTEGER NOT NULL DEFAULT 0,
+      blocked_reason TEXT, scope_blocked INTEGER NOT NULL DEFAULT 0, scope_reason TEXT, PRIMARY KEY (snapshot_date, keyword));
+    INSERT INTO keyword_score VALUES
+      ('${DATE}', '층간소음매트', 0, NULL, 1, '실제 카테고리 생활용품 > 생활잡화 > 매트 > 층간소음매트 — 큐레이션 밖'),
+      ('${DATE}', '맥세이프보조배터리', 1, '전기용품: KC 안전인증 확인 필수', 0, NULL),
+      ('${DATE}', '주방장갑', 0, NULL, 0, NULL);
+  `);
+  const list = await resolveKeywords(
+    database,
+    { mode: "list", snapshotDate: DATE, keywords: ["층간소음매트", "맥세이프보조배터리", "주방장갑"], trends: false },
+    deps(),
+  );
+  assert.ok(list.ok);
+  if (!list.ok) return;
+  const exclusion = (keyword: string) => list.data.find((row) => row.keyword === keyword)?.exclusion;
+  assert.deepEqual(exclusion("층간소음매트"), {
+    kind: "scope",
+    reason: "실제 카테고리 생활용품 > 생활잡화 > 매트 > 층간소음매트 — 큐레이션 밖",
+  });
+  assert.deepEqual(exclusion("맥세이프보조배터리"), { kind: "legal", reason: "전기용품: KC 안전인증 확인 필수" });
+  assert.equal(exclusion("주방장갑"), null);
+
+  // 키워드 상세(직접 검색)도 같은 판정을 싣는다 — 추이를 붙여 다시 채점해도 사라지지 않는다.
+  const search = await resolveKeywords(database, { mode: "search", query: "층간소음매트" }, deps());
+  assert.ok(search.ok);
+  if (!search.ok) return;
+  assert.equal(search.data[0].exclusion?.kind, "scope");
   database.close();
 });
 

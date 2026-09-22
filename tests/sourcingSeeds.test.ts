@@ -3,8 +3,10 @@ import test from "node:test";
 import { judge } from "../lib/legalGate.ts";
 import {
   buildCuratedTree,
+  categoryScopeBlock,
   CURATED_MARKETS,
   expandCategorySeed,
+  indexCategoryPaths,
   mergeCustomSeeds,
   parseCategoryTree,
   resolveFocusMarkets,
@@ -341,4 +343,64 @@ test("시장 라벨은 기존 settings.json 의 16개 라벨과 같다 — 저�
     "주방용품", "수납/정리", "청소용품", "욕실용품", "인테리어소품", "반려동물용품", "캠핑", "낚시",
     "골프", "차량용품", "문구/오피스", "포장용품", "여행용품", "파티/이벤트", "원예", "성인용품",
   ]);
+});
+
+// ─────────────────────────────────────────────────────────────────────────
+// 실제 카테고리(쿠팡 카테고리 추천) — 코드 → 경로 색인과 큐레이션 범위 판정
+// ─────────────────────────────────────────────────────────────────────────
+
+test("쿠팡 카테고리 코드 → 전체 경로 색인 — 루트는 경로에 넣지 않는다", () => {
+  const small: CoupangCategoryNode = {
+    displayItemCategoryCode: 0,
+    name: "ROOT",
+    child: [
+      {
+        displayItemCategoryCode: 10,
+        name: "자동차용품",
+        child: [{ displayItemCategoryCode: 11, name: "매트/시트/쿠션", child: [{ displayItemCategoryCode: 12, name: "바닥매트/카매트" }] }],
+      },
+    ],
+  };
+  const index = indexCategoryPaths(small);
+  assert.deepEqual(index.get("12"), ["자동차용품", "매트/시트/쿠션", "바닥매트/카매트"]);
+  assert.deepEqual(index.get("10"), ["자동차용품"]);
+  assert.equal(index.has("0"), false);
+});
+
+test("🔴 범위 판정 — 켜진 시장 밖은 '큐레이션 밖', 팔지 않기로 뺀 하위는 '제외 하위', 사유를 한 줄로 준다", () => {
+  const kitchenCar = markets("주방용품", "차량용품");
+  const tree = buildCuratedTree(TREE, kitchenCar, judge);
+  const scope = (path: string, customSeed = false) => categoryScopeBlock(path, kitchenCar, tree.excluded, customSeed);
+
+  assert.equal(scope("주방용품 > 주방수납/정리 > 냉장고/냉동실정리용품"), null);
+  assert.equal(scope("자동차용품 > 매트/시트/쿠션 > 바닥매트/카매트 > 코일매트"), null, "하위보다 깊은 예측 경로도 앵커 안이면 범위 안");
+  // 층간소음매트가 시드 계보로는 자동차용품이었지만 실제 카테고리는 켜진 시장 밖이다.
+  assert.equal(scope("생활용품 > 생활잡화 > 매트 > 층간소음매트"), "실제 카테고리 생활용품 > 생활잡화 > 매트 > 층간소음매트 — 큐레이션 밖");
+  assert.equal(scope("생활용품 > 수납/정리 > 행거"), "실제 카테고리 생활용품 > 수납/정리 > 행거 — 큐레이션 밖", "꺼진 시장도 밖이다");
+  // 수동 제외(전파법)와 규칙표 제외(가스)는 모두 '팔지 않기로 뺀 하위'다.
+  assert.match(
+    scope("자동차용품 > 차량용디지털기기 > 후방카메라/감지기 > 후방카메라") ?? "",
+    /^실제 카테고리가 제외 하위\(자동차용품 > 차량용디지털기기 > 후방카메라\/감지기 — 전파법/,
+  );
+  assert.match(scope("주방용품 > 조리용품 > 휴대용가스레인지/토치") ?? "", /^실제 카테고리가 제외 하위\(.*gate-gas-fire/);
+  // 사용자 추가 시드는 큐레이션에 빠진 상품군을 보강하려고 넣은 것 — 밖이어도 막지 않지만, 제외 하위는 막는다.
+  assert.equal(scope("가전디지털 > 조명 > 캠핑랜턴", true), null);
+  assert.match(scope("자동차용품 > 차량용디지털기기 > 후방카메라/감지기", true) ?? "", /제외 하위/);
+});
+
+test("시장이 겹치면 한 시장이라도 받아 주면 범위 안 — 트리가 시드를 만드는 규칙과 같다", () => {
+  const office = markets("문구/오피스", "파티/이벤트");
+  const tree = buildCuratedTree(TREE, office, judge);
+  assert.equal(categoryScopeBlock("문구/오피스 > 문구/학용품 > 포장/파티용품 > 풍선", office, tree.excluded, false), null);
+  assert.match(categoryScopeBlock("문구/오피스 > 사무기기 > 세단기/파쇄기", office, tree.excluded, false) ?? "", /제외 하위/);
+});
+
+test("구조 사유로 뺀 하위(이름이 짧아 시드를 못 만든 '랩')는 팔지 말라는 뜻이 아니다 — 범위 판정이 막지 않는다", () => {
+  const small = node("ROOT", [node("주방용품", [node("주방일회용품", [node("랩"), node("위생장갑")]), node("조리용품", [node("휴대용가스레인지/토치")])])]);
+  const kitchen = markets("주방용품");
+  const tree = buildCuratedTree(small, kitchen, judge);
+  assert.equal(tree.excluded.find((item) => item.path === "주방용품 > 주방일회용품 > 랩")?.kind, "structural");
+  assert.equal(tree.excluded.find((item) => item.path === "주방용품 > 조리용품 > 휴대용가스레인지/토치")?.kind, "policy");
+  assert.equal(categoryScopeBlock("주방용품 > 주방일회용품 > 랩", kitchen, tree.excluded, false), null);
+  assert.ok(ALL.excluded.every((item) => item.kind === "policy" || item.kind === "structural"));
 });

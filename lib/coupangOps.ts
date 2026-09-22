@@ -19,6 +19,60 @@ const daysAgo = (n: number) => new Date(Date.now() - n * 86400_000);
 /** 발주서용: `2026-08-01+09:00` (시간부 없이 날짜+타임존). '+' 만 인코딩한다. */
 const orderDate = (d: Date) => `${ymd(d)}%2B09:00`;
 
+// --- 다음 페이지 ------------------------------------------------------------
+
+/** 한 번의 조회가 따라가는 최대 페이지 수(기본 50행 × 20쪽). 넘으면 잘렸다고 알린다 */
+const MAX_PAGES = 20;
+/** 페이지 사이 간격 — 같은 엔드포인트 연타는 429(app/orders/page.tsx:31) */
+const PAGE_GAP_MS = 250;
+
+interface PageBody<T> {
+  data?: T[];
+  nextToken?: unknown;
+  hasNext?: unknown;
+}
+
+export type Paged<T> = { data: T[]; truncated?: string };
+
+/**
+ * 다음 페이지 토큰을 끝까지 따라간다.
+ * 🔴 끝까지 못 가면(상한·중간 실패·토큰 반복) 성공분은 살리되 `truncated` 에 "N행 이후 미조회"를 남긴다 —
+ *    첫 페이지만 보고 전량인 척하지 않는다. 첫 페이지 실패는 그대로 실패다.
+ *    첫 페이지에 data 배열이 없으면 응답을 손대지 않고 돌려준다(호출자가 형식 이상으로 판정한다).
+ */
+async function followPages<T>(
+  fetchPage: (token: string | null) => Promise<CoupangResult<PageBody<T>>>,
+  nextOf: (body: PageBody<T>) => { token: string | null; broken?: string },
+): Promise<CoupangResult<Paged<T>>> {
+  const rows: T[] = [];
+  const seen = new Set<string>();
+  const cut = (why: string): CoupangResult<Paged<T>> => ({
+    ok: true,
+    data: { data: rows, truncated: `${why} — ${rows.length}행 이후 미조회` },
+  });
+  let token: string | null = null;
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    if (page > 1) await new Promise((resolve) => setTimeout(resolve, PAGE_GAP_MS));
+    const r = await fetchPage(token);
+    if (!r.ok) return page === 1 ? r : cut(`${page}쪽 조회 실패(${r.status ?? "-"} ${r.reason})`);
+    const list = r.data?.data;
+    if (!Array.isArray(list)) {
+      if (page === 1) return r as CoupangResult<Paged<T>>;
+      return cut(`${page}쪽 응답에 data 배열이 없습니다`);
+    }
+    rows.push(...list);
+    const next = nextOf(r.data);
+    if (next.broken) return cut(next.broken);
+    if (!next.token) return { ok: true, data: { data: rows } };
+    if (seen.has(next.token)) return cut("같은 다음 페이지 토큰이 반복됐습니다");
+    seen.add(next.token);
+    token = next.token;
+  }
+  return cut(`페이지 상한(${MAX_PAGES}쪽)에 닿았습니다`);
+}
+
+const tokenOf = (value: unknown): string | null => (typeof value === "string" && value.trim() ? value.trim() : null);
+
 // --- 발주서 --------------------------------------------------------------
 
 export const ORDER_STATUS = [
@@ -46,13 +100,20 @@ export interface OrderSheet {
   }[];
 }
 
+/**
+ * 발주서 목록. 명세(developers.coupang.com 360033919573, 2026-09-23 확인):
+ *   요청 nextToken(다음 페이지 토큰, 첫 쪽은 생략) · maxPerPage 기본 50 · 조회 기간 최대 31일
+ *   응답 최상위 nextToken — 비어 있으면 마지막 쪽.
+ */
 export async function fetchOrders(
   status: string,
   days = 7,
-): Promise<CoupangResult<{ data: OrderSheet[] }>> {
-  return coupangGet(
-    `/v2/providers/openapi/apis/api/v5/vendors/${vendorId()}/ordersheets`,
-    `createdAtFrom=${orderDate(daysAgo(days))}&createdAtTo=${orderDate(new Date())}&status=${status}`,
+): Promise<CoupangResult<Paged<OrderSheet>>> {
+  const path = `/v2/providers/openapi/apis/api/v5/vendors/${vendorId()}/ordersheets`;
+  const query = `createdAtFrom=${orderDate(daysAgo(days))}&createdAtTo=${orderDate(new Date())}&status=${status}`;
+  return followPages<OrderSheet>(
+    (token) => coupangGet(path, token ? `${query}&nextToken=${encodeURIComponent(token)}` : query),
+    (body) => ({ token: tokenOf(body.nextToken) }),
   );
 }
 
@@ -70,13 +131,21 @@ export interface ReturnRequest {
   returnItems?: { vendorItemName?: string; purchaseCount?: number }[];
 }
 
+/**
+ * 반품·취소 접수 조회. 명세 기본값은 cancelType=RETURN(반품만)이라 **취소는 따로 불러야 나온다**
+ * (2026-09-23 운영 원장 적재에서 확인). 기존 화면(문의·반품)은 반품만 보므로 기본값을 유지한다.
+ */
 export async function fetchReturns(
   days = 7,
+  cancelType: "RETURN" | "CANCEL" = "RETURN",
 ): Promise<CoupangResult<{ data: ReturnRequest[] }>> {
   // ⚠️ 반품은 타임존 없이 yyyy-MM-ddTHH:mm
+  // 다음 페이지 없음 — 명세(return-cancellation-request-list-query, 2026-09-23 확인): searchType=timeFrame 은
+  // nextToken·maxPerPage 를 지원하지 않는다. 따라갈 토큰이 없으므로 한 번에 받는다.
   return coupangGet(
     `/v2/providers/openapi/apis/api/v6/vendors/${vendorId()}/returnRequests`,
-    `searchType=timeFrame&createdAtFrom=${ymd(daysAgo(days))}T00:00&createdAtTo=${ymd(new Date())}T23:59`,
+    `searchType=timeFrame&createdAtFrom=${ymd(daysAgo(days))}T00:00&createdAtTo=${ymd(new Date())}T23:59` +
+      (cancelType === "CANCEL" ? "&cancelType=CANCEL" : ""),
   );
 }
 
@@ -244,14 +313,23 @@ export interface RevenueItem {
   saleType?: string;
 }
 
-/** ⚠️ To 는 어제 이하여야 한다. 오늘을 넣으면 400. */
+/**
+ * ⚠️ To 는 어제 이하여야 한다. 오늘을 넣으면 400.
+ * 다음 페이지 — 명세(developers.coupang.com 360033922413, 2026-09-23 확인): 요청 token(첫 쪽은 빈 값) ·
+ * 응답 최상위 hasNext(boolean) · nextToken. hasNext 가 true 인데 토큰이 없으면 잘림으로 알린다.
+ */
 export async function fetchRevenue(
   days = 30,
-): Promise<CoupangResult<{ data: RevenueItem[] }>> {
+): Promise<CoupangResult<Paged<RevenueItem>>> {
   const v = vendorId();
-  return coupangGet(
-    "/v2/providers/openapi/apis/api/v1/revenue-history",
-    `vendorId=${v}&recognitionDateFrom=${ymd(daysAgo(days))}&recognitionDateTo=${ymd(daysAgo(1))}&token=`,
+  const query = `vendorId=${v}&recognitionDateFrom=${ymd(daysAgo(days))}&recognitionDateTo=${ymd(daysAgo(1))}`;
+  return followPages<RevenueItem>(
+    (token) => coupangGet("/v2/providers/openapi/apis/api/v1/revenue-history", `${query}&token=${token ? encodeURIComponent(token) : ""}`),
+    (body) => {
+      if (body.hasNext !== true) return { token: null };
+      const token = tokenOf(body.nextToken);
+      return token ? { token } : { token: null, broken: "다음 쪽이 있다는데(hasNext) 토큰(nextToken)이 없습니다" };
+    },
   );
 }
 

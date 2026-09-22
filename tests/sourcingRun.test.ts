@@ -614,3 +614,29 @@ test("🔴 같은 제목의 상품이 번호만 다르게 두 번 오면 초안�
   assert.ok(r.steps.some((s) => /같은 제목의 초안이 이미 있습니다/.test(s.note)));
   database.close();
 });
+
+test("🔴 중위 쿼터는 '상위 › 중위' 단위 — 다른 상위 아래 같은 이름의 중위는 쿼터를 나눠 쓰지 않는다", () => {
+  // 쿠팡 판정 중위는 전체 트리에서 온다 — "수납/정리"가 생활용품과 주방용품 양쪽에 있다.
+  const database = withKeywordTables(db());
+  database.exec(`
+    INSERT INTO seed_universe VALUES ('주방정리', '주방용품', '수납/정리', 1, '주방용품 > 수납/정리 > 양념통');
+    INSERT INTO seed_universe VALUES ('생활정리', '생활용품', '수납/정리', 1, '생활용품 > 수납/정리 > 공간박스');
+  `);
+  for (const keyword of ["양념통정리대", "냄비정리대", "컵정리대"]) addKeyword(database, keyword, { seed: "주방정리" });
+  for (const keyword of ["공간박스", "리빙박스", "옷정리함"]) addKeyword(database, keyword, { seed: "생활정리" });
+  const picked = recommendKeywords(score(database), { limit: 20, lane: "screen" });
+  assert.equal(picked.rows.length, 6, JSON.stringify(picked.rows.map((row) => `${row.top}›${row.mid}:${row.keyword}`)));
+  database.close();
+});
+
+test("🔴 채점 표가 범위 제외 열 없는 옛 형식이면 죽지도, 범위 밖을 섞지도 않고 사유를 낸다", () => {
+  const database = withKeywordTables(db());
+  addKeyword(database, "수저통");
+  score(database);
+  database.exec("ALTER TABLE keyword_score DROP COLUMN scope_reason; ALTER TABLE keyword_score DROP COLUMN scope_blocked;");
+  const result = recommendKeywords(database, { limit: 10, lane: "screen" });
+  assert.deepEqual(result.rows, []);
+  assert.match(result.reason ?? "", /옛 형식.*scope_blocked.*ensureSourcingDb/);
+  assert.match(pickKeywords(database, { limit: 10 }).reason ?? "", /옛 형식/);
+  database.close();
+});

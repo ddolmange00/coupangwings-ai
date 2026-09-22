@@ -15,6 +15,8 @@ export interface KeywordTableRow {
   top: string | null;
   /** 중위(쿠팡 중분류) — 추천 쿼터의 단위 */
   mid: string | null;
+  /** 상위·중위를 어디서 정했나(쿠팡 판정 / 수집 계보 / 데이터랩 분야) — 칸 툴팁. 모르면 null */
+  categorySource?: string | null;
   monthlyQc: number | null;
   supplyCount: number | null;
   /** 채점에 쓴 근거 비율(0~1). 모르면 null */
@@ -89,7 +91,10 @@ export default function KeywordTable({
               }`}
             >
               <td className="px-2 py-3 font-semibold">{row.keyword}</td>
-              <td className="max-w-56 truncate px-2 py-2.5 text-[var(--text-secondary)]">
+              <td
+                className="max-w-56 truncate px-2 py-2.5 text-[var(--text-secondary)]"
+                title={row.categorySource ? `출처: ${row.categorySource}` : undefined}
+              >
                 {[row.top, row.mid].filter(Boolean).join(" › ") || "—"}
               </td>
               <td className="px-2 py-2.5 text-right tabular-nums">{n(row.monthlyQc)}</td>

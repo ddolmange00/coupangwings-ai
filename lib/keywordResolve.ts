@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { keywordLineageSql } from "./db.ts";
 import { readMarketStats } from "./marketStats.ts";
 import type { ScoreComponent } from "./sourcingRun.ts";
 import {
@@ -75,8 +76,23 @@ export interface KeywordCandidate {
   keyword: string;
   /** snapshot=수집 배치가 쌓아둔 것 · category=분야 랭킹 · live=이 자리에서 조회 */
   origin: "snapshot" | "category" | "live";
-  /** 분야 소속. 분야 발굴로 왔으면 확정, 그 외에는 분류 결과나 null */
-  category: { cid: string | null; path: string | null; rank: number | null } | null;
+  /**
+   * 분야 소속. 분야 발굴로 왔으면 확정(datalab), 그 외에는 추천·카테고리 화면과 같은 소속 기준
+   * (lib/db.ts keywordLineageSql — ① 쿠팡 판정 ② 발굴 시드의 큐레이션 계보). LLM 분류는 소속에 쓰지 않는다.
+   * source — coupang-predict: 쿠팡 카테고리 추천 · seed: 수집 계보 · datalab: 데이터랩 분야 랭킹(cid·rank 와 짝).
+   */
+  category: {
+    cid: string | null;
+    path: string | null;
+    rank: number | null;
+    source: "coupang-predict" | "seed" | "datalab";
+  } | null;
+  /**
+   * 수집 끝 채점(keyword_score)이 이 키워드를 추천에서 뺀 이유 — 추천·카테고리 화면과 같은 "제외" 판정.
+   * legal = 키워드 자체가 인증·판매금지 품목 · scope = 실제 카테고리(쿠팡 판정)가 켜진 큐레이션 밖이거나 제외 하위.
+   * 그 스냅샷이 아직 채점 전이거나 채점 풀에 없는 키워드면 null.
+   */
+  exclusion: { kind: "legal" | "scope"; reason: string } | null;
   score: number;
   /** 모집단이 얇으면 참조 컷오프로 매긴다. 그래도 못 매기면 null */
   grade: Grade | null;
@@ -97,9 +113,9 @@ export interface KeywordCandidate {
 export interface RecommendedCandidate extends KeywordCandidate {
   /** 근거 비율이 KEYWORD_POLICY.minConfidence 이상이면 통과, 미만이면 확인 대기 */
   lane: "통과" | "확인 대기";
-  /** 상위 — 발굴 시드의 쿠팡 depth1(사용자 추가 시드면 null) */
+  /** 상위 — 쿠팡 카테고리 추천 경로의 depth1, 예측이 없으면 발굴 시드의 쿠팡 depth1(사용자 추가 시드면 null) */
   topCategory: string | null;
-  /** 중위 — 발굴 시드의 쿠팡 depth2, 쿼터 단위(사용자 추가 시드면 null) */
+  /** 중위 — 같은 출처의 depth2, 쿼터 단위(사용자 추가 시드면 null) */
   midCategory: string | null;
   /** 추천 판정에 쓴 근거 비율(gradeKeyword evidence.coverage) — 저장 스냅샷만의 값, 추이 성분 제외 */
   coverage: number;
@@ -213,7 +229,14 @@ interface StoredRow {
   news_share: number | null;
   adult: number | null;
   sourcing_fit: number | null;
-  cat_path: string | null;
+  /** 소속 경로·출처 — lib/db.ts keywordLineageSql(쿠팡 판정 → 수집 계보). 계보가 없으면 null */
+  lineage_path: string | null;
+  lineage_source: "coupang-predict" | "seed" | null;
+  /** 같은 스냅샷 채점(keyword_score)의 제외 판정. 채점 전·풀 밖이면 null */
+  legal_blocked: number | null;
+  blocked_reason: string | null;
+  scope_blocked: number | null;
+  scope_reason: string | null;
   /** supply_daily 최신 도매 매물 수 — 자동 선별(lib/sourcingRun.ts recommendKeywords)과 같은 읽기 */
   supply_count: number | null;
   /** lib/marketStats.ts 가 채운다 — 시세 중앙값·상위 상품 리뷰 중앙값 */
@@ -221,19 +244,51 @@ interface StoredRow {
   review_median?: number | null;
 }
 
+/**
+ * 저장된 키워드의 분야 — 추천·카테고리 화면과 **같은 소속 기준**(대표님: "화면통일 매우 중요").
+ * ① 쿠팡 카테고리 추천 경로 ② 발굴 시드의 큐레이션 계보. LLM 분류(keyword_category)는 쓰지 않는다.
+ */
+function storedCategory(row: StoredRow): KeywordCandidate["category"] {
+  if (!row.lineage_path || !row.lineage_source) return null;
+  return { cid: null, path: row.lineage_path, rank: null, source: row.lineage_source };
+}
+
+/** 채점 표의 제외 판정 — 추천(recommendKeywords)·카테고리 화면과 같은 "제외" */
+function storedExclusion(row: StoredRow): KeywordCandidate["exclusion"] {
+  if (row.legal_blocked === 1) return { kind: "legal", reason: row.blocked_reason ?? "법무 차단(사유 미기록)" };
+  if (row.scope_blocked === 1) return { kind: "scope", reason: row.scope_reason ?? "범위 제외(사유 미기록)" };
+  return null;
+}
+
 function readStored(db: DatabaseSync, snapshotDate: string, keywords: string[]): Map<string, StoredRow> {
   const out = new Map<string, StoredRow>();
   if (!keywords.length) return out;
+  const lineage = keywordLineageSql(db, "k");
+  // 채점 표는 수집이 끝나야 생긴다 — 표가 없으면 아직 아무것도 빼지 않은 것이다.
+  // scope_* 는 범위 판정과 함께 생긴 열이라, 열이 없는 옛 표에는 범위 제외가 한 건도 없다.
+  const hasScores = Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='keyword_score'").get(),
+  );
+  const hasScope =
+    hasScores &&
+    (db.prepare("PRAGMA table_info(keyword_score)").all() as { name: string }[]).some((column) => column.name === "scope_blocked");
+  const scoreCols = hasScores
+    ? `ks.legal_blocked, ks.blocked_reason, ${hasScope ? "ks.scope_blocked, ks.scope_reason" : "0 AS scope_blocked, NULL AS scope_reason"}`
+    : "NULL AS legal_blocked, NULL AS blocked_reason, NULL AS scope_blocked, NULL AS scope_reason";
   const rows = db
     .prepare(
       `SELECT k.keyword, k.total_qc, k.pc_qc, k.mobile_qc, k.pl_avg_depth,
               k.mobile_clk, k.pc_clk, k.comp_idx, k.bid1, k.bid3,
-              c.news_share, c.adult, c.sourcing_fit, c.cat_path,
+              c.news_share, c.adult, c.sourcing_fit,
+              ${lineage.path} AS lineage_path, ${lineage.source} AS lineage_source,
+              ${scoreCols},
               (SELECT s.supply_count FROM supply_daily s
                 WHERE s.keyword = k.keyword AND s.market = 'supply'
                 ORDER BY s.snapshot_date DESC LIMIT 1) AS supply_count
        FROM keyword_daily k
        LEFT JOIN keyword_category c ON c.keyword = k.keyword
+       ${lineage.joins}
+       ${hasScores ? "LEFT JOIN keyword_score ks ON ks.snapshot_date = k.snapshot_date AND ks.keyword = k.keyword" : ""}
        WHERE k.snapshot_date = ? AND k.keyword IN (${keywords.map(() => "?").join(",")})`,
     )
     .all(snapshotDate, ...keywords) as unknown as StoredRow[];
@@ -345,6 +400,7 @@ export function scoreCandidate(
   category: KeywordCandidate["category"],
   collectedAt: string,
   missing: { field: string; reason: string }[] = [],
+  exclusion: KeywordCandidate["exclusion"] = null,
 ): Omit<KeywordCandidate, "grade" | "action"> {
   const scored = gradeKeyword({
     keyword,
@@ -361,7 +417,7 @@ export function scoreCandidate(
     reviewMedian: evidence.reviewMedian,
     marketMedianPrice: evidence.marketMedianPrice,
   });
-  return { keyword, origin, category, score: scored.score, scored, evidence, collectedAt, missing };
+  return { keyword, origin, category, exclusion, score: scored.score, scored, evidence, collectedAt, missing };
 }
 
 /**
@@ -500,9 +556,10 @@ export async function resolveKeywords(
       keyword,
       evidence,
       stored ? "snapshot" : "live",
-      stored?.cat_path ? { cid: null, path: stored.cat_path, rank: null } : null,
+      stored ? storedCategory(stored) : null,
       collectedAt,
       live.missing,
+      stored ? storedExclusion(stored) : null,
     );
     await attachTrends([row], deps);
     return { ok: true, data: applyGrades([rescore(row)]) };
@@ -527,9 +584,10 @@ export async function resolveKeywords(
         rank.keyword,
         hit ? evidenceFromStored(hit) : { ...EMPTY_EVIDENCE },
         "category",
-        { cid: input.cid, path: rank.category, rank: rank.rank },
+        { cid: input.cid, path: rank.category, rank: rank.rank, source: "datalab" },
         collectedAt,
         [],
+        hit ? storedExclusion(hit) : null,
       );
     });
     // 분야 랭킹 키워드의 95%(실측 2026-09-02, 80건 중 76건)는 수집 배치가 아직 안 건드린
@@ -560,8 +618,10 @@ export async function resolveKeywords(
         keyword,
         evidenceFromStored(hit),
         "snapshot",
-        hit.cat_path ? { cid: null, path: hit.cat_path, rank: null } : null,
+        storedCategory(hit),
         collectedAt,
+        [],
+        storedExclusion(hit),
       );
     })
     .filter((row): row is NonNullable<typeof row> => row !== null);
@@ -584,7 +644,7 @@ export async function resolveKeywords(
 function rescore(
   row: Omit<KeywordCandidate, "grade" | "action">,
 ): Omit<KeywordCandidate, "grade" | "action"> {
-  return scoreCandidate(row.keyword, row.evidence, row.origin, row.category, row.collectedAt, row.missing);
+  return scoreCandidate(row.keyword, row.evidence, row.origin, row.category, row.collectedAt, row.missing, row.exclusion);
 }
 
 /**

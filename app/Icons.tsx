@@ -80,6 +80,14 @@ export const IconChart = ({ className }: P) => (
   </svg>
 );
 
+/** 판매 기록 — 묶음 막대 */
+export const IconLedger = ({ className }: P) => (
+  <svg {...base(className)}>
+    <path d="M3 20h18" />
+    <path d="M5 20v-6M8 20V9M13 20v-9M16 20V5" />
+  </svg>
+);
+
 /** 세금 도우미 — 서류 */
 export const IconDoc = ({ className }: P) => (
   <svg {...base(className)}>
@@ -124,6 +132,7 @@ export const ICONS: Record<string, (p: P) => React.ReactElement> = {
   "/sourcing": IconSearch,
   "/growth": IconSteps,
   "/profit": IconChart,
+  "/ops": IconLedger,
   "/tax": IconDoc,
   "/partner": IconSpark,
   "/settings": IconGear,

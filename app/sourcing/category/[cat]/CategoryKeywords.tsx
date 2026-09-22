@@ -79,7 +79,7 @@ export default function CategoryKeywords({
           </div>
           <div className="border-y border-[var(--border-subtle)] bg-[var(--surface)]">
             <KeywordTable
-              rows={rows.map((row) => toTableRow(row, cat2, scores[row.keyword]))}
+              rows={rows.map((row) => toTableRow(row, scores[row.keyword]))}
               selected={selected?.keyword ?? null}
               onSelect={(keyword) => void open(keyword)}
               emptyText="이 중분류에 최신 스냅샷 키워드가 없습니다."
@@ -93,19 +93,21 @@ export default function CategoryKeywords({
   );
 }
 
-function toTableRow(row: CategoryKeywordRow, cat2: string, score: KeywordScoreRow | undefined): KeywordTableRow {
+function toTableRow(row: CategoryKeywordRow, score: KeywordScoreRow | undefined): KeywordTableRow {
   // 채점 저장분이 있으면 그 값을 그대로 쓴다(다시 계산하지 않는다). 없으면 0 으로 지어내지 않고 모름(—)이다.
-  const lane: KeywordTableRow["lane"] = score?.legalBlocked
+  const lane: KeywordTableRow["lane"] = score?.legalBlocked || score?.scopeBlocked
     ? "제외"
     : score?.verdict === "통과" || score?.verdict === "확인 대기"
       ? score.verdict
       : row.status
         ? (STATUS_LANE[row.status] ?? null)
         : null;
+  // 상위·중위는 이 행을 이 구역에 넣은 소속(lib/db.ts keywordLineageSql — 쿠팡 판정 → 수집 계보) 그대로 —
+  // 구역과 칸이 다른 표를 읽으면 "매트/시트/쿠션 구역의 생활용품" 같은 줄이 생긴다. 추천의 top/mid 도 같은 규칙이다.
   return {
     keyword: row.keyword,
-    top: score?.top ?? row.cat1,
-    mid: score?.mid ?? cat2,
+    top: row.cat1,
+    mid: row.cat2,
     monthlyQc: row.total_qc,
     supplyCount: score?.supplyCount ?? null,
     coverage: score?.coverage ?? null,
@@ -114,6 +116,7 @@ function toTableRow(row: CategoryKeywordRow, cat2: string, score: KeywordScoreRo
     lane,
     reason:
       score?.blockedReason ??
+      score?.scopeReason ??
       score?.reason ??
       row.gate_note ??
       (row.match_n != null && row.match_n > 0 ? `동일상품 확인 SKU ${row.match_n.toLocaleString("ko-KR")}개` : null),

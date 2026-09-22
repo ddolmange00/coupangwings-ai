@@ -19,6 +19,7 @@ const STATIONS = [
   { key: "market", emoji: "💹", label: "시장가 조사", desc: "실판매가 수집" },
   { key: "match", emoji: "⚖️", label: "마진 판정", desc: "매입가 vs 판매가 대조" },
   { key: "signals", emoji: "📈", label: "신호 계산", desc: "변화량 기록" },
+  { key: "categoryPredict", emoji: "🗂️", label: "카테고리 판정", desc: "쿠팡이 본 실제 카테고리" },
 ] as const;
 
 const PHASE_VERB: Record<string, string> = {
@@ -30,6 +31,7 @@ const PHASE_VERB: Record<string, string> = {
   market: "시장가를 재는 중",
   match: "마진을 재는 중",
   signals: "변화를 기록하는 중",
+  categoryPredict: "키워드의 실제 카테고리를 확인하는 중",
 };
 
 interface Status {

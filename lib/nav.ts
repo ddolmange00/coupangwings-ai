@@ -210,6 +210,21 @@ export const SECTIONS: NavSection[] = [
         apis: "정산 2종 (매출내역 · 지급내역)",
       },
       {
+        href: "/ops",
+        label: "판매 기록",
+        tagline: "무엇이 잘 팔리고, 남고, 덜 돌아왔는지 날마다 쌓는다",
+        status: "live",
+        group: "운영 원장",
+        features: [
+          "주문 · 반품·취소 · 매출 인식을 원장에 적재 (재적재해도 중복 없음)",
+          "카테고리 · 상품군 · 판매 방식별 판매 · 매출 · 실마진 · 반품률",
+          "주 · 월 추이 차트",
+          "못 이은 상품은 '연결 안 됨'으로 따로 센다",
+        ],
+        requires: ["COUPANG_VENDOR_ID"],
+        apis: "발주서 · 반품 · 매출내역",
+      },
+      {
         href: "/tax",
         label: "세금 도우미",
         tagline: "분기마다 막막하지 않게",
