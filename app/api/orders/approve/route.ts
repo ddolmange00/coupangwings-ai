@@ -1,6 +1,8 @@
 import { NextRequest } from "next/server";
+import { cookies } from "next/headers";
 import { appendApprovalLog } from "@/lib/approvalsLog";
 import { invalidate } from "@/lib/coupangCache";
+import { WORKER_COOKIE, workerNameFromCookie } from "@/lib/worker";
 
 export const dynamic = "force-dynamic";
 
@@ -66,9 +68,11 @@ export async function POST(req: NextRequest) {
   // ── 아래는 경로가 확인된 뒤 실행되는 경로다 ──────────────────────────────
   // 변경 **전에** 스냅샷을 남긴다. 나중에 "무엇을 어떤 상태에서 바꿨나"를 답할 수 있어야 한다.
   const started = new Date().toISOString();
+  const worker = workerNameFromCookie((await cookies()).get(WORKER_COOKIE)?.value);
   appendApprovalLog({
     at: started,
     action: "prepare",
+    worker,
     target: body.shipmentBoxId,
     extra: { orderId: body.orderId ?? null },
     before: body.snapshot ?? null,
@@ -98,6 +102,7 @@ export async function POST(req: NextRequest) {
   appendApprovalLog({
     at: new Date().toISOString(),
     action: "prepare",
+    worker,
     target: body.shipmentBoxId,
     extra: { orderId: body.orderId ?? null },
     result: failReason ? "fail" : "ok",

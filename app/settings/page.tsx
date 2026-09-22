@@ -135,7 +135,7 @@ export default async function Settings() {
           })}
         </div>
         <p className="mt-2 text-xs text-neutral-500">
-          설정 파일: <code className="break-all font-mono">{configFilePath()}</code> · 화면에는 마스킹된 값만 표시됩니다.
+          설정 파일: <code className="break-all font-mono">{configFilePath()}</code> · 화면에는 설정 여부와 길이만 나오고 키 값은 어떤 조각도 표시하지 않습니다.
         </p>
         <div className="mt-4 rounded-xl border border-neutral-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
           <ConnectionEditor

@@ -7,8 +7,24 @@ import { dailySourcingState, runDetails } from "@/lib/dailySourcing";
 import { dataPath } from "@/lib/paths";
 import { listDrafts, type DraftStatus } from "@/lib/productDraft";
 import { ensureSourcingSchema } from "@/lib/sourcingSchema";
+import { lastAccessByTarget, recentAccessLog, type AccessRow } from "@/lib/worker";
 
 export const dynamic = "force-dynamic";
+
+/** access_log 의 action 을 사람 말로. 모르는 값은 그대로 보여준다 — 빈칸으로 숨기지 않는다. */
+const ACTION_LABEL: Record<string, string> = {
+  "draft-approve": "승인",
+  "draft-reject": "반려",
+  "draft-reopen": "다시 열기",
+  "name-set": "이름 등록",
+  "name-change": "이름 변경",
+};
+
+function actionLabel(action: string): string {
+  return ACTION_LABEL[action] ?? action;
+}
+
+const whenText = (at: string) => at.slice(0, 16).replace("T", " ");
 
 const TABS: { key: DraftStatus; label: string; hint: string }[] = [
   { key: "ai_reviewed", label: "사람이 볼 차례", hint: "AI 가 다시 조회해 대조한 초안 — 승인하면 등록할 수 있습니다" },
@@ -25,7 +41,12 @@ interface LastRun {
   note: string | null;
 }
 
-function loadPage(status: DraftStatus): { drafts: DraftView[]; lastRun: LastRun | null; counts: Record<string, number> } {
+function loadPage(status: DraftStatus): {
+  drafts: DraftView[];
+  lastRun: LastRun | null;
+  counts: Record<string, number>;
+  recent: AccessRow[];
+} {
   const db = new DatabaseSync(dataPath("sourcing.db"));
   try {
     ensureSourcingSchema(db);
@@ -69,6 +90,13 @@ function loadPage(status: DraftStatus): { drafts: DraftView[]; lastRun: LastRun 
       sections: (d.sections ?? []).map((s) => ({ kind: s.kind, heading: s.heading, body: s.body, from: s.from })),
       heroImage: (d.sections ?? []).find((s) => s.kind === "image" && s.heading === "대표이미지")?.body ?? null,
     }));
+    // 초안마다 "누가 언제 처리했나" — 목록 길이만큼 질의를 반복하지 않고 한 번에 가져온다.
+    const handled = lastAccessByTarget(db, drafts.map((d) => d.id));
+    for (const draft of drafts) {
+      const row = handled.get(draft.id);
+      draft.handledBy = row ? { name: row.name, at: row.at, action: actionLabel(row.action) } : null;
+    }
+
     const counts: Record<string, number> = {};
     for (const row of db.prepare("SELECT status, COUNT(*) n FROM product_draft GROUP BY status").all() as { status: string; n: number }[]) {
       counts[row.status] = row.n;
@@ -81,6 +109,7 @@ function loadPage(status: DraftStatus): { drafts: DraftView[]; lastRun: LastRun 
     return {
       drafts,
       counts,
+      recent: recentAccessLog(db, 12),
       lastRun: last ? { snapshotDate: last.snapshot_date, startedAt: last.started_at, finishedAt: last.finished_at, note: last.error_text } : null,
     };
   } finally {
@@ -96,7 +125,7 @@ function loadPage(status: DraftStatus): { drafts: DraftView[]; lastRun: LastRun 
 export default async function DraftsPage({ searchParams }: { searchParams: Promise<{ status?: string }> }) {
   const params = await searchParams;
   const status = (TABS.find((t) => t.key === params.status)?.key ?? "ai_reviewed") as DraftStatus;
-  const { drafts, lastRun, counts } = loadPage(status);
+  const { drafts, lastRun, counts, recent } = loadPage(status);
   const state = dailySourcingState();
   const tab = TABS.find((t) => t.key === status)!;
 
@@ -154,6 +183,26 @@ export default async function DraftsPage({ searchParams }: { searchParams: Promi
           ))}
         </div>
       )}
+
+      {/* 누가 언제 무엇을 — 이름 등록·변경과 초안 판정의 기록(access_log). */}
+      <section>
+        <h2 className="mb-2 text-sm font-semibold">최근 기록</h2>
+        {recent.length === 0 ? (
+          <p className="text-sm text-[var(--text-secondary)]">아직 기록이 없습니다.</p>
+        ) : (
+          <ul className="divide-y divide-neutral-100 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-white text-sm dark:divide-neutral-800 dark:bg-neutral-900">
+            {recent.map((row) => (
+              <li key={row.id} className="flex flex-wrap items-baseline gap-x-2 px-4 py-2">
+                <span className="tabular-nums text-xs text-[var(--text-secondary)]">{whenText(row.at)}</span>
+                <b>{row.name}</b>
+                <span>{actionLabel(row.action)}</span>
+                {row.target && <code className="font-mono text-xs text-[var(--text-secondary)]">{row.target}</code>}
+                {row.detail && <span className="text-xs text-[var(--text-secondary)]">— {row.detail}</span>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }

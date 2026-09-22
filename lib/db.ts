@@ -959,6 +959,59 @@ export interface CategoryKeywordRow {
   match_n: number | null;
 }
 
+export interface KeywordScoreRow {
+  score: number;
+  coverage: number;
+  verdict: string | null;
+  reason: string | null;
+  top: string | null;
+  mid: string | null;
+  supplyCount: number | null;
+  legalBlocked: boolean;
+  blockedReason: string | null;
+}
+
+/**
+ * 저장된 채점 결과(keyword_score) 조회 — **화면은 점수를 다시 계산하지 않는다**(2026-09-22).
+ * 카테고리 화면이 오늘 추천·키워드 검색과 **같은 열**(공급·근거·점수·판정)을 보여주려면 같은 저장분을 읽어야 한다.
+ * 표가 없거나(수집 전) 해당 스냅샷 채점이 없으면 빈 map 을 주고, 화면은 그 칸을 "모름(—)"으로 둔다.
+ */
+export function keywordScores(keywords: string[]): DbResult<Record<string, KeywordScoreRow>> {
+  return withDb((db) => {
+    if (keywords.length === 0 || !tableExists(db, "keyword_score")) return {};
+    const snap = (db.prepare("SELECT MAX(snapshot_date) AS d FROM keyword_score").get() as { d?: string } | undefined)?.d;
+    if (!snap) return {};
+    const out: Record<string, KeywordScoreRow> = {};
+    const read = db.prepare(
+      `SELECT keyword, score, coverage, verdict_screen, reason_screen, top_category, mid_category,
+              supply_count, legal_blocked, blocked_reason
+         FROM keyword_score WHERE snapshot_date = ? AND keyword = ?`,
+    );
+    for (const keyword of keywords) {
+      const row = read.get(snap, keyword) as
+        | {
+            score: number; coverage: number; verdict_screen: string | null; reason_screen: string | null;
+            top_category: string | null; mid_category: string | null; supply_count: number | null;
+            legal_blocked: number; blocked_reason: string | null;
+          }
+        | undefined;
+      if (!row) continue;
+      out[keyword] = {
+        score: row.score,
+        coverage: row.coverage,
+        verdict: row.verdict_screen,
+        reason: row.reason_screen,
+        top: row.top_category,
+        mid: row.mid_category,
+        supplyCount: row.supply_count,
+        legalBlocked: row.legal_blocked === 1,
+        blockedReason: row.blocked_reason,
+      };
+    }
+    return out;
+  });
+}
+
 /** 대분류(+선택 중분류)에 속한 키워드 목록. */
 export function categoryKeywords(
   cat1: string,

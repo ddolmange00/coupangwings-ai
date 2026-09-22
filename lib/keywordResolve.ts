@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { readMarketStats } from "./marketStats.ts";
+import type { ScoreComponent } from "./sourcingRun.ts";
 import {
   DEFAULT_CUTOFFS,
   GRADE_ACTION,
@@ -102,10 +103,12 @@ export interface RecommendedCandidate extends KeywordCandidate {
   midCategory: string | null;
   /** 추천 판정에 쓴 근거 비율(gradeKeyword evidence.coverage) — 저장 스냅샷만의 값, 추이 성분 제외 */
   coverage: number;
-  /** 추천 순위 점수 — 저장 스냅샷만으로 채점. `score` 는 추이까지 붙인 화면 점수라 다를 수 있다 */
+  /** 추천 순위 점수 — 수집이 끝날 때 굳힌 값(keyword_score). `score` 는 이 화면에서 다시 잰 값이다 */
   recommendScore: number;
   /** 판정 사유 한 줄 */
   reason: string;
+  /** recommendScore 를 만든 성분 전량(저장 시점 값) — "왜 이 점수인지"를 화면이 그대로 펼친다 */
+  scoreComponents: ScoreComponent[];
 }
 
 type Result<T> = { ok: true; data: T } | { ok: false; reason: string };
@@ -119,8 +122,12 @@ export type ResolveInput =
    * 그 분야에 실제로 저장된 최신 날짜를 쓴다(아래 latestRankSnapshot).
    */
   | { mode: "category"; cid: string; snapshotDate: string; limit?: number }
-  /** 최신 스냅샷의 후보 목록. */
-  | { mode: "list"; snapshotDate: string; keywords?: string[]; limit?: number };
+  /**
+   * 최신 스냅샷의 후보 목록.
+   * trends=false 면 **데이터랩 추이를 부르지 않는다** — 저장분만으로 행을 만든다(추천 화면 경로).
+   * 대신 추이 축이 왜 비었는지 missing 에 남는다. 기본값은 지금까지대로 조회한다.
+   */
+  | { mode: "list"; snapshotDate: string; keywords?: string[]; limit?: number; trends?: boolean };
 
 export interface ResolveDeps {
   /** 검색광고 키워드도구 — 검색량·광고 깊이·클릭의 유일한 출처 */
@@ -558,7 +565,18 @@ export async function resolveKeywords(
       );
     })
     .filter((row): row is NonNullable<typeof row> => row !== null);
-  await attachTrends(rows, deps);
+  // 🔴 추천 화면은 저장분만 읽는다(trends=false) — 화면을 열 때마다 데이터랩을 부르던 것이
+  //    추천 API 2.9~3.4초의 몸통이었다. 빈 축은 숨기지 않고 사유를 남긴다.
+  if (input.trends === false) {
+    for (const row of rows) {
+      row.missing.push({
+        field: "trendRatio",
+        reason: "저장분만 읽는 경로입니다 — 12개월 추이는 키워드를 열 때(직접 검색) 조회합니다",
+      });
+    }
+  } else {
+    await attachTrends(rows, deps);
+  }
   return { ok: true, data: applyGrades(rows.map(rescore)) };
 }
 

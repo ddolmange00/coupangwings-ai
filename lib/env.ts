@@ -155,10 +155,14 @@ export function has(key: string): boolean {
   return Boolean(env()[key]);
 }
 
-/** 마스킹된 미리보기 — 진단 화면용. 원본은 절대 반환하지 않는다. */
+/**
+ * 설정 상태 — 진단·설정 화면용. **값의 어떤 조각도 반환하지 않는다.**
+ * 🔴 예전에는 앞 4자·뒤 4자를 붙여 돌려줬다. 링크로 둘이 같이 쓰는 화면에서 그 8자가 그대로 노출된다.
+ *    화면이 답해야 할 질문은 "이 키가 들어 있나"이지 "값이 무엇인가"가 아니다.
+ *    입력(쓰기)은 /api/config 가 그대로 받는다 — 여기는 읽기 표면만 막는다.
+ */
 export function masked(key: string): string | null {
   const v = env()[key];
   if (!v) return null;
-  if (v.length <= 8) return "•".repeat(v.length);
-  return `${v.slice(0, 4)}${"•".repeat(Math.min(v.length - 8, 20))}${v.slice(-4)}`;
+  return `설정됨 · ${v.length}자`;
 }

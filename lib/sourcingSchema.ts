@@ -230,6 +230,22 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
       PRIMARY KEY (keyword, snapshot_date)
     );
 
+    /**
+     * 누가 언제 무엇을 했는가 — 이름만 받는 접속(쿠키)과 화면 판정의 기록. 적재·조회는 lib/worker.ts.
+     * 🔴 계정·권한 표가 아니다. 둘이 **같은 권한**으로 쓰는 링크라 "누가 눌렀나"만 남긴다.
+     * 🔴 쿠팡 쓰기의 전/후 스냅샷은 여기로 옮기지 않는다 — data/approvals.log 가 계속 소유하고
+     *    그 장부에 worker(작업자 이름)만 더했다. 같은 사건을 두 장부에 쌓지 않는다.
+     */
+    CREATE TABLE IF NOT EXISTS access_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      at TEXT NOT NULL,
+      name TEXT NOT NULL,
+      action TEXT NOT NULL,
+      target TEXT,
+      detail TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_access_log_target ON access_log(target, id DESC);
+
     CREATE INDEX IF NOT EXISTS idx_draft_status ON product_draft(status, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_draft_keyword ON product_draft(keyword, created_at DESC);
 

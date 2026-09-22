@@ -3,6 +3,7 @@ import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 
 import { pickKeywords, rebuildDraft, recommendKeywords, runSourcing, type RunDeps } from "../lib/sourcingRun.ts";
+import { storeKeywordScores } from "../lib/sourcingCollector.ts";
 import { ensureSourcingSchema } from "../lib/sourcingSchema.ts";
 
 function db(): DatabaseSync {
@@ -263,6 +264,41 @@ test("밴드 검사가 전부 실패해도 같은 회로 차단기를 탄다", a
   database.close();
 });
 
+/**
+ * 수집이 끝날 때 도는 채점을 그대로 돌린다 — 화면·자동 선택 경로는 **이 저장분만** 읽는다.
+ * (대표님 지시 2026-09-22: "수집이 끝날 때 한 번에 계산해서 저장, 화면에서는 읽기만")
+ */
+function score(database: DatabaseSync, snapshotDate = "2026-09-01"): DatabaseSync {
+  storeKeywordScores(database, snapshotDate);
+  return database;
+}
+
+test("🔴 저장된 채점이 없으면 사유를 그대로 낸다 — 즉석 계산으로 대체하지 않는다", () => {
+  const database = withKeywordTables(db());
+  addKeyword(database, "수저통");
+  // 표 자체가 없는 상태(수집이 한 번도 안 끝남)
+  const before = recommendKeywords(database, { limit: 10, lane: "screen" });
+  assert.deepEqual(before.rows, []);
+  assert.equal(before.scoredAt, null);
+  assert.match(before.reason ?? "", /아직 채점 전/);
+  assert.deepEqual(pickKeywords(database, { limit: 10 }).keywords, []);
+  assert.match(pickKeywords(database, { limit: 10 }).reason ?? "", /아직 채점 전/);
+
+  // 다른 날짜만 채점해 두면 오늘 스냅샷은 여전히 "채점 전"이다 — 어제 점수를 오늘 것처럼 내지 않는다.
+  score(database, "2026-08-31");
+  const stale = recommendKeywords(database, { limit: 10, lane: "screen" });
+  assert.deepEqual(stale.rows, []);
+  assert.match(stale.reason ?? "", /2026-09-01 스냅샷의 저장된 점수가 없습니다/);
+
+  score(database);
+  const after = recommendKeywords(database, { limit: 10, lane: "screen" });
+  assert.deepEqual(after.rows.map((row) => row.keyword), ["수저통"]);
+  assert.equal(after.reason, null, "읽혔으면 사유가 없다");
+  assert.ok(after.scoredAt, "채점 시각이 따라온다");
+  assert.ok(after.rows[0].components.length > 0, "성분 근거가 저장분에서 그대로 온다");
+  database.close();
+});
+
 test("🔴 자동 키워드 선택 — 분류가 1순위, 접미사 규칙이 그 위에 얹힌다", () => {
   // 실측(2026-09-03): 접미사 규칙만으로는 상위 60건 중 3건만 막혔고
   // "고양이의날·장염증상·포메라니안"이 그대로 남았다. is_product/sourcing_fit 을 함께 쓰면
@@ -270,7 +306,8 @@ test("🔴 자동 키워드 선택 — 분류가 1순위, 접미사 규칙이 �
   const database = withKeywordTables(db());
   for (const keyword of ["경추베개", "속눈썹연장", "반도체", "소품샵", "모니터", "단체티주문제작"]) addKeyword(database, keyword);
   database.exec("UPDATE keyword_category SET is_product=0, sourcing_fit=0 WHERE keyword IN ('반도체','소품샵')");
-  const picked = pickKeywords(database, { limit: 10 });
+  score(database);
+  const picked = pickKeywords(database, { limit: 10 }).keywords;
   assert.ok(picked.includes("경추베개"));
   assert.ok(picked.includes("모니터"));
   assert.ok(!picked.includes("반도체"), "is_product=0 은 안 고른다");
@@ -292,9 +329,37 @@ test("풀 조건 — 검색량 창(1,000~60,000)·광고 클릭·확인된 공�
   addKeyword(database, "클릭없음", { clicks: 0 });
   addKeyword(database, "매물없음", { supply: 0 });
   addKeyword(database, "수저통");
-  const result = recommendKeywords(database, { limit: 10, lane: "screen", exclude: ["수저통"] });
+  const result = recommendKeywords(score(database), { limit: 10, lane: "screen", exclude: ["수저통"] });
   assert.deepEqual(result.rows.map((row) => row.keyword), ["적정키워드"]);
   assert.equal(result.poolSize, 1);
+  database.close();
+});
+
+test("🔴 조건검색은 SQL 에서 건다 — 월검색량·공급·근거 비율·상위/중위·판정·부분일치", () => {
+  const database = withKeywordTables(db());
+  database.exec(`INSERT INTO seed_universe VALUES ('캠핑', '스포츠/레져', '캠핑', 1, '스포츠/레져 > 캠핑 > 캠핑의자')`);
+  addKeyword(database, "수저통", { qc: 12_000, supply: 30 });
+  addKeyword(database, "수저통대형", { qc: 40_000, supply: 5 });
+  addKeyword(database, "캠핑의자", { qc: 12_000, supply: 30, seed: "캠핑" });
+  addKeyword(database, "입찰가없음", { bid: null }); // 68/118 = 0.58 → screen 기준 미만
+  score(database);
+
+  const only = (input: Parameters<typeof recommendKeywords>[1]) =>
+    recommendKeywords(database, input).rows.map((row) => row.keyword);
+
+  assert.deepEqual(only({ limit: 10, lane: "screen", filters: { minMonthlyQc: 20_000 } }), ["수저통대형"]);
+  assert.deepEqual(only({ limit: 10, lane: "screen", filters: { maxMonthlyQc: 20_000 } }).sort(), ["수저통", "입찰가없음", "캠핑의자"]);
+  assert.deepEqual(only({ limit: 10, lane: "screen", filters: { minSupplyCount: 10 } }).sort(), ["수저통", "입찰가없음", "캠핑의자"]);
+  assert.deepEqual(only({ limit: 10, lane: "screen", filters: { midCategory: "캠핑" } }), ["캠핑의자"]);
+  assert.deepEqual(only({ limit: 10, lane: "screen", filters: { topCategory: "주방용품" } }).sort(), ["수저통", "수저통대형", "입찰가없음"]);
+  assert.deepEqual(only({ limit: 10, lane: "screen", filters: { keywordLike: "수저" } }).sort(), ["수저통", "수저통대형"]);
+  assert.deepEqual(only({ limit: 10, lane: "screen", filters: { verdict: "확인 대기" } }), ["입찰가없음"]);
+  assert.deepEqual(only({ limit: 10, lane: "screen", filters: { minCoverage: 0.7 } }).sort(), ["수저통", "수저통대형", "캠핑의자"]);
+
+  // 조건검색이 좁혀도 poolSize 는 저장분 전체를 말한다 — "몇 건 중 몇 건"을 화면이 셀 수 있어야 한다.
+  const narrow = recommendKeywords(database, { limit: 10, lane: "screen", filters: { keywordLike: "수저" } });
+  assert.equal(narrow.poolSize, 4);
+  assert.equal(narrow.totals.passed + narrow.totals.pending, 2);
   database.close();
 });
 
@@ -304,7 +369,7 @@ test("🔴 큐레이션 범위 밖 시드로 수집된 키워드는 추천하지
   addKeyword(database, "유아수납함", { seed: "유아수납" });
   addKeyword(database, "시드모름", { seed: "사라진시드" });
   addKeyword(database, "수저통");
-  const keywords = recommendKeywords(database, { limit: 10, lane: "screen" }).rows.map((row) => row.keyword);
+  const keywords = recommendKeywords(score(database), { limit: 10, lane: "screen" }).rows.map((row) => row.keyword);
   assert.deepEqual(keywords, ["수저통"]);
   database.close();
 });
@@ -316,10 +381,16 @@ test("🔴 카테고리가 맞아도 키워드 자체가 인증·판매금지 �
   addKeyword(database, "도검"); // block-sword
   addKeyword(database, "강아지분유", { seed: "강아지분유" }); // cert-kids "분유" — 반려 시장 ignoreRules 로 보정
   addKeyword(database, "수저통");
-  const result = recommendKeywords(database, { limit: 10, lane: "screen" });
+  const result = recommendKeywords(score(database), { limit: 10, lane: "screen" });
   assert.deepEqual(result.rows.map((row) => row.keyword).sort(), ["강아지분유", "수저통"]);
   assert.equal(result.totals.legalExcluded, 2, "뺀 수를 숨기지 않는다");
-  assert.ok(!pickKeywords(database, { limit: 10 }).includes("맥세이프보조배터리"));
+  // 뺀 이유도 표에 남는다 — 나중에 "왜 빠졌냐"를 데이터로 답할 수 있어야 한다.
+  const blocked = database
+    .prepare("SELECT keyword, blocked_reason FROM keyword_score WHERE legal_blocked=1 ORDER BY keyword")
+    .all() as unknown as { keyword: string; blocked_reason: string }[];
+  assert.deepEqual(blocked.map((row) => row.keyword), ["도검", "맥세이프보조배터리"]);
+  assert.ok(blocked.every((row) => row.blocked_reason.length > 0));
+  assert.ok(!pickKeywords(database, { limit: 10 }).keywords.includes("맥세이프보조배터리"));
   database.close();
 });
 
@@ -328,6 +399,7 @@ test("신뢰도(근거 비율) 분리 — auto 0.75 · screen 0.60 미만은 '�
   addKeyword(database, "근거충분"); // 93/118 = 0.79
   addKeyword(database, "시세없음", { price: null }); // 85/118 = 0.72
   addKeyword(database, "입찰가없음", { bid: null }); // 68/118 = 0.58
+  score(database);
 
   const auto = recommendKeywords(database, { limit: 10, lane: "auto" });
   const verdict = (rows: typeof auto.rows, keyword: string) => rows.find((row) => row.keyword === keyword)?.verdict;
@@ -347,7 +419,7 @@ test("신뢰도(근거 비율) 분리 — auto 0.75 · screen 0.60 미만은 '�
   // 통과가 먼저, 확인 대기가 뒤에 온다.
   assert.equal(screen.rows.at(-1)?.verdict, "확인 대기");
   // 자동 초안은 통과만 쓴다.
-  assert.deepEqual(pickKeywords(database, { limit: 10 }), ["근거충분"]);
+  assert.deepEqual(pickKeywords(database, { limit: 10 }).keywords, ["근거충분"]);
   database.close();
 });
 
@@ -360,7 +432,7 @@ test("점수순 + 같은 중위에서 최대 3개 — 한 분야 몰림 방지",
   addKeyword(database, "주방3", { bid: 3_000 });
   addKeyword(database, "주방4", { bid: 2_000 });
   addKeyword(database, "캠핑의자", { bid: 400, seed: "캠핑" });
-  const rows = recommendKeywords(database, { limit: 10, lane: "screen" }).rows;
+  const rows = recommendKeywords(score(database), { limit: 10, lane: "screen" }).rows;
   assert.deepEqual(rows.map((row) => row.keyword), ["주방1", "주방2", "주방3", "캠핑의자"]);
   assert.ok(rows.every((row, index) => index === 0 || rows[index - 1].score >= row.score));
   assert.deepEqual(rows.map((row) => row.mid), ["조리용품", "조리용품", "조리용품", "캠핑"]);

@@ -1,7 +1,7 @@
 import Link from "next/link";
-import { categoryKeywords, REPORT_SCOPE_LABEL, type CategoryKeywordRow } from "@/lib/db";
+import { categoryKeywords, keywordScores, REPORT_SCOPE_LABEL, type CategoryKeywordRow } from "@/lib/db";
 import { cachedSync } from "@/lib/coupangCache";
-import KeywordRow from "./KeywordRow";
+import CategoryKeywords from "./CategoryKeywords";
 import { compact } from "@/app/sourcing/CategoryReport";
 import { ensureSourcingDb } from "@/lib/sourcingCollector";
 
@@ -47,6 +47,13 @@ export default async function CategoryDetail({
   const res = cachedSync(`sourcing:categoryKeywords:${cat1}:${cat2Filter ?? "*"}`, () =>
     categoryKeywords(cat1, cat2Filter),
   ).data;
+
+  // 저장된 채점(keyword_score) — 화면이 점수를 다시 계산하지 않도록 읽기만 한다. 실패하면 사유를 남기고 칸은 "모름"으로 둔다.
+  const scoreRes = res.ok
+    ? cachedSync(`sourcing:keywordScores:${cat1}:${cat2Filter ?? "*"}`, () =>
+        keywordScores(res.data.rows.map((r) => r.keyword)),
+      ).data
+    : ({ ok: false, reason: "키워드 목록을 읽지 못해 점수를 붙이지 못했습니다" } as const);
 
   return (
     <div className="space-y-6">
@@ -111,49 +118,21 @@ export default async function CategoryDetail({
               분류 이름이 바뀌었거나, 분류 대상과 수집 스냅샷이 어긋났을 수 있습니다.
             </div>
           ) : (
-            groupByCat2(res.data.rows).map(([c2, rows]) => (
-              <section key={c2} className="space-y-2">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <h2 className="text-sm font-semibold">{c2}</h2>
-                  <span className="text-xs text-neutral-500">
-                    키워드 {won(rows.length)}개 · 월 검색 합{" "}
-                    {compact(rows.reduce((n, r) => n + r.total_qc, 0))}회
-                  </span>
-                </div>
-                <div className="overflow-hidden rounded-2xl border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900">
-                  <div className="overflow-x-auto">
-                    <table className="w-full min-w-[620px] text-sm">
-                      <thead className="border-b border-neutral-200 text-left text-xs text-neutral-500 dark:border-neutral-800">
-                        <tr>
-                          <th className="py-2.5 pl-2 pr-2 font-medium">키워드 · 펼치면 상품</th>
-                          <th className="py-2.5 pr-4 text-right font-medium">월 검색량</th>
-                          <th className="py-2.5 pr-4 text-center font-medium">광고 깊이</th>
-                          <th className="py-2.5 pr-4 text-center font-medium">상태</th>
-                          <th className="py-2.5 pr-4 text-right font-medium">상품 매칭</th>
-                          <th className="py-2.5 pr-4 text-right font-medium"></th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
-                        {rows.map((r) => (
-                          <KeywordRow
-                            key={r.keyword}
-                            row={{
-                              keyword: r.keyword,
-                              cat_path: r.cat_path,
-                              total_qc: r.total_qc,
-                              pl_avg_depth: r.pl_avg_depth,
-                              status: r.status,
-                              gate_note: r.gate_note,
-                              match_n: r.match_n,
-                            }}
-                          />
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </section>
-            ))
+            <CategoryKeywords
+              scores={scoreRes.ok ? scoreRes.data : {}}
+              groups={groupByCat2(res.data.rows).map(([c2, rows]) => [
+                c2,
+                rows.map((r) => ({
+                  keyword: r.keyword,
+                  cat1,
+                  cat2: r.cat2,
+                  total_qc: r.total_qc,
+                  status: r.status,
+                  gate_note: r.gate_note,
+                  match_n: r.match_n,
+                })),
+              ])}
+            />
           )}
         </>
       )}

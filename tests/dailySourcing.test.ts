@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { ranToday, recentlyAttemptedKeywords, recentlyDraftedKeywords, runDailySourcing, type DailySourcingDeps, runDetails } from "../lib/dailySourcing.ts";
 import { listDrafts } from "../lib/productDraft.ts";
+import { storeKeywordScores } from "../lib/sourcingCollector.ts";
 import { ensureSourcingSchema } from "../lib/sourcingSchema.ts";
 
 /**
@@ -38,6 +39,8 @@ function db(): DatabaseSync {
     price.run(k);
   }
   database.prepare("INSERT INTO seed_universe(seed, cat1, cat2, path, active, last_yield, tries) VALUES('주방', '주방용품', '조리용품', '주방용품 > 조리용품 > 조리도구', 1, 50, 1)").run();
+  // 🔴 수집이 끝날 때 도는 채점 — 자동 선택은 이 저장분(keyword_score)만 읽는다(2026-09-22).
+  storeKeywordScores(database, "2026-09-05");
   return database;
 }
 

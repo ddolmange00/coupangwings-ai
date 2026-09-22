@@ -1,7 +1,9 @@
 import { NextRequest } from "next/server";
+import { cookies } from "next/headers";
 import { withApprovalLog } from "@/lib/approvalsLog";
 import { invalidate } from "@/lib/coupangCache";
 import { COURIER_CODES, uploadInvoice } from "@/lib/coupangOps";
+import { WORKER_COOKIE, workerNameFromCookie } from "@/lib/worker";
 
 export const dynamic = "force-dynamic";
 
@@ -27,8 +29,9 @@ export async function POST(req: NextRequest) {
   }
   if (!invoiceNumber) return Response.json({ ok: false, reason: "송장번호가 필요합니다" }, { status: 400 });
 
+  const worker = workerNameFromCookie((await cookies()).get(WORKER_COOKIE)?.value);
   const r = await withApprovalLog(
-    { action: "invoice", target: shipmentBoxId, before: { orderId, vendorItemId, deliveryCompanyCode, invoiceNumber } },
+    { action: "invoice", worker, target: shipmentBoxId, before: { orderId, vendorItemId, deliveryCompanyCode, invoiceNumber } },
     () => uploadInvoice({ shipmentBoxId, orderId, vendorItemId, deliveryCompanyCode, invoiceNumber }),
   );
   if (!r.ok) return Response.json({ ok: false, reason: `송장 등록 실패 — ${r.reason}` });

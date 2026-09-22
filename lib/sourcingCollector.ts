@@ -16,6 +16,7 @@ import {
   resolveFocusMarkets,
   type SourcingSeed,
 } from "./sourcingSeeds.ts";
+import { scoreKeywordSnapshot } from "./sourcingRun.ts";
 import { closeInterruptedRuns, ensureSourcingSchema } from "./sourcingSchema.ts";
 import { runListingWatch } from "./watch.ts";
 import {
@@ -133,6 +134,7 @@ export function ensureSourcingDb(): void {
         at TEXT NOT NULL
       );
     `);
+    ensureKeywordScoreTables(db);
     const columns = (table: string) =>
       new Set(
         (db.prepare(`PRAGMA table_info(${JSON.stringify(table)})`).all() as unknown as { name: string }[])
@@ -172,6 +174,155 @@ export function ensureSourcingDb(): void {
     db.close();
   }
   schemaState[SCHEMA_STATE_KEY] = DB_PATH;
+}
+
+/**
+ * **키워드 점수 저장 표** — 수집이 끝날 때 한 번 채점해 굳혀 두고, 화면은 읽기만 한다.
+ *
+ * 🔴 대표님 지시(2026-09-22): "수집이 끝날 때 바로 한 번에 점수, 근거 비율까지 계산해서 저장.
+ *    화면에서는 읽기만 하면 되도록." 전에는 추천 화면이 열릴 때마다 전 키워드를 다시 채점하고
+ *    데이터랩까지 실시간으로 불렀다(추천 API 실측 2.9~3.4초).
+ *
+ * 판정이 레인별로 갈리므로(auto 0.75 · screen 0.60) 두 레인의 판정·사유를 **키워드 한 줄에 함께** 굳힌다 —
+ * 읽는 쪽이 기준값을 다시 들고 있을 이유가 없다.
+ * 법무에 걸려 뺀 키워드도 `legal_blocked=1` 로 남긴다 — 뺀 수를 화면이 셀 수 있어야 한다.
+ */
+function ensureKeywordScoreTables(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS keyword_score (
+      snapshot_date TEXT NOT NULL,
+      keyword TEXT NOT NULL,
+      score INTEGER NOT NULL DEFAULT 0,
+      coverage REAL NOT NULL DEFAULT 0,
+      verdict_auto TEXT,
+      verdict_screen TEXT,
+      reason_auto TEXT,
+      reason_screen TEXT,
+      top_category TEXT,
+      mid_category TEXT,
+      monthly_qc INTEGER NOT NULL DEFAULT 0,
+      supply_count INTEGER,
+      legal_blocked INTEGER NOT NULL DEFAULT 0,
+      blocked_reason TEXT,
+      components TEXT NOT NULL DEFAULT '[]',
+      scored_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (snapshot_date, keyword)
+    );
+    CREATE INDEX IF NOT EXISTS idx_keyword_score_rank
+      ON keyword_score(snapshot_date, legal_blocked, score DESC);
+    CREATE INDEX IF NOT EXISTS idx_keyword_score_mid
+      ON keyword_score(snapshot_date, legal_blocked, mid_category, score DESC);
+    CREATE INDEX IF NOT EXISTS idx_keyword_score_qc
+      ON keyword_score(snapshot_date, legal_blocked, monthly_qc);
+    CREATE TABLE IF NOT EXISTS keyword_score_run (
+      snapshot_date TEXT PRIMARY KEY,
+      scored_at TEXT NOT NULL,
+      stored INTEGER NOT NULL DEFAULT 0,
+      legal_excluded INTEGER NOT NULL DEFAULT 0,
+      unclassified INTEGER NOT NULL DEFAULT 0,
+      elapsed_ms INTEGER NOT NULL DEFAULT 0
+    );
+  `);
+}
+
+export interface KeywordScoreWriteResult {
+  snapshotDate: string;
+  /** 채점해 저장한 키워드 수(법무 차단 제외) */
+  stored: number;
+  /** 법무로 빼고 사유와 함께 남긴 수 */
+  legalExcluded: number;
+  /** 상품성 분류를 아직 못 받아 풀에 못 들어온 수 */
+  unclassified: number;
+  elapsedMs: number;
+}
+
+/**
+ * 스냅샷 하나를 채점해 저장한다 — 판정 규칙은 `lib/sourcingRun.ts` scoreKeywordSnapshot 한 곳뿐이고,
+ * 이 함수는 그 결과를 **표에 옮겨 적기만** 한다(표를 소유한 쪽이 쓴다).
+ *
+ * 같은 스냅샷을 다시 채점하면 그 스냅샷 행을 통째로 갈아 끼운다 — 사라진 키워드가 남지 않게.
+ */
+export function storeKeywordScores(db: DatabaseSync, snapshotDate: string): KeywordScoreWriteResult {
+  ensureKeywordScoreTables(db);
+  const started = Date.now();
+  const snapshot = scoreKeywordSnapshot(db, snapshotDate);
+  const scoredAt = new Date().toISOString();
+  const insert = db.prepare(`
+    INSERT INTO keyword_score(
+      snapshot_date, keyword, score, coverage, verdict_auto, verdict_screen, reason_auto, reason_screen,
+      top_category, mid_category, monthly_qc, supply_count, legal_blocked, blocked_reason, components, scored_at
+    ) VALUES(@snapshotDate, @keyword, @score, @coverage, @verdictAuto, @verdictScreen, @reasonAuto, @reasonScreen,
+             @top, @mid, @monthlyQc, @supplyCount, @legalBlocked, @blockedReason, @components, @scoredAt)
+  `);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.prepare("DELETE FROM keyword_score WHERE snapshot_date = ?").run(snapshotDate);
+    for (const row of snapshot.rows) {
+      insert.run({
+        snapshotDate,
+        keyword: row.keyword,
+        score: row.score,
+        coverage: row.coverage,
+        verdictAuto: row.verdictAuto,
+        verdictScreen: row.verdictScreen,
+        reasonAuto: row.reasonAuto,
+        reasonScreen: row.reasonScreen,
+        top: row.top,
+        mid: row.mid,
+        monthlyQc: row.monthlyQc,
+        supplyCount: row.supplyCount,
+        legalBlocked: 0,
+        blockedReason: null,
+        components: JSON.stringify(row.components),
+        scoredAt,
+      });
+    }
+    for (const row of snapshot.legal) {
+      insert.run({
+        snapshotDate,
+        keyword: row.keyword,
+        score: 0,
+        coverage: 0,
+        verdictAuto: null,
+        verdictScreen: null,
+        reasonAuto: null,
+        reasonScreen: null,
+        top: null,
+        mid: null,
+        monthlyQc: 0,
+        supplyCount: null,
+        legalBlocked: 1,
+        blockedReason: row.reason,
+        components: "[]",
+        scoredAt,
+      });
+    }
+    db.prepare(
+      `INSERT INTO keyword_score_run(snapshot_date, scored_at, stored, legal_excluded, unclassified, elapsed_ms)
+       VALUES(?,?,?,?,?,?)
+       ON CONFLICT(snapshot_date) DO UPDATE SET
+         scored_at=excluded.scored_at, stored=excluded.stored, legal_excluded=excluded.legal_excluded,
+         unclassified=excluded.unclassified, elapsed_ms=excluded.elapsed_ms`,
+    ).run(
+      snapshotDate,
+      scoredAt,
+      snapshot.rows.length,
+      snapshot.legal.length,
+      snapshot.unclassified,
+      Date.now() - started,
+    );
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+  return {
+    snapshotDate,
+    stored: snapshot.rows.length,
+    legalExcluded: snapshot.legal.length,
+    unclassified: snapshot.unclassified,
+    elapsedMs: Date.now() - started,
+  };
 }
 
 function writeRows(
@@ -881,6 +1032,21 @@ export async function runSourcingCollection(onProgress?: ProgressListener): Prom
         `${stage.phase}: ${stage.done.toLocaleString("ko-KR")}/${stage.total.toLocaleString("ko-KR")} 완료` +
           (stage.failed ? ` · 실패 ${stage.failed.toLocaleString("ko-KR")}` : ""),
       );
+    }
+    /**
+     * 🔴 **마지막에 한 번 채점해 저장한다** — 화면은 읽기만 한다(대표님 지시 2026-09-22).
+     *    공급(supply_daily)·시세(market_price)가 채워진 **뒤**여야 매입 가능성·가격대·진입 장벽 성분이
+     *    근거 비율에 들어간다. 분류 직후에 돌리면 같은 키워드가 매일 "확인 대기"로 굳는다.
+     *    실패해도 수집 결과를 깨지 않되 사유는 notes 에 그대로 남긴다 — 화면이 "아직 채점 전"이라고 말한다.
+     */
+    try {
+      const scored = storeKeywordScores(db, snapshotDate);
+      notes.push(
+        `키워드 채점 저장: ${scored.stored.toLocaleString("ko-KR")}건 · 법무 제외 ${scored.legalExcluded.toLocaleString("ko-KR")}건` +
+          ` · 미분류 ${scored.unclassified.toLocaleString("ko-KR")}건 · ${(scored.elapsedMs / 1000).toFixed(1)}초`,
+      );
+    } catch (error) {
+      notes.push(`키워드 채점 저장 실패: ${error instanceof Error ? error.message : String(error)}`);
     }
     return {
       snapshotDate,

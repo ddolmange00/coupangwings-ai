@@ -15,6 +15,12 @@ export interface ApprovalRecord {
   at: string;
   /** 무엇을 했나 — prepare · invoice · inquiry-reply · return-confirm · return-approve · item-price … */
   action: string;
+  /**
+   * 누가 눌렀나 — 접속할 때 넣은 이름(쿠키 kaibra_worker). 라우트가 읽어 넣는다.
+   * 🔴 계정·권한 개념이 아니다. 이름이 없으면 null 로 남긴다 — 빈 문자열로 있는 척하지 않는다.
+   * 🔴 이 장부가 쿠팡 쓰기의 SSOT 다. 같은 사건을 access_log 에 또 쌓지 않는다.
+   */
+  worker?: string | null;
   /** 대상 식별자(shipmentBoxId · inquiryId · receiptId · vendorItemId …) */
   target: string | number | null;
   /** attempt → ok | fail */

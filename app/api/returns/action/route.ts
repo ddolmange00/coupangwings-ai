@@ -1,7 +1,9 @@
 import { NextRequest } from "next/server";
+import { cookies } from "next/headers";
 import { withApprovalLog } from "@/lib/approvalsLog";
 import { invalidate } from "@/lib/coupangCache";
 import { approveReturn, confirmReturnReceipt } from "@/lib/coupangOps";
+import { WORKER_COOKIE, workerNameFromCookie } from "@/lib/worker";
 
 export const dynamic = "force-dynamic";
 
@@ -20,8 +22,10 @@ export async function POST(req: NextRequest) {
   const receiptId = body.receiptId;
   if (!receiptId) return Response.json({ ok: false, reason: "receiptId 가 필요합니다" }, { status: 400 });
 
+  const worker = workerNameFromCookie((await cookies()).get(WORKER_COOKIE)?.value);
+
   if (body.action === "confirm") {
-    const r = await withApprovalLog({ action: "return-confirm", target: receiptId }, () => confirmReturnReceipt(receiptId));
+    const r = await withApprovalLog({ action: "return-confirm", worker, target: receiptId }, () => confirmReturnReceipt(receiptId));
     if (!r.ok) return Response.json({ ok: false, reason: `입고 확인 실패 — ${r.reason}` });
     invalidate("cs");
     return Response.json({ ok: true, reason: "입고 확인 처리했습니다 — 이제 승인(환불)할 수 있습니다" });
@@ -29,7 +33,7 @@ export async function POST(req: NextRequest) {
   if (body.action === "approve") {
     const count = Number(body.cancelCount);
     if (!Number.isInteger(count) || count <= 0) return Response.json({ ok: false, reason: "cancelCount(승인 수량)가 필요합니다" }, { status: 400 });
-    const r = await withApprovalLog({ action: "return-approve", target: receiptId, before: { cancelCount: count } }, () =>
+    const r = await withApprovalLog({ action: "return-approve", worker, target: receiptId, before: { cancelCount: count } }, () =>
       approveReturn(receiptId, count),
     );
     if (!r.ok) return Response.json({ ok: false, reason: `반품 승인 실패 — ${r.reason}` });

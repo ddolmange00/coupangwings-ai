@@ -9,12 +9,39 @@ import {
   type RecommendedCandidate,
   type ResolveInput,
 } from "@/lib/keywordResolve";
-import { recommendKeywords } from "@/lib/sourcingRun";
+import { recommendKeywords, type RecommendFilters } from "@/lib/sourcingRun";
 
 export const dynamic = "force-dynamic";
 
 /** mode=recommend 의 판정별 기본 행 수 — 추천 화면이 한 번에 보여 주는 12줄과 같다 */
 const RECOMMEND_DEFAULT_LIMIT = 12;
+
+const num = (params: URLSearchParams, key: string): number | undefined => {
+  const raw = params.get(key);
+  if (raw == null || raw.trim() === "") return undefined;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : undefined;
+};
+const text = (params: URLSearchParams, key: string): string | undefined =>
+  params.get(key)?.trim().slice(0, 100) || undefined;
+
+/**
+ * mode=recommend 조건검색 — 값이 없는 항목은 저장 시점의 정책 기본값(풀 조건)을 그대로 쓴다.
+ * 전부 `recommendKeywords` 가 SQL 에 그대로 건다(전량 읽고 걸러내지 않는다).
+ */
+function recommendFilters(params: URLSearchParams): RecommendFilters {
+  const verdict = text(params, "verdict");
+  return {
+    minMonthlyQc: num(params, "minQc"),
+    maxMonthlyQc: num(params, "maxQc"),
+    minSupplyCount: num(params, "minSupply"),
+    minCoverage: num(params, "minCoverage"),
+    topCategory: text(params, "top"),
+    midCategory: text(params, "mid"),
+    verdict: verdict === "통과" || verdict === "확인 대기" ? verdict : undefined,
+    keywordLike: text(params, "q"),
+  };
+}
 
 /**
  * 키워드 결과의 **단일 공급 창구**.
@@ -41,13 +68,33 @@ export async function GET(req: NextRequest) {
 
     if (mode === "recommend") {
       if (!snapshot) return Response.json({ ok: false, reason: "아직 수집된 스냅샷이 없습니다" }, { status: 409 });
-      const picked = recommendKeywords(db, { lane: "screen", limit: limit ?? RECOMMEND_DEFAULT_LIMIT });
-      const base = { ok: true, mode, snapshotDate: snapshot, poolSize: picked.poolSize, totals: picked.totals };
+      const picked = recommendKeywords(db, {
+        lane: "screen",
+        limit: limit ?? RECOMMEND_DEFAULT_LIMIT,
+        snapshotDate: snapshot,
+        filters: recommendFilters(params),
+      });
+      // 🔴 아직 채점 전이면 **빈 목록으로 위장하지 않는다.** 화면이 사유를 그대로 띄우도록
+      //    이 라우트의 기존 관례(ok:false + reason, 200)로 돌려준다.
+      if (picked.reason) {
+        return Response.json({ ok: false, mode, snapshotDate: snapshot, reason: picked.reason }, { status: 200 });
+      }
+      const base = {
+        ok: true,
+        mode,
+        snapshotDate: snapshot,
+        /** 이 점수를 굳힌 시각 — 수집이 끝날 때 한 번 채점해 저장한 시점 */
+        scoredAt: picked.scoredAt,
+        /** 조건검색 전 저장분 후보 수(법무 차단 제외) */
+        poolSize: picked.poolSize,
+        totals: picked.totals,
+      };
       if (picked.rows.length === 0) return Response.json({ ...base, count: 0, rows: [], unresolved: [] });
-      // 행 모양은 목록 모드의 빌더(readStored → scoreCandidate → 추이 → applyGrades)를 그대로 쓴다.
+      // 행 모양은 목록 모드의 빌더(readStored → scoreCandidate → applyGrades)를 그대로 쓴다.
+      // 🔴 추이는 부르지 않는다(trends: false) — 이 경로에서 외부 API 호출은 0 이어야 한다.
       const result = await resolveKeywords(
         db,
-        { mode: "list", snapshotDate: snapshot, keywords: picked.rows.map((row) => row.keyword) },
+        { mode: "list", snapshotDate: snapshot, keywords: picked.rows.map((row) => row.keyword), trends: false },
         await defaultResolveDeps(),
       );
       if (!result.ok) return Response.json({ ok: false, reason: result.reason }, { status: 200 });
@@ -68,6 +115,7 @@ export async function GET(req: NextRequest) {
           coverage: pick.coverage,
           recommendScore: pick.score,
           reason: pick.reason,
+          scoreComponents: pick.components,
         });
       }
       return Response.json({ ...base, count: rows.length, rows, unresolved });

@@ -1,8 +1,10 @@
 import { NextRequest } from "next/server";
+import { cookies } from "next/headers";
 import { withApprovalLog } from "@/lib/approvalsLog";
 import { invalidate } from "@/lib/coupangCache";
 import { replyInquiry } from "@/lib/coupangOps";
 import { env } from "@/lib/env";
+import { WORKER_COOKIE, workerNameFromCookie } from "@/lib/worker";
 
 export const dynamic = "force-dynamic";
 
@@ -24,7 +26,8 @@ export async function POST(req: NextRequest) {
   if (content.length > 2_000) return Response.json({ ok: false, reason: "답변은 2,000자 이하여야 합니다" }, { status: 400 });
 
   const replyBy = env().COUPANG_VENDOR_USER_ID ?? "";
-  const r = await withApprovalLog({ action: "inquiry-reply", target: inquiryId, before: { content } }, () =>
+  const worker = workerNameFromCookie((await cookies()).get(WORKER_COOKIE)?.value);
+  const r = await withApprovalLog({ action: "inquiry-reply", worker, target: inquiryId, before: { content } }, () =>
     replyInquiry(inquiryId, content, replyBy),
   );
   if (!r.ok) return Response.json({ ok: false, reason: `전송 실패 — ${r.reason}` });

@@ -144,7 +144,11 @@ export async function runDailySourcing(
   // ② 후보 — 두 갈래
   const recentDays = input.recentDays ?? DEFAULT_RECENT_DAYS;
   const recent = [...new Set([...recentlyDraftedKeywords(db, date, recentDays), ...recentlyAttemptedKeywords(db, date, recentDays)])];
-  const keywordFirst = pickKeywords(db, { limit: input.keywordLimit ?? DEFAULT_KEYWORD_LIMIT, exclude: recent });
+  // 🔴 키워드-퍼스트는 **수집이 끝날 때 저장한 채점**(keyword_score)을 읽는다. 저장분이 없으면
+  //    그 사유를 실패로 올린다 — 0건을 "오늘은 좋은 키워드가 없었다"로 위장하지 않는다.
+  const picked = pickKeywords(db, { limit: input.keywordLimit ?? DEFAULT_KEYWORD_LIMIT, exclude: recent });
+  if (picked.reason) failures.push(`키워드-퍼스트: ${picked.reason}`);
+  const keywordFirst = picked.keywords;
   let supplyFirst: DailySourcingResult["supplyFirst"] = [];
   if (deps.popularSupply) {
     onProgress?.("공급-퍼스트 후보 조회");

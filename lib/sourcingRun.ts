@@ -459,6 +459,21 @@ export async function runSourcing(
 export type RecommendLane = "auto" | "screen";
 export type RecommendVerdict = "통과" | "확인 대기";
 
+export interface RecommendFilters {
+  /** 월검색량 하한·상한 — 저장된 풀(정책 창) 안에서 더 좁힐 때만 쓴다 */
+  minMonthlyQc?: number;
+  maxMonthlyQc?: number;
+  /** 도매 매물 수 하한. 미확인(null)은 이 조건이 오면 빠진다 */
+  minSupplyCount?: number;
+  /** 근거 비율 하한 — 레인 기준 위에 더 얹는다 */
+  minCoverage?: number;
+  topCategory?: string;
+  midCategory?: string;
+  verdict?: RecommendVerdict;
+  /** 키워드 부분일치 */
+  keywordLike?: string;
+}
+
 export interface RecommendInput {
   /** 판정별 최대 행 수(통과 limit + 확인 대기 limit) */
   limit?: number;
@@ -466,6 +481,21 @@ export interface RecommendInput {
   lane: RecommendLane;
   /** 이미 돌린 키워드는 건너뛴다 */
   exclude?: string[];
+  /** 읽을 스냅샷. 없으면 keyword_daily 의 최신 날짜 — 화면이 머리에 띄우는 그 날짜와 같다. */
+  snapshotDate?: string;
+  /** 조건검색. 전부 SQL 에서 건다(전량 읽고 자바스크립트로 거르지 않는다). */
+  filters?: RecommendFilters;
+}
+
+/** 채점 성분 요약 — 점수가 어디서 나왔는지. gradeKeyword 의 Component 에서 화면이 읽는 만큼만 남긴다. */
+export interface ScoreComponent {
+  key: string;
+  label: string;
+  /** 0~1 정규화 점수. null = 미확인 → 분모에서 빠진다(근거 비율이 그만큼 내려간다) */
+  value: number | null;
+  weight: number;
+  /** 원본 수치 그대로 */
+  raw: string;
 }
 
 export interface KeywordRecommendation {
@@ -480,15 +510,30 @@ export interface KeywordRecommendation {
   verdict: RecommendVerdict;
   /** 판정 사유 한 줄 — 근거 비율과 비어 있는 성분 */
   reason: string;
+  /** 채점 당시 월검색량 — 조건검색의 정렬·필터 축 */
+  monthlyQc: number;
+  /** 채점 당시 도매 매물 수. null = 미확인 */
+  supplyCount: number | null;
+  /** 이 점수를 만든 성분 전량(저장 시점 값) */
+  components: ScoreComponent[];
 }
 
 export interface RecommendResult {
   /** 통과(점수순·쿼터·limit) 뒤에 확인 대기(같은 규칙) */
   rows: KeywordRecommendation[];
-  /** 풀 조건을 모두 넘어 채점한 키워드 수 */
+  /** 읽은 스냅샷. 저장분도 수집분도 없으면 null */
+  snapshotDate: string | null;
+  /** 그 스냅샷을 채점한 시각. 아직 채점 전이면 null */
+  scoredAt: string | null;
+  /**
+   * 행이 비어 있는 **이유**. 정상적으로 읽었는데 조건에 맞는 것이 없으면 null 이다 —
+   * "아직 채점 전"과 "조건에 맞는 키워드 없음"을 화면이 구별해야 한다.
+   */
+  reason: string | null;
+  /** 저장된 채점 중 조건검색 전 후보 수(법무 차단·exclude 제외) */
   poolSize: number;
   /**
-   * 쿼터·limit 적용 전 판정별 수.
+   * 쿼터·limit 적용 전 판정별 수(조건검색 적용 후).
    * legalExcluded = 키워드 자체가 법무(BLOCK·GATE·CERT)에 걸려 뺀 수.
    * unclassified = 상품성 분류(LLM)를 아직 못 받아 풀에 못 들어온 수 — 0건일 때 "후보가 없다"와 구별해야 한다.
    */
@@ -497,9 +542,60 @@ export interface RecommendResult {
 
 const pct = (value: number) => `${Math.round(value * 100)}%`;
 
-export function recommendKeywords(db: DatabaseSync, input: RecommendInput): RecommendResult {
-  const limit = input.limit ?? 10;
-  const threshold = input.lane === "auto" ? KEYWORD_POLICY.autoDraftConfidence : KEYWORD_POLICY.minConfidence;
+/** 레인별 근거 비율 기준 — 판정 규칙은 여기 한 줄뿐이다. */
+function laneThreshold(lane: RecommendLane): number {
+  return lane === "auto" ? KEYWORD_POLICY.autoDraftConfidence : KEYWORD_POLICY.minConfidence;
+}
+
+function judgeCoverage(
+  lane: RecommendLane,
+  coverage: number,
+  unknown: string[],
+): { verdict: RecommendVerdict; reason: string } {
+  const threshold = laneThreshold(lane);
+  const passed = coverage >= threshold;
+  return {
+    verdict: passed ? "통과" : "확인 대기",
+    reason:
+      `근거 ${pct(coverage)} ${passed ? "≥" : "<"} 기준 ${pct(threshold)}(${lane})` +
+      (unknown.length ? ` — 미확인: ${unknown.join("·")}` : " — 전 성분 확인"),
+  };
+}
+
+/** 저장 표에 들어가는 키워드 한 줄 — 레인 둘의 판정을 함께 굳힌다(읽을 때 다시 재지 않는다). */
+export interface KeywordScoreRow {
+  keyword: string;
+  score: number;
+  coverage: number;
+  top: string | null;
+  mid: string | null;
+  monthlyQc: number;
+  supplyCount: number | null;
+  verdictAuto: RecommendVerdict;
+  verdictScreen: RecommendVerdict;
+  reasonAuto: string;
+  reasonScreen: string;
+  components: ScoreComponent[];
+}
+
+export interface KeywordScoreSnapshot {
+  snapshotDate: string;
+  /** 채점을 마친 키워드 */
+  rows: KeywordScoreRow[];
+  /** 키워드 자체가 법무에 걸려 뺀 것 — 수를 숨기지 않으려고 사유와 함께 남긴다 */
+  legal: { keyword: string; reason: string }[];
+  /** 상품성 분류를 아직 못 받아 풀에 못 들어온 수 */
+  unclassified: number;
+}
+
+/**
+ * **스냅샷 하나를 통째로 채점한다** — 수집이 끝난 자리에서 한 번 돌고, 화면은 그 결과를 읽기만 한다.
+ *
+ * 🔴 판정 규칙(풀 조건·접미사·법무·매입 가능성·gradeKeyword·근거 비율)은 **이 함수에만** 있다.
+ *    화면 경로(recommendKeywords)는 저장된 표를 읽어 정렬·쿼터·limit·조건검색만 건다.
+ *    두 벌로 나뉘면 "화면이 A 라 한 것"과 "자동화가 고른 것"이 갈라진다.
+ */
+export function scoreKeywordSnapshot(db: DatabaseSync, snapshotDate: string): KeywordScoreSnapshot {
   const rows = db
     .prepare(
       `SELECT d.keyword AS keyword, d.total_qc AS total_qc, d.pl_avg_depth AS depth,
@@ -512,14 +608,14 @@ export function recommendKeywords(db: DatabaseSync, input: RecommendInput): Reco
          FROM keyword_daily d
          JOIN seed_universe su ON su.seed = d.seed AND su.active = 1
          JOIN keyword_category c ON c.keyword = d.keyword
-        WHERE d.snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_daily)
+        WHERE d.snapshot_date = ?
           AND d.total_qc BETWEEN ? AND ?
           AND c.is_product = 1
           AND c.sourcing_fit = 1
           AND (COALESCE(d.mobile_clk, 0) + COALESCE(d.pc_clk, 0)) > 0
         ORDER BY d.total_qc DESC`,
     )
-    .all(KEYWORD_POLICY.intakeMinMonthlyQc, KEYWORD_POLICY.maxMonthlyQc) as {
+    .all(snapshotDate, KEYWORD_POLICY.intakeMinMonthlyQc, KEYWORD_POLICY.maxMonthlyQc) as {
     keyword: string;
     total_qc: number;
     depth: number | null;
@@ -543,26 +639,25 @@ export function recommendKeywords(db: DatabaseSync, input: RecommendInput): Reco
              FROM keyword_daily d
              JOIN seed_universe su ON su.seed = d.seed AND su.active = 1
              LEFT JOIN keyword_category c ON c.keyword = d.keyword
-            WHERE d.snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_daily)
+            WHERE d.snapshot_date = ?
               AND d.total_qc BETWEEN ? AND ?
               AND (COALESCE(d.mobile_clk, 0) + COALESCE(d.pc_clk, 0)) > 0
               AND (c.keyword IS NULL OR c.is_product IS NULL OR c.sourcing_fit IS NULL)`,
         )
-        .get(KEYWORD_POLICY.intakeMinMonthlyQc, KEYWORD_POLICY.maxMonthlyQc) as { n: number }
+        .get(snapshotDate, KEYWORD_POLICY.intakeMinMonthlyQc, KEYWORD_POLICY.maxMonthlyQc) as { n: number }
     ).n ?? 0,
   );
 
-  const skip = new Set(input.exclude ?? []);
-  let legalExcluded = 0;
+  const legal: { keyword: string; reason: string }[] = [];
   const stats = readMarketStats(db, rows.map((r) => r.keyword));
-  const scored: KeywordRecommendation[] = [];
+  const scored: KeywordScoreRow[] = [];
   for (const row of rows) {
-    if (skip.has(row.keyword)) continue;
     // 분류가 놓친 서비스·장소·정보탐색을 규칙이 한 번 더 거른다.
     if (keywordShape(row.keyword)) continue;
     // 카테고리를 걸러도 그 아래 키워드 자체가 인증 품목일 수 있다(보조배터리·EMS마사지기) — 트리와 같은 수준으로 뺀다.
-    if (keywordLegalBlock(row.keyword, row.seed_path, legalJudge)) {
-      legalExcluded += 1;
+    const block = keywordLegalBlock(row.keyword, row.seed_path, legalJudge);
+    if (block) {
+      legal.push({ keyword: row.keyword, reason: `${block.label}: ${block.action}` });
       continue;
     }
     // 도매 매물이 0건으로 **확인된** 키워드는 뺀다 — 아무리 좋아도 팔 물건이 없다. (null 은 미확인이라 남긴다)
@@ -583,42 +678,198 @@ export function recommendKeywords(db: DatabaseSync, input: RecommendInput): Reco
     });
     if (graded.blocked) continue;
     const coverage = graded.evidence.coverage;
-    const passed = coverage >= threshold;
     const unknown = graded.components.filter((c) => c.value === null).map((c) => c.label);
+    const auto = judgeCoverage("auto", coverage, unknown);
+    const screen = judgeCoverage("screen", coverage, unknown);
     scored.push({
       keyword: row.keyword,
       score: graded.score,
       coverage,
       top: row.top,
       mid: row.mid,
-      verdict: passed ? "통과" : "확인 대기",
-      reason:
-        `근거 ${pct(coverage)} ${passed ? "≥" : "<"} 기준 ${pct(threshold)}(${input.lane})` +
-        (unknown.length ? ` — 미확인: ${unknown.join("·")}` : " — 전 성분 확인"),
+      monthlyQc: row.total_qc,
+      supplyCount: row.supply_count,
+      verdictAuto: auto.verdict,
+      verdictScreen: screen.verdict,
+      reasonAuto: auto.reason,
+      reasonScreen: screen.reason,
+      components: graded.components.map((c) => ({
+        key: c.key,
+        label: c.label,
+        value: c.value,
+        weight: c.weight,
+        raw: c.raw,
+      })),
     });
   }
-  // 점수 내림차순. 같은 점수는 SQL 순서(검색량 내림차순)를 유지한다(안정 정렬).
-  scored.sort((a, b) => b.score - a.score);
+  return { snapshotDate, rows: scored, legal, unclassified };
+}
 
-  const pick = (group: KeywordRecommendation[]) => {
-    const perMid = new Map<string, number>();
-    const out: KeywordRecommendation[] = [];
-    for (const row of group) {
-      if (out.length >= limit) break;
-      const key = row.mid ?? "사용자 추가";
-      const taken = perMid.get(key) ?? 0;
-      if (taken >= KEYWORD_POLICY.maxPerMidCategory) continue;
-      perMid.set(key, taken + 1);
-      out.push(row);
-    }
-    return out;
-  };
-  const passedRows = scored.filter((row) => row.verdict === "통과");
-  const pendingRows = scored.filter((row) => row.verdict === "확인 대기");
+function hasTable(db: DatabaseSync, name: string): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
+}
+
+/** LIKE 부분일치 — 사용자가 친 %·_ 는 글자 그대로 찾는다. */
+const likeArg = (value: string) => `%${value.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+
+interface PoolFilter {
+  sql: string;
+  params: (string | number)[];
+}
+
+/** 조건검색을 SQL 조건으로 — 값이 없는 항목은 저장 시점의 풀 조건을 그대로 둔다. */
+function poolFilter(exclude: string[], filters: RecommendFilters): PoolFilter {
+  const clauses: string[] = [];
+  const params: (string | number)[] = [];
+  if (exclude.length) {
+    clauses.push(`keyword NOT IN (${exclude.map(() => "?").join(",")})`);
+    params.push(...exclude);
+  }
+  if (typeof filters.minMonthlyQc === "number") {
+    clauses.push("monthly_qc >= ?");
+    params.push(filters.minMonthlyQc);
+  }
+  if (typeof filters.maxMonthlyQc === "number") {
+    clauses.push("monthly_qc <= ?");
+    params.push(filters.maxMonthlyQc);
+  }
+  if (typeof filters.minSupplyCount === "number") {
+    clauses.push("supply_count IS NOT NULL AND supply_count >= ?");
+    params.push(filters.minSupplyCount);
+  }
+  if (typeof filters.minCoverage === "number") {
+    clauses.push("coverage >= ?");
+    params.push(filters.minCoverage);
+  }
+  if (filters.topCategory) {
+    clauses.push("top_category = ?");
+    params.push(filters.topCategory);
+  }
+  if (filters.midCategory) {
+    clauses.push("mid_category = ?");
+    params.push(filters.midCategory);
+  }
+  if (filters.keywordLike) {
+    clauses.push("keyword LIKE ? ESCAPE '\\'");
+    params.push(likeArg(filters.keywordLike));
+  }
+  return { sql: clauses.length ? ` AND ${clauses.join(" AND ")}` : "", params };
+}
+
+interface StoredScoreRow {
+  keyword: string;
+  score: number;
+  coverage: number;
+  top_category: string | null;
+  mid_category: string | null;
+  monthly_qc: number;
+  supply_count: number | null;
+  verdict: string;
+  reason: string;
+  components: string;
+}
+
+/**
+ * **저장된 채점을 읽는다** — 계산도 외부 호출도 하지 않는다.
+ *
+ * 점수·근거 비율·판정은 수집 끝에 scoreKeywordSnapshot 이 한 번 굳혀 둔 값이고, 여기서는
+ * 조건검색(SQL)·중위 쿼터(SQL 윈도 함수)·판정별 limit 만 건다.
+ * 🔴 저장분이 없으면 즉석 채점으로 대체하지 않는다 — `reason` 에 "아직 채점 전"을 담아 그대로 돌려준다.
+ */
+export function recommendKeywords(db: DatabaseSync, input: RecommendInput): RecommendResult {
+  const limit = input.limit ?? 10;
+  const filters = input.filters ?? {};
+  const empty = (snapshotDate: string | null, reason: string | null): RecommendResult => ({
+    rows: [],
+    snapshotDate,
+    scoredAt: null,
+    reason,
+    poolSize: 0,
+    totals: { passed: 0, pending: 0, legalExcluded: 0, unclassified: 0 },
+  });
+
+  if (!hasTable(db, "keyword_score") || !hasTable(db, "keyword_score_run")) {
+    return empty(null, "아직 채점 전입니다 — 수집이 한 번도 끝나지 않았습니다(점수 저장 표 없음)");
+  }
+  const snapshotDate =
+    input.snapshotDate ??
+    ((db.prepare("SELECT MAX(snapshot_date) AS d FROM keyword_daily").get() as { d: string | null } | undefined)?.d ??
+      null);
+  if (!snapshotDate) return empty(null, "아직 수집된 스냅샷이 없습니다");
+  const run = db
+    .prepare("SELECT scored_at, unclassified FROM keyword_score_run WHERE snapshot_date = ?")
+    .get(snapshotDate) as { scored_at: string; unclassified: number } | undefined;
+  if (!run) {
+    return empty(
+      snapshotDate,
+      `아직 채점 전입니다 — ${snapshotDate} 스냅샷의 저장된 점수가 없습니다(수집이 끝나면 저장됩니다)`,
+    );
+  }
+
+  const exclude = [...new Set(input.exclude ?? [])];
+  const verdictColumn = input.lane === "auto" ? "verdict_auto" : "verdict_screen";
+  const reasonColumn = input.lane === "auto" ? "reason_auto" : "reason_screen";
+  const base = poolFilter(exclude, filters);
+  const poolWhere = `snapshot_date = ? AND legal_blocked = 0${base.sql}`;
+  const poolParams = [snapshotDate, ...base.params];
+
+  const count = (where: string, params: (string | number)[]) =>
+    Number((db.prepare(`SELECT COUNT(*) AS n FROM keyword_score WHERE ${where}`).get(...params) as { n: number }).n ?? 0);
+
+  // 조건검색 전 후보 수 — 화면이 "저장분 N건 중 조건에 맞는 것 M건"을 말할 수 있게 한다.
+  const beforeFilters = poolFilter(exclude, {});
+  const poolSize = count(`snapshot_date = ? AND legal_blocked = 0${beforeFilters.sql}`, [snapshotDate, ...beforeFilters.params]);
+  const legalExcluded = count(`snapshot_date = ? AND legal_blocked = 1${beforeFilters.sql}`, [snapshotDate, ...beforeFilters.params]);
+  const passed = count(`${poolWhere} AND ${verdictColumn} = '통과'`, poolParams);
+  const pending = count(`${poolWhere} AND ${verdictColumn} = '확인 대기'`, poolParams);
+
+  /**
+   * 점수 내림차순 + 같은 중위(쿠팡 depth2)에서 최대 KEYWORD_POLICY.maxPerMidCategory —
+   * 한 분야 몰림 방지. 같은 점수는 검색량 내림차순으로 갈라 순서를 고정한다.
+   */
+  const select = db.prepare(
+    `WITH pool AS (
+       SELECT keyword, score, coverage, top_category, mid_category, monthly_qc, supply_count,
+              ${verdictColumn} AS verdict, ${reasonColumn} AS reason, components
+         FROM keyword_score
+        WHERE ${poolWhere} AND ${verdictColumn} = ?
+     ),
+     ranked AS (
+       SELECT *, ROW_NUMBER() OVER (
+                   PARTITION BY COALESCE(mid_category, '사용자 추가')
+                   ORDER BY score DESC, monthly_qc DESC, keyword ASC) AS rn
+         FROM pool
+     )
+     SELECT keyword, score, coverage, top_category, mid_category, monthly_qc, supply_count, verdict, reason, components
+       FROM ranked
+      WHERE rn <= ?
+      ORDER BY score DESC, monthly_qc DESC, keyword ASC
+      LIMIT ?`,
+  );
+  const readGroup = (verdict: RecommendVerdict): KeywordRecommendation[] =>
+    (select.all(...poolParams, verdict, KEYWORD_POLICY.maxPerMidCategory, limit) as unknown as StoredScoreRow[]).map(
+      (row) => ({
+        keyword: row.keyword,
+        score: row.score,
+        coverage: row.coverage,
+        top: row.top_category,
+        mid: row.mid_category,
+        verdict: row.verdict as RecommendVerdict,
+        reason: row.reason,
+        monthlyQc: row.monthly_qc,
+        supplyCount: row.supply_count,
+        components: JSON.parse(row.components) as ScoreComponent[],
+      }),
+    );
+  const wanted: RecommendVerdict[] = filters.verdict ? [filters.verdict] : ["통과", "확인 대기"];
+
   return {
-    rows: [...pick(passedRows), ...pick(pendingRows)],
-    poolSize: scored.length,
-    totals: { passed: passedRows.length, pending: pendingRows.length, legalExcluded, unclassified },
+    rows: wanted.flatMap(readGroup),
+    snapshotDate,
+    scoredAt: run.scored_at,
+    reason: null,
+    poolSize,
+    totals: { passed, pending, legalExcluded, unclassified: Number(run.unclassified ?? 0) },
   };
 }
 
@@ -631,11 +882,21 @@ export interface PickKeywordsInput {
 /**
  * **자동으로 키워드를 고른다** — 자동 초안(lib/dailySourcing.ts)·수동 러너(scripts/run-sourcing.mjs)의 입구.
  * recommendKeywords 의 auto 판정 "통과"만 쓴다 — 근거가 얇은 키워드로 상세·시세 비용을 쓰지 않는다.
+ *
+ * 🔴 빈 결과에는 **이유가 따라붙는다.** 저장된 채점이 아직 없어서 0건인 것과 조건에 맞는 키워드가
+ *    없어서 0건인 것은 다른 사건이다 — 호출부가 그 사유를 그대로 올린다.
  */
-export function pickKeywords(db: DatabaseSync, input: PickKeywordsInput = {}): string[] {
-  return recommendKeywords(db, { limit: input.limit ?? 10, lane: "auto", exclude: input.exclude })
-    .rows.filter((row) => row.verdict === "통과")
-    .map((row) => row.keyword);
+export function pickKeywords(
+  db: DatabaseSync,
+  input: PickKeywordsInput = {},
+): { keywords: string[]; reason: string | null } {
+  const picked = recommendKeywords(db, {
+    limit: input.limit ?? 10,
+    lane: "auto",
+    exclude: input.exclude,
+    filters: { verdict: "통과" },
+  });
+  return { keywords: picked.rows.map((row) => row.keyword), reason: picked.reason };
 }
 
 export interface RebuildResult {

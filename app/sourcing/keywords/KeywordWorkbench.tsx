@@ -7,6 +7,7 @@ import type { KeywordCandidate } from "@/lib/keywordResolve";
 import type { SourceItem } from "@/lib/multiSource";
 import MultiSourceSourcing from "../[keyword]/MultiSourceSourcing";
 import ProductAnalysisDrawer from "../ProductAnalysisDrawer";
+import KeywordTable, { type KeywordTableRow } from "../KeywordTable";
 
 /**
  * 키워드 결과 작업대 — 직접 검색·분야 드릴다운·스냅샷 목록이 **한 컴포넌트**를 쓴다.
@@ -37,29 +38,6 @@ const SCOPE: Record<Mode, string> = {
   category: "네이버가 그 분야로 분류한 검색어 — 소속이 확정돼 있습니다",
   search: "DB 에 없으면 그 자리에서 수집합니다",
 };
-
-function Sparkline({ series }: { series: KeywordCandidate["evidence"]["trendSeries"] }) {
-  const values = (series ?? []).map((p) => p.estimatedQc).filter((q): q is number => q != null);
-  if (values.length < 2) return <svg className="block h-5 w-[6.6rem]" viewBox="0 0 104 20" aria-hidden />;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = max - min || 1;
-  const points = values.map((q, i) => [(i / (values.length - 1)) * 100 + 2, 17 - ((q - min) / span) * 14]);
-  const d = points.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join("");
-  const last = values.at(-1)!;
-  const stroke =
-    last > values[0] * 1.15
-      ? "var(--status-success)"
-      : last < values[0] * 0.85
-        ? "var(--status-warning)"
-        : "var(--text-secondary)";
-  return (
-    <svg className="block h-5 w-[6.6rem]" viewBox="0 0 104 20" role="img" aria-label="12개월 추정 검색량 추이">
-      <path d={d} fill="none" strokeWidth={1.4} strokeLinejoin="round" strokeLinecap="round" style={{ stroke }} />
-      <circle cx={points.at(-1)![0]} cy={points.at(-1)![1]} r={1.7} style={{ fill: stroke }} />
-    </svg>
-  );
-}
 
 function TrendChart({ series }: { series: KeywordCandidate["evidence"]["trendSeries"] }) {
   const values = (series ?? []).map((p) => p.estimatedQc).filter((q): q is number => q != null);
@@ -108,46 +86,24 @@ function GradeChip({ grade, score }: { grade: string | null; score?: number }) {
   );
 }
 
-function Row({
-  row,
-  selected,
-  onSelect,
-}: {
-  row: KeywordCandidate;
-  selected: boolean;
-  onSelect: () => void;
-}) {
-  const buzz = row.evidence.trendRatio;
-  const buzzTone =
-    buzz == null
-      ? "text-[var(--text-secondary)]"
-      : buzz >= 1.2
-        ? "font-semibold text-[var(--status-success)]"
-        : buzz <= 0.8
-          ? "text-[var(--status-warning)]"
-          : "text-[var(--text-secondary)]";
-  return (
-    <button
-      type="button"
-      onClick={onSelect}
-      aria-current={selected}
-      className={`grid w-full grid-cols-[1fr_3.4rem_6.6rem_3.2rem] items-center gap-1.5 border-b border-[var(--border-subtle)] px-2 py-1 text-left last:border-b-0 ${
-        selected ? "bg-[var(--accent-soft)] shadow-[inset_2px_0_0_var(--accent)]" : "hover:bg-[var(--background)]"
-      }`}
-    >
-      <span className="min-w-0 truncate font-semibold">
-        {row.category?.rank != null && (
-          <span className="mr-1 font-normal tabular-nums text-[var(--text-secondary)]">{row.category.rank}.</span>
-        )}
-        {row.keyword}
-      </span>
-      <GradeChip grade={row.grade} score={row.score} />
-      <Sparkline series={row.evidence.trendSeries} />
-      <span className={`justify-self-end text-[11px] tabular-nums ${buzzTone}`}>
-        {buzz == null ? "—" : `${buzz.toFixed(2)}x`}
-      </span>
-    </button>
-  );
+/**
+ * 검색·분야·목록 결과 → 공용 키워드 표의 행(../KeywordTable).
+ * 상위·중위는 저장된 계보(category.path)에서 읽는다 — 추천 화면과 같은 열을 보여주기 위해서다.
+ */
+function toTableRow(row: KeywordCandidate): KeywordTableRow {
+  const path = row.category?.path?.split(" > ").map((part) => part.trim()).filter(Boolean) ?? [];
+  return {
+    keyword: row.keyword,
+    top: path[0] ?? null,
+    mid: path[1] ?? null,
+    monthlyQc: row.evidence.monthlyQc,
+    supplyCount: row.evidence.supplyCount,
+    coverage: row.scored.evidence.coverage,
+    score: row.score,
+    grade: row.grade,
+    lane: row.scored.blocked ? "제외" : null,
+    reason: row.scored.blocked ?? row.action ?? null,
+  };
 }
 
 function Detail({ row }: { row: KeywordCandidate | null }) {
@@ -619,9 +575,12 @@ export default function KeywordWorkbench({
           )}
 
           <div className="max-h-[32rem] overflow-y-auto">
-            {live.map((row) => (
-              <Row key={row.keyword} row={row} selected={selected === row.keyword} onSelect={() => setSelected(row.keyword)} />
-            ))}
+            <KeywordTable
+              rows={live.map(toTableRow)}
+              selected={selected}
+              onSelect={setSelected}
+              emptyText={status === "loading" ? "조회하고 있습니다…" : "결과가 없습니다."}
+            />
           </div>
 
           {blocked.length > 0 && (
@@ -633,10 +592,9 @@ export default function KeywordWorkbench({
               >
                 {showBlocked ? "▾" : "▸"} 차단된 검색어 {blocked.length}건 — 성인·서비스·비상품 판정
               </button>
-              {showBlocked &&
-                blocked.map((row) => (
-                  <Row key={row.keyword} row={row} selected={selected === row.keyword} onSelect={() => setSelected(row.keyword)} />
-                ))}
+              {showBlocked && (
+                <KeywordTable rows={blocked.map(toTableRow)} selected={selected} onSelect={setSelected} />
+              )}
             </>
           )}
         </div>

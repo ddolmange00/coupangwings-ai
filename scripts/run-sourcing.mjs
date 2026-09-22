@@ -28,9 +28,13 @@ const given = args.filter((a, i) => !a.startsWith("--") && i !== takeAt + 1 && i
 const db = new DatabaseSync(path.join(root, "data", "sourcing.db"));
 ensureSourcingSchema(db);
 
-const keywords = autoN ? pickKeywords(db, { limit: autoN, exclude: given }) : given;
+const picked = autoN ? pickKeywords(db, { limit: autoN, exclude: given }) : { keywords: given, reason: null };
+const keywords = picked.keywords;
 if (!keywords.length) {
-  console.log(autoN ? "고를 만한 상품 키워드가 없습니다(분류된 키워드가 부족합니다)." : "키워드를 하나 이상 주십시오.");
+  console.log(
+    picked.reason ??
+      (autoN ? "고를 만한 상품 키워드가 없습니다(분류된 키워드가 부족합니다)." : "키워드를 하나 이상 주십시오."),
+  );
   process.exit(1);
 }
 if (autoN) console.log(`자동 선택: ${keywords.join(" · ")}

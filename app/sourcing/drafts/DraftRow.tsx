@@ -38,6 +38,8 @@ export interface DraftView {
   marketQuality: { rating: number | null; reviewCount: number | null } | null;
   sections: { kind: string; heading: string; body: string; from: string }[];
   heroImage: string | null;
+  /** 이 초안을 마지막으로 처리한 사람(access_log). 아무도 안 눌렀으면 null. */
+  handledBy?: { name: string; at: string; action: string } | null;
 }
 
 const won = (n: number) => `${Math.round(n).toLocaleString("ko-KR")}원`;
@@ -73,10 +75,11 @@ export default function DraftRow({ draft }: { draft: DraftView }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: draft.id, decision, note }),
       });
-      const j = (await r.json()) as { ok: boolean; reason?: string; status?: string };
+      const j = (await r.json()) as { ok: boolean; reason?: string; status?: string; worker?: string | null; logReason?: string | null };
       if (!j.ok) setMsg(j.reason ?? "실패");
       else {
-        setMsg(`상태 → ${j.status}`);
+        // 판정은 됐는데 기록만 실패한 경우를 성공처럼 보이게 두지 않는다.
+        setMsg(`상태 → ${j.status}${j.worker ? ` (${j.worker})` : ""}${j.logReason ? ` · ${j.logReason}` : ""}`);
         router.refresh();
       }
     } catch (e) {
@@ -132,6 +135,11 @@ export default function DraftRow({ draft }: { draft: DraftView }) {
           <p className="text-xs text-[var(--text-secondary)]">
             {draft.keyword} · {draft.supplySource} · {draft.createdAt.slice(0, 16).replace("T", " ")} · <code className="font-mono">{draft.id}</code>
           </p>
+          {draft.handledBy && (
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+              {draft.handledBy.action}: <b>{draft.handledBy.name}</b> · {draft.handledBy.at.slice(0, 16).replace("T", " ")}
+            </p>
+          )}
           <h3 className="mt-1 text-base font-semibold leading-6">{draft.title}</h3>
           <p className="mt-1 text-sm tabular-nums">
             매입 <b>{won(draft.supplyCost)}</b> → 판매 <b>{won(draft.price.mid)}</b>

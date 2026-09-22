@@ -2,6 +2,9 @@ import { supplyDetail, detailImages } from "@/lib/domeggook";
 import { buildDetailHtml, pickDetailImages, type ProductSpec } from "@/lib/detailPage";
 import { coupangGet, coupangWrite } from "@/lib/coupang";
 import { addListing } from "@/lib/listings";
+import { appendApprovalLog } from "@/lib/approvalsLog";
+import { WORKER_COOKIE, workerNameFromCookie } from "@/lib/worker";
+import { cookies } from "next/headers";
 import { writeCost } from "@/lib/costs";
 import { env } from "@/lib/env";
 
@@ -524,15 +527,33 @@ export async function POST(req: Request) {
     ],
   };
 
+  // 🔴 되돌리기 어려운 쿠팡 쓰기다 — 누가·무엇을·어떤 근거로 올렸는지 다른 쓰기 호출과 같은 장부에 남긴다.
+  //    "등록된 상품이 어떻게 등록됐는지"(대표님 2026-09-22)를 되찾는 유일한 기록이다.
+  const worker = workerNameFromCookie((await cookies()).get(WORKER_COOKIE)?.value);
+  const logBase = {
+    action: "product-create",
+    worker,
+    target: String(b.no),
+    before: { market, title, sellPrice: b.sellPrice, costPrice, shippingFee, draftId: b.draftId ?? null, requestApproval: Boolean(b.requestApproval) },
+  } as const;
+  appendApprovalLog({ ...logBase, at: new Date().toISOString(), result: "attempt" });
+
   const res = await coupangWrite<{ data?: number | string }>(
     "POST",
     "/v2/providers/seller_api/apis/api/v1/marketplace/seller-products",
     payload,
   );
   if (!res.ok) {
+    appendApprovalLog({ ...logBase, at: new Date().toISOString(), result: "fail", reason: res.reason });
     return Response.json({ error: res.reason, status: res.status, payload }, { status: 502 });
   }
   const sellerProductId = res.data?.data != null ? String(res.data.data) : null;
+  appendApprovalLog({
+    ...logBase,
+    at: new Date().toISOString(),
+    result: "ok",
+    extra: { sellerProductId },
+  });
 
   // 🔴 품절 감시 워처가 읽을 장부에 기록한다 — 내 상품 ↔ 도매꾹 원상품 연결.
   //    이게 없으면 원상품이 품절돼도 앱이 알 수 없다(위탁 1번 사망원인, 레포트 §4-1).

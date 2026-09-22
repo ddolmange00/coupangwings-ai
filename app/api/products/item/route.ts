@@ -1,7 +1,9 @@
 import { NextRequest } from "next/server";
+import { cookies } from "next/headers";
 import { withApprovalLog } from "@/lib/approvalsLog";
 import { invalidate } from "@/lib/coupangCache";
 import { changeItemPrice, changeItemQuantity, fetchProductDetail, resumeItemSale, stopItemSale } from "@/lib/coupangOps";
+import { WORKER_COOKIE, workerNameFromCookie } from "@/lib/worker";
 
 export const dynamic = "force-dynamic";
 
@@ -39,23 +41,24 @@ export async function POST(req: NextRequest) {
   const id = body.vendorItemId;
   if (!id) return Response.json({ ok: false, reason: "vendorItemId 가 필요합니다" }, { status: 400 });
   const action = body.action;
+  const worker = workerNameFromCookie((await cookies()).get(WORKER_COOKIE)?.value);
   let r: { ok: boolean; reason?: string };
   let done: string;
   if (action === "price") {
     const price = Number(body.price);
-    r = await withApprovalLog({ action: "item-price", target: id, before: { price, force: Boolean(body.force) } }, () =>
+    r = await withApprovalLog({ action: "item-price", worker, target: id, before: { price, force: Boolean(body.force) } }, () =>
       changeItemPrice(id, price, Boolean(body.force)),
     );
     done = `판매가를 ${price.toLocaleString("ko-KR")}원으로 바꿨습니다`;
   } else if (action === "quantity") {
     const quantity = Number(body.quantity);
-    r = await withApprovalLog({ action: "item-quantity", target: id, before: { quantity } }, () => changeItemQuantity(id, quantity));
+    r = await withApprovalLog({ action: "item-quantity", worker, target: id, before: { quantity } }, () => changeItemQuantity(id, quantity));
     done = `재고를 ${quantity}개로 바꿨습니다`;
   } else if (action === "stop") {
-    r = await withApprovalLog({ action: "item-stop", target: id }, () => stopItemSale(id));
+    r = await withApprovalLog({ action: "item-stop", worker, target: id }, () => stopItemSale(id));
     done = "판매를 중지했습니다";
   } else if (action === "resume") {
-    r = await withApprovalLog({ action: "item-resume", target: id }, () => resumeItemSale(id));
+    r = await withApprovalLog({ action: "item-resume", worker, target: id }, () => resumeItemSale(id));
     done = "판매를 재개했습니다";
   } else {
     return Response.json({ ok: false, reason: "action 은 price | quantity | stop | resume 여야 합니다" }, { status: 400 });
