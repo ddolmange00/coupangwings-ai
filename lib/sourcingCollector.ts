@@ -198,7 +198,9 @@ function writeRows(
       mobile_clk=excluded.mobile_clk,
       pc_clk=excluded.pc_clk,
       mobile_ctr=excluded.mobile_ctr,
-      pc_ctr=excluded.pc_ctr
+      pc_ctr=excluded.pc_ctr,
+      -- 🔴 시드도 갱신한다. 안 하면 시장을 껐다 켰을 때 옛 시드가 남아 추천 풀(seed_universe 조인)에서 영구 제외된다.
+      seed=excluded.seed
   `);
   const classifyFromSeed = db.prepare(`
     INSERT INTO keyword_category(

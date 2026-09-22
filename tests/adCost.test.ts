@@ -29,9 +29,9 @@ test("combineDevices는 PC+모바일을 입찰가별로 합산한다", () => {
   assert.equal(b1000.cost, 817_050);
 });
 
-test("adScenarios — 실효CPC·주당 광고비·광고포함 순익을 계산한다", () => {
+test("adScenarios — 실효CPC와 광고주 기준 주문당 광고비만 낸다(우리 손익은 빼지 않는다)", () => {
   const rows = combineDevices(perf);
-  const scenarios = adScenarios(rows, { sellPrice: 20_000, baseMargin: 5_000, cvr: 0.02 });
+  const scenarios = adScenarios(rows, { cvr: 0.02 });
 
   const low = scenarios.find((s) => s.bid === 500)!;
   assert.equal(low.effectiveCpc, null);
@@ -40,21 +40,15 @@ test("adScenarios — 실효CPC·주당 광고비·광고포함 순익을 계산
   const s = scenarios.find((x) => x.bid === 1000)!;
   const cpc = 817_050 / 1_006;
   assert.equal(s.effectiveCpc, Math.round(cpc));
-  // 주당 광고비 = CPC ÷ CVR(2%)
+  // 주문당 광고비 = CPC ÷ CVR(2%) — 시장 신호이지 우리 비용이 아니다.
   assert.equal(s.adCostPerOrder, Math.round(cpc / 0.02));
-  // 광고포함 순익 = 무광고 마진 − 주당 광고비 (음수면 음수로 — 좋은 소식을 지어내지 않는다)
-  assert.equal(s.netProfit, Math.round(5_000 - cpc / 0.02));
-  assert.ok(s.netProfit! < 0, "이 시세에선 적자가 나야 정상이다");
-  // 매출 대비 광고비율 = CPC ÷ (판매가×CVR)
-  assert.equal(s.adRateOfRevenue, Number((cpc / (20_000 * 0.02)).toFixed(4)));
+  // 🔴 상품 손익을 깎는 열(광고포함 순익·매출대비 광고비율)은 계약상 존재하지 않는다.
+  assert.equal("netProfit" in s, false);
+  assert.equal("adRateOfRevenue" in s, false);
 });
 
 test("CVR이 없으면 계산하지 않고 '가정 필요'로 말한다", () => {
-  const scenarios = adScenarios(combineDevices(perf).slice(-1), {
-    sellPrice: 20_000,
-    baseMargin: 5_000,
-    cvr: 0,
-  });
+  const scenarios = adScenarios(combineDevices(perf).slice(-1), { cvr: 0 });
   assert.equal(scenarios[0].effectiveCpc != null, true);
   assert.equal(scenarios[0].adCostPerOrder, null);
   assert.match(scenarios[0].note, /전환율 가정 필요/);

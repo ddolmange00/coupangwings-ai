@@ -1,6 +1,6 @@
 import { confirmedSupply, gateSummary, collectRuns, latestMatchedProducts, latestCompetition, activeSeedTree } from "@/lib/db";
 import { cachedSync } from "@/lib/coupangCache";
-import { calcMargin, calcAdvanced, DEFAULT_CATEGORY_FEE, PAYMENT_FEE_RATE, VAT_RATE } from "@/lib/margin";
+import { calcMargin, DEFAULT_CATEGORY_FEE, PAYMENT_FEE_RATE, VAT_RATE } from "@/lib/margin";
 import { aovGrade, ordersNeeded, priceComparable, manwon } from "@/lib/goal";
 import { readSettings } from "@/lib/settings";
 import { minMarginRateFor } from "@/lib/sourcingPolicy";
@@ -112,9 +112,6 @@ export default function Pipeline() {
     const mk = sell && cmp.ok
       ? calcMargin({ sellPrice: sell, costPrice: cost, shippingFee: shipFee, shippingBearer: shipWho })
       : null;
-    const adv = sell && cmp.ok
-      ? calcAdvanced({ sellPrice: sell, costPrice: cost, shippingFee: shipFee, shippingBearer: shipWho })
-      : null;
     const compInfo = comp[r.keyword];
     const competitionLabel = !compInfo
       ? null
@@ -126,7 +123,7 @@ export default function Pipeline() {
     const minRate = minMarginRateFor(origin);
     return [{
       r, cost, shipBorne, be, mk, cmp, match, sell, aovBase,
-      aov: aovGrade(aovBase, target), adv, compInfo, competitionLabel, productTitle, origin, minRate,
+      aov: aovGrade(aovBase, target), compInfo, competitionLabel, productTitle, origin, minRate,
     }];
   });
 
@@ -210,7 +207,7 @@ export default function Pipeline() {
         </div>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {actionableCards.map(({ r, cost, shipBorne, be, mk, cmp, match, sell, aovBase, aov, adv, compInfo, competitionLabel, productTitle }) => (
+          {actionableCards.map(({ r, cost, shipBorne, be, mk, cmp, match, sell, aovBase, aov, compInfo, competitionLabel, productTitle, origin, minRate }) => (
             <div
               key={`${match.dome_market}:${match.dome_no}`}
               className="overflow-hidden rounded-2xl border border-neutral-200 bg-white transition hover:border-neutral-400 hover:shadow-sm dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-neutral-600"
@@ -234,15 +231,14 @@ export default function Pipeline() {
               {/* 근거 요약 한 줄(설계 C7/E2) — 숫자 나열보다 판단 이유가 먼저 읽힌다 */}
               <p className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-neutral-500">
                 <span>공급 {won(r.supply_count)}건</span>
+                {/* 🔴 광고비를 빼지 않는다 — 우리는 광고주가 아니라 등록 셀러다(대표님 2026-09-21).
+                    광고 신호는 키워드 점수의 수익성 근거로만 쓰고, 상품 손익에서 차감하지 않는다. */}
                 {mk && (
                   <>
                     <span className="text-neutral-300 dark:text-neutral-700">·</span>
-                    <span className={adv && adv.withAd <= 0 ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400"}>
-                      광고 포함 마진{" "}
-                      {adv
-                        ? `${adv.withAd > 0 ? "+" : ""}${won(adv.withAd)}원`
-                        : `${mk.margin > 0 ? "+" : ""}${won(mk.margin)}원`}
-                      {adv && adv.minRoas != null ? ` · 최소 ROAS ${Math.round(adv.minRoas * 100).toLocaleString()}%` : ""}
+                    <span className={mk.margin > 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}>
+                      {`개당 ${mk.margin > 0 ? "+" : ""}${won(mk.margin)}원 · ${(mk.marginRate * 100).toFixed(0)}%`}
+                      {` · ${origin === "dome" ? "사입" : "위탁"} 최소 ${Math.round(minRate * 100)}%`}
                     </span>
                   </>
                 )}

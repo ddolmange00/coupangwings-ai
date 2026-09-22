@@ -36,7 +36,7 @@ export default function AdSimulator({
   const valid = Number.isFinite(cvr) && cvr > 0 && cvr <= 1;
   // 키워드 단계에서는 상품 판매가·상품 마진을 넣지 않는다. 광고 데이터는 시장 센서로만 쓴다.
   const scenarios = useMemo(
-    () => adScenarios(rows, { sellPrice: null, baseMargin: null, cvr: valid ? cvr : 0 }),
+    () => adScenarios(rows, { cvr: valid ? cvr : 0 }),
     [rows, cvr, valid],
   );
 

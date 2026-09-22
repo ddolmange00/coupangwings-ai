@@ -174,7 +174,8 @@ test("🔴 재료가 갖춰져도 검수가 접으면 등록 준비가 아니다
   const database = db();
   // 절대 이익 하한 게이트(개당 1,000원)가 먼저 막으면 검수 층까지 못 간다 — 여기서는 **검수 층의 역마진 판정**을
   // 검증하는 것이므로 하한을 끈다(minProfitKrw). 하한 게이트 자체는 아래 별도 테스트가 검증한다.
-  const r = await runSourcing(database, { keyword: "수저통", take: 1, minProfitKrw: -1_000_000 }, deps({
+  // 마진율 게이트(위탁 10%)도 여기서는 끈다 — 검수 층까지 내려보내야 검수의 역마진 판정을 볼 수 있다.
+  const r = await runSourcing(database, { keyword: "수저통", take: 1, minProfitKrw: -1_000_000, minMarginRate: -1 }, deps({
     // 매입가가 판매가에 근접 — 역마진이다
     supplyDetail: async () => {
       const base = await deps().supplyDetail("1", "supply");
@@ -455,7 +456,8 @@ test("🔴 막힌 후보를 지나 다음 후보를 연다 — take 건의 초�
   }));
   assert.equal(r.drafted, 1, JSON.stringify(r.steps.map((s) => s.note)));
   assert.equal(r.opened, 3, "막힌 두 건을 지나 세 번째를 열어야 한다");
-  assert.equal(r.steps.filter((s) => /개당 이익/.test(s.note)).length, 2);
+  // 1·2 는 판매 방식별 최소마진(위탁 10%)에서 막힌다 — 역마진이라 절대 이익 하한까지 가지도 않는다.
+  assert.equal(r.steps.filter((s) => /최소 10%|개당 이익/.test(s.note)).length, 2, JSON.stringify(r.steps.map((s) => s.note)));
   assert.equal(r.steps[2].draft?.supplyCost, 5_000);
   database.close();
 });

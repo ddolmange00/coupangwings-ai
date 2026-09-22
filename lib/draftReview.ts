@@ -1,4 +1,5 @@
 import type { DraftSection, PriceBasis, ProductDraft } from "./productDraft.ts";
+import { PRODUCT_MARGIN_POLICY, minMarginRateFor } from "./sourcingPolicy.ts";
 
 /**
  * 초안 검수 — **다시 조회해서 그때와 지금을 대조한다.**
@@ -91,8 +92,13 @@ export interface ReviewDeps {
 
 /** 이 이상 움직였으면 가격을 다시 봐야 한다. 잔파동마다 고치면 초안이 안 굳는다. */
 export const MATERIAL_SHIFT = 0.1;
-/** 이 아래로 마진이 떨어지면 접는다. 팔수록 손해다. */
-export const MIN_MARGIN_RATE = 0.1;
+/**
+ * 이 아래로 마진이 떨어지면 접는다. 팔수록 손해다.
+ * 판매 방식별이다 — 위탁(도매매) 10% · 사입(도매꾹) 15%. 값은 lib/sourcingPolicy.ts 가 SSOT 다.
+ */
+export const MIN_MARGIN_RATE = PRODUCT_MARGIN_POLICY.minimum;
+export const minMarginRateOf = (supplySource: string): number =>
+  minMarginRateFor(supplySource === "도매꾹" ? "dome" : "supply");
 /** 저장된 표본이 이보다 오래되면 경고한다. 그 아래는 참고로만 남긴다. */
 export const STALE_DAYS = 7;
 /**
@@ -269,7 +275,8 @@ export async function reviewDraft(draft: ProductDraft, deps: ReviewDeps): Promis
     // 🔴 수수료·배송을 뺀 정밀 마진이 아니다 — 그건 draftFrom 이 한다.
     //    여기서는 **역마진으로 뒤집혔는지**만 본다(그건 재계산 없이도 확실하다).
     const rough = (sell - cost) / sell;
-    if (rough < MIN_MARGIN_RATE) {
+    const floor = minMarginRateOf(draft.supplySource);
+    if (rough < floor) {
       findings.push({
         severity: "blocker",
         field: "margin",

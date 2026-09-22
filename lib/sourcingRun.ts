@@ -8,7 +8,7 @@ import { env } from "./env.ts";
 import { gradeKeyword, keywordShape } from "./grade.ts";
 import { judge as legalJudge } from "./legalGate.ts";
 import { calcMargin } from "./margin.ts";
-import { KEYWORD_POLICY, PRODUCT_MARGIN_POLICY } from "./sourcingPolicy.ts";
+import { KEYWORD_POLICY, PRODUCT_MARGIN_POLICY, minMarginRateFor } from "./sourcingPolicy.ts";
 import { readMarketStats } from "./marketStats.ts";
 import { keywordLegalBlock } from "./sourcingSeeds.ts";
 import type { ProductDetail, ProductDetailDeps } from "./productResolve.ts";
@@ -382,6 +382,20 @@ export async function runSourcing(
       continue;
     }
 
+    // 🔴 판매 방식별 최소마진 — 위탁 10% · 사입 15%(대표님 2026-09-21). 확정 짝이 있으면 그 마진율,
+    //    없으면 추천가 마진율로 본다. 비율 게이트가 없으면 절대 이익 하한만 넘은 얇은 후보가 초안까지 간다.
+    //    호출자가 기준을 넘겼으면 그 값을 쓴다(검증·탐색에서 0 이나 음수로 풀 수 있게), 아니면 정책값.
+    const originFloor =
+      origin === "dome"
+        ? (input.minMarginRateDome ?? minMarginRateFor("dome"))
+        : (input.minMarginRate ?? minMarginRateFor("supply"));
+    const draftMarginRate = draft.marginRate;
+    if (draftMarginRate != null && draftMarginRate < originFloor) {
+      step.note = `초안 안 만듦 — 마진 ${(draftMarginRate * 100).toFixed(1)}% < ${origin === "dome" ? "사입" : "위탁"} 최소 ${Math.round(originFloor * 100)}% (판매 ${draft.price.mid.toLocaleString("ko-KR")}원 · 매입 ${draft.supplyCost.toLocaleString("ko-KR")}원)`;
+      failures.push(`${row.title.slice(0, 20)} — ${step.note}`);
+      continue;
+    }
+
     // 🔴 절대 이익 하한 — 비율이 아니라 원이다. 여기서 막아야 사진·판독·문장에 시간을 안 쓴다.
     const profit = unitProfit(detail.data, draft);
     const floorKrw = input.minProfitKrw ?? minAbsProfitKrw();
@@ -473,8 +487,12 @@ export interface RecommendResult {
   rows: KeywordRecommendation[];
   /** 풀 조건을 모두 넘어 채점한 키워드 수 */
   poolSize: number;
-  /** 쿼터·limit 적용 전 판정별 수 · legalExcluded = 키워드 자체가 법무(BLOCK·GATE·CERT)에 걸려 뺀 수 */
-  totals: { passed: number; pending: number; legalExcluded: number };
+  /**
+   * 쿼터·limit 적용 전 판정별 수.
+   * legalExcluded = 키워드 자체가 법무(BLOCK·GATE·CERT)에 걸려 뺀 수.
+   * unclassified = 상품성 분류(LLM)를 아직 못 받아 풀에 못 들어온 수 — 0건일 때 "후보가 없다"와 구별해야 한다.
+   */
+  totals: { passed: number; pending: number; legalExcluded: number; unclassified: number };
 }
 
 const pct = (value: number) => `${Math.round(value * 100)}%`;
@@ -488,7 +506,8 @@ export function recommendKeywords(db: DatabaseSync, input: RecommendInput): Reco
               (COALESCE(d.mobile_clk, 0) + COALESCE(d.pc_clk, 0)) AS clicks,
               d.bid1 AS bid1, d.bid3 AS bid3, c.news_share AS news_share, c.adult AS adult,
               su.cat1 AS top, su.cat2 AS mid, su.path AS seed_path,
-              (SELECT s.supply_count FROM supply_daily s WHERE s.keyword = d.keyword
+              (SELECT s.supply_count FROM supply_daily s
+                WHERE s.keyword = d.keyword AND s.market = 'supply'
                 ORDER BY s.snapshot_date DESC LIMIT 1) AS supply_count
          FROM keyword_daily d
          JOIN seed_universe su ON su.seed = d.seed AND su.active = 1
@@ -514,6 +533,24 @@ export function recommendKeywords(db: DatabaseSync, input: RecommendInput): Reco
     seed_path: string | null;
     supply_count: number | null;
   }[];
+
+  // 🔴 분류를 못 받은 키워드는 풀 조인(INNER)에서 조용히 사라진다 — 몇 개가 그래서 빠졌는지 세어 화면이 말하게 한다.
+  const unclassified = Number(
+    (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS n
+             FROM keyword_daily d
+             JOIN seed_universe su ON su.seed = d.seed AND su.active = 1
+             LEFT JOIN keyword_category c ON c.keyword = d.keyword
+            WHERE d.snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_daily)
+              AND d.total_qc BETWEEN ? AND ?
+              AND (COALESCE(d.mobile_clk, 0) + COALESCE(d.pc_clk, 0)) > 0
+              AND (c.keyword IS NULL OR c.is_product IS NULL OR c.sourcing_fit IS NULL)`,
+        )
+        .get(KEYWORD_POLICY.intakeMinMonthlyQc, KEYWORD_POLICY.maxMonthlyQc) as { n: number }
+    ).n ?? 0,
+  );
 
   const skip = new Set(input.exclude ?? []);
   let legalExcluded = 0;
@@ -581,7 +618,7 @@ export function recommendKeywords(db: DatabaseSync, input: RecommendInput): Reco
   return {
     rows: [...pick(passedRows), ...pick(pendingRows)],
     poolSize: scored.length,
-    totals: { passed: passedRows.length, pending: pendingRows.length, legalExcluded },
+    totals: { passed: passedRows.length, pending: pendingRows.length, legalExcluded, unclassified },
   };
 }
 

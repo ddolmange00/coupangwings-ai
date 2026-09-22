@@ -31,10 +31,6 @@ export function combineDevices(rows: PerformanceRow[]): CombinedPerfRow[] {
 }
 
 export interface AdScenarioOptions {
-  /** 예상 판매가(원). 매출 대비 광고비율 계산에만 쓴다 — 없으면 그 열만 null */
-  sellPrice: number | null;
-  /** 무광고 개당 순익(calcMargin().margin) */
-  baseMargin: number | null;
   /** 광고 전환율 가정(0~1) — [통설] 또는 사용자 실측 */
   cvr: number;
 }
@@ -44,12 +40,12 @@ export interface AdScenario {
   monthlyClicks: number;
   /** Σcost/Σclicks. 클릭 0이면 null(입찰 미달) */
   effectiveCpc: number | null;
-  /** 실효CPC ÷ CVR — 한 건을 얻는 데 드는 광고비 */
+  /**
+   * 실효CPC ÷ CVR — 광고주가 한 건을 얻는 데 내는 값.
+   * 🔴 우리 비용이 아니다(대표님 2026-09-21: 우리는 광고주가 아니라 등록 셀러다). 이 값을 상품 손익에서
+   *    빼지 않는다 — 그래서 '광고 포함 순익'·'매출대비 광고비율' 열은 두지 않는다.
+   */
   adCostPerOrder: number | null;
-  /** 무광고 순익 − 주당 광고비 */
-  netProfit: number | null;
-  /** 실효CPC ÷ (판매가×CVR) — DEFAULT_AD_RATE 대체재. 판매가 없으면 null */
-  adRateOfRevenue: number | null;
   note: string;
 }
 
@@ -65,8 +61,6 @@ export function adScenarios(perf: CombinedPerfRow[], opts: AdScenarioOptions): A
       monthlyClicks: row.clicks,
       effectiveCpc: null,
       adCostPerOrder: null,
-      netProfit: null,
-      adRateOfRevenue: null,
       note: "",
     };
     if (row.clicks <= 0 || row.cost <= 0) {
@@ -77,18 +71,7 @@ export function adScenarios(perf: CombinedPerfRow[], opts: AdScenarioOptions): A
       return { ...base, effectiveCpc: Math.round(cpc), note: "전환율 가정 필요" };
     }
     const perOrder = cpc / opts.cvr;
-    const net = opts.baseMargin != null ? Math.round(opts.baseMargin - perOrder) : null;
-    const rate =
-      opts.sellPrice != null && opts.sellPrice > 0
-        ? cpc / (opts.sellPrice * opts.cvr)
-        : null;
-    return {
-      ...base,
-      effectiveCpc: Math.round(cpc),
-      adCostPerOrder: Math.round(perOrder),
-      netProfit: net,
-      adRateOfRevenue: rate != null ? Number(rate.toFixed(4)) : null,
-    };
+    return { ...base, effectiveCpc: Math.round(cpc), adCostPerOrder: Math.round(perOrder) };
   });
 }
 

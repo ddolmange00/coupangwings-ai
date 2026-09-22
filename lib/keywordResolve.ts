@@ -222,7 +222,8 @@ function readStored(db: DatabaseSync, snapshotDate: string, keywords: string[]):
       `SELECT k.keyword, k.total_qc, k.pc_qc, k.mobile_qc, k.pl_avg_depth,
               k.mobile_clk, k.pc_clk, k.comp_idx, k.bid1, k.bid3,
               c.news_share, c.adult, c.sourcing_fit, c.cat_path,
-              (SELECT s.supply_count FROM supply_daily s WHERE s.keyword = k.keyword
+              (SELECT s.supply_count FROM supply_daily s
+                WHERE s.keyword = k.keyword AND s.market = 'supply'
                 ORDER BY s.snapshot_date DESC LIMIT 1) AS supply_count
        FROM keyword_daily k
        LEFT JOIN keyword_category c ON c.keyword = k.keyword

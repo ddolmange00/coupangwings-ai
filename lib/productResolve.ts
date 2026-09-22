@@ -154,6 +154,8 @@ export interface ProductCandidate {
     }[];
     /** 통계 계산에 실제 사용한 전체 표본 수. samples 는 화면용 상위 8건이라 더 작을 수 있다. */
     sampleN?: number;
+    /** 통계에 쓴 전 표본 가격(오름차순) — 추천가도 이것으로 낸다(화면 8건과 숫자가 어긋나지 않게). */
+    prices?: number[];
     low: number;
     p25?: number;
     median: number;
@@ -408,7 +410,8 @@ export const DEFAULT_MIN_MARGIN = PRODUCT_MARGIN_POLICY.minimum;
 function marginFloors(input: { minMarginRate?: number; minMarginRateDome?: number }): Record<"supply" | "dome", number> {
   return {
     supply: input.minMarginRate ?? DEFAULT_MIN_MARGIN,
-    dome: input.minMarginRateDome ?? input.minMarginRate ?? PRODUCT_MARGIN_POLICY.minimumDome,
+    // 🔴 위탁 값으로 사입을 판정하지 않는다. minMarginRate=0(전부 보기)일 때만 사입도 0 이다.
+    dome: input.minMarginRateDome ?? (input.minMarginRate === 0 ? 0 : PRODUCT_MARGIN_POLICY.minimumDome),
   };
 }
 /** 추천 판매가를 시장 분포의 어디에 둘 것인가 — 하위 25%면 진입은 되되 최저가 싸움은 피한다. */
@@ -576,6 +579,8 @@ export function priceBand(
         reviewCount: x.row.reviewCount ?? null,
       })),
     sampleN: others.length,
+    /** 통계·추천가가 같은 표본을 보도록 전 표본 가격(오름차순). samples 는 화면용 상위 8건이라 더 작다. */
+    prices,
     low: prices[0],
     p25: prices[Math.floor((prices.length - 1) * 0.25)],
     median: median(prices),
@@ -932,9 +937,13 @@ function buildCandidate(
       rating: x.rating ?? null,
       reviewCount: x.reviewCount ?? null,
     })) ?? [];
-  const pricingRows = bandRows.length >= MIN_BAND_SAMPLES ? bandRows : market;
+  // 🔴 추천가는 화면용 상위 8건이 아니라 **밴드 전 표본**으로 낸다 — 근거로 내보내는 분포(marketEvidence)와
+  //    추천가의 중앙값이 다른 표본에서 나오면 화면의 두 숫자가 서로를 부정한다.
+  const bandPrices: MarketRow[] =
+    ctx.band?.prices?.map((price) => ({ name: "밴드 표본", price, source: "band", link: null })) ?? bandRows;
+  const pricingRows = bandPrices.length >= MIN_BAND_SAMPLES ? bandPrices : market;
   const pricingSource: "band" | "keyword" | "none" =
-    bandRows.length >= MIN_BAND_SAMPLES ? "band" : market.length >= 4 ? "keyword" : "none";
+    bandPrices.length >= MIN_BAND_SAMPLES ? "band" : market.length >= 4 ? "keyword" : "none";
   // 🔴 신규등록 하한 = max(최소마진 하한, 공급사 최소 재판매가). 그 하한으로 아래 viability 를 다시 판다.
   const hint = paired
     ? null
@@ -1060,8 +1069,12 @@ function buildCandidate(
             high: hint.high,
             floor: hint.floor,
             basis: hint.basis,
+            // 표본이 밴드 최소치에 못 미치면 분포로 덮어쓰지 않는다 — 1건짜리 p75 로
+            // "시세를 못 봤습니다"가 "시장 안"으로 뒤집히면 초안 근거 라벨까지 거짓이 된다.
             withinMarket:
-              pricingEvidence.p75 != null ? hint.floor <= pricingEvidence.p75 : hint.withinMarket,
+              pricingEvidence.p75 != null && pricingEvidence.sampleN >= MIN_BAND_SAMPLES
+                ? hint.floor <= pricingEvidence.p75
+                : hint.withinMarket,
             marketEvidence: {
               source: pricingSource,
               sampleN: pricingEvidence.sampleN,

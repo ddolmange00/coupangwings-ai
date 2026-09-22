@@ -11,7 +11,7 @@ type Payload = {
   reason?: string;
   snapshotDate?: string | null;
   poolSize?: number;
-  totals?: { passed: number; pending: number; legalExcluded: number };
+  totals?: { passed: number; pending: number; legalExcluded: number; unclassified: number };
   rows?: RecommendedCandidate[];
 };
 
@@ -28,12 +28,13 @@ export default function KeywordRecommendations() {
   const [selected, setSelected] = useState<RecommendedCandidate | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [reason, setReason] = useState("");
-  const [meta, setMeta] = useState<{ snapshot: string | null; pool: number; passed: number; pending: number; legal: number }>({
+  const [meta, setMeta] = useState<{ snapshot: string | null; pool: number; passed: number; pending: number; legal: number; unclassified: number }>({
     snapshot: null,
     pool: 0,
     passed: 0,
     pending: 0,
     legal: 0,
+    unclassified: 0,
   });
 
   useEffect(() => {
@@ -54,6 +55,7 @@ export default function KeywordRecommendations() {
           passed: payload.totals?.passed ?? 0,
           pending: payload.totals?.pending ?? 0,
           legal: payload.totals?.legalExcluded ?? 0,
+          unclassified: payload.totals?.unclassified ?? 0,
         });
         setStatus("ready");
       })
@@ -89,6 +91,7 @@ export default function KeywordRecommendations() {
             {status === "ready" && (
               <p className="text-[11px] tabular-nums text-[var(--text-secondary)]">
                 채점 {n(meta.pool)} · 통과 {n(meta.passed)} · 확인 대기 {n(meta.pending)} · 인증·인허가 제외 {n(meta.legal)}
+                {meta.unclassified > 0 ? ` · 분류 대기 ${n(meta.unclassified)}` : ""}
               </p>
             )}
             <Link
@@ -110,7 +113,10 @@ export default function KeywordRecommendations() {
         )}
         {status === "ready" && rows.length === 0 && (
           <p className="px-1 py-8 text-center text-sm text-[var(--text-secondary)]">
-            큐레이션 카테고리에서 조건을 넘은 키워드가 아직 없습니다 — 다음 수집 뒤에 다시 채점합니다.
+            큐레이션 카테고리에서 조건을 넘은 키워드가 없습니다
+            {meta.unclassified > 0
+              ? ` — 상품성 분류를 아직 못 받은 키워드가 ${n(meta.unclassified)}개입니다(로컬 LLM 분류가 돌아야 풀에 들어옵니다).`
+              : " — 다음 수집 뒤에 다시 채점합니다."}
           </p>
         )}
         {status === "ready" && rows.length > 0 && passed.length === 0 && (

@@ -453,7 +453,10 @@ export function keywordLegalBlock(
   const market = seedPath
     ? markets.find((entry) => entry.anchors.some((anchor) => underPath(seedPath, anchor)))
     : undefined;
-  const ignored = new Set(market?.ignoreRules.map((rule) => rule.ruleId) ?? []);
+  // 트리와 같은 방어 — 실제 전기용품 규칙은 시장 단위로 무시할 수 없다.
+  const ignored = new Set(
+    (market?.ignoreRules ?? []).map((rule) => rule.ruleId).filter((id) => !NEVER_IGNORED_RULES.includes(id)),
+  );
   return verdict.hits.find((h) => EXCLUDING_LEVELS.includes(h.level) && !ignored.has(h.id)) ?? null;
 }
 
