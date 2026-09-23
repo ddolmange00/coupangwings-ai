@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#138A80"/>
+      <stop offset="1" stop-color="#0B5F58"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <!-- 날개(윙스) — 왼쪽 아래 한 뿌리에서 오른쪽 위로 부채꼴로 펼쳐지는 깃 세 가닥. 위 깃이 가장 길다. -->
+  <g fill="none" stroke-linecap="round">
+    <path d="M178 366 L303 154" stroke="#FFFFFF" stroke-width="50"/>
+    <path d="M178 366 L352 232" stroke="#D5F7F1" stroke-width="50"/>
+    <path d="M178 366 L350 312" stroke="#8FE3D5" stroke-width="50"/>
+  </g>
+</svg>

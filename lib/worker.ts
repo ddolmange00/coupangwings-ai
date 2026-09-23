@@ -96,6 +96,53 @@ export function recordAccess(entry: AccessEntry, now = new Date()): string | nul
   }
 }
 
+export interface RecentWorker {
+  name: string;
+  /** 사람이 읽는 마지막 활동 시점("3시간 전"). 서버에서 만들어 넘긴다 — 화면에서 계산하면 SSR/하이드레이션 시각이 어긋난다 */
+  lastSeen: string;
+}
+
+/** ISO 시각 → "방금 전 / N분 전 / N시간 전 / N일 전 / M월 D일" */
+export function agoLabel(iso: string, now = new Date()): string {
+  const then = new Date(iso);
+  const minutes = Math.floor((now.getTime() - then.getTime()) / 60_000);
+  if (!Number.isFinite(minutes) || minutes < 1) return "방금 전";
+  if (minutes < 60) return `${minutes}분 전`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}시간 전`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}일 전`;
+  return `${then.getMonth() + 1}월 ${then.getDate()}일`;
+}
+
+/**
+ * 첫 화면의 "최근 들어온 사람" — 이름만 누르면 바로 들어가게(둘이 쓰는 도구라 같은 이름을 매번 치지 않는다).
+ * 표가 없거나(첫 설치) 기록이 없으면 빈 목록이고, 읽기 자체가 실패하면 사유를 돌려준다(삼키지 않는다).
+ */
+export function recentWorkers(limit = 5, now = new Date()): { rows: RecentWorker[]; reason: string | null } {
+  const file = dataPath("sourcing.db");
+  if (!fs.existsSync(file)) return { rows: [], reason: null };
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(file, { readOnly: true });
+    const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='access_log'").get();
+    if (!hasTable) return { rows: [], reason: null };
+    const rows = db
+      .prepare("SELECT name, MAX(at) AS at FROM access_log GROUP BY name ORDER BY MAX(at) DESC LIMIT ?")
+      .all(limit) as { name: string; at: string }[];
+    return {
+      rows: rows
+        .filter((row) => workerNameFromCookie(row.name) !== null)
+        .map((row) => ({ name: row.name, lastSeen: agoLabel(row.at, now) })),
+      reason: null,
+    };
+  } catch (error) {
+    return { rows: [], reason: `최근 접속 목록을 읽지 못했습니다 — ${error instanceof Error ? error.message : String(error)}` };
+  } finally {
+    db?.close();
+  }
+}
+
 /** 최근 기록 — 화면 아래에 "누가 언제 무엇을" 몇 줄 보여주는 용도. */
 export function recentAccessLog(db: DatabaseSync, limit = 20): AccessRow[] {
   return db

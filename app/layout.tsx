@@ -3,7 +3,7 @@ import Link from "next/link";
 import { cookies } from "next/headers";
 import { HOME, SECTIONS, TAIL, resolveStatus, type PageSpec } from "@/lib/nav";
 import { has } from "@/lib/env";
-import { WORKER_COOKIE, workerNameFromCookie } from "@/lib/worker";
+import { WORKER_COOKIE, recentWorkers, workerNameFromCookie } from "@/lib/worker";
 import { AutoRefresh } from "./RefreshControls";
 import Sidebar from "./Sidebar";
 import { NameGate, WorkerBadge } from "./WorkerName";
@@ -13,6 +13,12 @@ export const metadata: Metadata = {
   title: "DDOL X 윙스",
   description: "쿠팡 셀러 운영 자동화",
 };
+
+/** 이름 입력 화면의 "최근 들어온 사람" — 이름이 없을 때만 읽는다(이미 들어온 화면에서는 부르지 않는다). */
+function gateProps() {
+  const { rows, reason } = recentWorkers(5);
+  return { recent: rows, recentReason: reason };
+}
 
 /** env 판정을 서버에서 끝내고 직렬화 가능한 모양으로 넘긴다 — 클라이언트 사이드바용 */
 function toPage(p: PageSpec) {
@@ -38,7 +44,7 @@ export default async function RootLayout({
     >
       <body className="min-h-full bg-[var(--background)] text-[var(--foreground)] dark:bg-neutral-950 dark:text-neutral-100">
         {worker === null ? (
-          <NameGate />
+          <NameGate {...gateProps()} />
         ) : (
           <div className="flex min-h-screen">
             <Sidebar

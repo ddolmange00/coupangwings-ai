@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import BrandMark from "./BrandMark";
 import Link from "next/link";
 import NavLink from "./NavLink";
 
@@ -77,21 +78,8 @@ export default function Sidebar({
           collapsed ? "justify-center px-0" : "px-2"
         }`}
       >
-        <span className="grid size-7 shrink-0 place-items-center overflow-hidden rounded-md bg-white ring-1 ring-neutral-200 dark:ring-neutral-700">
-          {/* 앱 아이콘과 동일한 로켓 심볼 (electron/icon.svg) */}
-          <svg viewBox="212 212 600 600" className="size-6" aria-hidden>
-            <g transform="translate(512,512) rotate(45)">
-              <path d="M 0,236 C -46,300 -20,360 0,404 C 20,360 46,300 0,236 Z" fill="#ff8a3d" />
-              <path d="M 0,252 C -26,296 -12,336 0,366 C 12,336 26,296 0,252 Z" fill="#ffc24d" />
-              <path d="M -78,60 C -150,120 -172,208 -160,252 C -118,224 -84,196 -64,150 Z" fill="#2f9fce" />
-              <path d="M 78,60 C 150,120 172,208 160,252 C 118,224 84,196 64,150 Z" fill="#2f9fce" />
-              <path d="M 0,-316 C 76,-232 108,-120 108,-8 C 108,90 84,166 60,206 L -60,206 C -84,166 -108,90 -108,-8 C -108,-120 -76,-232 0,-316 Z" fill="#55c8ef" />
-              <path d="M -52,206 L 52,206 L 40,240 L -40,240 Z" fill="#2f9fce" />
-              <circle cx="0" cy="-44" r="72" fill="#2f9fce" />
-              <circle cx="0" cy="-44" r="50" fill="#ffffff" />
-            </g>
-          </svg>
-        </span>
+        {/* 앱 아이콘(app/icon.svg)과 같은 날개 마크 */}
+        <BrandMark size={28} />
         {!collapsed && (
           <span className="whitespace-nowrap">
             <span className="font-extrabold tracking-[0.08em]">DDOL X</span>{" "}<span className="text-[var(--accent)] dark:text-teal-400">윙스</span>
