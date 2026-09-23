@@ -1,0 +1,93 @@
+{
+ "rows": [
+  {
+   "플랫폼": "Temu",
+   "상품명": "Foldable Storage Box with Lid",
+   "가격": 4.99,
+   "통화": "USD",
+   "가격_USD": 4.99,
+   "링크": "https://www.temu.com/foldable-storage-box-g-601.html",
+   "이미지": "data:image/gif;base64,R0lGODlhAQABAAAAACw=#a"
+  },
+  {
+   "플랫폼": "Temu",
+   "상품명": "Fabric Storage Cube 6 Pack",
+   "가격": 12.0,
+   "통화": "KRW",
+   "가격_USD": null,
+   "링크": "",
+   "이미지": "https://img.kwcdn.com/product/c.jpg"
+  },
+  {
+   "플랫폼": "Temu",
+   "상품명": "Plastic storage bin with handles",
+   "가격": 7.5,
+   "통화": "USD",
+   "가격_USD": 7.5,
+   "링크": "https://www.temu.com/plastic-bin-g-604.html",
+   "이미지": ""
+  }
+ ],
+ "items": [
+  {
+   "id": "22033c3cc917bbe84705",
+   "platform": "temu",
+   "title": "Foldable Storage Box with Lid",
+   "priceMin": 4.99,
+   "priceMax": null,
+   "currency": "USD",
+   "shippingPrice": null,
+   "minOrderQty": 1,
+   "seller": "Temu",
+   "rating": null,
+   "reviewCount": null,
+   "salesText": "",
+   "url": "https://www.temu.com/foldable-storage-box-g-601.html",
+   "image": "data:image/gif;base64,R0lGODlhAQABAAAAACw=#a",
+   "category": "",
+   "brand": "",
+   "maker": "",
+   "discountText": ""
+  },
+  {
+   "id": "3b3f194423829351fc73",
+   "platform": "temu",
+   "title": "Fabric Storage Cube 6 Pack",
+   "priceMin": 12.0,
+   "priceMax": null,
+   "currency": "KRW",
+   "shippingPrice": null,
+   "minOrderQty": 1,
+   "seller": "Temu",
+   "rating": null,
+   "reviewCount": null,
+   "salesText": "",
+   "url": "",
+   "image": "https://img.kwcdn.com/product/c.jpg",
+   "category": "",
+   "brand": "",
+   "maker": "",
+   "discountText": ""
+  },
+  {
+   "id": "5391b795f2a0ac06e908",
+   "platform": "temu",
+   "title": "Plastic storage bin with handles",
+   "priceMin": 7.5,
+   "priceMax": null,
+   "currency": "USD",
+   "shippingPrice": null,
+   "minOrderQty": 1,
+   "seller": "Temu",
+   "rating": null,
+   "reviewCount": null,
+   "salesText": "",
+   "url": "https://www.temu.com/plastic-bin-g-604.html",
+   "image": "",
+   "category": "",
+   "brand": "",
+   "maker": "",
+   "discountText": ""
+  }
+ ]
+}

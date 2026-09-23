@@ -1,0 +1,106 @@
+{
+ "rows": [
+  {
+   "플랫폼": "1688",
+   "상품명": "透明收纳箱 大号",
+   "가격_CNY": 12.5,
+   "MOQ": 2,
+   "판매자": "义乌市日用品厂",
+   "판매량": "成交 1,234 件",
+   "링크": "https://detail.1688.com/offer/601.html",
+   "이미지": "https://cbu01.alicdn.com/img/a.jpg"
+  },
+  {
+   "플랫폼": "1688",
+   "상품명": "折叠收纳盒布艺",
+   "가격_CNY": 8.8,
+   "MOQ": 1,
+   "판매자": "某某家居",
+   "판매량": "月销 500",
+   "링크": "https://detail.1688.com/offer/602.html",
+   "이미지": "https://cbu01.alicdn.com/img/b.jpg"
+  },
+  {
+   "플랫폼": "1688",
+   "상품명": "加厚收纳箱 整理箱",
+   "가격_CNY": 1288.0,
+   "MOQ": 10,
+   "판매자": "",
+   "판매량": "",
+   "링크": "https://detail.1688.com/offer/605.html",
+   "이미지": "https://cbu01.alicdn.com/img/e.jpg"
+  },
+  {
+   "플랫폼": "1688",
+   "상품명": "无价格商品",
+   "가격_CNY": 0.0,
+   "MOQ": 1,
+   "판매자": "",
+   "판매량": "",
+   "링크": "",
+   "이미지": ""
+  }
+ ],
+ "items": [
+  {
+   "id": "970df84873834579f22a",
+   "platform": "1688",
+   "title": "透明收纳箱 大号",
+   "priceMin": 12.5,
+   "priceMax": null,
+   "currency": "CNY",
+   "shippingPrice": null,
+   "minOrderQty": 2,
+   "seller": "义乌市日用品厂",
+   "rating": null,
+   "reviewCount": null,
+   "salesText": "成交 1,234 件",
+   "url": "https://detail.1688.com/offer/601.html",
+   "image": "https://cbu01.alicdn.com/img/a.jpg",
+   "category": "",
+   "brand": "",
+   "maker": "",
+   "discountText": ""
+  },
+  {
+   "id": "51bf28994b30445865a2",
+   "platform": "1688",
+   "title": "折叠收纳盒布艺",
+   "priceMin": 8.8,
+   "priceMax": null,
+   "currency": "CNY",
+   "shippingPrice": null,
+   "minOrderQty": 1,
+   "seller": "某某家居",
+   "rating": null,
+   "reviewCount": null,
+   "salesText": "月销 500",
+   "url": "https://detail.1688.com/offer/602.html",
+   "image": "https://cbu01.alicdn.com/img/b.jpg",
+   "category": "",
+   "brand": "",
+   "maker": "",
+   "discountText": ""
+  },
+  {
+   "id": "525facaa9998eb7e5a83",
+   "platform": "1688",
+   "title": "加厚收纳箱 整理箱",
+   "priceMin": 1288.0,
+   "priceMax": null,
+   "currency": "CNY",
+   "shippingPrice": null,
+   "minOrderQty": 10,
+   "seller": "",
+   "rating": null,
+   "reviewCount": null,
+   "salesText": "",
+   "url": "https://detail.1688.com/offer/605.html",
+   "image": "https://cbu01.alicdn.com/img/e.jpg",
+   "category": "",
+   "brand": "",
+   "maker": "",
+   "discountText": ""
+  }
+ ]
+}

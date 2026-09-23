@@ -176,7 +176,8 @@ async function run(input: {
   };
 
   return {
-    ok: attempts.some((attempt) => attempt.ok),
+    // 추가 통계(naver_extended)만 성공한 결과는 상품 수집 실패다 — 성공으로 치면 24시간 캐시된다.
+    ok: attempts.some((attempt) => attempt.ok && attempt.platform !== "naver_extended"),
     keyword: input.keyword,
     overseasKeyword: input.overseasKeyword,
     mode: input.mode,

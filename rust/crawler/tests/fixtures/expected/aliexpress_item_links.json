@@ -1,0 +1,72 @@
+{
+ "rows": [
+  {
+   "플랫폼": "AliExpress",
+   "상품명": "image alt text",
+   "가격": 3.99,
+   "가격_최대": null,
+   "통화": "USD",
+   "가격_USD": 3.99,
+   "가격_USD_최대": null,
+   "주문수": "5,000+ sold",
+   "평점": "",
+   "링크": "https://www.aliexpress.com/item/1005100.html",
+   "이미지": "data:image/gif;base64,R0lGODlhAQABAAAAACw=#x"
+  },
+  {
+   "플랫폼": "AliExpress",
+   "상품명": "Under Bed Storage Bag",
+   "가격": 7.25,
+   "가격_최대": 9.8,
+   "통화": "USD",
+   "가격_USD": 7.25,
+   "가격_USD_최대": 9.8,
+   "주문수": "",
+   "평점": "",
+   "링크": "https://www.aliexpress.com/item/1005101.html",
+   "이미지": "data:image/gif;base64,R0lGODlhAQABAAAAACw=#y"
+  }
+ ],
+ "items": [
+  {
+   "id": "f970dadf1d4dc1b76887",
+   "platform": "aliexpress",
+   "title": "image alt text",
+   "priceMin": 3.99,
+   "priceMax": null,
+   "currency": "USD",
+   "shippingPrice": null,
+   "minOrderQty": 1,
+   "seller": "AliExpress",
+   "rating": null,
+   "reviewCount": null,
+   "salesText": "5,000+ sold",
+   "url": "https://www.aliexpress.com/item/1005100.html",
+   "image": "data:image/gif;base64,R0lGODlhAQABAAAAACw=#x",
+   "category": "",
+   "brand": "",
+   "maker": "",
+   "discountText": ""
+  },
+  {
+   "id": "b2d3ddcfb49bd95ade18",
+   "platform": "aliexpress",
+   "title": "Under Bed Storage Bag",
+   "priceMin": 7.25,
+   "priceMax": 9.8,
+   "currency": "USD",
+   "shippingPrice": null,
+   "minOrderQty": 1,
+   "seller": "AliExpress",
+   "rating": null,
+   "reviewCount": null,
+   "salesText": "",
+   "url": "https://www.aliexpress.com/item/1005101.html",
+   "image": "data:image/gif;base64,R0lGODlhAQABAAAAACw=#y",
+   "category": "",
+   "brand": "",
+   "maker": "",
+   "discountText": ""
+  }
+ ]
+}

@@ -1,0 +1,74 @@
+{
+ "rows": [
+  {
+   "플랫폼": "네이버",
+   "상품명": "접이식 수납함",
+   "가격": 9900,
+   "쇼핑몰": "폴딩샵",
+   "카테고리": "",
+   "브랜드": "",
+   "제조사": "",
+   "평점": 0,
+   "리뷰수": 0,
+   "배송비": 0,
+   "링크": "https://smartstore.naver.com/d/products/1",
+   "이미지": ""
+  },
+  {
+   "플랫폼": "네이버",
+   "상품명": "플라스틱 수납함 2단",
+   "가격": 15800,
+   "쇼핑몰": "플라샵",
+   "카테고리": "",
+   "브랜드": "",
+   "제조사": "",
+   "평점": 0,
+   "리뷰수": 0,
+   "배송비": 0,
+   "링크": "https://smartstore.naver.com/e/products/2",
+   "이미지": ""
+  }
+ ],
+ "items": [
+  {
+   "id": "d8e7ea19ba3ba8470050",
+   "platform": "naver",
+   "title": "접이식 수납함",
+   "priceMin": 9900.0,
+   "priceMax": null,
+   "currency": "KRW",
+   "shippingPrice": 0.0,
+   "minOrderQty": 1,
+   "seller": "폴딩샵",
+   "rating": 0.0,
+   "reviewCount": 0,
+   "salesText": "",
+   "url": "https://smartstore.naver.com/d/products/1",
+   "image": "",
+   "category": "",
+   "brand": "",
+   "maker": "",
+   "discountText": ""
+  },
+  {
+   "id": "0cc09949108c8427945d",
+   "platform": "naver",
+   "title": "플라스틱 수납함 2단",
+   "priceMin": 15800.0,
+   "priceMax": null,
+   "currency": "KRW",
+   "shippingPrice": 0.0,
+   "minOrderQty": 1,
+   "seller": "플라샵",
+   "rating": 0.0,
+   "reviewCount": 0,
+   "salesText": "",
+   "url": "https://smartstore.naver.com/e/products/2",
+   "image": "",
+   "category": "",
+   "brand": "",
+   "maker": "",
+   "discountText": ""
+  }
+ ]
+}

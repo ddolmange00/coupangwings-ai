@@ -22,7 +22,7 @@ replaceDir(path.join(root, "defaults"), path.join(standalone, "defaults"));
 // 무력함이 실측됐다(picomatch 가 `\` 를 이스케이프로 해석) — 여기서 확실히 지운다.
 // 런타임은 KAIBRA_DATA_DIR(userData)·KAIBRA_CRAWLER_PATH(resources/crawler)를 쓰므로
 // 이 사본들은 소비되지 않는 죽은 데이터다(electron/main.js:114-128).
-for (const dead of ["data", "crawler-dist", "incoming_crawlers"]) {
+for (const dead of ["data", "crawler-dist"]) {
   fs.rmSync(path.join(standalone, dead), { recursive: true, force: true });
 }
 

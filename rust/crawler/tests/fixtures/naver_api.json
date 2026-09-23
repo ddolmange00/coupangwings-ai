@@ -1,0 +1,65 @@
+{
+  "shoppingResult": {
+    "total": 5,
+    "products": [
+      {
+        "productTitle": "<b>수납함</b> 투명 대형 3단 서랍",
+        "price": "12900",
+        "mallName": "모아이샵",
+        "category1Name": "생활/건강",
+        "category2Name": "수납/정리용품",
+        "category3Name": "수납함",
+        "brand": "모아이",
+        "maker": "모아이샵",
+        "score": "4.83",
+        "reviewCount": 1520,
+        "deliveryFee": 3000,
+        "pcUrl": "https://smartstore.naver.com/a/products/1",
+        "imageUrl": "https://shopping-phinf.pstatic.net/main_1/1.jpg"
+      },
+      {
+        "productTitle": "  리빙박스 <b>수납함</b> 50L  ",
+        "price": 8900,
+        "mallName": "리빙마켓",
+        "category1Name": "생활/건강",
+        "category2Name": "",
+        "brand": "",
+        "score": 0,
+        "reviewCount": "0",
+        "deliveryFee": 0,
+        "pcUrl": "https://smartstore.naver.com/b/products/2",
+        "imageUrl": ""
+      },
+      {
+        "productTitle": "휴대폰 거치대 수납함 겸용",
+        "price": "25000",
+        "mallName": "모아이샵",
+        "category1Name": "디지털/가전",
+        "score": 4.5,
+        "reviewCount": 88,
+        "deliveryFee": 2500,
+        "pcUrl": "https://smartstore.naver.com/a/products/3",
+        "imageUrl": "https://shopping-phinf.pstatic.net/main_1/3.jpg"
+      },
+      {
+        "productTitle": "원목 정리 선반",
+        "price": 104000,
+        "mallName": null,
+        "score": "4.95",
+        "reviewCount": 12,
+        "pcUrl": "https://smartstore.naver.com/c/products/4",
+        "imageUrl": "https://shopping-phinf.pstatic.net/main_1/4.jpg"
+      },
+      {
+        "productTitle": "<b>수납함</b> 투명 대형 3단 서랍",
+        "price": "12900",
+        "mallName": "모아이샵",
+        "score": "4.83",
+        "reviewCount": 1520,
+        "deliveryFee": 3000,
+        "pcUrl": "https://smartstore.naver.com/a/products/1",
+        "imageUrl": "https://shopping-phinf.pstatic.net/main_1/1.jpg"
+      }
+    ]
+  }
+}

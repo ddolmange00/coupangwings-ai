@@ -31,31 +31,22 @@ const MAX_STDOUT_BYTES = 12 * 1024 * 1024;
 const MAX_STDERR_BYTES = 64 * 1024;
 let serialQueue: Promise<void> = Promise.resolve();
 
-function resolveCommand(): { command: string; prefix: string[]; cwd: string } {
+/**
+ * 수집기 = Rust 실행 파일 하나(rust/crawler, `npm run build:crawler` 가 crawler-dist 로 복사).
+ * 🔴 Python 수집기(incoming_crawlers·PyInstaller)는 2026-09-23 대표님 지시로 은퇴 — 같은 CLI·stdout JSON 계약을
+ *    Rust 가 이어받았다. 실행 파일이 없으면 다른 런타임으로 폴백하지 않고 사유를 낸다.
+ */
+function resolveCommand(): { command: string; cwd: string } {
   const configured = process.env.KAIBRA_CRAWLER_PATH?.trim();
   if (configured && fs.existsSync(configured)) {
-    return { command: configured, prefix: [], cwd: path.dirname(configured) };
+    return { command: configured, cwd: path.dirname(configured) };
   }
-
-  const script = path.join(process.cwd(), "incoming_crawlers", "runner.py");
-  const configuredPython = process.env.KAIBRA_PYTHON?.trim();
-  if (configuredPython && fs.existsSync(script)) {
-    return { command: configuredPython, prefix: [script], cwd: path.dirname(script) };
+  const exe = process.platform === "win32" ? "kaibra-crawler.exe" : "kaibra-crawler";
+  const localExe = path.join(process.cwd(), "crawler-dist", exe);
+  if (fs.existsSync(localExe)) {
+    return { command: localExe, cwd: path.dirname(localExe) };
   }
-
-  const localExe = path.join(process.cwd(), "crawler-dist", "kaibra-crawler.exe");
-  if (process.platform === "win32" && fs.existsSync(localExe)) {
-    return { command: localExe, prefix: [], cwd: path.dirname(localExe) };
-  }
-
-  if (!fs.existsSync(script)) {
-    throw new Error("수집기 실행 파일이 없습니다. 설치 파일을 다시 빌드하십시오.");
-  }
-  return {
-    command: process.env.KAIBRA_PYTHON?.trim() || (process.platform === "win32" ? "python" : "python3"),
-    prefix: [script],
-    cwd: path.dirname(script),
-  };
+  throw new Error(`수집기 실행 파일이 없습니다(${configured || localExe}) — npm run build:crawler 로 만드십시오.`);
 }
 
 export function validateCrawlerPayload(value: unknown): CrawlerPayload {
@@ -93,7 +84,6 @@ export function validateCrawlerPayload(value: unknown): CrawlerPayload {
 function execute(request: CrawlRequest): Promise<CrawlerPayload> {
   const runtime = resolveCommand();
   const args = [
-    ...runtime.prefix,
     "--keyword",
     request.keyword,
     "--overseas-keyword",
@@ -113,7 +103,6 @@ function execute(request: CrawlRequest): Promise<CrawlerPayload> {
       cwd: runtime.cwd,
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
     });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];

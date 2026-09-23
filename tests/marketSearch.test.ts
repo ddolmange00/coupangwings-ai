@@ -316,7 +316,7 @@ test("🔴 판매처명을 읽는다 — 빈 문자열이 nullish 체인을 끊�
 
 test("🔴 네이버 내부 JSON(Bright Data 경로)의 별점 필드는 `score` 다", () => {
   // SerpApi 는 `rating`, 네이버 내부 shoppingResult.products 는 `score` 를 쓴다.
-  // 근거: incoming_crawlers/naver_shop.py:74 가 같은 구조에서 p.get("score") 를 읽는다.
+  // 근거: rust/crawler/src/naver.rs:91(옛 Python naver_shop.py:74)이 같은 구조에서 score 를 읽는다.
   // 🔴 두 공급자가 이름이 달라서, 한쪽만 보면 다른 쪽 별점이 통째로 사라진다.
   const html = `<script>
     naver.search.ext.newshopping["shopping"]._INITIAL_STATE={

@@ -43,8 +43,6 @@ yarn-error.log*
 next-env.d.ts
 
 .next-tmp/
-/.crawler-venv/
-/.crawler-build/
 /crawler-dist/
 
 # 로컬 전용 — 커밋 금지

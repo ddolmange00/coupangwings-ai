@@ -20,7 +20,7 @@ const nextConfig: NextConfig = {
    *       읽기 전용 기준 자료(lib/paths.ts:readableDataPath)라 트레이싱과 무관하다.
    */
   outputFileTracingExcludes: {
-    "*": ["data/**", "crawler-dist/**", "incoming_crawlers/**"],
+    "*": ["data/**", "crawler-dist/**"],
   },
 };
 

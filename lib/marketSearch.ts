@@ -362,7 +362,7 @@ function normalizeNaverProduct(value: Record<string, unknown>): ShopItem | null 
    *    (같은 값이 nStoreExtraInfo.averageReviewScore6Month 로도 중첩돼 있지만 평면 쪽이 정본이다)
    *
    * 🔴 앞선 커밋에서 나는 이 이름을 "추측"으로 보고 지운 뒤 `score` 를 넣었다 — **틀렸다.**
-   *    incoming_crawlers/naver_shop.py 의 `score` 는 shopping.naver.com **JSON API** 의
+   *    수집기(rust/crawler/src/naver.rs:91, 옛 Python naver_shop.py:74)의 `score` 는 shopping.naver.com **JSON API** 의
    *    필드이고, 검색 페이지 HTML 은 이름이 다르다. 같은 "네이버"라도 경로가 다르면 계약이 다르다.
    *    `score` 는 그 경로를 위해 남겨 두되 순서는 실측된 이름이 앞선다.
    *    `rating` 은 SerpApi 이름이다(1차 문서 serpapi.com/naver-shopping-results).

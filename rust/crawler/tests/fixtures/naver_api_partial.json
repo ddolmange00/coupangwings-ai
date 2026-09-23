@@ -1,0 +1,29 @@
+{
+  "shoppingResult": {
+    "products": [
+      {
+        "productTitle": "접이식 수납함",
+        "price": "9900",
+        "mallName": "폴딩샵",
+        "pcUrl": "https://smartstore.naver.com/d/products/1"
+      },
+      {
+        "productTitle": "플라스틱 수납함 2단",
+        "price": 15800,
+        "mallName": "플라샵",
+        "pcUrl": "https://smartstore.naver.com/e/products/2"
+      },
+      {
+        "productTitle": "가격 형식이 깨진 상품",
+        "price": "15,000",
+        "mallName": "깨진샵",
+        "pcUrl": "https://smartstore.naver.com/f/products/3"
+      },
+      {
+        "productTitle": "오류 뒤 상품(Python 도 버린다)",
+        "price": 7000,
+        "pcUrl": "https://smartstore.naver.com/g/products/4"
+      }
+    ]
+  }
+}

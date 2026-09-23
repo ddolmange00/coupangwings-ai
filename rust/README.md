@@ -74,3 +74,24 @@ node scripts/serve.mjs --status
 ```
 
 Next 를 다시 빌드할 때(`npm run build:app`)도 먼저 `--stop` — standalone 폴더가 잠긴다.
+
+## kaibra-crawler
+
+`rust/crawler` — 상품 수집기. 옛 Python 수집기(incoming_crawlers·PyInstaller, 2026-09-23 은퇴)와 **같은 CLI·stdout JSON 계약**이라
+`lib/crawlerBridge.ts` 가 그대로 부른다(`KAIBRA_CRAWLER_PATH` 또는 `crawler-dist/kaibra-crawler.exe`).
+
+- 소스: naver·1688 = HTTP(reqwest), coupang·aliexpress·temu = 설치된 Chrome 을 DevTools 프로토콜로 구동(chromedriver 없음).
+  소스는 순차 실행, stdout 은 JSON 한 덩어리, 로그는 stderr.
+- Chrome 은 전용 임시 프로필(`%TEMP%\kaibra-crawler-chrome-*`)로 띄운다. 끝날 때 종료하는 것은 (1) 수집기가 띄운
+  Chrome 본 프로세스(자기 `Child` 핸들)와 (2) 그 아래 `chrome.exe` 중 **핸들을 먼저 연 뒤** 다시 찍은 프로세스 목록에서
+  부모 PID 가 이어지고, 핸들로 읽은 생성 시각이 부모(→본 프로세스)보다 늦은 것뿐이다. 부모 PID 만 맞고 부모보다 먼저
+  생긴 프로세스(PID 재사용으로 섞인 사용자 Chrome 등)는 핸들만 닫고 종료하지 않는다.
+- 수집기 자신은 "핸들이 닫히면 전부 종료" 작업 개체에 들어가 있어, 수집기가 강제 종료되면 수집기가 띄운 자식 프로세스
+  (Chrome 포함)도 함께 끝난다. 임시 프로필은 2초 안에 못 지우면 남겨 두고 다음 실행 때 30분 넘은 것만 지운다.
+- 실행 전체 시간 예산: naver 만이면 80초, 그 밖이면 330초(브리지 제한 90초·6분보다 짧게). 넘기면 남은 소스를
+  "시간 예산 소진" 실패로 기록하고 JSON 을 낸다.
+
+```
+npm run build:crawler   # cargo build --release + crawler-dist 로 복사
+npm run test:crawler    # cargo test
+```

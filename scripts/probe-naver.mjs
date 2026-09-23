@@ -2,7 +2,7 @@
 //
 // 🔴 이 프로브의 목적은 "붙었나"가 아니라 **"문서가 약속한 것이 실제로 오나"**다.
 //    파서는 1차 문서(serpapi.com/naver-shopping-results)와 기존 크롤러
-//    (incoming_crawlers/naver_shop.py:74)로 필드명을 맞춰 뒀지만, 실호출은 아직 못 했다.
+//    (rust/crawler/src/naver.rs:91, 옛 Python naver_shop.py:74)로 필드명을 맞춰 뒀지만, 실호출은 아직 못 했다.
 //    여기서 어긋나면 아래 배선이 전부 헛돈다.
 //
 // 사용: node --experimental-strip-types scripts/probe-naver.mjs [상품제목] [키워드]
