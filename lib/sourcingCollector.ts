@@ -1,7 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { DB_PATH } from "./db.ts";
+import {
+  DB_PATH,
+  SCREEN_SUMMARY_KEYS,
+  computeActiveSeedTree,
+  computeCategoryReport,
+  computeDbStatus,
+  type ScreenSummaryKey,
+} from "./db.ts";
 import { judge } from "./legalGate.ts";
 import { classifyKeywords, llmStatus } from "./llm.ts";
 import { keywordTool, toInt, type KeywordRow } from "./naver.ts";
@@ -598,6 +605,44 @@ export function applyPredictedCategories(
     ).n,
   );
   return { predicted: rows.length, seed, scopeExcluded };
+}
+
+export interface ScreenSummaryWriteResult {
+  stored: { key: ScreenSummaryKey; elapsedMs: number }[];
+  failed: { key: ScreenSummaryKey; reason: string }[];
+}
+
+const SCREEN_SUMMARY_COMPUTE: Record<ScreenSummaryKey, (db: DatabaseSync) => unknown> = {
+  dbStatus: computeDbStatus,
+  activeSeedTree: computeActiveSeedTree,
+  categoryReport: computeCategoryReport,
+};
+
+/**
+ * 🔴 **화면 요약을 수집 끝에 한 번 계산해 저장한다** — 화면은 읽기만 한다(lib/db.ts SCREEN_SUMMARY_KEYS 머리말의 실측).
+ *    계보 교체(applyPredictedCategories) **뒤**여야 카테고리 리포트가 쿠팡 판정 계보를 쓴다.
+ *    한 요약이 실패해도 나머지는 저장하고, 실패는 사유와 함께 돌려준다(호출자가 notes 에 싣는다).
+ */
+export function storeScreenSummaries(db: DatabaseSync, snapshotDate: string): ScreenSummaryWriteResult {
+  ensureSourcingSchema(db);
+  const upsert = db.prepare(
+    `INSERT INTO screen_summary(key, snapshot_date, computed_at, elapsed_ms, payload) VALUES(?,?,?,?,?)
+     ON CONFLICT(key) DO UPDATE SET snapshot_date=excluded.snapshot_date, computed_at=excluded.computed_at,
+       elapsed_ms=excluded.elapsed_ms, payload=excluded.payload`,
+  );
+  const result: ScreenSummaryWriteResult = { stored: [], failed: [] };
+  for (const key of SCREEN_SUMMARY_KEYS) {
+    const started = Date.now();
+    try {
+      const payload = JSON.stringify(SCREEN_SUMMARY_COMPUTE[key](db));
+      const elapsedMs = Date.now() - started;
+      upsert.run(key, snapshotDate, new Date().toISOString(), elapsedMs, payload);
+      result.stored.push({ key, elapsedMs });
+    } catch (error) {
+      result.failed.push({ key, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return result;
 }
 
 function writeRows(
@@ -1364,6 +1409,11 @@ export async function runSourcingCollection(onProgress?: ProgressListener): Prom
     } catch (error) {
       notes.push(`계보 교체 실패: ${error instanceof Error ? error.message : String(error)}`);
     }
+    const summaries = storeScreenSummaries(db, snapshotDate);
+    notes.push(
+      `화면 요약 저장: ${summaries.stored.map((s) => `${s.key} ${(s.elapsedMs / 1000).toFixed(1)}초`).join(" · ") || "없음"}` +
+        summaries.failed.map((f) => ` · ${f.key} 실패 — ${f.reason}`).join(""),
+    );
     return {
       snapshotDate,
       seedsTotal: seeds.length,

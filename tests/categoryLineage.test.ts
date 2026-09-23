@@ -13,8 +13,10 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kaibra-lineage-"));
 process.env.KAIBRA_DATA_DIR = dir;
 process.env.KAIBRA_CONFIG_DIR = dir;
 
-const { categoryKeywords, categoryReport, DB_PATH } = await import("../lib/db.ts");
-const { ensureSourcingDb } = await import("../lib/sourcingCollector.ts");
+const { activeSeedTree, categoryKeywords, categoryReport, dbStatus, DB_PATH, SCREEN_SUMMARY_NOT_READY } = await import(
+  "../lib/db.ts"
+);
+const { ensureSourcingDb, storeScreenSummaries } = await import("../lib/sourcingCollector.ts");
 
 const DAY = "2026-09-23";
 
@@ -57,6 +59,35 @@ ensureSourcingDb();
   predicted.run("돗자리", null, null, null, null, DAY, "failed");
   db.close();
 }
+
+test("🔴 화면 요약은 수집 끝에 저장한 것만 읽는다 — 저장 전에는 빈 성공이 아니라 사유를 낸다", () => {
+  const before = categoryReport();
+  assert.equal(before.ok, false);
+  if (!before.ok) assert.equal(before.reason, SCREEN_SUMMARY_NOT_READY);
+  const status = dbStatus();
+  assert.equal(status.exists, false);
+  if (!status.exists) assert.equal(status.reason, SCREEN_SUMMARY_NOT_READY);
+
+  const db = new DatabaseSync(DB_PATH);
+  const written = storeScreenSummaries(db, DAY);
+  db.close();
+  assert.deepEqual(written.failed, []);
+  assert.deepEqual(written.stored.map((s) => s.key), ["dbStatus", "activeSeedTree", "categoryReport"]);
+
+  const after = dbStatus();
+  assert.ok(after.exists, after.exists ? "" : after.reason);
+  if (!after.exists) return;
+  assert.deepEqual(after.days, [{ d: DAY, n: 7 }]);
+  assert.equal(after.distinctKeywords, 7);
+  assert.deepEqual([...after.seeds].sort(), ["주방", "차량매트", "차량용거치대", "캠핑랜턴"].sort());
+  assert.ok(after.computedAt);
+
+  const tree = activeSeedTree();
+  assert.ok(tree.ok, tree.ok ? "" : tree.reason);
+  if (!tree.ok) return;
+  const kitchen = tree.data.find((row) => row.seed === "주방");
+  assert.equal(kitchen?.candidates, 3, "주방 시드 아래 수저통·반도체·검색적음 3개");
+});
 
 test("🔴 카드 소속 — 쿠팡 판정이 있으면 그 상위·중위, 없으면 수집 계보. LLM 분류와 계보 없는 키워드는 소속을 만들지 않는다", () => {
   const report = categoryReport();

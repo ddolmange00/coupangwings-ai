@@ -183,39 +183,64 @@ export function keywordLineageSql(
   };
 }
 
+/**
+ * 🔴 **수집 끝에 한 번 계산해 두는 화면 요약** — 화면(과 Rust 서버 `/api/v2/summary/{key}`)은 `screen_summary` 를 읽기만 한다.
+ *    실측(2026-09-23, keyword_daily 3,155,635행): 서버를 다시 켤 때마다 dbStatus 57.9초(전수 COUNT DISTINCT) ·
+ *    계보 트리 8.9초 · 카테고리 리포트 2.0초를 다시 셌고, 그동안 Node 가 멈춰 두 사람 화면이 함께 섰다(첫 /sourcing 107초).
+ *    표는 수집기가 쓴다(lib/sourcingCollector.ts storeScreenSummaries) — 계산식은 아래 compute* 한 곳뿐이다.
+ *    수집 사이에 바뀌는 관심 상태(watchlist)·상품 대조(product_match)는 다음 수집 때 카드에 반영된다(요약에 computed_at 을 함께 둔다).
+ */
+export const SCREEN_SUMMARY_KEYS = ["dbStatus", "activeSeedTree", "categoryReport"] as const;
+export type ScreenSummaryKey = (typeof SCREEN_SUMMARY_KEYS)[number];
+export const SCREEN_SUMMARY_NOT_READY = "요약 준비 중 — 오늘 수집이 끝나면 계산됩니다";
+
+function readScreenSummary<T>(db: DB, key: ScreenSummaryKey): { data: T; computedAt: string } | null {
+  if (!tableExists(db, "screen_summary")) return null;
+  const row = db.prepare("SELECT computed_at, payload FROM screen_summary WHERE key = ?").get(key) as
+    | { computed_at: string; payload: string }
+    | undefined;
+  return row ? { data: JSON.parse(row.payload) as T, computedAt: row.computed_at } : null;
+}
+
+function summaryResult<T>(key: ScreenSummaryKey): DbResult<T> {
+  const res = withDb((db) => readScreenSummary<T>(db, key));
+  if (!res.ok) return res;
+  return res.data ? { ok: true, data: res.data.data } : { ok: false, reason: SCREEN_SUMMARY_NOT_READY };
+}
+
+export interface DbStatusSummary {
+  days: { d: string; n: number }[];
+  distinctKeywords: number;
+  seeds: string[];
+}
+
+export function computeDbStatus(db: DB): DbStatusSummary {
+  const days = db
+    .prepare(
+      "SELECT snapshot_date AS d, COUNT(*) AS n FROM keyword_daily GROUP BY snapshot_date ORDER BY snapshot_date",
+    )
+    .all() as { d: string; n: number }[];
+  const distinct = db
+    .prepare("SELECT COUNT(DISTINCT keyword) AS n FROM keyword_daily")
+    .get() as { n: number };
+  const seeds = db
+    .prepare(
+      "SELECT DISTINCT seed FROM keyword_daily WHERE snapshot_date=(SELECT MAX(snapshot_date) FROM keyword_daily)",
+    )
+    .all() as { seed: string }[];
+  return { days, distinctKeywords: distinct.n, seeds: seeds.map((s) => s.seed) };
+}
+
 export function dbStatus():
   | { exists: false; path: string; reason?: string }
-  | {
-      exists: true;
-      path: string;
-      days: { d: string; n: number }[];
-      distinctKeywords: number;
-      seeds: string[];
-    } {
+  | ({ exists: true; path: string; computedAt: string } & DbStatusSummary) {
   const db = open();
   if (!db)
     return { exists: false, path: DB_PATH, reason: `저장소 파일이 없습니다 — ${DB_PATH}` };
   try {
-    const days = db
-      .prepare(
-        "SELECT snapshot_date AS d, COUNT(*) AS n FROM keyword_daily GROUP BY snapshot_date ORDER BY snapshot_date",
-      )
-      .all() as { d: string; n: number }[];
-    const distinct = db
-      .prepare("SELECT COUNT(DISTINCT keyword) AS n FROM keyword_daily")
-      .get() as { n: number };
-    const seeds = db
-      .prepare(
-        "SELECT DISTINCT seed FROM keyword_daily WHERE snapshot_date=(SELECT MAX(snapshot_date) FROM keyword_daily)",
-      )
-      .all() as { seed: string }[];
-    return {
-      exists: true,
-      path: DB_PATH,
-      days,
-      distinctKeywords: distinct.n,
-      seeds: seeds.map((s) => s.seed),
-    };
+    const summary = readScreenSummary<DbStatusSummary>(db, "dbStatus");
+    if (!summary) return { exists: false, path: DB_PATH, reason: SCREEN_SUMMARY_NOT_READY };
+    return { exists: true, path: DB_PATH, computedAt: summary.computedAt, ...summary.data };
   } catch (e) {
     // 🔴 스키마가 어긋났는데 "적재 없음"으로 보이면 원인을 못 찾는다 — 사유를 올린다
     return { exists: false, path: DB_PATH, reason: reasonFor(e) };
@@ -829,168 +854,170 @@ const SCOPE_SQL = `k.total_qc >= ${KEYWORD_POLICY.intakeMinMonthlyQc} AND (k.pc_
  * 카드 숫자와 목록 수가 어긋나지 않는다. 계보가 없는 키워드(사용자 추가 시드, 예측 전)는 카드에 들어가지 않는다.
  */
 export function categoryReport(): DbResult<CategoryReport> {
-  return withDb((db) => {
-    const snap = latestSnapshot(db);
-    const hasWatch = tableExists(db, "watchlist");
-    const watchJoin = hasWatch ? "LEFT JOIN watchlist w ON w.keyword = k.keyword" : "";
-    const confirmedExpr = hasWatch ? "w.status='confirmed'" : "0";
-    const lin = keywordLineageSql(db, "k");
+  return summaryResult<CategoryReport>("categoryReport");
+}
 
-    // ⚠️ 반드시 keyword_daily 를 주 테이블로 둔다 — idx_date_qc(snapshot_date,total_qc)
-    //    범위 스캔 후 keyword_category·계보 표 PK 를 찍는 순서라야 빠르다(실측: 반대 순서 24초).
-    //    keyword_category 는 비상품 필터(is_product·sourcing_fit)에만 쓴다 — 소속은 계보 식이 정한다.
-    const agg = db
-      .prepare(
-        `SELECT ${lin.top} AS c1,
-                COALESCE(NULLIF(TRIM(${lin.mid}),''), @nocat2) AS c2,
-                COUNT(*) AS n,
-                SUM(COALESCE(k.total_qc,0)) AS qc,
-                SUM(CASE WHEN ${confirmedExpr} THEN 1 ELSE 0 END) AS confirmed,
-                SUM(CASE WHEN ${confirmedExpr} AND COALESCE(c.is_product,1) <> 0
-                         THEN 1 ELSE 0 END) AS strong,
-                SUM(CASE WHEN k.pl_avg_depth BETWEEN 5 AND 7 THEN 1 ELSE 0 END) AS room,
-                AVG(COALESCE(k.pl_avg_depth,0)) AS depth
+export function computeCategoryReport(db: DB): CategoryReport {
+  const snap = latestSnapshot(db);
+  const hasWatch = tableExists(db, "watchlist");
+  const watchJoin = hasWatch ? "LEFT JOIN watchlist w ON w.keyword = k.keyword" : "";
+  const confirmedExpr = hasWatch ? "w.status='confirmed'" : "0";
+  const lin = keywordLineageSql(db, "k");
+
+  // ⚠️ 반드시 keyword_daily 를 주 테이블로 둔다 — idx_date_qc(snapshot_date,total_qc)
+  //    범위 스캔 후 keyword_category·계보 표 PK 를 찍는 순서라야 빠르다(실측: 반대 순서 24초).
+  //    keyword_category 는 비상품 필터(is_product·sourcing_fit)에만 쓴다 — 소속은 계보 식이 정한다.
+  const agg = db
+    .prepare(
+      `SELECT ${lin.top} AS c1,
+              COALESCE(NULLIF(TRIM(${lin.mid}),''), @nocat2) AS c2,
+              COUNT(*) AS n,
+              SUM(COALESCE(k.total_qc,0)) AS qc,
+              SUM(CASE WHEN ${confirmedExpr} THEN 1 ELSE 0 END) AS confirmed,
+              SUM(CASE WHEN ${confirmedExpr} AND COALESCE(c.is_product,1) <> 0
+                       THEN 1 ELSE 0 END) AS strong,
+              SUM(CASE WHEN k.pl_avg_depth BETWEEN 5 AND 7 THEN 1 ELSE 0 END) AS room,
+              AVG(COALESCE(k.pl_avg_depth,0)) AS depth
+       FROM keyword_daily k
+       LEFT JOIN keyword_category c ON c.keyword = k.keyword
+       ${lin.joins}
+       ${watchJoin}
+       WHERE k.snapshot_date = @snap AND ${SCOPE_SQL}
+         AND ${lin.top} IS NOT NULL${productFilter(db, "c")}
+       GROUP BY 1, 2`,
+    )
+    .all({ snap, nocat2: NO_CAT2 }) as {
+    c1: string;
+    c2: string;
+    n: number;
+    qc: number;
+    confirmed: number;
+    strong: number;
+    room: number;
+    depth: number;
+  }[];
+
+  const tops = db
+    .prepare(
+      `SELECT c1, keyword, total_qc FROM (
+         SELECT ${lin.top} AS c1, k.keyword AS keyword, k.total_qc AS total_qc,
+                ROW_NUMBER() OVER (PARTITION BY ${lin.top} ORDER BY k.total_qc DESC) AS rn
          FROM keyword_daily k
          LEFT JOIN keyword_category c ON c.keyword = k.keyword
          ${lin.joins}
-         ${watchJoin}
          WHERE k.snapshot_date = @snap AND ${SCOPE_SQL}
            AND ${lin.top} IS NOT NULL${productFilter(db, "c")}
-         GROUP BY 1, 2`,
-      )
-      .all({ snap, nocat2: NO_CAT2 }) as {
-      c1: string;
-      c2: string;
-      n: number;
-      qc: number;
-      confirmed: number;
-      strong: number;
-      room: number;
-      depth: number;
-    }[];
+       ) WHERE rn <= 5`,
+    )
+    .all({ snap }) as { c1: string; keyword: string; total_qc: number }[];
 
-    const tops = db
-      .prepare(
-        `SELECT c1, keyword, total_qc FROM (
-           SELECT ${lin.top} AS c1, k.keyword AS keyword, k.total_qc AS total_qc,
-                  ROW_NUMBER() OVER (PARTITION BY ${lin.top} ORDER BY k.total_qc DESC) AS rn
-           FROM keyword_daily k
-           LEFT JOIN keyword_category c ON c.keyword = k.keyword
+  // product_match 는 다른 수집 주기라 없을 수 있다 — 없으면 리포트를 죽이지 않고
+  // 그 칸만 null 로 두고 사유를 함께 올린다.
+  let matchReason: string | null = MISSING_TABLE_HINT.product_match;
+  const matchMap = new Map<string, number>();
+  if (tableExists(db, "product_match")) {
+    try {
+      // 소속은 카드와 같은 계보 식 — 계보는 최신 스냅샷의 발굴 시드에서 읽으므로 그 스냅샷에 있는 키워드만 센다.
+      const rows = db
+        .prepare(
+          `SELECT ${lin.top} AS c1,
+                  COALESCE(NULLIF(TRIM(${lin.mid}),''), @nocat2) AS c2,
+                  COUNT(*) AS n
+           FROM product_match pm
+           JOIN keyword_daily k ON k.keyword = pm.keyword AND k.snapshot_date = @snap
            ${lin.joins}
-           WHERE k.snapshot_date = @snap AND ${SCOPE_SQL}
-             AND ${lin.top} IS NOT NULL${productFilter(db, "c")}
-         ) WHERE rn <= 5`,
-      )
-      .all({ snap }) as { c1: string; keyword: string; total_qc: number }[];
-
-    // product_match 는 다른 수집 주기라 없을 수 있다 — 없으면 리포트를 죽이지 않고
-    // 그 칸만 null 로 두고 사유를 함께 올린다.
-    let matchReason: string | null = MISSING_TABLE_HINT.product_match;
-    const matchMap = new Map<string, number>();
-    if (tableExists(db, "product_match")) {
-      try {
-        // 소속은 카드와 같은 계보 식 — 계보는 최신 스냅샷의 발굴 시드에서 읽으므로 그 스냅샷에 있는 키워드만 센다.
-        const rows = db
-          .prepare(
-            `SELECT ${lin.top} AS c1,
-                    COALESCE(NULLIF(TRIM(${lin.mid}),''), @nocat2) AS c2,
-                    COUNT(*) AS n
-             FROM product_match pm
-             JOIN keyword_daily k ON k.keyword = pm.keyword AND k.snapshot_date = @snap
-             ${lin.joins}
-             WHERE pm.verdict = 'matched' AND ${lin.top} IS NOT NULL
-             GROUP BY 1, 2`,
-          )
-          .all({ snap, nocat2: NO_CAT2 }) as { c1: string; c2: string; n: number }[];
-        for (const r of rows) matchMap.set(`${r.c1}\u001F${r.c2}`, r.n);
-        matchReason = null;
-      } catch (e) {
-        matchReason = reasonFor(e);
-      }
+           WHERE pm.verdict = 'matched' AND ${lin.top} IS NOT NULL
+           GROUP BY 1, 2`,
+        )
+        .all({ snap, nocat2: NO_CAT2 }) as { c1: string; c2: string; n: number }[];
+      for (const r of rows) matchMap.set(`${r.c1}\u001F${r.c2}`, r.n);
+      matchReason = null;
+    } catch (e) {
+      matchReason = reasonFor(e);
     }
+  }
 
-    const byCat1 = new Map<string, CategoryGroup>();
-    for (const r of agg) {
-      const g: CategoryGroup = byCat1.get(r.c1) ?? {
-        name: r.c1,
-        keywords: 0,
-        totalQc: 0,
-        confirmed: 0,
-        avgDepth: 0,
-        matched: matchReason ? null : 0,
-        strong: 0,
-        room: 0,
-        cat2: [],
-        top: [],
-      };
-      const m = matchMap.get(`${r.c1}\u001F${r.c2}`) ?? 0;
-      g.cat2.push({
-        name: r.c2,
-        keywords: r.n,
-        totalQc: r.qc,
-        confirmed: r.confirmed,
-        avgDepth: r.depth,
-        matched: matchReason ? null : m,
-        strong: r.strong,
-        room: r.room,
-      });
-      g.keywords += r.n;
-      g.totalQc += r.qc;
-      g.confirmed += r.confirmed;
-      g.strong += r.strong;
-      g.room += r.room;
-      // 가중평균 — 키워드 수로 가중해야 중분류 크기가 반영된다
-      g.avgDepth += r.depth * r.n;
-      if (!matchReason) g.matched = (g.matched ?? 0) + m;
-      byCat1.set(r.c1, g);
-    }
-    for (const g of byCat1.values()) {
-      g.avgDepth = g.keywords > 0 ? g.avgDepth / g.keywords : 0;
-      g.cat2.sort((a, b) => b.strong - a.strong || b.totalQc - a.totalQc);
-      g.top = tops
-        .filter((t) => t.c1 === g.name)
-        .map((t) => ({ keyword: t.keyword, total_qc: t.total_qc }));
-    }
-
-    const classified = (
-      db.prepare("SELECT COUNT(*) AS n FROM keyword_category").get() as { n: number }
-    ).n;
-    const totalKeywords = (
-      db
-        .prepare("SELECT COUNT(*) AS n FROM keyword_daily WHERE snapshot_date=?")
-        .get(snap) as { n: number }
-    ).n;
-    // 출처는 **화면에 오른 키워드 기준**으로 센다 — 전수 스캔(380k)을 피하면서
-    // "지금 보고 있는 소속이 쿠팡 판정인지 수집 계보인지"에 답한다.
-    const srcRows = db
-      .prepare(
-        `SELECT ${lin.source} AS s, COUNT(*) AS n
-         FROM keyword_daily k
-         LEFT JOIN keyword_category c ON c.keyword = k.keyword
-         ${lin.joins}
-         WHERE k.snapshot_date = @snap AND ${SCOPE_SQL}
-           AND ${lin.top} IS NOT NULL${productFilter(db, "c")}
-         GROUP BY 1`,
-      )
-      .all({ snap }) as { s: "coupang-predict" | "seed"; n: number }[];
-
-    // 🔴 정렬도 기회 강도 순 — 검색량 큰 순은 "팔 수 있나"와 무관하다(대표님 2026-08-03).
-    //    유력 후보 → 매칭 기회 → 검색량 순으로 tie-break.
-    const groups = [...byCat1.values()].sort(
-      (a, b) =>
-        b.strong - a.strong || (b.matched ?? 0) - (a.matched ?? 0) || b.totalQc - a.totalQc,
-    );
-
-    return {
-      snapshotDate: snap,
-      groups,
-      inScope: groups.reduce((n, g) => n + g.keywords, 0),
-      classified,
-      totalKeywords,
-      bySource: Object.fromEntries(srcRows.map((r) => [LINEAGE_SOURCE_LABEL[r.s], r.n])),
-      matchReason,
+  const byCat1 = new Map<string, CategoryGroup>();
+  for (const r of agg) {
+    const g: CategoryGroup = byCat1.get(r.c1) ?? {
+      name: r.c1,
+      keywords: 0,
+      totalQc: 0,
+      confirmed: 0,
+      avgDepth: 0,
+      matched: matchReason ? null : 0,
+      strong: 0,
+      room: 0,
+      cat2: [],
+      top: [],
     };
-  });
+    const m = matchMap.get(`${r.c1}\u001F${r.c2}`) ?? 0;
+    g.cat2.push({
+      name: r.c2,
+      keywords: r.n,
+      totalQc: r.qc,
+      confirmed: r.confirmed,
+      avgDepth: r.depth,
+      matched: matchReason ? null : m,
+      strong: r.strong,
+      room: r.room,
+    });
+    g.keywords += r.n;
+    g.totalQc += r.qc;
+    g.confirmed += r.confirmed;
+    g.strong += r.strong;
+    g.room += r.room;
+    // 가중평균 — 키워드 수로 가중해야 중분류 크기가 반영된다
+    g.avgDepth += r.depth * r.n;
+    if (!matchReason) g.matched = (g.matched ?? 0) + m;
+    byCat1.set(r.c1, g);
+  }
+  for (const g of byCat1.values()) {
+    g.avgDepth = g.keywords > 0 ? g.avgDepth / g.keywords : 0;
+    g.cat2.sort((a, b) => b.strong - a.strong || b.totalQc - a.totalQc);
+    g.top = tops
+      .filter((t) => t.c1 === g.name)
+      .map((t) => ({ keyword: t.keyword, total_qc: t.total_qc }));
+  }
+
+  const classified = (
+    db.prepare("SELECT COUNT(*) AS n FROM keyword_category").get() as { n: number }
+  ).n;
+  const totalKeywords = (
+    db
+      .prepare("SELECT COUNT(*) AS n FROM keyword_daily WHERE snapshot_date=?")
+      .get(snap) as { n: number }
+  ).n;
+  // 출처는 **화면에 오른 키워드 기준**으로 센다 — 전수 스캔(380k)을 피하면서
+  // "지금 보고 있는 소속이 쿠팡 판정인지 수집 계보인지"에 답한다.
+  const srcRows = db
+    .prepare(
+      `SELECT ${lin.source} AS s, COUNT(*) AS n
+       FROM keyword_daily k
+       LEFT JOIN keyword_category c ON c.keyword = k.keyword
+       ${lin.joins}
+       WHERE k.snapshot_date = @snap AND ${SCOPE_SQL}
+         AND ${lin.top} IS NOT NULL${productFilter(db, "c")}
+       GROUP BY 1`,
+    )
+    .all({ snap }) as { s: "coupang-predict" | "seed"; n: number }[];
+
+  // 🔴 정렬도 기회 강도 순 — 검색량 큰 순은 "팔 수 있나"와 무관하다(대표님 2026-08-03).
+  //    유력 후보 → 매칭 기회 → 검색량 순으로 tie-break.
+  const groups = [...byCat1.values()].sort(
+    (a, b) =>
+      b.strong - a.strong || (b.matched ?? 0) - (a.matched ?? 0) || b.totalQc - a.totalQc,
+  );
+
+  return {
+    snapshotDate: snap,
+    groups,
+    inScope: groups.reduce((n, g) => n + g.keywords, 0),
+    classified,
+    totalKeywords,
+    bySource: Object.fromEntries(srcRows.map((r) => [LINEAGE_SOURCE_LABEL[r.s], r.n])),
+    matchReason,
+  };
 }
 
 export interface CategoryKeywordRow {
@@ -1919,38 +1946,40 @@ export interface SeedTreeRow {
   commercialCount: number;
 }
 
-/** 수집 활성(seed_universe.active=1) 시드만 — 집중 수집 설정과 같은 범위다. */
+/** 수집 활성(seed_universe.active=1) 시드만 — 집중 수집 설정과 같은 범위다. 화면은 수집 끝에 저장한 요약을 읽는다. */
 export function activeSeedTree(): DbResult<SeedTreeRow[]> {
-  return withDb((db) => {
-    if (!tableExists(db, "seed_universe")) return [];
-    const expr = topicSeedExpr(db, "kd");
-    return db
-      .prepare(
-        `SELECT su.seed, su.source, su.cat1, su.cat2, su.path,
-                su.last_tried AS lastTried,
-                su.last_yield AS lastYield,
-                COALESCE(k.n, 0) AS candidates,
-                COALESCE(k.qc, 0) AS totalQc,
-                COALESCE(k.avgQc, 0) AS avgQc,
-                COALESCE(k.avgDepth, 0) AS avgDepth,
-                COALESCE(k.clicks, 0) AS totalClicks,
-                COALESCE(k.commercial, 0) AS commercialCount
-         FROM seed_universe su
-         LEFT JOIN (
-           SELECT ${expr} AS topic,
-                  COUNT(*) AS n,
-                  SUM(kd.total_qc) AS qc,
-                  AVG(kd.total_qc) AS avgQc,
-                  AVG(COALESCE(kd.pl_avg_depth,0)) AS avgDepth,
-                  SUM(COALESCE(kd.mobile_clk,0) + COALESCE(kd.pc_clk,0)) AS clicks,
-                  SUM(CASE WHEN COALESCE(kd.mobile_clk,0) + COALESCE(kd.pc_clk,0) > 0 THEN 1 ELSE 0 END) AS commercial
-           FROM keyword_daily kd
-           WHERE kd.snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_daily)
-           GROUP BY topic
-         ) k ON k.topic = su.seed
-         WHERE su.active = 1
-         ORDER BY su.cat1, su.cat2, COALESCE(k.qc, 0) DESC`,
-      )
-      .all() as unknown as SeedTreeRow[];
-  });
+  return summaryResult<SeedTreeRow[]>("activeSeedTree");
+}
+
+export function computeActiveSeedTree(db: DB): SeedTreeRow[] {
+  if (!tableExists(db, "seed_universe")) return [];
+  const expr = topicSeedExpr(db, "kd");
+  return db
+    .prepare(
+      `SELECT su.seed, su.source, su.cat1, su.cat2, su.path,
+              su.last_tried AS lastTried,
+              su.last_yield AS lastYield,
+              COALESCE(k.n, 0) AS candidates,
+              COALESCE(k.qc, 0) AS totalQc,
+              COALESCE(k.avgQc, 0) AS avgQc,
+              COALESCE(k.avgDepth, 0) AS avgDepth,
+              COALESCE(k.clicks, 0) AS totalClicks,
+              COALESCE(k.commercial, 0) AS commercialCount
+       FROM seed_universe su
+       LEFT JOIN (
+         SELECT ${expr} AS topic,
+                COUNT(*) AS n,
+                SUM(kd.total_qc) AS qc,
+                AVG(kd.total_qc) AS avgQc,
+                AVG(COALESCE(kd.pl_avg_depth,0)) AS avgDepth,
+                SUM(COALESCE(kd.mobile_clk,0) + COALESCE(kd.pc_clk,0)) AS clicks,
+                SUM(CASE WHEN COALESCE(kd.mobile_clk,0) + COALESCE(kd.pc_clk,0) > 0 THEN 1 ELSE 0 END) AS commercial
+         FROM keyword_daily kd
+         WHERE kd.snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_daily)
+         GROUP BY topic
+       ) k ON k.topic = su.seed
+       WHERE su.active = 1
+       ORDER BY su.cat1, su.cat2, COALESCE(k.qc, 0) DESC`,
+    )
+    .all() as unknown as SeedTreeRow[];
 }

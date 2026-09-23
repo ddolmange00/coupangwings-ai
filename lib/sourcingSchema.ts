@@ -246,6 +246,18 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_access_log_target ON access_log(target, id DESC);
 
+    /**
+     * 화면 요약 — 수집 끝에 한 번 계산해 둔 집계(lib/db.ts SCREEN_SUMMARY_KEYS). 화면·Rust 서버는 읽기만 한다.
+     * payload = 계산 결과 JSON. 쓰는 곳은 lib/sourcingCollector.ts storeScreenSummaries 한 곳.
+     */
+    CREATE TABLE IF NOT EXISTS screen_summary (
+      key TEXT PRIMARY KEY,
+      snapshot_date TEXT,
+      computed_at TEXT NOT NULL,
+      elapsed_ms INTEGER NOT NULL,
+      payload TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_draft_status ON product_draft(status, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_draft_keyword ON product_draft(keyword, created_at DESC);
 
