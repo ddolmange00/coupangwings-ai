@@ -52,3 +52,9 @@ next-env.d.ts
 zipfile.zip
 __pycache__/
 .claude/agent-memory-local/
+
+# Rust 빌드 산출물 — 실행본은 target-stage 로 복사해 돌린다(빌드 중 실행 파일 잠김 회피)
+/rust/*/target/
+/rust/*/target-stage/
+/ui/node_modules/
+/ui/dist/
