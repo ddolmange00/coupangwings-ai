@@ -6,6 +6,7 @@ import { handleSourcing } from "./mock-sourcing.ts";
 import { handleDrafts, mockImage } from "./mock-drafts.ts";
 import { handleProducts } from "./mock-products.ts";
 import { handleSkus } from "./mock-skus.ts";
+import { handleOrders } from "./mock-orders.ts";
 
 type ServerResponse = Parameters<Connect.SimpleHandleFunction>[1];
 
@@ -183,6 +184,10 @@ const handle: Connect.NextHandleFunction = async (req, res, next) => {
   }
   if (url.pathname.startsWith("/api/v2/drafts") || url.pathname.startsWith("/api/v2/register")) {
     const hit = handleDrafts(method, url, method === "GET" ? "" : await readBody(req));
+    if (hit) return send(res, hit.status, hit.body);
+  }
+  if (url.pathname.startsWith("/api/v2/orders") || url.pathname.startsWith("/api/v2/cs/")) {
+    const hit = handleOrders(method, url, method === "GET" ? "" : await readBody(req));
     if (hit) return send(res, hit.status, hit.body);
   }
   if (url.pathname.startsWith("/api/v2/sourcing/skus")) {

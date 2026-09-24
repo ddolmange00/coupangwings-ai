@@ -1,0 +1,60 @@
+import type { OrdersRes } from "../src/lib/api/contract/orders.ts";
+
+/** 가짜 S11 응답(dev:mock 전용) — 처리하면 메모리에서 빠진다 */
+const now = () => new Date().toISOString();
+const ago = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
+const state = {
+  approve: [
+    { shipmentBoxId: 1001, orderId: 5001, orderedAt: ago(2), ordererName: "김**", productName: "스텐 수저통 3구, 화이트", qty: 2, salesPrice: 11500, productStatus: "승인완료", productId: "15000500", cost: 5200, margin: 6240, marginRate: 0.27, snapshot: {} },
+    { shipmentBoxId: 1002, orderId: 5002, orderedAt: ago(5), ordererName: "이**", productName: "외부 등록 캠핑 랜턴", qty: 1, salesPrice: 19900, productStatus: null, productId: null, cost: null, margin: null, marginRate: null, snapshot: {} },
+  ],
+  invoice: [{ shipmentBoxId: 2001, orderId: 6001, vendorItemId: 8800001, productName: "스텐 수저통 3구, 블랙", qty: 1, orderedAt: ago(30) }],
+  inquiry: [{ inquiryId: 3001, productName: "TPE 요가매트 8mm", content: "두께가 8mm 맞나요? 내일까지 받을 수 있을까요?", inquiryAt: ago(3) }],
+  return: [
+    { receiptId: 4001, orderId: 7001, status: "RETURNS_UNCHECKED", statusLabel: "반품접수", type: "RETURN", reason: "단순변심", requester: "박**", createdAt: ago(20), count: 1, items: "경추베개 ×1", next: "confirm" as const },
+    { receiptId: 4002, orderId: 7002, status: "VENDOR_WAREHOUSE_CONFIRM", statusLabel: "입고완료", type: "RETURN", reason: "상품 불량", requester: "최**", createdAt: ago(50), count: 2, items: "요가매트 ×2", next: "approve" as const },
+  ],
+};
+
+export function handleOrders(method: string, url: URL, body: string): { status: number; body: unknown } | null {
+  const p = url.pathname;
+  const ok = (done: string) => ({ status: 200, body: { ok: true, asOf: now(), done } });
+  if (method === "GET" && p === "/api/v2/orders") {
+    const res: OrdersRes = {
+      ok: true, asOf: now(),
+      counts: { approve: state.approve.length, invoice: state.invoice.length, inquiry: state.inquiry.length, return: state.return.length },
+      approve: { rows: state.approve, reason: null }, invoice: { rows: state.invoice, reason: null }, inquiry: { rows: state.inquiry, reason: null }, return: { rows: state.return, reason: null },
+      couriers: [{ code: "CJGLS", name: "CJ대한통운", digits: "10 또는 12자리" }, { code: "HANJIN", name: "한진택배", digits: "10 또는 12자리" }],
+      vendorMissing: null, coupangFetchedAt: ago(0.1),
+    };
+    return { status: 200, body: res };
+  }
+  let m = /^\/api\/v2\/orders\/(\d+)\/(approve|invoice)$/.exec(p);
+  if (method === "POST" && m) {
+    const box = Number(m[1]);
+    if (m[2] === "approve") {
+      state.approve = state.approve.filter((r) => r.shipmentBoxId !== box);
+      return ok("상품준비중으로 전환했습니다");
+    }
+    const b = JSON.parse(body || "{}") as { invoiceNumber?: string };
+    if (b.invoiceNumber === "111111111111") return { status: 502, body: { ok: false, reason: "쿠팡이 거부했습니다 — 이미 등록된 송장번호(흉내)" } };
+    state.invoice = state.invoice.filter((r) => r.shipmentBoxId !== box);
+    return ok("송장을 등록했습니다 — 배송지시 상태로 넘어갑니다");
+  }
+  m = /^\/api\/v2\/cs\/inquiries\/(\d+)\/(draft|reply)$/.exec(p);
+  if (method === "POST" && m) {
+    if (m[2] === "draft") return { status: 200, body: { ok: true, asOf: now(), draft: "안녕하세요, 문의 주셔서 감사합니다. 두께는 8mm 가 맞습니다. 오늘 오후 3시 전 주문은 내일 도착 예정입니다.", needsReview: true, warnings: ["배송 예정일은 실제 출고 일정과 대조하십시오"], provider: "ollama", model: "mock" } };
+    state.inquiry = state.inquiry.filter((r) => r.inquiryId !== Number(m?.[1]));
+    return ok("쿠팡에 답변을 전송했습니다");
+  }
+  m = /^\/api\/v2\/cs\/returns\/(\d+)\/action$/.exec(p);
+  if (method === "POST" && m) {
+    const id = Number(m[1]);
+    const b = JSON.parse(body || "{}") as { action?: string };
+    const r = state.return.find((x) => x.receiptId === id);
+    if (r && b.action === "confirm") Object.assign(r, { status: "VENDOR_WAREHOUSE_CONFIRM", statusLabel: "입고완료", next: "approve" });
+    if (b.action === "approve") state.return = state.return.filter((x) => x.receiptId !== id);
+    return ok(b.action === "confirm" ? "입고 확인 처리했습니다 — 이제 승인(환불)할 수 있습니다" : "반품을 승인했습니다 — 쿠팡이 환불을 진행합니다");
+  }
+  return null;
+}

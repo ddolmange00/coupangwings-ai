@@ -1,0 +1,119 @@
+/**
+ * S11 주문·문의 — Node 어댑터(`app/api/v2/orders/**` · `app/api/v2/cs/**`).
+ *   #42 GET  /api/v2/orders                                       4개 큐(결제완료 승인 · 송장 · 문의 · 반품) — 탭 건수가 한 번에 필요해
+ *                                                                  문의·반품(#45)도 여기 싣는다
+ *   #43 POST /api/v2/orders/{shipmentBoxId}/approve               결제완료 → 상품준비중 — 🔴 쿠팡 쓰기
+ *   #44 POST /api/v2/orders/{shipmentBoxId}/invoice               송장 등록 — 🔴 쿠팡 쓰기(6개월 안 같은 번호 재등록 불가)
+ *   #46 POST /api/v2/cs/inquiries/{inquiryId}/draft               AI 답변 초안(생성만, 저장 없음)
+ *   #47 POST /api/v2/cs/inquiries/{inquiryId}/reply               답변 전송 — 🔴 쿠팡 쓰기(1회, 되돌릴 수 없음)
+ *   #48 POST /api/v2/cs/returns/{receiptId}/action                입고 확인 · 승인(환불) — 🔴 쿠팡 쓰기
+ *
+ * 🔴 쓰기는 옛 라우트(app/api/orders/{approve,invoice} · cs/reply · returns/action · cs-draft)를 그대로 불러
+ *    approvals.log(처리자 worker · 시도 → 결과)를 한 벌로 유지한다. 실패는 쿠팡 사유 원문(Fail).
+ * 🔴 원가가 없으면 예상 수익을 계산하지 않는다(null — "계산 불가 — 원가 미입력").
+ */
+import type { Res } from "./common";
+
+export interface Queue<T> {
+  rows: T[];
+  /** 조회 실패 사유(있으면 rows 는 빈 배열) */
+  reason: string | null;
+}
+
+export interface ApproveRow {
+  shipmentBoxId: number;
+  orderId: number | null;
+  orderedAt: string | null;
+  ordererName: string | null;
+  productName: string;
+  qty: number;
+  /** 옵션 판매가(원) */
+  salesPrice: number;
+  /** 이름으로 찾은 내 상품의 상태·ID(발주서에 상품ID 가 없다 — 이름이 유일한 연결고리) */
+  productStatus: string | null;
+  productId: string | null;
+  cost: number | null;
+  /** 주문 전체 예상 수익(수량 반영). 원가가 없으면 null */
+  margin: number | null;
+  marginRate: number | null;
+  /** 승인 전 상태 스냅샷(approvals.log before) */
+  snapshot: unknown;
+}
+
+export interface InvoiceRow {
+  shipmentBoxId: number;
+  orderId: number | null;
+  /** 없으면 송장을 못 올린다(사유를 화면에) */
+  vendorItemId: number | null;
+  productName: string;
+  qty: number;
+  orderedAt: string | null;
+}
+
+export interface InquiryRow {
+  inquiryId: number | null;
+  productName: string;
+  content: string;
+  inquiryAt: string | null;
+}
+
+export interface ReturnRow {
+  receiptId: number | null;
+  orderId: number | null;
+  /** RETURNS_UNCHECKED · VENDOR_WAREHOUSE_CONFIRM · … */
+  status: string | null;
+  statusLabel: string;
+  type: string | null;
+  reason: string | null;
+  requester: string | null;
+  createdAt: string | null;
+  /** 접수 수량 합(승인 수량) */
+  count: number;
+  items: string;
+  /** 다음 행동 — confirm 입고 확인 · approve 승인(환불) · null 없음 */
+  next: "confirm" | "approve" | null;
+}
+
+export type OrdersTab = "approve" | "invoice" | "inquiry" | "return";
+
+export type OrdersRes = Res<{
+  counts: Record<OrdersTab, number | null>;
+  approve: Queue<ApproveRow>;
+  invoice: Queue<InvoiceRow>;
+  inquiry: Queue<InquiryRow>;
+  return: Queue<ReturnRow>;
+  couriers: { code: string; name: string; digits: string }[];
+  vendorMissing: string | null;
+  coupangFetchedAt: string | null;
+}>;
+
+/** 쓰기 결과 — 한 일 한 줄 */
+export type ActRes = Res<{ done: string }>;
+
+export interface ApproveReq {
+  orderId: number | null;
+  snapshot: unknown;
+}
+
+export interface InvoiceReq {
+  orderId: number;
+  vendorItemId: number;
+  deliveryCompanyCode: string;
+  invoiceNumber: string;
+}
+
+export interface CsDraftReq {
+  productName: string;
+  inquiryText: string;
+}
+
+export type CsDraftRes = Res<{ draft: string; needsReview: boolean; warnings: string[]; provider: string; model: string }>;
+
+export interface ReplyReq {
+  content: string;
+}
+
+export interface ReturnActReq {
+  action: "confirm" | "approve";
+  cancelCount?: number;
+}

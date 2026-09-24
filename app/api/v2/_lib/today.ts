@@ -26,13 +26,13 @@ export function oldest(values: readonly (string | null | undefined)[]): string |
 
 const ROWS: readonly { id: TodayRowId; label: string; href: string; spa: boolean; note: string; coupang: boolean }[] = [
   { id: "review", label: "검수 대기 초안", href: "/review", spa: true, note: "사람이 볼 차례", coupang: false },
-  { id: "paid", label: "결제완료 주문", href: "/orders", spa: false, note: "최근 7일 · 발주 확인 대기", coupang: true },
-  { id: "invoice", label: "송장 입력 대기", href: "/orders", spa: false, note: "최근 7일 · 상품준비중", coupang: true },
-  { id: "inquiry", label: "미답변 문의", href: "/cs", spa: false, note: "최근 7일 · 24시간 안 답변 = 판매자 점수", coupang: true },
-  { id: "return", label: "반품 처리 대기", href: "/cs", spa: false, note: "최근 7일 · 완료 전", coupang: true },
-  { id: "blocked", label: "노출제한 상품", href: "/products", spa: false, note: "지금 판매 노출이 막힌 상품", coupang: true },
-  { id: "supplier", label: "공급사 경보 미해소", href: "/products", spa: false, note: "품절·가격변동·상품 사라짐", coupang: false },
-  { id: "floor", label: "손익분기 미달 상품", href: "/products", spa: false, note: "판매가 < 원가 장부 손익분기가", coupang: true },
+  { id: "paid", label: "결제완료 주문", href: "/orders?tab=approve", spa: true, note: "최근 7일 · 발주 확인 대기", coupang: true },
+  { id: "invoice", label: "송장 입력 대기", href: "/orders?tab=invoice", spa: true, note: "최근 7일 · 상품준비중", coupang: true },
+  { id: "inquiry", label: "미답변 문의", href: "/orders?tab=inquiry", spa: true, note: "최근 7일 · 24시간 안 답변 = 판매자 점수", coupang: true },
+  { id: "return", label: "반품 처리 대기", href: "/orders?tab=return", spa: true, note: "최근 7일 · 완료 전", coupang: true },
+  { id: "blocked", label: "노출제한 상품", href: "/products?filter=blocked", spa: true, note: "지금 판매 노출이 막힌 상품", coupang: true },
+  { id: "supplier", label: "공급사 경보 미해소", href: "/products?filter=alert", spa: true, note: "품절·가격변동·상품 사라짐", coupang: false },
+  { id: "floor", label: "손익분기 미달 상품", href: "/products?filter=belowFloor", spa: true, note: "판매가 < 원가 장부 손익분기가", coupang: true },
 ];
 
 export function isCoupangRow(id: TodayRowId): boolean {
