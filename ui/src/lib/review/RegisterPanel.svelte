@@ -13,7 +13,7 @@
    * 🔴 쿠팡 쓰기는 인라인 2단 확인. 서버(옛 create 라우트)가 게이트를 다시 본다 — 여기 통과는 보장이 아니다.
    * 등록되면 onregistered 로 화면이 초안을 다시 읽는다(등록됨).
    */
-  let { draftId, legacyHref, onregistered }: { draftId: string; legacyHref: string; onregistered: (summary: string) => Promise<void> } = $props();
+  let { draftId, onregistered }: { draftId: string; onregistered: (summary: string) => Promise<void> } = $props();
 
   let prep = $state<RegisterPrepareRes | CallFail | null>(null);
   let loading = $state(false);
@@ -68,7 +68,6 @@
     <p class="fine">도매 재고·이미지 사용권과 쿠팡 카테고리·고시·필수옵션을 불러옵니다(외부 조회 · 쓰기 없음).</p>
     <div class="row">
       <Button kind="primary" busy={loading} busyLabel="불러오는 중…" onclick={() => void load(null)}>등록 정보 불러오기</Button>
-      <Button kind="quiet" href={legacyHref} reload iconEnd="outbound">이전 등록 화면</Button>
     </div>
     {#if prep && !prep.ok}<p class="bad" role="alert">등록 정보를 불러오지 못했습니다 — {prep.reason}</p>{/if}
   {:else if form}

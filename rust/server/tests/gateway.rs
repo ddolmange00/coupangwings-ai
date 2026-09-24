@@ -314,7 +314,7 @@ async fn d_upstream_down_gives_502_with_korean_reason() {
         format!("http://{}", l.local_addr().expect("addr"))
     };
     let env = setup(Some(dead.clone()), |_| {}).await;
-    let (status, headers, body) = fetch(&format!("{}/sourcing", env.base)).await;
+    let (status, headers, body) = fetch(&format!("{}/api/llm-status", env.base)).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(
         hdr(&headers, "content-type"),
@@ -327,7 +327,7 @@ async fn d_upstream_down_gives_502_with_korean_reason() {
         reason.starts_with(&format!("Next 서버({dead})에 연결하지 못했습니다")),
         "{reason}"
     );
-    assert!(reason.contains("GET /sourcing"), "{reason}");
+    assert!(reason.contains("GET /api/llm-status"), "{reason}");
 
     let (status, _, body) = fetch(&format!("{}/api/v2/health", env.base)).await;
     assert_eq!(status, StatusCode::OK);

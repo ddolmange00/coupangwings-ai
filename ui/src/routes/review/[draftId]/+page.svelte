@@ -271,7 +271,6 @@
         {#if d.status === "approved"}
           <RegisterPanel
             draftId={d.id}
-            legacyHref={ok.registerHref}
             onregistered={async (summary) => {
               actMsg = { bad: false, text: summary };
               await invalidate("app:draft");

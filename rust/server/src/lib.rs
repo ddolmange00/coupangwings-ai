@@ -23,6 +23,7 @@ pub mod curated;
 pub mod db;
 pub mod events;
 pub mod keywords;
+pub mod legacy;
 pub mod legal;
 pub mod proxy;
 pub mod session;
@@ -39,7 +40,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, VARY};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, LOCATION, VARY};
 use axum::http::uri::{Authority, Scheme};
 use axum::http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, Uri, Version};
 use axum::response::Response;
@@ -273,6 +274,17 @@ async fn fallback(State(st): State<AppState>, req: Request) -> Response {
     if (req.method() == Method::GET || req.method() == Method::HEAD)
         && let Some(resp) = statics::try_serve(&st.config, req.uri().path(), req.headers()).await
     {
+        return resp;
+    }
+    // 옛 화면 주소 → 새 화면(API·정적 파일은 그대로 Next 로)
+    if (req.method() == Method::GET || req.method() == Method::HEAD)
+        && let Some(to) = legacy::redirect(req.uri().path(), req.uri().query())
+        && let Ok(loc) = HeaderValue::from_str(&to)
+    {
+        let mut resp = Response::new(Body::empty());
+        *resp.status_mut() = StatusCode::FOUND;
+        resp.headers_mut().insert(LOCATION, loc);
+        resp.headers_mut().insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
         return resp;
     }
     st.upstream.forward(req).await

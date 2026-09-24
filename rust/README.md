@@ -114,6 +114,14 @@ node scripts/serve.mjs --status   # {"host","port","up","pids","rust":{…},"nod
 `--ensure` 는 스테이징된 실행본이 없으면 Next 를 :3000 에 올리지 않고 사유와 함께 exit 1 한다.
 :3000 에 이전 구성의 Next 가 떠 있으면 건드리지 않고 `--stop` 을 안내한다.
 
+### 옛 화면 → 새 화면(2026-09-24)
+
+게이트웨이가 옛 화면 **주소**(GET·HEAD — `/` · `/sourcing/**` · `/products` · `/products/new` · `/orders` · `/cs` · `/ops` · `/profit` · `/tax` · `/partner` · `/growth` · `/settings`)를
+새 화면(`/v2/…`)으로 302 한다(src/legacy.rs — 표와 시험이 한 곳). `/api/**`·`/_next/**`·정적 파일은 그대로 Next 로 간다(v2 어댑터가 옛 API 라우트를 부른다).
+PC 반영은 `powershell -ExecutionPolicy Bypass -File scripts\update-app.ps1` 한 줄(받기 → ui·Next·Rust 빌드 → 서버 교체 → 바탕화면 바로가기 정리 → 새 화면 열기).
+바탕화면 바로가기만 다시 만들 때는 `scripts\desktop-shortcut.ps1`(`-WhatIf` 로 지울 목록만 보기) — 바로가기는 `scripts\open-app.vbs`(서버 확인 → Edge/Chrome 앱 창으로 `/v2`).
+Electron 설치본(`DDOL X 윙스.exe`)은 Next 만 띄우므로 새 화면이 없다 — 바로가기 정리에서 함께 지운다(설치 제거는 따로).
+
 ### 배포(교체) 절차
 
 관제 keepalive(`--ensure`)가 매시 3·8·13…58분에 돈다 — 그 분을 피해 한 줄로 실행한다.
