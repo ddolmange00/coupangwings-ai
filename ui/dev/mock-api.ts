@@ -4,6 +4,7 @@ import type { JobState, StatusRes } from "../src/lib/api/contract/status.ts";
 import type { Fail } from "../src/lib/api/contract/common.ts";
 import { handleSourcing } from "./mock-sourcing.ts";
 import { handleDrafts, mockImage } from "./mock-drafts.ts";
+import { handleProducts } from "./mock-products.ts";
 
 type ServerResponse = Parameters<Connect.SimpleHandleFunction>[1];
 
@@ -145,6 +146,10 @@ const handle: Connect.NextHandleFunction = async (req, res, next) => {
   }
   if (!url.pathname.startsWith("/api/")) return next();
 
+  if (url.pathname.startsWith("/api/v2/products") || url.pathname.startsWith("/api/v2/costs/")) {
+    const hit = handleProducts(method, url, method === "GET" ? "" : await readBody(req));
+    if (hit) return send(res, hit.status, hit.body);
+  }
   if (method === "GET" && url.pathname === "/api/v2/today") {
     const ago = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
     const vendor = jar.get("mock_today") !== "novendor";
