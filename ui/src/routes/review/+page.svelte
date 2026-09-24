@@ -125,7 +125,7 @@
   {#if ok?.lastRun}
     <p class="lastrun">
       마지막 자동 실행 {formatAsOf(ok.lastRun.startedAt).text}{ok.lastRun.finishedAt ? "" : " · 진행 중이거나 중단됨"}{#if ok.lastRun.note}<span class="bad"> · {ok.lastRun.note}</span>{/if}
-      · <a href="/sourcing/drafts" data-sveltekit-reload>자동 실행·폴더 동기화(이전 화면)</a>
+      · <a href="{resolve('/sourcing/setup')}#automation">자동 실행·폴더 동기화</a>
     </p>
   {/if}
 

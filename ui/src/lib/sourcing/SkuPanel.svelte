@@ -13,7 +13,7 @@
   import VerdictBadge from "../ui/VerdictBadge.svelte";
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
-  import { BUY_VIA_HINT, DRAFT_STATUS_LABEL, SALE_BASIS_LABEL, draftLegacyHref, marginText, percent, skuLegacyHref, skuSpaPath, stepText, vsMinText, won } from "./format";
+  import { BUY_VIA_HINT, DRAFT_STATUS_LABEL, SALE_BASIS_LABEL, draftSpaPath, marginText, percent, skuLegacyHref, skuSpaPath, stepText, vsMinText, won } from "./format";
   import { keywordJobs, runningKinds, settleJobs, type Waiting } from "./jobs";
 
   /**
@@ -147,7 +147,7 @@
 
 {#snippet draftCell(r: SkuRow)}
   {#if r.draft}
-    <a href={draftLegacyHref(r.draft.id)} data-sveltekit-reload onclick={(e) => e.stopPropagation()}>{DRAFT_STATUS_LABEL[r.draft.status]}</a>
+    <a href={`${resolve("/")}${draftSpaPath(r.draft.id).slice(1)}`} onclick={(e) => e.stopPropagation()}>{DRAFT_STATUS_LABEL[r.draft.status]}</a>
   {:else}
     <span class="none">—</span>
   {/if}

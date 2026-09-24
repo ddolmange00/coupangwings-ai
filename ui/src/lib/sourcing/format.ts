@@ -140,9 +140,9 @@ export function skuLegacyHref(row: Pick<SkuRow, "origin" | "no">, keyword: strin
   return `/sourcing/product/${row.origin}/${no}?keyword=${encodeURIComponent(keyword)}`;
 }
 
-/** 초안(S8)은 아직 옛 화면 */
-export function draftLegacyHref(id: string): string {
-  return `/products/new?draftId=${encodeURIComponent(id)}`;
+/** 초안 검수(S8) — 앱 안 경로(resolve 앞에 붙여 쓴다) */
+export function draftSpaPath(id: string): string {
+  return `/review/${encodeURIComponent(id)}`;
 }
 
 /** 조회 한 단계 결과 한 줄 */
