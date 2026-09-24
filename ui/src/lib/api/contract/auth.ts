@@ -7,8 +7,11 @@ import type { Res } from "./common";
 
 export type Role = "owner" | "partner";
 
-/** GET /api/v2/auth/me — role null = 로그인 전(공개 포트) */
-export type AuthMeRes = Res<{ role: Role | null; name: string | null }>;
+/**
+ * GET /api/v2/auth/me — role null = 로그인 전(공개 포트).
+ * pendingRequests = 대기 중 가입 요청 수(주인에게만 숫자, 나머지는 null) — 상단 "가입 요청 N건" 알림.
+ */
+export type AuthMeRes = Res<{ role: Role | null; name: string | null; pendingRequests: number | null }>;
 
 /** POST /api/v2/auth/login */
 export interface LoginReq {

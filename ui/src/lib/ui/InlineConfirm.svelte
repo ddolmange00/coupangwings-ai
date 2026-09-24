@@ -14,6 +14,7 @@
     busyLabel,
     message,
     disabled = false,
+    kind = "secondary",
     onconfirm,
   }: {
     label: string;
@@ -21,6 +22,8 @@
     busyLabel: string;
     message: string;
     disabled?: boolean;
+    /** 1단 버튼 모양 — 화면의 주 행동(예: 가입 승인)이면 primary */
+    kind?: "primary" | "secondary";
     onconfirm: () => Promise<string | null>;
   } = $props();
 
@@ -63,7 +66,7 @@
 
 <div class="inline-confirm">
   {#if phase === "idle"}
-    <Button kind="secondary" bind:el={trigger} {disabled} onclick={open}>{label}</Button>
+    <Button {kind} bind:el={trigger} {disabled} onclick={open}>{label}</Button>
   {:else}
     <div class="ask" role="group" aria-labelledby="{id}-msg" {@attach onEscape(() => phase === "confirming" && void cancel())}>
       <p id="{id}-msg" class="message">{message}</p>
@@ -85,7 +88,9 @@
     gap: var(--sp-1);
     padding: 12px;
     border-radius: var(--radius-md);
-    background: var(--surface-2);
+    /* 가만히 있는 회색 면 대신 얇은 테두리 — 회색 면은 가리킴(hover)에만(E-1) */
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--rule-strong);
     animation: appear var(--dur) var(--ease-out-quart);
   }
   .message {

@@ -14,9 +14,17 @@
   let {
     name,
     role,
+    pending = null,
     onsaved,
     children,
-  }: { name: string; role: "owner" | "partner"; onsaved: () => Promise<void>; children: Snippet } = $props();
+  }: {
+    name: string;
+    role: "owner" | "partner";
+    /** 대기 중 가입 요청 수(주인만) — 상단 알림 */
+    pending?: number | null;
+    onsaved: () => Promise<void>;
+    children: Snippet;
+  } = $props();
 
   const NAV_KEY = "ddolx.nav.collapsed";
   const stream = setStatusStream(new StatusStream("/api/v2/events"));
@@ -58,7 +66,7 @@
   </div>
   <div class="col">
     <div class="head">
-      <TopBar {name} {role} {menuOpen} onmenu={() => (menuOpen = true)} {onsaved} />
+      <TopBar {name} {role} {pending} {menuOpen} onmenu={() => (menuOpen = true)} {onsaved} />
       <StatusBand {stream} />
     </div>
     <main id="main" tabindex="-1">

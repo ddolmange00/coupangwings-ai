@@ -640,13 +640,30 @@ fn require_owner(p: &Principal) -> Result<(), Response> {
 
 // ───────────────────────── 인증 API ─────────────────────────
 
-/// GET /api/v2/auth/me — 지금 누구인가
-pub async fn me(Extension(p): Extension<Principal>) -> Response {
+/// GET /api/v2/auth/me — 지금 누구인가. 주인에게는 대기 중 가입 요청 수(상단 알림)를 함께 싣는다(동업자·로그인 전은 null).
+pub async fn me(State(st): State<AppState>, Extension(p): Extension<Principal>) -> Response {
+    let pending = match &p {
+        Principal::Owner { .. } => match st
+            .auth
+            .run(|conn| {
+                conn.query_row("SELECT count(*) FROM auth_user WHERE status = 'pending'", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .map_err(db_err)
+            })
+            .await
+        {
+            Ok(n) => Some(n),
+            Err(e) => return store_fail(e),
+        },
+        _ => None,
+    };
     ok_json(json!({
         "ok": true,
         "asOf": worker::now_iso(),
         "role": p.role(),
         "name": p.name(),
+        "pendingRequests": pending,
     }))
 }
 

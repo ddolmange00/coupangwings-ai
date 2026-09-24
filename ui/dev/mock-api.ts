@@ -144,10 +144,10 @@ const handle: Connect.NextHandleFunction = async (req, res, next) => {
   if (method === "GET" && url.pathname === "/api/v2/auth/me") {
     const role = jar.get("mock_role") ?? "owner";
     const now = new Date().toISOString();
-    if (role === "partner") return send(res, 200, { ok: true, asOf: now, role: "partner", name: "민수" });
-    if (role === "anon") return send(res, 200, { ok: true, asOf: now, role: null, name: null });
+    if (role === "partner") return send(res, 200, { ok: true, asOf: now, role: "partner", name: "민수", pendingRequests: null });
+    if (role === "anon") return send(res, 200, { ok: true, asOf: now, role: null, name: null, pendingRequests: null });
     const parsed = normalize(jar.get(WORKER_COOKIE) ?? "");
-    return send(res, 200, { ok: true, asOf: now, role: "owner", name: parsed.ok ? parsed.name : "대표" });
+    return send(res, 200, { ok: true, asOf: now, role: "owner", name: parsed.ok ? parsed.name : "대표", pendingRequests: [...mockRequests.values()].filter((r) => r.status === "pending").length });
   }
   if (method === "POST" && url.pathname === "/api/v2/auth/login") {
     const body = JSON.parse((await readBody(req)) || "{}") as { name?: string; password?: string };

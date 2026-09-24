@@ -160,6 +160,8 @@ async fn a_request_approve_login_permissions_block() {
     assert!(r.reason().contains("승인 전"), "{}", r.reason());
 
     // 주인이 요청을 본다 — 접속 주소는 X-Forwarded-For 의 마지막 값
+    let r = send(Method::GET, &format!("{}/api/v2/auth/me", e.owner), &[], None).await;
+    assert_eq!(r.body["pendingRequests"], 1, "주인 상단 알림용 대기 건수");
     let r = send(Method::GET, &format!("{}/api/v2/people", e.owner), &[], None).await;
     assert_eq!(r.status, StatusCode::OK);
     let req = &r.body["requests"][0];
@@ -195,6 +197,7 @@ async fn a_request_approve_login_permissions_block() {
 
     let r = send(Method::GET, &format!("{}/api/v2/auth/me", e.public), &[("cookie", &session)], None).await;
     assert_eq!(r.body["role"], "partner");
+    assert_eq!(r.body["pendingRequests"], Value::Null, "동업자에게는 요청 수를 싣지 않는다");
     assert_eq!(r.body["name"], "민수");
 
     // 동업자 권한 — 주인 전용은 막히고 나머지는 통과

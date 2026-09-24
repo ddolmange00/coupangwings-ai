@@ -38,3 +38,20 @@ test("동업자 메뉴에는 설정이 없다", () => {
   assert.ok(!navItemsFor("partner").some((i) => i.id === "settings"));
   assert.equal(navItemsFor("partner").length, navItemsFor("owner").length - 1);
 });
+
+import { isWarningAction, logKind, settingsTab, uaLabel } from "../src/lib/shell/people.ts";
+
+test("설정 표시 규칙 — 기기 이름 · 탭 · 종류 · 경고 행동", () => {
+  assert.equal(uaLabel("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/140.0 Safari/537.36"), "Chrome · macOS");
+  assert.equal(uaLabel("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1"), "Safari · iOS");
+  assert.equal(uaLabel("Mozilla/5.0 (Linux; Android 15) KAKAOTALK 10.8.0"), "카카오톡 · Android");
+  assert.equal(uaLabel(null), "—");
+  assert.equal(uaLabel("curl/8.5.0"), "curl/8.5.0");
+  assert.equal(settingsTab("log"), "log");
+  assert.equal(settingsTab("nope"), "people");
+  assert.equal(logKind("account"), "account");
+  assert.equal(logKind(null), "all");
+  assert.ok(isWarningAction("로그인 실패 5회 → 10분 잠김"));
+  assert.ok(isWarningAction("차단된 계정 로그인 시도"));
+  assert.ok(!isWarningAction("가입 승인"));
+});

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { resolve } from "$app/paths";
   import AsOf from "../ui/AsOf.svelte";
   import Icon from "../ui/Icon.svelte";
   import { pageMeta } from "./pageMeta.svelte";
@@ -11,10 +12,18 @@
   let {
     name,
     role,
+    pending = null,
     menuOpen,
     onmenu,
     onsaved,
-  }: { name: string; role: "owner" | "partner"; menuOpen: boolean; onmenu: () => void; onsaved: () => Promise<void> } = $props();
+  }: {
+    name: string;
+    role: "owner" | "partner";
+    pending?: number | null;
+    menuOpen: boolean;
+    onmenu: () => void;
+    onsaved: () => Promise<void>;
+  } = $props();
 </script>
 
 <header class="topbar">
@@ -25,6 +34,9 @@
     <h1>{pageMeta.title}</h1>
     <AsOf value={pageMeta.asOf} note={pageMeta.asOfNote} />
   </div>
+  {#if role === "owner" && pending}
+    <a class="alert" href={resolve("/settings")}><span class="dot" aria-hidden="true"></span>가입 요청 <span class="num">{pending}</span>건</a>
+  {/if}
   <div class="me wide-only">
     <WorkerBadge {name} {role} {onsaved} />
   </div>
@@ -58,6 +70,32 @@
     line-height: var(--lh-title);
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* 역할 "진행" — 사람이 처리할 요청이 있다(주인만) */
+  .alert {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    min-height: var(--control-h);
+    padding: 0 12px;
+    border-radius: var(--radius-sm);
+    background: var(--accent-tint);
+    color: var(--accent-strong);
+    font-size: var(--fs-table);
+    font-weight: 700;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: background-color var(--dur-fast) var(--ease-out-quart);
+  }
+  .alert:hover {
+    background: var(--accent-tint-hover);
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: var(--radius-pill);
+    background: var(--accent);
   }
   .menu {
     display: none;

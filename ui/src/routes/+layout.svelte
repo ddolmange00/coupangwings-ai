@@ -41,7 +41,7 @@
 {:else if data.me.role === null}
   <LoginGate onentered={refreshMe} />
 {:else}
-  <Shell name={data.me.name ?? "대표"} role={data.me.role} onsaved={refreshMe}>
+  <Shell name={data.me.name ?? "대표"} role={data.me.role} pending={data.me.pendingRequests} onsaved={refreshMe}>
     {@render children()}
   </Shell>
 {/if}
