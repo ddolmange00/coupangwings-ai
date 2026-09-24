@@ -8,6 +8,7 @@ import { handleProducts } from "./mock-products.ts";
 import { handleSkus } from "./mock-skus.ts";
 import { handleOrders } from "./mock-orders.ts";
 import { handleResults } from "./mock-results.ts";
+import { handleSetup } from "./mock-setup.ts";
 
 type ServerResponse = Parameters<Connect.SimpleHandleFunction>[1];
 
@@ -182,6 +183,10 @@ const handle: Connect.NextHandleFunction = async (req, res, next) => {
     res.setHeader("Content-Type", "image/svg+xml");
     res.end(mockImage(url.searchParams.get("u") ?? ""));
     return;
+  }
+  if (/^\/api\/v2\/(sourcing\/(criteria|markets|runs|daily-run)|drafts\/sync)/.test(url.pathname)) {
+    const hit = handleSetup(method, url, method === "GET" ? "" : await readBody(req));
+    if (hit) return send(res, hit.status, hit.body);
   }
   if (url.pathname.startsWith("/api/v2/drafts") || url.pathname.startsWith("/api/v2/register")) {
     const hit = handleDrafts(method, url, method === "GET" ? "" : await readBody(req));

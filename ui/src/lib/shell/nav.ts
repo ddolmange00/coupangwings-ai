@@ -52,5 +52,5 @@ export function navItemFor(path: string): NavItem | null {
 export const SOURCING_TABS: readonly { id: string; label: string; route: string; legacy: string; spa: boolean }[] = [
   { id: "explore", label: "탐색", route: "/sourcing", legacy: "/sourcing", spa: true },
   { id: "skus", label: "후보 SKU", route: "/sourcing/skus", legacy: "/sourcing", spa: true },
-  { id: "setup", label: "기준", route: "/sourcing/setup", legacy: "/sourcing/criteria", spa: false },
+  { id: "setup", label: "기준", route: "/sourcing/setup", legacy: "/sourcing/criteria", spa: true },
 ];

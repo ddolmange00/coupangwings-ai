@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { resolve } from "$app/paths";
   import type { TreeRes } from "../api/contract/keywords";
   import type { CallFail } from "../api/client";
   import { formatAsOf } from "../shell/time";
@@ -94,7 +95,7 @@
     {/each}
     <p class="legend">숫자 = 통과 / 전체 키워드{#if tree.countsReason} · {tree.countsReason}{/if}</p>
     {#if markets.off > 0}
-      <p class="legend">꺼진 시장 {markets.off}개 — <a href="/sourcing/criteria" data-sveltekit-reload>기준에서 켜기</a></p>
+      <p class="legend">꺼진 시장 {markets.off}개 — <a href="{resolve('/sourcing/setup')}#markets">기준에서 켜기</a></p>
     {/if}
     {#if tree.unknownFocus.length > 0}
       <p class="legend warn">설정에 있지만 시장 목록에 없는 이름: {tree.unknownFocus.join(", ")}</p>
