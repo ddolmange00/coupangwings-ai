@@ -28,6 +28,8 @@
 
   const NAV_KEY = "ddolx.nav.collapsed";
   const stream = setStatusStream(new StatusStream("/api/v2/events"));
+  /** 상단 바 + 상태 띠 높이 — 화면 안 sticky 칸(분할 상세)이 그 아래에 붙는다 */
+  let headH = $state(56);
 
   let collapsed = $state(readCollapsed());
   let menuOpen = $state(false);
@@ -60,12 +62,12 @@
 </svelte:head>
 
 <a class="skip" href="#main">본문으로 건너뛰기</a>
-<div class="app">
+<div class="app" style:--head-h="{headH}px">
   <div class="nav">
     <SideNav bind:collapsed {role} />
   </div>
   <div class="col">
-    <div class="head">
+    <div class="head" bind:clientHeight={headH}>
       <TopBar {name} {role} {pending} {menuOpen} onmenu={() => (menuOpen = true)} {onsaved} />
       <StatusBand {stream} />
     </div>

@@ -161,6 +161,15 @@ export function trendView(series: readonly TrendPoint[]): { unit: "estimated" | 
   };
 }
 
+/** 추이 점의 기간 글자 — "2024-10"·"2024-10-01" → "24년 10월", day=true 면 "9월 20일"(수집 스냅샷 날짜). 못 읽으면 원문 */
+export function periodLabel(period: string, day = false): string {
+  const m = /^(\d{4})-(\d{2})(?:-(\d{2}))?/.exec(period);
+  const [, y = "", mo = "", d] = m ?? [];
+  if (!m) return period;
+  if (day && d) return `${Number(mo)}월 ${Number(d)}일`;
+  return `${y.slice(2)}년 ${Number(mo)}월`;
+}
+
 /** 선 그리기 좌표 — 값을 [pad, h-pad] 로, 순서를 [left, right] 로. 모든 값이 같으면 가운데 한 줄 */
 export function linePoints(values: readonly number[], w: number, h: number, left: number, right: number, pad: number): { x: number; y: number }[] {
   if (values.length === 0) return [];

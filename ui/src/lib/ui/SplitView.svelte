@@ -59,9 +59,16 @@
     min-width: 0;
     animation: slide var(--dur) var(--ease-out-quart);
   }
+  /* 넓은 화면: 상세는 제 칸에서 따로 스크롤한다 — 긴 상세를 내려도 왼쪽 목록이 화면에 남는다 */
   .wide .detail {
+    position: sticky;
+    top: calc(var(--head-h, var(--topbar-h)) + var(--sp-2));
+    align-self: start;
+    max-height: calc(100dvh - var(--head-h, var(--topbar-h)) - var(--sp-3));
+    overflow-y: auto;
+    overscroll-behavior: contain;
     border-left: var(--line);
-    padding-left: var(--sp-3);
+    padding: 0 var(--sp-1) 0 var(--sp-3);
     margin-left: var(--sp-3);
   }
   .back {

@@ -1,0 +1,479 @@
+<script lang="ts">
+  import { resolve } from "$app/paths";
+  import { page } from "$app/state";
+  import type { WatchStatus } from "$lib/api/contract/keywords";
+  import { setWatch } from "$lib/api/sourcing";
+  import { setPage } from "$lib/shell/pageMeta.svelte";
+  import { formatAsOf } from "$lib/shell/time";
+  import { getExplorer } from "$lib/sourcing/explorer.svelte";
+  import { EXCLUDED_KIND_LABEL, GATE_LEVEL_LABEL, count, percent } from "$lib/sourcing/format";
+  import { KeywordView } from "$lib/sourcing/keywordView.svelte";
+  import { toSearchParams, withScope, DEFAULT_QUERY } from "$lib/sourcing/query";
+  import SkuPanel from "$lib/sourcing/SkuPanel.svelte";
+  import TrendLine from "$lib/sourcing/TrendLine.svelte";
+  import Button from "$lib/ui/Button.svelte";
+  import EmptyState from "$lib/ui/EmptyState.svelte";
+  import Icon from "$lib/ui/Icon.svelte";
+  import Skeleton from "$lib/ui/Skeleton.svelte";
+  import VerdictBadge from "$lib/ui/VerdictBadge.svelte";
+
+  /**
+   * S3 키워드 상세 — 어디서 왔든 같은 주소·같은 화면(A-4 규칙 2). 진입은 읽기만(#12·#14 GET, C-4).
+   * 🔴 머리·판정 근거에는 매입가·마진 숫자가 없다(S3 완료 조건 ②) — 돈은 SKU 후보 표에만.
+   * 🔴 클릭단가는 수익성 증거일 뿐 광고비로 빼지 않는다(C-8).
+   */
+  const explorer = getExplorer();
+  const view = new KeywordView();
+  const keyword = $derived(page.params.keyword ?? "");
+  $effect(() => {
+    view.open(keyword);
+  });
+  $effect(() => () => view.close());
+
+  const detail = $derived(view.detail);
+  const ok = $derived(detail?.ok ? detail : null);
+  const head = $derived(ok?.head ?? null);
+  const cand = $derived(ok?.candidate ?? null);
+
+  $effect(() => {
+    setPage("키워드 상세", ok ? ok.asOf : null, detail && !detail.ok ? detail.reason : "키워드를 받는 중");
+  });
+
+  const sameMidHref = $derived.by(() => {
+    if (!head?.top) return null;
+    const q = withScope(DEFAULT_QUERY, "cat", { top: head.top, mid: head.mid });
+    return `${resolve("/sourcing")}?${toSearchParams(q).toString()}`;
+  });
+
+  // ───── ★ 확정 · 숨기기(#13) ─────
+  let watchBusy = $state<WatchStatus | null>(null);
+  let watchError = $state<string | null>(null);
+  let watchNote = $state<string | null>(null);
+  async function watch(status: WatchStatus) {
+    watchBusy = status;
+    watchError = null;
+    watchNote = null;
+    const res = await setWatch(keyword, status);
+    watchBusy = null;
+    if (!res.ok) {
+      watchError = res.reason;
+      return;
+    }
+    if (res.logReason) watchNote = `바꿨지만 기록은 못 남겼습니다 — ${res.logReason}`;
+    view.reloadDetail();
+    explorer.invalidate();
+  }
+
+  // ───── 수집된 적 없는 키워드 — 그 자리에서 조회(#11) ─────
+  async function lookupNow() {
+    await explorer.runSearch(keyword);
+    view.reloadDetail();
+  }
+  const searching = $derived(explorer.search.phase === "running" && explorer.search.q === keyword);
+  const searchFailed = $derived(explorer.search.phase === "failed" && explorer.search.q === keyword ? explorer.search.reason : null);
+
+  const componentScore = (v: number | null) => (v === null ? null : Math.round(v * 100));
+</script>
+
+<article class="kd">
+  {#if detail === null}
+    <div class="sk" aria-hidden="true">
+      <Skeleton width="40%" height="14px" />
+      <Skeleton width="60%" height="28px" />
+      <Skeleton width="80%" height="16px" />
+      <Skeleton height="160px" />
+    </div>
+  {:else if !detail.ok}
+    <EmptyState kind="fetch-failed" title="‘{keyword}’ 을(를) 읽지 못했습니다" reason={detail.reason} onretry={() => view.reloadDetail()} />
+  {:else if ok && head}
+    <header class="head">
+      <p class="lineage">
+        {#if head.top}
+          <span>{head.top}{head.mid ? ` › ${head.mid}` : ""}</span>
+          {#if head.lineageLabel}<span class="src">· 출처 {head.lineageLabel}</span>{/if}
+          {#if sameMidHref}<a href={sameMidHref}>같은 {head.mid ? "중위" : "상위"} 보기</a>{/if}
+        {:else if ok.collected}
+          <span class="src">상위·중위 모름 — 쿠팡 판정·수집 계보 모두 없음</span>
+        {/if}
+      </p>
+      <h1>{head.keyword}</h1>
+      <!-- 수집 스냅샷에 없어도 직접 검색 저장분이 판정을 가질 수 있다(#12 head 규칙) -->
+      {#if ok.collected || head.verdict !== null}
+        <div class="verdict">
+          {#if head.verdict}<VerdictBadge verdict={head.verdict} />{:else}<span class="wait">분류 대기</span>{/if}
+          <span class="why">
+            {#if head.excludedKind}{EXCLUDED_KIND_LABEL[head.excludedKind]} — {/if}{head.verdictReason ?? "사유 없음"}
+          </span>
+        </div>
+        <dl class="meta">
+          <div><dt>점수</dt><dd class="num">{head.recommendScore === null ? "—" : Math.round(head.recommendScore)}{cand?.grade ? ` · ${cand.grade}` : ""}</dd></div>
+          <div><dt>근거</dt><dd class="num">{percent(head.coverage)}</dd></div>
+          <div><dt>수집</dt><dd class="num">{head.snapshotDate ?? "—"}</dd></div>
+          <div><dt>채점</dt><dd class="num">{head.scoredAt ? formatAsOf(head.scoredAt).text : "채점 전"}</dd></div>
+        </dl>
+        <div class="watch">
+          {#if head.watchStatus === "starred"}
+            <button type="button" class="picked" aria-pressed="true" disabled={watchBusy !== null} onclick={() => void watch("candidate")} title="누르면 ★ 확정을 해제합니다">
+              ★ 확정됨
+            </button>
+          {:else}
+            <Button kind="secondary" busy={watchBusy === "starred"} busyLabel="확정하는 중" disabled={watchBusy !== null} onclick={() => void watch("starred")}>★ 확정</Button>
+          {/if}
+          {#if head.watchStatus === "excluded"}
+            <Button kind="quiet" busy={watchBusy === "candidate"} busyLabel="푸는 중" disabled={watchBusy !== null} onclick={() => void watch("candidate")}>숨김 해제</Button>
+          {:else}
+            <Button kind="quiet" icon="eye" busy={watchBusy === "excluded"} busyLabel="숨기는 중" disabled={watchBusy !== null} onclick={() => void watch("excluded")}>숨기기</Button>
+          {/if}
+        </div>
+        {#if watchError}<p class="bad" role="alert">{watchError}</p>{/if}
+        {#if watchNote}<p class="fine" role="status">{watchNote}</p>{/if}
+      {/if}
+    </header>
+
+    {#if !ok.collected}
+      <section class="block">
+        {#if searchFailed}
+          <EmptyState kind="fetch-failed" title="조회하지 못했습니다" reason={searchFailed} onretry={() => void lookupNow()} retryLabel="다시 조회" />
+        {:else}
+          <EmptyState kind="first-use" title="수집된 적 없는 키워드입니다" body="검색량·입찰가·도매 매물·12개월 추이를 그 자리에서 받아 저장합니다(외부 호출).">
+            {#snippet action()}
+              <Button kind="primary" icon="search" busy={searching} busyLabel="조회 중…" onclick={() => void lookupNow()}>조회</Button>
+            {/snippet}
+          </EmptyState>
+        {/if}
+      </section>
+    {:else}
+      <section class="block" aria-labelledby="ev-title">
+        <div class="h">
+          <h2 id="ev-title">판정 근거</h2>
+          <span class="sub">매입가·마진 숫자는 여기 없습니다 — SKU 행에만</span>
+        </div>
+        {#if cand}
+          {#if cand.scored.blocked}
+            <p class="gate" role="status"><Icon name="alert" size={16} />하드 게이트 — {cand.scored.blocked}. 점수와 무관하게 최하위입니다.</p>
+          {/if}
+          <table class="ev">
+            <thead>
+              <tr><th scope="col">성분</th><th scope="col">원값 · 출처</th><th scope="col" class="r">점수</th><th scope="col" class="r">가중</th></tr>
+            </thead>
+            <tbody>
+              {#each cand.scored.components as c (c.key)}
+                {@const s = componentScore(c.value)}
+                <tr>
+                  <th scope="row" title={c.formula}>{c.label}</th>
+                  <td>
+                    <span class="raw">{c.raw}</span>
+                    <span class="from">{c.source}</span>
+                  </td>
+                  <td class="r">
+                    {#if s === null}
+                      <span class="unk" title="미확인 — 0 으로 세지 않고 분모에서 뺍니다">미확인</span>
+                    {:else}
+                      <span class="bar" aria-hidden="true"><span style:width="{s}%"></span></span>
+                      <span class="num">{s}</span>
+                    {/if}
+                  </td>
+                  <td class="r num">{c.weight}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+          <p class="cov">
+            근거 비율 <b class="num">{percent(cand.scored.evidence.coverage)}</b> · {cand.scored.evidence.label} · 확인 {cand.scored.evidence.observed}/{cand.scored.evidence.total}항목
+            · 저장분으로 다시 잰 점수 <span class="num">{Math.round(cand.score)}</span>
+          </p>
+          <p class="fine">클릭단가(1위 {cand.evidence.bid1 === null ? "—" : `${count(cand.evidence.bid1)}원`} · 3위 {cand.evidence.bid3 === null ? "—" : `${count(cand.evidence.bid3)}원`})는 수익성 증거입니다 — 광고비로 빼지 않습니다</p>
+          {#if cand.missing.length > 0}
+            <ul class="missing" aria-label="미확인 항목">
+              {#each cand.missing as m (m.field)}<li><b>{m.field}</b> — {m.reason}</li>{/each}
+            </ul>
+          {/if}
+        {:else}
+          <p class="fine">판정 근거를 만들 저장분이 없습니다{ok.missing.length ? ` — ${ok.missing.map((m) => m.reason).join(" · ")}` : ""}</p>
+        {/if}
+      </section>
+
+      <section class="block" aria-labelledby="tr-title">
+        <div class="h"><h2 id="tr-title">12개월 추이</h2></div>
+        <TrendLine series={ok.trend.series} history={ok.trend.history} />
+        {#if ok.trend.series === null}
+          <p class="fine">{ok.missing.find((m) => m.field === "trendSeries")?.reason ?? "12개월 추이 저장분이 없습니다"}</p>
+        {/if}
+      </section>
+    {/if}
+
+    <section class="block" aria-labelledby="lg-title">
+      <div class="h"><h2 id="lg-title">법무 판정</h2></div>
+      {#if ok.legal.reason}
+        <p class="bad">규칙표를 읽지 못했습니다 — {ok.legal.reason}</p>
+      {:else if ok.legal.hits.length === 0}
+        <p class="fine">{ok.legal.summary}</p>
+      {:else}
+        <ul class="gates">
+          {#each ok.legal.hits as g (g.id)}
+            <li class:block={g.level === "BLOCK"}>
+              <p class="gl"><b>{GATE_LEVEL_LABEL[g.level]}</b> · {g.label}</p>
+              <p>{g.detail}</p>
+              <p class="act">조치 — {g.action}</p>
+              <p class="on">걸린 말: {g.matchedOn}</p>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
+
+    <SkuPanel {keyword} skus={view.skus} loading={view.skusLoading} onreload={() => view.reloadSkus()} />
+  {/if}
+</article>
+
+<style>
+  .kd {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+    min-width: 0;
+    max-width: 960px;
+    padding-bottom: var(--sp-3);
+  }
+  .sk {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .head {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
+  .lineage {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    color: var(--ink-2);
+    font-size: 13px;
+  }
+  .lineage a {
+    margin-left: auto;
+  }
+  .src {
+    color: var(--ink-3);
+  }
+  h1 {
+    margin: 0;
+    font-size: var(--fs-title);
+    line-height: var(--lh-title);
+    font-weight: 700;
+    word-break: keep-all;
+  }
+  .verdict {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+    align-items: baseline;
+  }
+  .why {
+    color: var(--ink-2);
+    font-size: var(--fs-table);
+  }
+  .wait {
+    color: var(--ink-3);
+    font-weight: 600;
+  }
+  .meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px var(--sp-2);
+    margin: 0;
+    font-size: 13px;
+  }
+  .meta div {
+    display: flex;
+    gap: 6px;
+  }
+  .meta dt {
+    color: var(--ink-3);
+  }
+  .meta dd {
+    margin: 0;
+    font-weight: 600;
+  }
+  .watch {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+  }
+  /* 역할 "선택": ★ 확정됨 = 흰 면 + 검정 2px 테두리 + 700 */
+  .picked {
+    height: var(--control-h);
+    padding: 0 14px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 2px var(--select-line);
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--fs-table);
+    font-weight: 700;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-out-quart);
+  }
+  .picked:hover {
+    background: var(--hover);
+  }
+  .picked:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .block {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
+  .h {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--sp-1);
+  }
+  h2 {
+    margin: 0;
+    font-size: var(--fs-section);
+    line-height: var(--lh-section);
+    font-weight: 600;
+  }
+  .sub,
+  .fine {
+    color: var(--ink-3);
+    font-size: var(--fs-aux);
+  }
+  .fine {
+    margin: 0;
+  }
+  .bad {
+    margin: 0;
+    color: var(--danger);
+    font-size: 13px;
+  }
+  .gate {
+    display: flex;
+    gap: var(--sp-icon);
+    align-items: flex-start;
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--danger-tint);
+    color: var(--danger);
+    font-size: 13px;
+  }
+  .ev {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  .ev thead th {
+    height: 32px;
+    padding: 0 8px;
+    background: var(--head);
+    border-bottom: 1px solid var(--ink);
+    color: var(--ink-2);
+    font-size: var(--fs-aux);
+    font-weight: 600;
+    text-align: left;
+  }
+  .ev tbody th,
+  .ev td {
+    padding: 6px 8px;
+    border-top: var(--line);
+    vertical-align: top;
+    text-align: left;
+  }
+  .ev tbody tr:first-child th,
+  .ev tbody tr:first-child td {
+    border-top: 0;
+  }
+  .ev tbody th {
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .ev tbody tr:hover {
+    background: var(--hover);
+  }
+  .ev tbody tr:hover th {
+    font-weight: 700;
+  }
+  .ev .r {
+    text-align: right;
+    white-space: nowrap;
+  }
+  .raw {
+    display: block;
+  }
+  .from {
+    display: block;
+    color: var(--ink-3);
+    font-size: var(--fs-aux);
+  }
+  .bar {
+    display: inline-block;
+    width: 48px;
+    height: 4px;
+    margin-right: 6px;
+    border-radius: var(--radius-pill);
+    background: var(--rule);
+    vertical-align: middle;
+    overflow: hidden;
+  }
+  .bar span {
+    display: block;
+    height: 100%;
+    background: var(--ink);
+  }
+  .unk {
+    color: var(--ink-3);
+  }
+  .cov {
+    margin: 0;
+    font-size: 13px;
+  }
+  .missing {
+    margin: 0;
+    padding-left: 18px;
+    color: var(--ink-3);
+    font-size: var(--fs-aux);
+  }
+  .gates {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .gates li {
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--warn-tint);
+    color: var(--ink);
+    font-size: 13px;
+  }
+  .gates li.block {
+    background: var(--danger-tint);
+  }
+  .gates p {
+    margin: 0 0 2px;
+  }
+  .gl b {
+    color: var(--warn);
+  }
+  .gates li.block .gl b {
+    color: var(--danger);
+  }
+  .act {
+    font-weight: 600;
+  }
+  .on {
+    color: var(--ink-3);
+    font-size: var(--fs-aux);
+  }
+</style>
