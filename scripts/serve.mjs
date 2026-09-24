@@ -182,7 +182,8 @@ async function ensure() {
     }
   }
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  const base = { ...process.env, KAIBRA_CONFIG_DIR: USER_DATA, KAIBRA_DATA_DIR: DATA_DIR, KAIBRA_PLATFORM: process.platform };
+  // 공개 포트(동업자 로그인 전용, tailscale funnel 이 가리킴)는 기본으로 연다 — 관제 keepalive 가 다시 띄워도 빠지지 않게(2026-09-24 대표님 지시).
+  const base = { KAIBRA_PUBLIC_PORT: "3100", ...process.env, KAIBRA_CONFIG_DIR: USER_DATA, KAIBRA_DATA_DIR: DATA_DIR, KAIBRA_PLATFORM: process.platform };
   delete base.ELECTRON_RUN_AS_NODE;
   const started = [];
   if (startNode) {

@@ -72,8 +72,9 @@ Funnel 과 serve 는 둘 다 127.0.0.1 로 들어와 주소로 못 가른다 —
   `kaibra_worker` 를 로그인한 사람 이름으로 고정한다 — 기존 기록(approvals.log·access_log)이 그대로 "누가"를 남긴다.
 - 주인 포트: 들어온 요청은 전부 주인(작업자 이름 쿠키가 없으면 "대표"). `Tailscale-Funnel-Request` 헤더가 붙은 요청은 403(Funnel 이 이 포트를 잘못 가리킨 사고 방어 — 헤더 이름은 배포 때 실측).
 - 저장소 `<KAIBRA_DATA_DIR>/auth.db`(Rust 소유, 처음 쓸 때 표를 만든다). 비밀번호 argon2id, 세션·요청 토큰은 SHA-256 해시만. 접속 IP 는 X-Forwarded-For 의 마지막 값(Funnel 이 붙인 값).
-- 켜는 순서: ① `KAIBRA_PUBLIC_PORT=3100` 으로 기동(`serve.mjs` 는 환경 변수를 그대로 넘긴다) ② `tailscale funnel --bg --https=443 http://127.0.0.1:3100`
-  ③ **주인 포트(3000)는 절대 funnel 하지 않는다.** 끌 때 `tailscale funnel --https=443 off`.
+- 켜는 순서: ① `serve.mjs` 가 `KAIBRA_PUBLIC_PORT` 기본 3100 으로 기동(환경 변수로 덮어쓸 수 있다) ② `tailscale funnel --bg --https=8443 http://127.0.0.1:3100`
+  (443 은 이 PC 의 다른 서비스(:4600)가 tailnet 전용으로 쓴다 — 친구 링크 = `https://node.tail9d635c.ts.net:8443/v2/login`)
+  ③ **주인 포트(3000)는 절대 funnel 하지 않는다.** 끌 때 `tailscale funnel --https=8443 off`.
 
 ### 새 화면 `/v2`
 
