@@ -3,6 +3,7 @@ import type { MeRes, RecentRes, SessionRes } from "../src/lib/api/contract/sessi
 import type { JobState, StatusRes } from "../src/lib/api/contract/status.ts";
 import type { Fail } from "../src/lib/api/contract/common.ts";
 import { handleSourcing } from "./mock-sourcing.ts";
+import { handleDrafts, mockImage } from "./mock-drafts.ts";
 
 type ServerResponse = Parameters<Connect.SimpleHandleFunction>[1];
 
@@ -15,7 +16,7 @@ type ServerResponse = Parameters<Connect.SimpleHandleFunction>[1];
  *   mock_recent = rows(기본) · empty · fail
  *   mock_log    = ok(기본) · fail(이름은 저장, 기록만 실패)
  *   mock_role   = owner(기본, 주인 포트) · anon(공개 포트 로그인 전 — 로그인 게이트) · partner(동업자 "민수")
- *   mock_sourcing = ok(기본) · nosnapshot · treefail — S2·S3 가짜 응답은 dev/mock-sourcing.ts
+ *   mock_sourcing = ok(기본) · nosnapshot · treefail — S2·S3 가짜 응답은 dev/mock-sourcing.ts · S7·S8 은 dev/mock-drafts.ts
  *   로그인 게이트 시험: mock_role=anon 에서 "민수"/"password1" 로 로그인, 가입 요청은 대기 → /__mock/approve 로 승인.
  * 이름 쿠키는 운영과 같은 kaibra_worker 를 쓴다(화면은 어차피 읽지 못한다 — httpOnly).
  */
@@ -143,6 +144,16 @@ const handle: Connect.NextHandleFunction = async (req, res, next) => {
   }
   if (!url.pathname.startsWith("/api/")) return next();
 
+  if (url.pathname === "/api/img") {
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "image/svg+xml");
+    res.end(mockImage(url.searchParams.get("u") ?? ""));
+    return;
+  }
+  if (url.pathname.startsWith("/api/v2/drafts") || url.pathname === "/api/v2/register/preview") {
+    const hit = handleDrafts(method, url, method === "GET" ? "" : await readBody(req));
+    if (hit) return send(res, hit.status, hit.body);
+  }
   if (url.pathname.startsWith("/api/v2/sourcing/") || url.pathname === "/api/v2/collect") {
     const hit = handleSourcing(method, url, method === "GET" ? "" : await readBody(req), jar);
     if (hit) return send(res, hit.status, hit.body);

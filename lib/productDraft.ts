@@ -48,16 +48,17 @@ export type DraftStatus =
 export interface DraftSection {
   /**
    * hero=대표 문구 · spec=규격 · option=옵션 · shipping=배송 · caution=주의 · seo=검색어 ·
-   * image=상품 사진(body 에 URL 을 줄바꿈으로 나열)
+   * image=상품 사진(body 에 URL 을 줄바꿈으로 나열) ·
+   * highlight=강조 문구(사람이 검수 화면에서 쓴 셀링포인트, 줄마다 1개 — 있으면 option·caution 첫 줄 대신 쓴다)
    */
-  kind: "hero" | "spec" | "option" | "shipping" | "caution" | "seo" | "image";
+  kind: "hero" | "spec" | "option" | "shipping" | "caution" | "seo" | "image" | "highlight";
   heading: string;
   body: string;
   /**
    * 이 문장이 어디서 나왔나. 🔴 **지어낸 문장과 원문에서 온 문장을 구별한다** —
    * 검수 AI 가 "이건 원문 대조 대상"과 "이건 카피라 취향 문제"를 갈라야 하기 때문이다.
    */
-  from: "supply" | "market" | "generated";
+  from: "supply" | "market" | "generated" | "human";
   /**
    * 조각이 지닌 **구조화된 값**. body 는 사람이 읽는 문자열이라 등록에 필요한 구조를 잃는다 —
    * "원산지 · 중국 / 제조 · 데몬하우스" 를 다시 쪼개 파싱하는 것은 취약하다.
@@ -352,6 +353,48 @@ export function listDrafts(db: DatabaseSync, status?: DraftStatus, limit = 50): 
         .all(status, limit) as unknown as Row[])
     : (db.prepare("SELECT * FROM product_draft ORDER BY updated_at DESC LIMIT ?").all(limit) as unknown as Row[]);
   return rows.map(toDraft);
+}
+
+/**
+ * 검수 큐(S7) 목록 — 상태 하나 + 검색어(상품명·키워드·초안 id·상품번호 부분일치). 최근 처리순.
+ * 🔴 limit 을 넘으면 total 로 알린다(목록이 잘렸다는 사실을 숨기지 않는다).
+ */
+export function searchDrafts(
+  db: DatabaseSync,
+  opts: { status: DraftStatus; q?: string | null; limit?: number },
+): { drafts: ProductDraft[]; total: number } {
+  const limit = Math.min(1000, Math.max(1, opts.limit ?? 500));
+  const q = opts.q?.trim() ?? "";
+  const where = q
+    ? "status=? AND (instr(title, ?) > 0 OR instr(keyword, ?) > 0 OR instr(id, ?) > 0 OR instr(supply_no, ?) > 0)"
+    : "status=?";
+  const args = q ? [opts.status, q, q, q, q] : [opts.status];
+  const total = (db.prepare(`SELECT COUNT(*) n FROM product_draft WHERE ${where}`).get(...args) as { n: number }).n;
+  const rows = db
+    .prepare(`SELECT * FROM product_draft WHERE ${where} ORDER BY updated_at DESC, id LIMIT ?`)
+    .all(...args, limit) as unknown as Row[];
+  return { drafts: rows.map(toDraft), total };
+}
+
+/** 상태별 건수 — 없는 상태는 0 */
+export function draftCounts(db: DatabaseSync): Record<DraftStatus, number> {
+  const out: Record<DraftStatus, number> = { draft: 0, ai_reviewed: 0, approved: 0, listed: 0, dropped: 0 };
+  for (const row of db.prepare("SELECT status, COUNT(*) n FROM product_draft GROUP BY status").all() as { status: string; n: number }[]) {
+    if (row.status in out) out[row.status as DraftStatus] = row.n;
+  }
+  return out;
+}
+
+/** 같은 상태 목록(최근 처리순)에서 이 초안의 앞·뒤 — 검수 화면의 이전/다음(J/K) */
+export function draftNeighbors(
+  db: DatabaseSync,
+  id: string,
+  status: DraftStatus,
+): { prev: string | null; next: string | null; index: number; total: number } {
+  const ids = (db.prepare("SELECT id FROM product_draft WHERE status=? ORDER BY updated_at DESC, id").all(status) as { id: string }[]).map((r) => r.id);
+  const at = ids.indexOf(id);
+  if (at < 0) return { prev: null, next: null, index: -1, total: ids.length };
+  return { prev: ids[at - 1] ?? null, next: ids[at + 1] ?? null, index: at, total: ids.length };
 }
 
 /**

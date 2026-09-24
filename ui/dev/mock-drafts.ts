@@ -1,0 +1,297 @@
+import type {
+  DecisionRes,
+  DraftEditRes,
+  DraftListRow,
+  DraftRes,
+  DraftStatus,
+  DraftsRes,
+  PreviewRes,
+  RebuildRes,
+} from "../src/lib/api/contract/drafts.ts";
+import type { DraftEditReq, DraftEvidence, DraftSectionView, PriceBasis, SpecKey } from "../src/lib/api/contract/drafts.ts";
+
+/**
+ * 가짜 S7·S8 응답(dev:mock 전용) — 초안 6건. 판정·편집은 메모리에만 남는다. 사진은 /api/img 가짜(색 네모 SVG).
+ * 🔴 미리보기 HTML 은 흉내다 — 운영은 lib/draftRender.ts renderDraft(쿠팡 전송과 같은 함수). ui 는 루트 lib 를 import 하지 않는다.
+ */
+
+interface ProductDraft {
+  id: string;
+  keyword: string;
+  title: string;
+  supplySource: string;
+  supplyNo: string;
+  supplyUrl: string;
+  supplyCost: number;
+  priceBasis: PriceBasis;
+  price: { low: number; mid: number; high: number; floor: number };
+  marginRate: number | null;
+  evidence: DraftEvidence;
+  sections: (DraftSectionView & { data?: Record<string, string> })[] | null;
+  status: DraftStatus;
+  reviewNotes: string | null;
+  createdAt: string;
+  updatedAt: string;
+  reviewedAt: string | null;
+}
+type DraftSection = NonNullable<ProductDraft["sections"]>[number];
+
+const SPEC_LABEL: Record<SpecKey, string> = { madeIn: "원산지", maker: "제조", modelNo: "모델", brand: "브랜드", material: "재질", color: "색상", size: "크기", weight: "무게", kcCert: "KC", power: "전원" };
+const LABEL_KEY = Object.fromEntries(Object.entries(SPEC_LABEL).map(([k, v]) => [v, k])) as Record<string, SpecKey>;
+const linesOf = (b: string | undefined) => (b ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+const imgSec = (d: ProductDraft, h: string) => (d.sections ?? []).find((s) => s.kind === "image" && s.heading === h);
+
+function draftImagePool(d: ProductDraft) {
+  const hero = linesOf(imgSec(d, "대표이미지")?.body)[0] ?? null;
+  const detail = linesOf(imgSec(d, "상품 사진")?.body);
+  const kept = linesOf(imgSec(d, "상품 사진 (전체)")?.body);
+  return { hero, detail, all: [...new Set([...(kept.length ? kept : detail), ...(hero ? [hero] : [])])] };
+}
+function draftSpecValues(d: ProductDraft): Partial<Record<SpecKey, string>> {
+  const out: Partial<Record<SpecKey, string>> = {};
+  for (const [k, v] of Object.entries((d.sections ?? []).find((s) => s.kind === "spec")?.data ?? {})) if (LABEL_KEY[k]) out[LABEL_KEY[k]] = v;
+  return out;
+}
+const searchTags = (d: ProductDraft) => ((d.sections ?? []).find((s) => s.kind === "seo")?.body ?? "").split(",").map((t) => t.trim()).filter(Boolean);
+
+function renderDraft(d: ProductDraft) {
+  const sec = d.sections ?? [];
+  const pool = draftImagePool(d);
+  const spec = draftSpecValues(d);
+  const summary = sec.find((s) => s.kind === "hero")?.body ?? null;
+  const hl = sec.find((s) => s.kind === "highlight");
+  const highlights = hl ? linesOf(hl.body) : sec.filter((s) => s.kind === "option" || s.kind === "caution").map((s) => linesOf(s.body)[0] ?? "").filter(Boolean);
+  const missing: string[] = [];
+  if (!pool.hero) missing.push("대표이미지 — 쿠팡은 대표이미지 없이 등록되지 않습니다");
+  if (!spec.modelNo) missing.push("모델명 — 쿠팡 필수 항목(흉내 검사)");
+  const rows = Object.entries(spec).map(([k, v]) => `<tr><th style="padding:8px;background:#f7f7f8;border:1px solid #e5e5e7;text-align:left">${SPEC_LABEL[k as SpecKey]}</th><td style="padding:8px;border:1px solid #e5e5e7">${v}</td></tr>`).join("");
+  const html = `<div style="max-width:780px;margin:0 auto;font-family:sans-serif;color:#111"><h2 style="padding:24px 20px 8px">${d.title}</h2>${summary ? `<p style="padding:0 20px">${summary}</p>` : ""}${pool.hero ? `<img src="/api/img?u=${encodeURIComponent(pool.hero)}" style="width:100%">` : ""}${highlights.length ? `<ul style="padding:12px 40px">${highlights.map((h) => `<li>${h}</li>`).join("")}</ul>` : ""}<table style="margin:16px 20px;border-collapse:collapse;width:calc(100% - 40px)">${rows}</table>${pool.detail.map((u) => `<img src="/api/img?u=${encodeURIComponent(u)}" style="width:100%;display:block">`).join("")}<p style="margin:24px 20px;font-size:12px;color:#666">위탁판매 고지 — 흉내 미리보기(dev:mock)</p></div>`;
+  return { html, heroImage: pool.hero, detailImages: pool.detail, spec, summary, highlights, missing, overriddenSpec: [] as string[] };
+}
+
+function applyDraftEdit(d: ProductDraft, e: DraftEditReq): { ok: true; sections: DraftSection[]; changed: string[] } | { ok: false; reason: string } {
+  let sec: DraftSection[] = (d.sections ?? []).map((s) => ({ ...s, data: s.data ? { ...s.data } : undefined }));
+  const changed: string[] = [];
+  if (e.summary !== undefined) {
+    if (e.summary.length > 300) return { ok: false, reason: "요약은 300자 이하여야 합니다" };
+    sec = sec.filter((s) => s.kind !== "hero");
+    if (e.summary.trim()) sec.push({ kind: "hero", heading: d.title, body: e.summary.trim(), from: "human" });
+    changed.push("요약");
+  }
+  if (e.highlights !== undefined) {
+    sec = sec.filter((s) => s.kind !== "highlight");
+    if (e.highlights.length) sec.push({ kind: "highlight", heading: "강조 문구", body: e.highlights.join("\n"), from: "human" });
+    changed.push("강조 문구");
+  }
+  if (e.spec) {
+    const at = sec.findIndex((s) => s.kind === "spec");
+    const data = { ...(sec[at]?.data ?? {}) };
+    for (const [k, v] of Object.entries(e.spec)) {
+      if (v) data[SPEC_LABEL[k as SpecKey]] = v;
+      else delete data[SPEC_LABEL[k as SpecKey]];
+    }
+    const body = Object.entries(data).map(([k, v]) => `${k} · ${v}`).join("\n");
+    if (at >= 0) sec[at] = { ...sec[at]!, data, body, from: "human" };
+    changed.push("사양");
+  }
+  const pool = draftImagePool(d);
+  if (e.images) {
+    if (!e.images.length) return { ok: false, reason: "상세 사진을 한 장 이상 고르십시오" };
+    if (!imgSec(d, "상품 사진 (전체)")) sec.push({ kind: "image", heading: "상품 사진 (전체)", body: pool.detail.join("\n"), from: "supply" });
+    const at = sec.findIndex((s) => s.kind === "image" && s.heading === "상품 사진");
+    if (at >= 0) sec[at] = { ...sec[at]!, body: e.images.join("\n") };
+    changed.push(`상세 사진 ${e.images.length}장`);
+  }
+  if (e.hero) {
+    const at = sec.findIndex((s) => s.kind === "image" && s.heading === "대표이미지");
+    if (at >= 0) sec[at] = { ...sec[at]!, body: e.hero };
+    changed.push("대표이미지");
+  }
+  return { ok: true, sections: sec, changed };
+}
+
+const now = () => new Date().toISOString();
+const ago = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
+const img = (n: string) => `https://cdn.example.com/${n}.jpg`;
+
+function sections(title: string, n: number, opts: { model?: boolean } = {}): DraftSection[] {
+  const data: Record<string, string> = { 원산지: "중국", 제조: "데몬하우스", 재질: "스테인리스 304" };
+  if (opts.model !== false) data["모델"] = `DM-${100 + n}`;
+  return [
+    { kind: "hero", heading: title, body: `${title} — 물이 고이지 않는 구조라 위생적으로 씁니다.`, from: "generated" },
+    { kind: "seo", heading: "검색어", body: "수저통, 스텐수저통, 물빠짐수저통", from: "generated" },
+    { kind: "spec", heading: "상품 정보", body: Object.entries(data).map(([k, v]) => `${k} · ${v}`).join("\n"), from: "supply", data },
+    { kind: "option", heading: "선택 옵션", body: "3가지 색상 중에서 고르실 수 있습니다.", from: "supply" },
+    { kind: "shipping", heading: "배송·반품", body: "배송비 3,000원\n반품 배송비 6,000원", from: "supply" },
+    { kind: "image", heading: "대표이미지", body: img(`main-${n}`), from: "supply" },
+    { kind: "image", heading: "상품 사진", body: [1, 2, 3, 4].map((i) => img(`d${n}-${i}`)).join("\n"), from: "supply" },
+  ];
+}
+
+function make(n: number, title: string, status: DraftStatus, patch: Partial<ProductDraft> = {}): ProductDraft {
+  return {
+    id: `supply:${5000 + n}@2026-09-2${n % 4}`,
+    keyword: ["수저통", "요가매트", "경추베개", "캠핑의자"][n % 4]!,
+    title,
+    supplySource: n % 3 === 0 ? "도매꾹" : "도매매",
+    supplyNo: String(5000 + n),
+    supplyUrl: `https://domeggook.com/${5000 + n}`,
+    supplyCost: 5200 + n * 700,
+    priceBasis: (["confirmed", "band", "pool", "floor"] as const)[n % 4] ?? "band",
+    price: { low: 10900 + n * 800, mid: 11500 + n * 800, high: 12100 + n * 800, floor: 8200 + n * 500 },
+    marginRate: n === 4 ? 0.061 : 0.18 + n * 0.02,
+    evidence: {
+      matched: n % 4 === 0 ? { title: `${title} 동일`, price: 11500 + n * 800, url: "https://search.shopping.naver.com/x", basis: "image", priceEvidence: "sold", reviewCount: 312 } : null,
+      band: n % 4 === 1 ? { low: 10900, median: 12300, high: 13900, sampleN: 9, soldSamples: 6, samples: [{ title: "스텐 수저통 3구 물빠짐", price: 12300 }, { title: "욕실 수저꽂이", price: 10900 }] } : null,
+      competition: { sellerCount: 14 + n, coupangLowest: 11200 + n * 700 },
+      alternatives: n === 1 ? [{ source: "1688", landedCost: 4100, url: "https://detail.1688.com/x" }] : [],
+      quality: null,
+      marketQuality: n % 4 === 0 ? { rating: 4.6, reviewCount: 312 } : null,
+      collectedAt: ago(20 + n),
+    },
+    sections: sections(title, n, { model: n !== 2 }),
+    status,
+    reviewNotes: null,
+    createdAt: ago(30 + n),
+    updatedAt: ago(n),
+    reviewedAt: null,
+    ...patch,
+  };
+}
+
+const drafts: ProductDraft[] = [
+  make(0, "스텐 수저통 3구 물빠짐 걸이형", "ai_reviewed", { reviewNotes: "· [가격] 다시 조회해 대조했고 시세가 그대로입니다" }),
+  make(1, "TPE 요가매트 8mm 양면 논슬립", "ai_reviewed", { reviewNotes: "⚠️ [사진] 공급사 배너가 섞였을 수 있습니다 (3장 → 2장)\n→ 판매가 제안 11,900원~12,900원 · 시세 중앙이 올랐습니다" }),
+  make(2, "메모리폼 경추베개 커버 분리형", "ai_reviewed", { reviewNotes: "🔴 [모델] 모델명이 없습니다 — 쿠팡 필수 항목\n⚠️ [가격] 표본 3건이라 가격 근거가 약합니다\n? 확인 못 함 — 쿠팡 최저가 조회 시간 초과" }),
+  make(3, "로우 캠핑체어 폴딩 경량", "approved", { reviewNotes: "✅ 화면 승인 (2026-09-24 09:10 · 대표)" }),
+  make(4, "라텍스 요가매트 6mm", "dropped", { reviewNotes: "🔴 [마진] 최소마진 미달 6.1%\n⛔ 화면 반려 (2026-09-23 18:02 · 민수) — 마진 미달" }),
+  make(5, "대나무 수저통 원형", "draft"),
+];
+
+const history = new Map<string, { at: string; name: string; action: string; detail: string | null }[]>([
+  [drafts[3]!.id, [{ at: ago(3), name: "대표", action: "승인", detail: null }]],
+  [drafts[4]!.id, [{ at: ago(14), name: "민수", action: "반려", detail: "마진 미달" }]],
+  [drafts[1]!.id, [{ at: ago(1), name: "민수", action: "편집", detail: "요약" }]],
+]);
+
+function lines(notes: string | null) {
+  const out: { level: "block" | "warn" | "note" | "price" | "unknown" | "decision" | "text"; text: string }[] = [];
+  for (const l of (notes ?? "").split("\n").map((x) => x.trim()).filter(Boolean)) {
+    const [mark, level] = ([["🔴", "block"], ["⚠️", "warn"], ["·", "note"], ["→", "price"], ["?", "unknown"], ["✅", "decision"], ["⛔", "decision"], ["↩", "decision"]] as const).find(([m]) => l.startsWith(m)) ?? ["", "text" as const];
+    out.push({ level, text: l.slice(mark.length).trim().replace(/^확인 못 함\s*—\s*/, "") });
+  }
+  return out;
+}
+
+function row(d: ProductDraft): DraftListRow {
+  const l = lines(d.reviewNotes);
+  const h = history.get(d.id)?.[0] ?? null;
+  return {
+    id: d.id, keyword: d.keyword, title: d.title, supplySource: d.supplySource, supplyNo: d.supplyNo, supplyCost: d.supplyCost,
+    price: d.price, marginRate: d.marginRate, priceBasis: d.priceBasis, status: d.status, heroImage: draftImagePool(d).hero,
+    blockers: l.filter((x) => x.level === "block").length, warnings: l.filter((x) => x.level === "warn").length,
+    handled: h ? { name: h.name, at: h.at, action: h.action } : null, createdAt: d.createdAt, updatedAt: d.updatedAt,
+  };
+}
+
+const ordered = (status: DraftStatus) => drafts.filter((d) => d.status === status).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+
+function preview(d: ProductDraft) {
+  const r = renderDraft(d);
+  return { html: r.html, heroImage: r.heroImage, detailImages: r.detailImages, spec: r.spec, summary: r.summary, highlights: r.highlights, missing: r.missing, overriddenSpec: r.overriddenSpec };
+}
+
+function detail(d: ProductDraft): DraftRes {
+  const list = ordered(d.status).map((x) => x.id);
+  const at = list.indexOf(d.id);
+  const pool = draftImagePool(d);
+  const r = renderDraft(d);
+  const hl = (d.sections ?? []).find((s) => s.kind === "highlight");
+  return {
+    ok: true,
+    asOf: now(),
+    draft: {
+      id: d.id, keyword: d.keyword, title: d.title, supplySource: d.supplySource, supplyNo: d.supplyNo, supplyUrl: d.supplyUrl, supplyCost: d.supplyCost,
+      priceBasis: d.priceBasis, price: d.price, marginRate: d.marginRate, status: d.status, createdAt: d.createdAt, updatedAt: d.updatedAt, reviewedAt: d.reviewedAt,
+      evidence: d.evidence, review: lines(d.reviewNotes),
+      sections: (d.sections ?? []).map((s) => ({ kind: s.kind, heading: s.heading, body: s.body, from: s.from })),
+      searchTags: searchTags(d),
+    },
+    preview: preview(d),
+    edit: {
+      summary: (d.sections ?? []).find((s) => s.kind === "hero")?.body ?? null,
+      highlights: hl ? hl.body.split("\n") : r.highlights,
+      spec: draftSpecValues(d), hero: pool.hero, images: pool.detail, pool: pool.all,
+    },
+    handled: history.get(d.id)?.[0] ?? null,
+    history: history.get(d.id) ?? [],
+    neighbors: { prev: list[at - 1] ?? null, next: list[at + 1] ?? null, index: at, total: list.length },
+    registerHref: `/products/new?no=${d.supplyNo}&market=supply&draftId=${encodeURIComponent(d.id)}`,
+  };
+}
+
+const log = (id: string, action: string, detail: string | null) => history.set(id, [{ at: now(), name: "대표", action, detail }, ...(history.get(id) ?? [])]);
+
+/** 가짜 사진 — 주소마다 다른 색 네모 */
+export function mockImage(u: string): string {
+  let h = 0;
+  for (const c of u) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600"><rect width="600" height="600" fill="hsl(${h} 45% 78%)"/><text x="300" y="320" font-size="40" text-anchor="middle" fill="#333">${u.split("/").pop()}</text></svg>`;
+}
+
+export function handleDrafts(method: string, url: URL, body: string): { status: number; body: unknown } | null {
+  const p = url.pathname;
+  if (method === "GET" && p === "/api/v2/drafts") {
+    const status = (url.searchParams.get("status") ?? "ai_reviewed") as DraftStatus;
+    const q = url.searchParams.get("q");
+    const rows = ordered(status).filter((d) => !q || d.title.includes(q) || d.keyword.includes(q) || d.id.includes(q)).map(row);
+    const counts = { draft: 0, ai_reviewed: 0, approved: 0, listed: 0, dropped: 0 };
+    for (const d of drafts) counts[d.status] += 1;
+    const res: DraftsRes = { ok: true, asOf: now(), status, q, counts, rows, total: rows.length, truncated: false, lastRun: { snapshotDate: "2026-09-24", startedAt: ago(5), finishedAt: ago(4.5), note: null } };
+    return { status: 200, body: res };
+  }
+  if (method === "POST" && p === "/api/v2/register/preview") {
+    const b = JSON.parse(body || "{}") as { draftId?: string };
+    const d = drafts.find((x) => x.id === b.draftId);
+    if (!d) return { status: 404, body: { ok: false, reason: "초안을 찾지 못했습니다" } };
+    const r = applyDraftEdit(d, b as DraftEditReq);
+    if (!r.ok) return { status: 400, body: { ok: false, reason: r.reason } };
+    const res: PreviewRes = { ok: true, asOf: now(), preview: preview({ ...d, sections: r.sections }) };
+    return { status: 200, body: res };
+  }
+  const m = /^\/api\/v2\/drafts\/([^/]+)(\/(decision|rebuild))?$/.exec(p);
+  if (!m) return null;
+  const id = decodeURIComponent(m[1] ?? "");
+  const d = drafts.find((x) => x.id === id);
+  if (!d) return { status: 404, body: { ok: false, reason: `초안을 찾지 못했습니다 — ${id}` } };
+  const sub = m[3] ?? "";
+  if (method === "GET" && sub === "") return { status: 200, body: detail(d) };
+  if (method === "PATCH" && sub === "") {
+    if (d.status === "listed" || d.status === "dropped") return { status: 409, body: { ok: false, reason: "등록·접은 초안은 고치지 않습니다" } };
+    const r = applyDraftEdit(d, JSON.parse(body || "{}") as DraftEditReq);
+    if (!r.ok) return { status: 400, body: { ok: false, reason: r.reason } };
+    const reopened = d.status === "approved" && r.changed.length > 0;
+    if (r.changed.length) {
+      d.sections = r.sections;
+      d.updatedAt = now();
+      if (reopened) d.status = "ai_reviewed";
+      log(d.id, "편집", r.changed.join(", "));
+    }
+    const res: DraftEditRes = { ok: true, asOf: now(), id: d.id, status: d.status, changed: r.changed, reopened, logReason: null };
+    return { status: 200, body: res };
+  }
+  if (method === "POST" && sub === "decision") {
+    const b = JSON.parse(body || "{}") as { decision?: string; note?: string };
+    if (d.status === "listed") return { status: 409, body: { ok: false, reason: "이미 등록된 초안입니다" } };
+    d.status = b.decision === "approve" ? "approved" : b.decision === "reject" ? "dropped" : "draft";
+    d.updatedAt = now();
+    log(d.id, b.decision === "approve" ? "승인" : b.decision === "reject" ? "반려" : "다시 열기", b.note || null);
+    const res: DecisionRes = { ok: true, asOf: now(), id: d.id, status: d.status, fileReason: null, logReason: null };
+    return { status: 200, body: res };
+  }
+  if (method === "POST" && sub === "rebuild") {
+    const res: RebuildRes = { ok: true, asOf: now(), id: d.id, status: d.status, note: "사진 4장 · 판독 3항목 · 재검증 경고 1", missing: [], failures: [], logReason: null };
+    return { status: 200, body: res };
+  }
+  return null;
+}

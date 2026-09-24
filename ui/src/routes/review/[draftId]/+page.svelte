@@ -1,0 +1,792 @@
+<script lang="ts">
+  import { untrack } from "svelte";
+  import { goto, invalidate } from "$app/navigation";
+  import { resolve } from "$app/paths";
+  import type { Fail } from "$lib/api/contract/common";
+  import type { Decision, DraftPreview } from "$lib/api/contract/drafts";
+  import { decideDraft, imgSrc, previewDraft, rebuildDraft, saveDraftEdit } from "$lib/api/drafts";
+  import { setPage } from "$lib/shell/pageMeta.svelte";
+  import { formatAsOf } from "$lib/shell/time";
+  import {
+    BASIS_LABEL,
+    LEVEL_LABEL,
+    SPEC_FIELDS,
+    afterDecision,
+    editDiff,
+    evidenceLines,
+    formFrom,
+    pct,
+    statusLabel,
+    toggleImage,
+    won,
+    type EditForm,
+  } from "$lib/review/labels";
+  import Button from "$lib/ui/Button.svelte";
+  import EmptyState from "$lib/ui/EmptyState.svelte";
+  import Icon from "$lib/ui/Icon.svelte";
+  import { onEscape } from "$lib/ui/keys";
+  import type { PageProps } from "./$types";
+
+  /**
+   * S8 검수 — 미리보기(전송 HTML 과 같은 함수) + 검수 열(근거 · AI 재검증 · 판정 · 편집 · 등록).
+   * 판정 뒤에는 같은 상태 목록의 다음 초안으로 간다(S8 완료 조건 ④). J/K = 다음/이전.
+   * 🔴 승인 전 등록 불가 — 등록은 아직 옛 화면(/products/new)이며 그 라우트가 승인 안 된 초안을 거부한다(fail-closed).
+   */
+  let { data }: PageProps = $props();
+
+  const ok = $derived(data.res.ok ? data.res : null);
+  const d = $derived(ok?.draft ?? null);
+  $effect(() => {
+    setPage("검수", ok ? ok.asOf : null, data.res.ok ? "" : data.res.reason);
+  });
+
+  const listHref = $derived(`${resolve("/review")}${d && d.status !== "ai_reviewed" ? `?status=${d.status}` : ""}`);
+  const draftHref = (id: string) => `${resolve("/review")}/${encodeURIComponent(id)}`;
+  const reviewable = $derived(d !== null && (d.status === "ai_reviewed" || d.status === "draft"));
+  const editable = $derived(d !== null && d.status !== "listed" && d.status !== "dropped");
+
+  // ───── 편집 ─────
+  let base = $state<EditForm>({ summary: "", highlights: "", spec: {}, hero: null, images: [] });
+  let form = $state<EditForm>({ summary: "", highlights: "", spec: {}, hero: null, images: [] });
+  $effect(() => {
+    const e = ok?.edit;
+    if (!e) return;
+    untrack(() => {
+      base = formFrom(e);
+      form = formFrom(e);
+      live = null;
+      saveMsg = null;
+    });
+  });
+  const diff = $derived(editDiff(base, form));
+
+  /** 고치는 중 미리보기(#34, 저장 없이) — 입력이 멈추고 0.5초 뒤 */
+  let live = $state<DraftPreview | Fail | null>(null);
+  let liveCtrl: AbortController | null = null;
+  $effect(() => {
+    const change = diff;
+    const id = d?.id;
+    if (!id) return;
+    liveCtrl?.abort();
+    if (change === null) {
+      live = null;
+      return;
+    }
+    const ctrl = new AbortController();
+    liveCtrl = ctrl;
+    const timer = setTimeout(() => {
+      void previewDraft({ draftId: id, ...change }, ctrl.signal).then((res) => {
+        if (!ctrl.signal.aborted) live = res.ok ? res.preview : res;
+      });
+    }, 500);
+    return () => clearTimeout(timer);
+  });
+  const preview = $derived(live && "html" in live ? live : (ok?.preview ?? null));
+  const liveFail = $derived(live && "ok" in live && !live.ok ? live.reason : null);
+
+  let saving = $state(false);
+  let saveMsg = $state<{ bad: boolean; text: string } | null>(null);
+  async function save() {
+    if (!d || !diff) return;
+    saving = true;
+    const res = await saveDraftEdit(d.id, diff);
+    saving = false;
+    if (!res.ok) {
+      saveMsg = { bad: true, text: `저장하지 못했습니다 — ${res.reason}` };
+      return;
+    }
+    await invalidate("app:draft");
+    saveMsg = {
+      bad: res.reopened,
+      text: `${res.changed.join(", ") || "바뀐 것 없음"} 저장${res.reopened ? " · 승인이 풀렸습니다 — 다시 승인하십시오" : ""}${res.logReason ? ` · 기록 실패: ${res.logReason}` : ""}`,
+    };
+  }
+
+  // ───── 판정 ─────
+  let busy = $state<Decision | "rebuild" | null>(null);
+  let actMsg = $state<{ bad: boolean; text: string } | null>(null);
+  let rejecting = $state(false);
+  let rejectNote = $state("");
+  let rejectInput = $state<HTMLInputElement | null>(null);
+
+  async function decide(decision: Decision, note = "") {
+    if (!d || !ok) return;
+    busy = decision;
+    actMsg = null;
+    const res = await decideDraft(d.id, decision, note);
+    busy = null;
+    if (!res.ok) {
+      actMsg = { bad: true, text: res.reason };
+      return;
+    }
+    rejecting = false;
+    rejectNote = "";
+    const next = decision === "reopen" ? null : afterDecision(ok.neighbors);
+    if (next) await goto(draftHref(next));
+    else await invalidate("app:draft");
+    actMsg = { bad: false, text: `${d.title.slice(0, 24)} → ${statusLabel(res.status)}${res.logReason ? ` · 기록 실패: ${res.logReason}` : ""}` };
+  }
+
+  async function rebuild() {
+    if (!d) return;
+    busy = "rebuild";
+    actMsg = null;
+    const res = await rebuildDraft(d.id);
+    busy = null;
+    actMsg = res.ok
+      ? { bad: res.failures.length > 0, text: `다시 읽음 — ${res.note}${res.failures.length ? ` · ${res.failures.join(" | ")}` : ""}` }
+      : { bad: true, text: res.reason };
+    await invalidate("app:draft");
+  }
+
+  function onKey(event: KeyboardEvent) {
+    if (!ok || event.ctrlKey || event.metaKey || event.altKey) return;
+    const t = event.target as HTMLElement | null;
+    if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+    const target = event.key === "j" ? ok.neighbors.next : event.key === "k" ? ok.neighbors.prev : undefined;
+    if (target === undefined) return;
+    event.preventDefault();
+    if (target) void goto(draftHref(target));
+  }
+
+  const srcdoc = (html: string) =>
+    `<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><base target="_blank"><body style="margin:0;background:#fff">${html}</body>`;
+</script>
+
+<svelte:window onkeydown={onKey} />
+
+{#if !data.res.ok}
+  {#if "status" in data.res && data.res.status === 404}
+    <EmptyState kind="needs-setup" title="초안을 찾지 못했습니다" body={data.res.reason} href={resolve("/review")} linkLabel="목록으로" />
+  {:else}
+    <EmptyState kind="fetch-failed" title="초안을 읽지 못했습니다" reason={data.res.reason} onretry={() => void invalidate("app:draft")} />
+  {/if}
+{:else if ok && d}
+  <div class="s8">
+    <div class="nav">
+      <Button kind="quiet" icon="chevron-left" href={listHref}>{statusLabel(d.status)} 목록</Button>
+      <span class="pos num">{ok.neighbors.index >= 0 ? `${ok.neighbors.index + 1} / ${ok.neighbors.total}` : ""}</span>
+      <Button kind="quiet" icon="chevron-left" disabled={!ok.neighbors.prev} href={ok.neighbors.prev ? draftHref(ok.neighbors.prev) : undefined} title="이전 초안 (K)">이전</Button>
+      <Button kind="quiet" iconEnd="chevron-right" disabled={!ok.neighbors.next} href={ok.neighbors.next ? draftHref(ok.neighbors.next) : undefined} title="다음 초안 (J)">다음</Button>
+    </div>
+
+    <div class="grid">
+      <section class="col" aria-label="검수">
+        <header class="head">
+          <p class="meta"><span class="st st-{d.status}">{statusLabel(d.status)}</span> {d.keyword} · {d.supplySource} {d.supplyNo} · 만든 때 {formatAsOf(d.createdAt).text}</p>
+          <h2 class="title">{d.title}</h2>
+          <p class="money"><span class="lbl">마진</span><span class="key num">{pct(d.marginRate)}</span></p>
+          <p class="money-sub">매입 <b class="num">{won(d.supplyCost)}</b> → 판매 <b class="num">{won(d.price.mid)}</b>
+            <span class="range num">({won(d.price.low)}~{won(d.price.high)} · 하한 {won(d.price.floor)})</span></p>
+          <p class="basis">가격 근거 <b>{BASIS_LABEL[d.priceBasis]}</b></p>
+          {#if ok.handled}<p class="handled">마지막 처리 {ok.handled.action} · <b>{ok.handled.name}</b> · {formatAsOf(ok.handled.at).text}</p>{/if}
+        </header>
+
+        <div class="actions" role="group" aria-label="판정">
+          {#if reviewable}
+            <Button kind="primary" icon="check" busy={busy === "approve"} busyLabel="승인 중…" disabled={busy !== null} onclick={() => void decide("approve")}>승인</Button>
+          {/if}
+          {#if d.status === "approved"}
+            <Button kind="primary" href={ok.registerHref} reload iconEnd="outbound">등록 화면에서 올리기</Button>
+          {/if}
+          {#if d.status !== "dropped" && d.status !== "listed"}
+            <Button
+              kind="secondary"
+              disabled={busy !== null}
+              aria-expanded={rejecting}
+              onclick={() => {
+                rejecting = !rejecting;
+                if (rejecting) queueMicrotask(() => rejectInput?.focus());
+              }}>반려</Button>
+          {/if}
+          {#if d.status === "dropped"}
+            <Button kind="secondary" busy={busy === "reopen"} busyLabel="여는 중…" disabled={busy !== null} onclick={() => void decide("reopen")}>다시 열기</Button>
+          {/if}
+          {#if reviewable}
+            <Button kind="quiet" busy={busy === "rebuild"} busyLabel="다시 읽는 중… 수 분" disabled={busy !== null} onclick={() => void rebuild()} title="사진·사양 판독·문장·AI 재검증을 다시 만듭니다(가격·근거는 그대로)">사진·사양 다시 읽기</Button>
+          {/if}
+        </div>
+        {#if rejecting}
+          <form
+            class="reject"
+            onsubmit={(e) => {
+              e.preventDefault();
+              void decide("reject", rejectNote);
+            }}
+            {@attach onEscape(() => (rejecting = false))}
+          >
+            <label for="reject-note">반려 사유 <span class="opt">(비워도 됩니다 · 500자)</span></label>
+            <input id="reject-note" bind:this={rejectInput} bind:value={rejectNote} maxlength="500" placeholder="예: 모델명 불일치 · 시세보다 비쌈" />
+            <div class="reject-actions">
+              <Button kind="primary" type="submit" busy={busy === "reject"} busyLabel="반려 중…">반려 확정</Button>
+              <Button kind="quiet" onclick={() => (rejecting = false)}>취소</Button>
+            </div>
+          </form>
+        {/if}
+        {#if actMsg}<p class="msg" class:bad={actMsg.bad} role="status">{actMsg.text}</p>{/if}
+        {#if d.status === "approved"}<p class="fine">등록은 아직 이전 화면에서 합니다 — 이 초안의 검수본이 그대로 넘어갑니다</p>{/if}
+
+        <section class="block" aria-labelledby="ai-title">
+          <h3 id="ai-title">AI 재검증</h3>
+          {#if d.review.filter((l) => l.level !== "decision").length === 0}
+            <p class="fine">재검증 기록이 없습니다{d.status === "draft" ? " — 아직 AI 재검증 전입니다" : ""}</p>
+          {:else}
+            <ul class="lines">
+              {#each d.review.filter((l) => l.level !== "decision") as l, i (i)}
+                <li class="lv-{l.level}"><span class="lv">{LEVEL_LABEL[l.level]}</span><span>{l.text}</span></li>
+              {/each}
+            </ul>
+          {/if}
+        </section>
+
+        <section class="block" aria-labelledby="ev-title">
+          <h3 id="ev-title">근거 <span class="sub">모은 때 {formatAsOf(d.evidence.collectedAt).text}</span></h3>
+          <ul class="ev">
+            {#each evidenceLines(d.evidence) as line (line)}<li>{line}</li>{/each}
+          </ul>
+          <p class="links">
+            <a href={d.supplyUrl} target="_blank" rel="noopener noreferrer">매입 원문 열기</a>
+            {#if d.evidence.matched?.url}· <a href={d.evidence.matched.url} target="_blank" rel="noopener noreferrer">같은 상품(시장) 열기</a>{/if}
+          </p>
+          {#if d.evidence.band && d.evidence.band.samples.length > 0}
+            <details class="fold">
+              <summary><Icon name="chevron-right" size={16} />시세 표본 {d.evidence.band.samples.length}건</summary>
+              <ul class="samples">
+                {#each d.evidence.band.samples as s, i (i)}<li><span class="num">{won(s.price)}</span> {s.title}</li>{/each}
+              </ul>
+            </details>
+          {/if}
+          {#if d.evidence.alternatives.length > 0}
+            <details class="fold">
+              <summary><Icon name="chevron-right" size={16} />더 싼 매입 후보 {d.evidence.alternatives.length}건(같은 물건인지 미확인)</summary>
+              <ul class="samples">
+                {#each d.evidence.alternatives as a, i (i)}<li><span class="num">{won(a.landedCost)}</span> {a.source} · <a href={a.url} target="_blank" rel="noopener noreferrer">열기</a></li>{/each}
+              </ul>
+            </details>
+          {/if}
+        </section>
+
+        {#if editable}
+          <section class="block edit" aria-labelledby="ed-title">
+            <h3 id="ed-title">편집 <span class="sub">저장하면 이 초안이 곧 전송본입니다</span></h3>
+            {#if d.status === "approved"}<p class="warnline"><Icon name="alert" size={16} />승인된 초안입니다 — 고쳐 저장하면 승인이 풀려 다시 승인해야 합니다</p>{/if}
+            <label class="f">
+              <span>요약 <span class="opt">한 줄 소개 · 300자</span></span>
+              <textarea rows="2" maxlength="300" bind:value={form.summary}></textarea>
+            </label>
+            <label class="f">
+              <span>강조 문구 <span class="opt">줄마다 1개 · 8줄 · 줄당 80자</span></span>
+              <textarea rows="4" bind:value={form.highlights}></textarea>
+            </label>
+            <fieldset class="spec">
+              <legend>사양 <span class="opt">비우면 지웁니다</span></legend>
+              {#each SPEC_FIELDS as f (f.key)}
+                <label class="sf"><span>{f.label}</span><input maxlength="100" bind:value={form.spec[f.key]} /></label>
+              {/each}
+            </fieldset>
+            <fieldset class="pics">
+              <legend>사진 <span class="opt">누른 순서대로 상세에 실립니다 · 대표는 ◎</span></legend>
+              <ul class="pool">
+                {#each ok.edit.pool as url (url)}
+                  {@const at = form.images.indexOf(url)}
+                  <li class:picked={at >= 0}>
+                    <button type="button" class="pic" aria-pressed={at >= 0} onclick={() => (form.images = toggleImage(form.images, url))} title={at >= 0 ? "상세에서 빼기" : "상세에 넣기"}>
+                      <img src={imgSrc(url)} alt="" width="72" height="72" loading="lazy" decoding="async" />
+                      {#if at >= 0}<span class="order num">{at + 1}</span>{/if}
+                    </button>
+                    <button type="button" class="hero" class:on={form.hero === url} aria-pressed={form.hero === url} onclick={() => (form.hero = url)} title="대표이미지로">◎</button>
+                  </li>
+                {/each}
+              </ul>
+            </fieldset>
+            <div class="save">
+              <Button kind="secondary" disabled={!diff || saving} busy={saving} busyLabel="저장 중…" onclick={() => void save()}>편집 저장</Button>
+              {#if diff}
+                <Button kind="quiet" onclick={() => (form = formFrom(ok.edit))}>되돌리기</Button>
+                <span class="fine">저장 전 · 미리보기에는 반영 중</span>
+              {/if}
+            </div>
+            {#if liveFail}<p class="msg bad">{liveFail}</p>{/if}
+            {#if saveMsg}<p class="msg" class:bad={saveMsg.bad} role="status">{saveMsg.text}</p>{/if}
+          </section>
+        {/if}
+
+        {#if d.searchTags.length > 0}
+          <section class="block">
+            <h3>검색태그 <span class="sub">본문에는 싣지 않고 등록 때 태그로 갑니다</span></h3>
+            <p class="tags">{d.searchTags.join(" · ")}</p>
+          </section>
+        {/if}
+
+        {#if ok.history.length > 0}
+          <section class="block">
+            <h3>처리 기록</h3>
+            <ul class="hist">
+              {#each ok.history as h, i (i)}
+                <li><time datetime={h.at}>{formatAsOf(h.at).text}</time> <b>{h.name}</b> {h.action}{h.detail ? ` — ${h.detail}` : ""}</li>
+              {/each}
+            </ul>
+          </section>
+        {/if}
+      </section>
+
+      <section class="pv" aria-label="상세페이지 미리보기">
+        <div class="pv-head">
+          <h3>미리보기 <span class="sub">쿠팡에 보내는 HTML 과 같은 함수로 만듭니다{diff ? " · 저장 전 편집 반영" : ""}</span></h3>
+        </div>
+        {#if preview}
+          {#if preview.missing.length > 0}
+            <ul class="missing" role="status">
+              {#each preview.missing as m (m)}<li><Icon name="alert" size={16} />{m}</li>{/each}
+            </ul>
+          {/if}
+          <iframe title="{d.title} 상세페이지 미리보기" sandbox="allow-popups" srcdoc={srcdoc(preview.html)}></iframe>
+        {/if}
+      </section>
+    </div>
+  </div>
+{/if}
+
+<style>
+  .s8 {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+  .nav {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: -8px;
+  }
+  .pos {
+    margin-left: auto;
+    color: var(--ink-3);
+    font-size: 13px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(360px, 440px);
+    grid-template-areas: "pv col";
+    gap: var(--sp-3);
+    align-items: start;
+  }
+  .col {
+    grid-area: col;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+  .pv {
+    grid-area: pv;
+    position: sticky;
+    top: calc(var(--head-h, var(--topbar-h)) + var(--sp-2));
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+  iframe {
+    width: 100%;
+    max-width: 860px;
+    height: calc(100dvh - var(--head-h, var(--topbar-h)) - 120px);
+    min-height: 420px;
+    border: var(--line-strong);
+    border-radius: var(--radius-md);
+    background: #fff;
+  }
+  .head {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .meta,
+  .basis,
+  .handled {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: 13px;
+  }
+  .st {
+    display: inline-block;
+    margin-right: 4px;
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    border: var(--line-strong);
+    color: var(--ink);
+    font-size: var(--fs-aux);
+    font-weight: 600;
+  }
+  .st-approved {
+    border-color: transparent;
+    background: var(--ok-tint);
+    color: var(--ok);
+  }
+  .st-dropped {
+    border-color: transparent;
+    background: var(--danger-tint);
+    color: var(--danger);
+  }
+  .title {
+    margin: 0;
+    font-size: var(--fs-section);
+    line-height: var(--lh-section);
+    font-weight: 700;
+  }
+  .money {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px var(--sp-1);
+    margin: 4px 0 0;
+  }
+  /* 역할 "핵심 숫자": 화면당 1곳 — 마진율 */
+  .key {
+    color: var(--ink);
+    font-size: 22px;
+    font-weight: 700;
+  }
+  .lbl {
+    color: var(--ink-2);
+    font-size: 13px;
+  }
+  .money-sub {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: 13px;
+  }
+  .range {
+    color: var(--ink-3);
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+  }
+  .reject {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px;
+    border-radius: var(--radius-md);
+    box-shadow: inset 0 0 0 1px var(--rule-strong);
+  }
+  .reject label {
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .reject input,
+  .f textarea,
+  .sf input {
+    width: 100%;
+    min-height: var(--control-h);
+    padding: 6px 10px;
+    border: var(--line-strong);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--fs-table);
+  }
+  .reject input:focus-visible,
+  .f textarea:focus-visible,
+  .sf input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
+  .reject-actions,
+  .save {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+  .opt,
+  .sub,
+  .fine {
+    color: var(--ink-3);
+    font-size: var(--fs-aux);
+    font-weight: 400;
+  }
+  .fine {
+    margin: 0;
+  }
+  .msg {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: 13px;
+  }
+  .msg.bad {
+    color: var(--danger);
+  }
+  .block {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    padding-top: var(--sp-2);
+    border-top: var(--line);
+  }
+  h3 {
+    margin: 0;
+    font-size: 16px;
+    line-height: var(--lh-section);
+    font-weight: 600;
+  }
+  .lines,
+  .ev,
+  .samples,
+  .hist,
+  .missing,
+  .pool {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .lines li {
+    display: grid;
+    grid-template-columns: 72px minmax(0, 1fr);
+    gap: var(--sp-1);
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    font-size: 13px;
+  }
+  .lines li + li {
+    margin-top: 4px;
+  }
+  .lv {
+    font-weight: 700;
+  }
+  .lv-block {
+    background: var(--danger-tint);
+  }
+  .lv-block .lv {
+    color: var(--danger);
+  }
+  .lv-warn {
+    background: var(--warn-tint);
+  }
+  .lv-warn .lv {
+    color: var(--warn);
+  }
+  .lv-note .lv,
+  .lv-unknown .lv,
+  .lv-text .lv {
+    color: var(--ink-3);
+  }
+  .lv-price .lv {
+    color: var(--ink);
+  }
+  .ev li,
+  .samples li,
+  .hist li {
+    padding: 4px 0;
+    border-top: var(--line);
+    font-size: 13px;
+  }
+  .ev li:first-child,
+  .samples li:first-child,
+  .hist li:first-child {
+    border-top: 0;
+  }
+  .links {
+    margin: 0;
+    font-size: 13px;
+  }
+  .fold summary {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-icon);
+    min-height: 36px;
+    padding: 0 8px;
+    border-radius: var(--radius-sm);
+    font-size: 13px;
+    font-weight: 600;
+    list-style: none;
+    cursor: pointer;
+  }
+  .fold summary::-webkit-details-marker {
+    display: none;
+  }
+  .fold summary:hover {
+    background: var(--hover);
+    font-weight: 700;
+  }
+  .fold[open] summary :global(svg) {
+    transform: rotate(90deg);
+  }
+  .warnline {
+    display: flex;
+    gap: var(--sp-icon);
+    align-items: flex-start;
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--warn-tint);
+    color: var(--warn);
+    font-size: 13px;
+  }
+  .f {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .f textarea {
+    resize: vertical;
+    font-weight: 400;
+    line-height: 1.5;
+  }
+  fieldset {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+  legend {
+    margin-bottom: 6px;
+    padding: 0;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .spec {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px var(--sp-1);
+  }
+  .spec legend {
+    grid-column: 1 / -1;
+  }
+  .sf {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: var(--fs-aux);
+    color: var(--ink-2);
+  }
+  .pool {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+  }
+  .pool li {
+    position: relative;
+  }
+  .pic {
+    position: relative;
+    display: block;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    cursor: pointer;
+    opacity: 0.45;
+    transition: opacity var(--dur-fast) var(--ease-out-quart);
+  }
+  .pic img {
+    display: block;
+    width: 72px;
+    height: 72px;
+    border-radius: var(--radius-sm);
+    object-fit: cover;
+  }
+  .pic:hover {
+    opacity: 0.8;
+  }
+  /* 역할 "선택": 고른 사진 = 검정 2px 테두리 */
+  .picked .pic {
+    opacity: 1;
+    box-shadow: 0 0 0 2px var(--select-line);
+  }
+  .pic:focus-visible,
+  .hero:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .order {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    min-width: 18px;
+    padding: 0 4px;
+    border-radius: var(--radius-sm);
+    background: var(--ink);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 700;
+    text-align: center;
+  }
+  .hero {
+    position: absolute;
+    right: 2px;
+    bottom: 2px;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: rgb(255 255 255 / 0.9);
+    color: var(--ink-3);
+    font-size: 13px;
+    line-height: 22px;
+    cursor: pointer;
+  }
+  .hero.on {
+    background: var(--ink);
+    color: #fff;
+  }
+  .tags {
+    margin: 0;
+    font-size: 13px;
+    color: var(--ink-2);
+  }
+  .hist time {
+    color: var(--ink-3);
+  }
+  .missing li {
+    display: flex;
+    gap: var(--sp-icon);
+    align-items: center;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--danger-tint);
+    color: var(--danger);
+    font-size: 13px;
+  }
+  .missing li + li {
+    margin-top: 4px;
+  }
+  @media (max-width: 1099.98px) {
+    .grid {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: "col" "pv";
+    }
+    .pv {
+      position: static;
+    }
+    iframe {
+      height: 70dvh;
+    }
+  }
+  @media (max-width: 767.98px) {
+    /* 폰: 판정 버튼은 화면 아래에 붙인다(C-14) */
+    .s8 {
+      padding-bottom: 72px;
+    }
+    .actions {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: var(--z-sticky);
+      padding: 8px 16px calc(8px + env(safe-area-inset-bottom));
+      background: var(--canvas);
+      border-top: var(--line);
+    }
+    .spec {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

@@ -22,7 +22,7 @@ export interface NavItem {
 export const NAV_ITEMS: readonly NavItem[] = [
   { id: "today", label: "오늘", route: "/", legacy: "/", icon: "today", spa: false, group: "main" },
   { id: "sourcing", label: "소싱", route: "/sourcing", legacy: "/sourcing", icon: "sourcing", spa: true, group: "main" },
-  { id: "review", label: "검수·등록", route: "/review", legacy: "/sourcing/drafts", icon: "review", spa: false, group: "main" },
+  { id: "review", label: "검수·등록", route: "/review", legacy: "/sourcing/drafts", icon: "review", spa: true, group: "main" },
   { id: "products", label: "내 상품", route: "/products", legacy: "/products", icon: "products", spa: false, group: "main" },
   { id: "orders", label: "주문·문의", route: "/orders", legacy: "/orders", icon: "orders", spa: false, group: "main" },
   { id: "results", label: "성과", route: "/results", legacy: "/ops", icon: "results", spa: false, group: "main" },

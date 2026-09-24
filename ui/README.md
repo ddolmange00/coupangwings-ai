@@ -730,3 +730,8 @@ S0·S1·S2/S3·S5·S8·S11·S14·동업자 막힘·390px 화면. 대표님: "확
   `/v2/sourcing/k/:keyword`(판정 근거 · 12개월 추이 · 법무 · SKU 후보 · 조회 깊이 3단 · 상품단위 대조 · ★ 확정/숨기기).
   ≥1440px 는 목록 옆 상세(상세만 따로 스크롤), 좁으면 상세가 목록 자리를 대신한다. 진입은 GET 만(C-4).
   아직 옛 화면: 후보 SKU(S4) · SKU 상세(S5 — S3 표의 행이 옛 상세로 간다) · 기준(S6). 가짜 응답 `dev/mock-sourcing.ts`.
+- S7·S8(검수) — `/v2/review`(상태 탭 5개·건수 · 검색 · 초안 표 한 벌 · 처리자·시각 · 마지막 자동 실행)와
+  `/v2/review/:draftId`(미리보기 = renderDraft · AI 재검증 상태어 · 근거 · 승인/반려(인라인 사유)/다시 열기 · 다시 읽기 ·
+  편집 저장 #32 = 요약·강조 문구(highlight 조각)·사양·사진 고르기 — 승인된 초안을 고치면 승인이 풀린다 · J/K · 판정 뒤 다음 초안).
+  Node 어댑터 #28~#32·#34 = `app/api/v2/drafts/**`·`app/api/v2/register/preview`(`app/api/v2/_lib/drafts.ts`, 편집은 `lib/draftEdit.ts`).
+  등록(#33·#35 — 쿠팡 쓰기)은 아직 옛 화면 `/products/new` 로 넘긴다(승인된 초안만 — create 라우트 fail-closed). 다음 차례.

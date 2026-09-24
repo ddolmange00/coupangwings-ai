@@ -96,7 +96,7 @@
           <span class="src">상위·중위 모름 — 쿠팡 판정·수집 계보 모두 없음</span>
         {/if}
       </p>
-      <h1>{head.keyword}</h1>
+      <h2 class="title">{head.keyword}</h2>
       <!-- 수집 스냅샷에 없어도 직접 검색 저장분이 판정을 가질 수 있다(#12 head 규칙) -->
       {#if ok.collected || head.verdict !== null}
         <div class="verdict">
@@ -145,7 +145,7 @@
     {:else}
       <section class="block" aria-labelledby="ev-title">
         <div class="h">
-          <h2 id="ev-title">판정 근거</h2>
+          <h3 id="ev-title">판정 근거</h3>
           <span class="sub">매입가·마진 숫자는 여기 없습니다 — SKU 행에만</span>
         </div>
         {#if cand}
@@ -194,7 +194,7 @@
       </section>
 
       <section class="block" aria-labelledby="tr-title">
-        <div class="h"><h2 id="tr-title">12개월 추이</h2></div>
+        <div class="h"><h3 id="tr-title">12개월 추이</h3></div>
         <TrendLine series={ok.trend.series} history={ok.trend.history} />
         {#if ok.trend.series === null}
           <p class="fine">{ok.missing.find((m) => m.field === "trendSeries")?.reason ?? "12개월 추이 저장분이 없습니다"}</p>
@@ -203,7 +203,7 @@
     {/if}
 
     <section class="block" aria-labelledby="lg-title">
-      <div class="h"><h2 id="lg-title">법무 판정</h2></div>
+      <div class="h"><h3 id="lg-title">법무 판정</h3></div>
       {#if ok.legal.reason}
         <p class="bad">규칙표를 읽지 못했습니다 — {ok.legal.reason}</p>
       {:else if ok.legal.hits.length === 0}
@@ -259,7 +259,7 @@
   .src {
     color: var(--ink-3);
   }
-  h1 {
+  .title {
     margin: 0;
     font-size: var(--fs-title);
     line-height: var(--lh-title);
@@ -336,7 +336,7 @@
     align-items: baseline;
     gap: var(--sp-1);
   }
-  h2 {
+  h3 {
     margin: 0;
     font-size: var(--fs-section);
     line-height: var(--lh-section);

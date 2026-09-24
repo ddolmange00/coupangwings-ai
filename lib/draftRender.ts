@@ -47,8 +47,8 @@ export interface DraftOverride {
 
 /** 조각의 구조 값(data)을 쿠팡 ProductSpec 자리에 놓는다. 이름이 다르면 extra 로 간다. */
 /** extra 는 자유 사양 자리라 여기 매핑 대상이 아니다(타입도 문자열이 아니다). */
-type SpecTextKey = Exclude<keyof ProductSpec, "extra">;
-const SPEC_MAP: Record<string, SpecTextKey> = {
+export type SpecTextKey = Exclude<keyof ProductSpec, "extra">;
+export const SPEC_MAP: Record<string, SpecTextKey> = {
   원산지: "madeIn",
   제조: "maker",
   모델: "modelNo",
@@ -66,7 +66,7 @@ const SPEC_MAP: Record<string, SpecTextKey> = {
 const META_LABELS = new Set(["분류", "출처"]);
 
 /** 덮어쓴 칸을 사람이 읽는 이름으로 기록하기 위한 역매핑 */
-const SPEC_LABEL = Object.fromEntries(
+export const SPEC_LABEL = Object.fromEntries(
   Object.entries(SPEC_MAP).map(([label, key]) => [key, label]),
 ) as Record<SpecTextKey, string>;
 
@@ -125,11 +125,14 @@ export function renderDraft(draft: ProductDraft, override?: DraftOverride | null
   const draftSummary = sections.find((x) => x.kind === "hero")?.body ?? null;
   const summary = override?.summary?.trim() || draftSummary;
 
-  // 옵션·배송·주의 조각을 셀링포인트로 올린다 — 사실이라 지어낸 것이 아니다.
-  const draftHighlights = sections
-    .filter((x) => x.kind === "option" || x.kind === "caution")
-    .map((x) => x.body.split("\n")[0])
-    .filter(Boolean);
+  // 사람이 검수 화면에서 쓴 강조 문구(highlight 조각)가 있으면 그것, 없으면 옵션·주의 조각의 첫 줄 — 사실이라 지어낸 것이 아니다.
+  const edited = sections.find((x) => x.kind === "highlight");
+  const draftHighlights = edited
+    ? edited.body.split("\n").map((l) => l.trim()).filter(Boolean)
+    : sections
+        .filter((x) => x.kind === "option" || x.kind === "caution")
+        .map((x) => x.body.split("\n")[0])
+        .filter(Boolean);
   const givenHighlights = (override?.highlights ?? []).map((h) => h.trim()).filter(Boolean);
   const highlights = givenHighlights.length ? givenHighlights : draftHighlights;
 

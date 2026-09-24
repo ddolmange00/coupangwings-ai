@@ -151,7 +151,7 @@
 
 <section class="sku" aria-labelledby="sku-title">
   <div class="h">
-    <h2 id="sku-title">SKU 후보</h2>
+    <h3 id="sku-title">SKU 후보</h3>
     {#if ok && lookedUp}<span class="sub">{ok.rows.length}개 · 판정 → 마진율 순</span>{/if}
   </div>
 
@@ -253,7 +253,7 @@
     align-items: baseline;
     gap: var(--sp-1);
   }
-  h2 {
+  h3 {
     margin: 0;
     font-size: var(--fs-section);
     line-height: var(--lh-section);

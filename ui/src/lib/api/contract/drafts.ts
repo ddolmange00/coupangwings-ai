@@ -1,0 +1,237 @@
+/**
+ * S7 검수 큐 · S8 검수 — Node 어댑터(`app/api/v2/drafts/**` · `app/api/v2/register/preview`)가 답한다.
+ *   #28 GET   /api/v2/drafts?status=&q=               초안 목록 + 상태별 건수 + 마지막 자동 실행
+ *   #29 GET   /api/v2/drafts/{id}                     초안 한 건 + 미리보기(전송 HTML 과 같은 함수) + 앞뒤 초안
+ *   #30 POST  /api/v2/drafts/{id}/decision            승인 · 반려 · 다시 열기
+ *   #31 POST  /api/v2/drafts/{id}/rebuild             사진·사양 다시 읽기(수 분 — 끝난 뒤 응답)
+ *   #32 PATCH /api/v2/drafts/{id}                     편집 저장(요약 · 강조 문구 · 사양 · 사진 고르기) — C-5 신설
+ *   #34 POST  /api/v2/register/preview                편집 중 미리보기(저장 없이 계산만) — C-6 서버 1곳
+ *
+ * 🔴 미리보기 = 전송 HTML: #29·#34 모두 lib/draftRender.ts renderDraft 한 함수로 만든다(쿠팡 등록 #35 도 같은 함수).
+ * 🔴 GET(#28·#29)은 읽기 전용 DB — 부작용 0. 쓰기(#30~#32)는 쿠키 이름을 처리자로 access_log 1줄(logReason).
+ * 🔴 AI 재검증 줄은 이모지 대신 상태어(level)로 싣는다(S8 "상태어로").
+ * 원본 타입: lib/productDraft.ts(ProductDraft·DraftEvidence) · lib/detailPage.ts(ProductSpec) — 바뀌면 여기와 app/api/v2/_lib/drafts.ts 를 같이 고친다.
+ */
+import type { Res } from "./common";
+
+/** lib/productDraft.ts DraftStatus — 화면 말: 검수 전 · 사람이 볼 차례 · 승인됨 · 등록됨 · 접음 */
+export type DraftStatus = "draft" | "ai_reviewed" | "approved" | "listed" | "dropped";
+
+/** 가격 근거 — 강한 순. confirmed 같은 상품 · band 동종 시세 밴드 · pool 키워드 표본(약함) · floor 하한만(가장 약함) */
+export type PriceBasis = "confirmed" | "band" | "pool" | "floor";
+
+/** 마지막 처리 — access_log 의 그 초안 마지막 줄. action 은 화면 말(승인·반려·다시 열기·편집·다시 읽기 …) */
+export interface Handled {
+  name: string;
+  at: string;
+  action: string;
+}
+
+/** review_notes 한 줄. block=차단 · warn=경고 · note=참고 · price=판매가 제안 · unknown=확인 못 함 · decision=사람 판정 기록 · text=그 밖 */
+export interface ReviewLine {
+  level: "block" | "warn" | "note" | "price" | "unknown" | "decision" | "text";
+  text: string;
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// #28
+// ─────────────────────────────────────────────────────────────────────────
+
+export interface DraftListRow {
+  id: string;
+  keyword: string;
+  title: string;
+  /** 도매매 · 도매꾹 · 해외 소스 이름 */
+  supplySource: string;
+  supplyNo: string;
+  /** 매입가(배송비 부담분 포함) */
+  supplyCost: number;
+  price: { low: number; mid: number; high: number; floor: number };
+  /** 0~1. 모르면 null */
+  marginRate: number | null;
+  priceBasis: PriceBasis;
+  status: DraftStatus;
+  /** 대표 사진 원본 URL(화면은 #36 /api/img 로 줄여 받는다). 없으면 null */
+  heroImage: string | null;
+  /** AI 재검증 차단·경고 줄 수 */
+  blockers: number;
+  warnings: number;
+  handled: Handled | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LastRun {
+  snapshotDate: string;
+  startedAt: string;
+  finishedAt: string | null;
+  /** 실패·중단 사유(없으면 null) */
+  note: string | null;
+}
+
+/** status 가 없으면 ai_reviewed(사람이 볼 차례). 한 번에 최대 500행(total·truncated 로 잘림을 알린다) */
+export type DraftsRes = Res<{
+  status: DraftStatus;
+  q: string | null;
+  counts: Record<DraftStatus, number>;
+  rows: DraftListRow[];
+  total: number;
+  truncated: boolean;
+  lastRun: LastRun | null;
+}>;
+
+// ─────────────────────────────────────────────────────────────────────────
+// #29
+// ─────────────────────────────────────────────────────────────────────────
+
+/** 쿠팡 사양 칸(lib/detailPage.ts ProductSpec 의 글자 칸) */
+export type SpecKey = "brand" | "modelNo" | "kcCert" | "material" | "color" | "power" | "size" | "weight" | "madeIn" | "maker";
+
+/** lib/productDraft.ts DraftEvidence 복사 */
+export interface DraftEvidence {
+  matched: {
+    title: string;
+    price: number;
+    url: string | null;
+    basis: "image" | "title";
+    priceEvidence: "sold" | "listed" | "unknown";
+    reviewCount: number | null;
+  } | null;
+  band: { low: number; median: number; high: number; sampleN: number; soldSamples: number; samples: { title: string; price: number }[] } | null;
+  competition: { sellerCount: number; coupangLowest: number | null } | null;
+  alternatives: { source: string; landedCost: number; url: string }[];
+  quality: { rating: number | null; reviewCount: number | null } | null;
+  marketQuality: { rating: number | null; reviewCount: number | null } | null;
+  collectedAt: string;
+}
+
+export interface DraftSectionView {
+  kind: "hero" | "spec" | "option" | "shipping" | "caution" | "seo" | "image" | "highlight";
+  heading: string;
+  body: string;
+  /** supply·market = 원문 사실 · generated = AI 문장 · human = 사람 수정 */
+  from: "supply" | "market" | "generated" | "human";
+}
+
+/** renderDraft 결과(전송 HTML 과 같은 함수) */
+export interface DraftPreview {
+  html: string;
+  heroImage: string | null;
+  detailImages: string[];
+  spec: Partial<Record<SpecKey, string>> & { extra?: Record<string, string> };
+  summary: string | null;
+  highlights: string[];
+  /** 렌더에 필요한데 없는 것 — 등록 불가 사유 */
+  missing: string[];
+  overriddenSpec: string[];
+}
+
+export interface DraftDetail {
+  id: string;
+  keyword: string;
+  title: string;
+  supplySource: string;
+  supplyNo: string;
+  supplyUrl: string;
+  supplyCost: number;
+  priceBasis: PriceBasis;
+  price: { low: number; mid: number; high: number; floor: number };
+  marginRate: number | null;
+  status: DraftStatus;
+  createdAt: string;
+  updatedAt: string;
+  reviewedAt: string | null;
+  evidence: DraftEvidence;
+  review: ReviewLine[];
+  sections: DraftSectionView[];
+  /** 검색태그(seo 조각) — 상세페이지 본문에는 싣지 않는다 */
+  searchTags: string[];
+}
+
+/** 편집 칸의 지금 값 — 사진은 고를 수 있는 전체(pool)와 지금 고른 것 */
+export interface DraftEditState {
+  summary: string | null;
+  highlights: string[];
+  spec: Partial<Record<SpecKey, string>>;
+  hero: string | null;
+  images: string[];
+  pool: string[];
+}
+
+export interface HistoryRow {
+  at: string;
+  name: string;
+  action: string;
+  detail: string | null;
+}
+
+export type DraftRes = Res<{
+  draft: DraftDetail;
+  preview: DraftPreview;
+  edit: DraftEditState;
+  handled: Handled | null;
+  /** 이 초안의 access_log(최근 20, 새것 먼저) */
+  history: HistoryRow[];
+  /** 같은 상태 목록(최근 처리순)에서 앞·뒤 — index -1 이면 목록 밖 */
+  neighbors: { prev: string | null; next: string | null; index: number; total: number };
+  /** 등록 화면(아직 옛 화면 /products/new) — 승인됨일 때만 쓴다 */
+  registerHref: string;
+}>;
+
+// ─────────────────────────────────────────────────────────────────────────
+// #30 · #31 · #32 · #34
+// ─────────────────────────────────────────────────────────────────────────
+
+export type Decision = "approve" | "reject" | "reopen";
+
+export interface DecisionReq {
+  decision: Decision;
+  /** 500자까지. 반려 사유는 비워도 된다("사유 없음"으로 남는다) */
+  note?: string;
+}
+
+/** 등록됨(listed)은 바꾸지 않는다 409 · 없는 초안 404 */
+export type DecisionRes = Res<{
+  id: string;
+  status: DraftStatus;
+  /** 승인대기 폴더 md 반영 실패 사유(파일이 없으면 null — 만들지 않는다) */
+  fileReason: string | null;
+  logReason: string | null;
+}>;
+
+/** 사람이 손댄 초안(approved·listed·dropped)은 다시 만들지 않는다 409 */
+export type RebuildRes = Res<{
+  id: string;
+  status: DraftStatus | null;
+  note: string;
+  missing: string[];
+  failures: string[];
+  logReason: string | null;
+}>;
+
+/** 안 보낸 칸은 그대로, 빈 값은 지운다. 사진은 edit.pool 안에서만 */
+export interface DraftEditReq {
+  summary?: string;
+  highlights?: string[];
+  spec?: Partial<Record<SpecKey, string>>;
+  images?: string[];
+  hero?: string;
+}
+
+/**
+ * 등록됨·접음은 고치지 않는다 409. 승인됨을 고치면 **승인이 풀려** 사람이 볼 차례(ai_reviewed)로 돌아간다(reopened=true) —
+ * 승인한 내용과 나갈 내용이 달라지지 않게.
+ */
+export type DraftEditRes = Res<{
+  id: string;
+  status: DraftStatus;
+  changed: string[];
+  reopened: boolean;
+  logReason: string | null;
+}>;
+
+export interface PreviewReq extends DraftEditReq {
+  draftId: string;
+}
+
+export type PreviewRes = Res<{ preview: DraftPreview }>;

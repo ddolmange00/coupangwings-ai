@@ -1,0 +1,155 @@
+import type { ProductSpec } from "./detailPage.ts";
+import { SPEC_LABEL, SPEC_MAP, type SpecTextKey } from "./draftRender.ts";
+import type { DraftSection, ProductDraft } from "./productDraft.ts";
+
+/**
+ * 검수 화면(S8)에서 사람이 고친 것을 **초안 조각에** 되돌려 쓴다(ui/README.md C-5 · A-7 #32).
+ *
+ * 🔴 고친 것은 조각에 남는다 — 새로고침·다음 날 자동 검수·등록(renderDraft)이 모두 같은 조각을 읽는다.
+ *    "검수한 것이 나간다"가 편집 뒤에도 성립하려면 편집본이 곧 초안이어야 한다.
+ * 🔴 사진은 초안이 가진 목록 **안에서만** 고른다(사용권이 확인된 공급사 원본만 — draftCopy imageReusable).
+ *    처음 고를 때 원래 목록을 "상품 사진 (전체)" 조각에 보관해, 뺀 사진을 다시 넣을 수 있게 한다.
+ * 🔴 빈 값은 "지운다"는 뜻이다(요약·강조 문구·사양 칸). 안 보낸 칸은 건드리지 않는다.
+ */
+
+export const SUMMARY_MAX = 300;
+export const HIGHLIGHT_MAX = 8;
+export const HIGHLIGHT_LEN = 80;
+export const SPEC_VALUE_MAX = 100;
+export const ALL_IMAGES_HEADING = "상품 사진 (전체)";
+
+export interface DraftEdit {
+  summary?: string | null;
+  highlights?: string[] | null;
+  spec?: Partial<Record<SpecTextKey, string>> | null;
+  /** 상세 사진 — 순서 그대로. 초안 사진 목록 안에서만 */
+  images?: string[] | null;
+  /** 대표이미지 — 초안 사진(대표·상세) 안에서만 */
+  hero?: string | null;
+}
+
+export type EditResult =
+  | { ok: true; sections: DraftSection[]; changed: string[] }
+  | { ok: false; reason: string };
+
+const lines = (body: string) => body.split("\n").map((l) => l.trim()).filter(Boolean);
+
+function imageSection(sections: DraftSection[], heading: string): DraftSection | undefined {
+  return sections.find((s) => s.kind === "image" && s.heading === heading);
+}
+
+/** 이 초안이 고를 수 있는 사진 전부 — 보관본이 있으면 그것, 없으면 지금 상세 사진 + 대표이미지 */
+export function draftImagePool(draft: ProductDraft): { hero: string | null; detail: string[]; all: string[] } {
+  const sections = draft.sections ?? [];
+  const hero = lines(imageSection(sections, "대표이미지")?.body ?? "")[0] ?? null;
+  const detail = lines(imageSection(sections, "상품 사진")?.body ?? "");
+  const kept = lines(imageSection(sections, ALL_IMAGES_HEADING)?.body ?? "");
+  const all = [...new Set([...(kept.length ? kept : detail), ...(hero ? [hero] : [])])];
+  return { hero, detail, all };
+}
+
+/** 사양 조각의 값(쿠팡 사양 칸 이름으로) — 편집 칸의 시작값 */
+export function draftSpecValues(draft: ProductDraft): Partial<Record<SpecTextKey, string>> {
+  const data = (draft.sections ?? []).find((s) => s.kind === "spec")?.data ?? {};
+  const out: Partial<Record<SpecTextKey, string>> = {};
+  for (const [label, value] of Object.entries(data)) {
+    const key = SPEC_MAP[label];
+    if (key) out[key] = value;
+  }
+  return out;
+}
+
+export function applyDraftEdit(draft: ProductDraft, edit: DraftEdit): EditResult {
+  let sections: DraftSection[] = (draft.sections ?? []).map((s) => ({ ...s, data: s.data ? { ...s.data } : undefined }));
+  const changed: string[] = [];
+
+  // ── 요약(hero 조각) ──
+  if (edit.summary !== undefined && edit.summary !== null) {
+    const text = edit.summary.replace(/\s+/g, " ").trim();
+    if ([...text].length > SUMMARY_MAX) return { ok: false, reason: `요약은 ${SUMMARY_MAX}자 이하여야 합니다 — 지금 ${[...text].length}자` };
+    const at = sections.findIndex((s) => s.kind === "hero");
+    const before = at >= 0 ? sections[at]!.body : "";
+    if (text !== before) {
+      if (!text) sections = sections.filter((s) => s.kind !== "hero");
+      else if (at >= 0) sections[at] = { ...sections[at]!, body: text, from: "human" };
+      else sections.push({ kind: "hero", heading: draft.title, body: text, from: "human" });
+      changed.push("요약");
+    }
+  }
+
+  // ── 강조 문구(highlight 조각) ──
+  if (edit.highlights !== undefined && edit.highlights !== null) {
+    const list = edit.highlights.map((h) => String(h).replace(/\s+/g, " ").trim()).filter(Boolean);
+    if (list.length > HIGHLIGHT_MAX) return { ok: false, reason: `강조 문구는 ${HIGHLIGHT_MAX}줄까지입니다 — 지금 ${list.length}줄` };
+    const long = list.find((h) => [...h].length > HIGHLIGHT_LEN);
+    if (long) return { ok: false, reason: `강조 문구 한 줄은 ${HIGHLIGHT_LEN}자 이하여야 합니다 — "${long.slice(0, 20)}…"` };
+    const before = sections.find((s) => s.kind === "highlight")?.body ?? "";
+    const body = list.join("\n");
+    if (body !== before) {
+      sections = sections.filter((s) => s.kind !== "highlight");
+      if (body) sections.push({ kind: "highlight", heading: "강조 문구", body, from: "human" });
+      changed.push("강조 문구");
+    }
+  }
+
+  // ── 사양(spec 조각 data + body) ──
+  if (edit.spec) {
+    const at = sections.findIndex((s) => s.kind === "spec");
+    const data: Record<string, string> = at >= 0 ? { ...(sections[at]!.data ?? {}) } : {};
+    const touched: string[] = [];
+    for (const [key, raw] of Object.entries(edit.spec) as [SpecTextKey, string | undefined][]) {
+      const label = SPEC_LABEL[key];
+      if (!label || raw === undefined) continue;
+      const value = String(raw).replace(/\s+/g, " ").trim();
+      if ([...value].length > SPEC_VALUE_MAX) return { ok: false, reason: `사양 ${label} 은(는) ${SPEC_VALUE_MAX}자 이하여야 합니다` };
+      if ((data[label] ?? "") === value) continue;
+      if (value) data[label] = value;
+      else delete data[label];
+      touched.push(label);
+    }
+    if (touched.length) {
+      const body = Object.entries(data).map(([k, v]) => `${k} · ${v}`).join("\n");
+      if (at >= 0) sections[at] = { ...sections[at]!, body, data, from: "human" };
+      else sections.push({ kind: "spec", heading: "상품 정보", body, from: "human", data });
+      if (!body) sections = sections.filter((s) => s.kind !== "spec");
+      changed.push(`사양(${touched.join("·")})`);
+    }
+  }
+
+  // ── 사진 고르기 ──
+  const pool = draftImagePool(draft);
+  if (edit.images !== undefined && edit.images !== null) {
+    const chosen = [...new Set(edit.images.map((u) => String(u).trim()).filter(Boolean))];
+    if (chosen.length === 0) return { ok: false, reason: "상세 사진을 한 장 이상 고르십시오 — 글만 있는 상세페이지는 팔리지 않습니다" };
+    const outside = chosen.filter((u) => !pool.all.includes(u));
+    if (outside.length) return { ok: false, reason: `초안에 없는 사진은 넣을 수 없습니다(사용권 미확인) — ${outside.length}장` };
+    if (chosen.join("\n") !== pool.detail.join("\n")) {
+      if (!imageSection(sections, ALL_IMAGES_HEADING)) {
+        sections.push({ kind: "image", heading: ALL_IMAGES_HEADING, body: pool.detail.join("\n"), from: "supply" });
+      }
+      const at = sections.findIndex((s) => s.kind === "image" && s.heading === "상품 사진");
+      if (at >= 0) sections[at] = { ...sections[at]!, body: chosen.join("\n") };
+      else sections.push({ kind: "image", heading: "상품 사진", body: chosen.join("\n"), from: "supply" });
+      changed.push(`상세 사진 ${chosen.length}장`);
+    }
+  }
+  if (edit.hero !== undefined && edit.hero !== null) {
+    const hero = edit.hero.trim();
+    if (!pool.all.includes(hero)) return { ok: false, reason: "대표이미지는 초안 사진 안에서만 고릅니다" };
+    if (hero !== pool.hero) {
+      const at = sections.findIndex((s) => s.kind === "image" && s.heading === "대표이미지");
+      if (at >= 0) sections[at] = { ...sections[at]!, body: hero };
+      else sections.push({ kind: "image", heading: "대표이미지", body: hero, from: "supply" });
+      changed.push("대표이미지");
+    }
+  }
+
+  return { ok: true, sections, changed };
+}
+
+/** 편집 칸의 뜻 — 쿠팡 사양 칸 → 화면 말(SPEC_LABEL 그대로) */
+export const SPEC_FIELDS: readonly { key: SpecTextKey; label: string }[] = (Object.entries(SPEC_LABEL) as [SpecTextKey, string][]).map(
+  ([key, label]) => ({ key, label }),
+);
+
+export type { ProductSpec };

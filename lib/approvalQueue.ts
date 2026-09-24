@@ -133,7 +133,7 @@ export function draftMarkdown(draft: ProductDraft): string {
   const text = sections.filter((s) => s.kind !== "image");
   if (text.length === 0) lines.push("(조각 없음)");
   for (const s of text) {
-    lines.push(`### ${s.kind} · ${s.heading} (${s.from === "generated" ? "AI 문장" : "원문 사실"})`);
+    lines.push(`### ${s.kind} · ${s.heading} (${s.from === "generated" ? "AI 문장" : s.from === "human" ? "사람 수정" : "원문 사실"})`);
     lines.push(s.body);
   }
   const images = sections.filter((s) => s.kind === "image");
