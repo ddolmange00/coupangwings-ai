@@ -20,7 +20,7 @@ export interface NavItem {
 }
 
 export const NAV_ITEMS: readonly NavItem[] = [
-  { id: "today", label: "오늘", route: "/", legacy: "/", icon: "today", spa: false, group: "main" },
+  { id: "today", label: "오늘", route: "/", legacy: "/", icon: "today", spa: true, group: "main" },
   { id: "sourcing", label: "소싱", route: "/sourcing", legacy: "/sourcing", icon: "sourcing", spa: true, group: "main" },
   { id: "review", label: "검수·등록", route: "/review", legacy: "/sourcing/drafts", icon: "review", spa: true, group: "main" },
   { id: "products", label: "내 상품", route: "/products", legacy: "/products", icon: "products", spa: false, group: "main" },
