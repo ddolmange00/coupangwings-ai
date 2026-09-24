@@ -734,4 +734,7 @@ S0·S1·S2/S3·S5·S8·S11·S14·동업자 막힘·390px 화면. 대표님: "확
   `/v2/review/:draftId`(미리보기 = renderDraft · AI 재검증 상태어 · 근거 · 승인/반려(인라인 사유)/다시 열기 · 다시 읽기 ·
   편집 저장 #32 = 요약·강조 문구(highlight 조각)·사양·사진 고르기 — 승인된 초안을 고치면 승인이 풀린다 · J/K · 판정 뒤 다음 초안).
   Node 어댑터 #28~#32·#34 = `app/api/v2/drafts/**`·`app/api/v2/register/preview`(`app/api/v2/_lib/drafts.ts`, 편집은 `lib/draftEdit.ts`).
-  등록(#33·#35 — 쿠팡 쓰기)은 아직 옛 화면 `/products/new` 로 넘긴다(승인된 초안만 — create 라우트 fail-closed). 다음 차례.
+  등록(#33·#35) — 승인된 초안에서 [등록 정보 불러오기](외부 조회) → 카테고리·필수옵션·고시·인증·원산지·판매가 → 등록 게이트 9항목 →
+  [쿠팡에 등록] 인라인 2단 확인(임시저장 / 승인요청까지). 서버는 옛 `app/api/products/{prepare,create}` 라우트를 **그대로** 불러
+  게이트·장부(approvals.log·감시·원가)를 한 벌로 유지하고, 성공하면 초안을 등록됨(listed)으로 바꾼다(옛 경로는 이것을 안 했다).
+  거절은 ok:true + created:false(사유 원문·막힌 칸·보낸 본문).

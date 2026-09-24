@@ -1,0 +1,335 @@
+<script lang="ts">
+  import type { CallFail } from "../api/client";
+  import type { RegisterPrepareRes, RegisterRes } from "../api/contract/drafts";
+  import { prepareRegister, registerDraft } from "../api/drafts";
+  import Button from "../ui/Button.svelte";
+  import Icon from "../ui/Icon.svelte";
+  import InlineConfirm from "../ui/InlineConfirm.svelte";
+  import { NOT_REQUIRED, canRegister, formFromPrepare, registerGate, type RegisterForm } from "./register";
+  import { pct, won } from "./labels";
+
+  /**
+   * S8 등록 단계(승인된 초안만) — [등록 정보 불러오기](#33, 외부 조회) → 카테고리·필수옵션·고시·인증·원산지·판매가 → 게이트 → [쿠팡에 등록](#35).
+   * 🔴 쿠팡 쓰기는 인라인 2단 확인. 서버(옛 create 라우트)가 게이트를 다시 본다 — 여기 통과는 보장이 아니다.
+   * 등록되면 onregistered 로 화면이 초안을 다시 읽는다(등록됨).
+   */
+  let { draftId, legacyHref, onregistered }: { draftId: string; legacyHref: string; onregistered: (summary: string) => Promise<void> } = $props();
+
+  let prep = $state<RegisterPrepareRes | CallFail | null>(null);
+  let loading = $state(false);
+  let form = $state<RegisterForm | null>(null);
+  let result = $state<RegisterRes | CallFail | null>(null);
+  let showPayload = $state(false);
+
+  const p = $derived(prep?.ok ? prep.prepare : null);
+  const gate = $derived(p && form ? registerGate(p, form) : []);
+  const ready = $derived(gate.length > 0 && canRegister(gate));
+
+  async function load(category: string | null) {
+    loading = true;
+    result = null;
+    prep = await prepareRegister(draftId, category);
+    loading = false;
+    if (prep.ok) {
+      const keep = form;
+      form = formFromPrepare(prep.prepare);
+      // 다시 불러와도 사람이 채운 값은 지킨다(카테고리 바꿔 재수집할 때)
+      if (keep) form = { ...form, sellPrice: keep.sellPrice, spec: { ...form.spec, ...keep.spec }, requestApproval: keep.requestApproval };
+    }
+  }
+
+  async function register(): Promise<string | null> {
+    if (!p || !form) return "등록 정보가 없습니다";
+    const f = form;
+    result = await registerDraft({
+      draftId,
+      categoryCode: Number(f.category),
+      sellPrice: f.sellPrice,
+      spec: f.spec,
+      attributes: (p.meta?.mandatoryAttributes ?? []).map((a) => ({ attributeTypeName: a.name, attributeValueName: f.attrs[a.name] ?? "" })),
+      certificationType: f.certType,
+      noticeGroup: f.noticeGroup,
+      requestApproval: f.requestApproval,
+    });
+    if (!result.ok) return result.reason;
+    if (!result.created) return `등록되지 않았습니다 — ${result.reason}`;
+    const warns = [result.listingWarning, result.costWarning, ...result.notes, result.logReason && `기록 실패 — ${result.logReason}`].filter(Boolean);
+    await onregistered(
+      `쿠팡 등록됨 · 상품ID ${result.sellerProductId ?? "미확인"} · ${result.requested ? "승인요청까지 — 승인되면 판매 노출" : "임시저장"}${warns.length ? ` · ${warns.join(" · ")}` : ""}`,
+    );
+    return null;
+  }
+</script>
+
+<section class="reg" aria-labelledby="reg-title">
+  <h3 id="reg-title">쿠팡 등록 <span class="sub">승인된 초안 · 검수본이 그대로 올라갑니다</span></h3>
+
+  {#if !p}
+    <p class="fine">도매 재고·이미지 사용권과 쿠팡 카테고리·고시·필수옵션을 불러옵니다(외부 조회 · 쓰기 없음).</p>
+    <div class="row">
+      <Button kind="primary" busy={loading} busyLabel="불러오는 중…" onclick={() => void load(null)}>등록 정보 불러오기</Button>
+      <Button kind="quiet" href={legacyHref} reload iconEnd="outbound">이전 등록 화면</Button>
+    </div>
+    {#if prep && !prep.ok}<p class="bad" role="alert">등록 정보를 불러오지 못했습니다 — {prep.reason}</p>{/if}
+  {:else if form}
+    {@const f = form}
+    <div class="grid">
+      <label class="f wide">
+        <span>카테고리 코드 {#if p.predictedCategory}<span class="opt">추천: {p.predictedCategory.name} ({p.predictedCategory.id})</span>{/if}</span>
+        <span class="inline">
+          <input inputmode="numeric" bind:value={f.category} />
+          <Button kind="secondary" busy={loading} busyLabel="불러오는 중…" disabled={f.category.trim() === (p.categoryCode ?? "")} onclick={() => void load(f.category.trim())}>이 카테고리로 다시 불러오기</Button>
+        </span>
+      </label>
+      <label class="f">
+        <span>판매가(원) <span class="opt">초안 권장 {won(p.sellPrice)}</span></span>
+        <input type="number" min="1" step="10" bind:value={f.sellPrice} />
+      </label>
+      <label class="f">
+        <span>상품정보고시</span>
+        <select bind:value={f.noticeGroup}>
+          {#each p.meta?.noticeGroups ?? [] as g (g)}<option value={g}>{g}</option>{/each}
+        </select>
+      </label>
+      <label class="f">
+        <span>모델명 <span class="opt">필수</span></span>
+        <input bind:value={f.spec.modelNo} maxlength="100" />
+      </label>
+      <label class="f">
+        <span>원산지 <span class="opt">필수</span></span>
+        <input bind:value={f.spec.madeIn} maxlength="100" />
+      </label>
+      <label class="f">
+        <span>인증 유형</span>
+        <select bind:value={f.certType}>
+          <option value={NOT_REQUIRED}>인증대상 아님</option>
+          {#each p.meta?.certifications ?? [] as c (c.value)}<option value={c.value}>{c.label}</option>{/each}
+        </select>
+      </label>
+      <label class="f">
+        <span>KC 인증번호</span>
+        <input bind:value={f.spec.kcCert} maxlength="100" />
+      </label>
+      {#each p.meta?.mandatoryAttributes.filter((a) => a.name !== "모델명/품번") ?? [] as a (a.name)}
+        <label class="f">
+          <span>{a.name} <span class="opt">필수 구매옵션{a.hint ? ` · ${a.hint}` : ""}</span></span>
+          <input bind:value={f.attrs[a.name]} maxlength="100" />
+        </label>
+      {/each}
+    </div>
+    {#if p.margin}
+      <p class="fine">초안 권장가 기준 마진 {won(p.margin.margin)} · {pct(p.margin.marginRate)} · 손익분기 {won(p.margin.breakEvenPrice)}</p>
+    {/if}
+
+    <ul class="gate" aria-label="등록 게이트">
+      {#each gate as g (g.id)}
+        <li class:no={!g.ok} class:warn={g.ok && g.warn}>
+          <span class="mark">{g.ok ? (g.warn ? "확인" : "통과") : "막힘"}</span>
+          <b>{g.label}</b>
+          <span class="why">{g.why}</span>
+        </li>
+      {/each}
+    </ul>
+    {#if p.blockers.length > 0}
+      <ul class="blockers" aria-label="서버가 본 차단 사유">
+        {#each p.blockers as b (b)}<li><Icon name="alert" size={16} />{b}</li>{/each}
+      </ul>
+    {/if}
+
+    <fieldset class="mode">
+      <legend>보내는 방식</legend>
+      <label><input type="radio" name="mode" checked={!f.requestApproval} onchange={() => (f.requestApproval = false)} /> 임시저장 <span class="opt">쿠팡 Wing 에서 확인 뒤 승인요청</span></label>
+      <label><input type="radio" name="mode" checked={f.requestApproval} onchange={() => (f.requestApproval = true)} /> 승인요청까지 <span class="opt">승인되면 바로 판매 노출</span></label>
+    </fieldset>
+
+    <InlineConfirm
+      kind="primary"
+      label="쿠팡에 등록"
+      confirmLabel="등록 확정"
+      busyLabel="쿠팡에 보내는 중…"
+      disabled={!ready}
+      message={`${f.requestApproval ? "승인요청까지 보냅니다 — 승인되면 실제 판매에 노출됩니다" : "임시저장으로 보냅니다"}. 판매가 ${won(f.sellPrice)} · 되돌리려면 쿠팡 Wing 에서 삭제해야 합니다.`}
+      onconfirm={register}
+    />
+    {#if !ready}<p class="fine">막힌 항목을 채우면 등록할 수 있습니다</p>{/if}
+
+    {#if result?.ok && !result.created}
+      <div class="rejected" role="alert">
+        <p><b>등록되지 않았습니다</b>{result.field ? ` · 막힌 칸 ${result.field}` : ""} — {result.reason}</p>
+        {#if result.missing.length}<p>비었음: {result.missing.join(", ")}</p>{/if}
+        {#if result.payload}
+          <Button kind="quiet" onclick={() => (showPayload = !showPayload)}>{showPayload ? "보낸 본문 접기" : "보낸 본문 보기"}</Button>
+          {#if showPayload}<pre>{JSON.stringify(result.payload, null, 2)}</pre>{/if}
+        {/if}
+      </div>
+    {/if}
+  {/if}
+</section>
+
+<style>
+  .reg {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    padding-top: var(--sp-2);
+    border-top: var(--line);
+  }
+  h3 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .sub,
+  .opt,
+  .fine {
+    color: var(--ink-3);
+    font-size: var(--fs-aux);
+    font-weight: 400;
+  }
+  .fine {
+    margin: 0;
+  }
+  .bad {
+    margin: 0;
+    color: var(--danger);
+    font-size: 13px;
+  }
+  .row,
+  .inline {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+    align-items: center;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--sp-1);
+  }
+  .f {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 13px;
+    font-weight: 600;
+    min-width: 0;
+  }
+  .f.wide {
+    grid-column: 1 / -1;
+  }
+  .inline input {
+    flex: 1 1 120px;
+  }
+  input:not([type="radio"]),
+  select {
+    min-height: var(--control-h);
+    padding: 4px 10px;
+    border: var(--line-strong);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--fs-table);
+    font-weight: 400;
+  }
+  input:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
+  .gate,
+  .blockers {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 13px;
+  }
+  .gate li {
+    display: grid;
+    grid-template-columns: 40px 96px minmax(0, 1fr);
+    gap: var(--sp-1);
+    padding: 5px 8px;
+    border-top: var(--line);
+  }
+  .gate li:first-child {
+    border-top: 0;
+  }
+  .mark {
+    color: var(--ok);
+    font-weight: 700;
+  }
+  .gate li.no {
+    background: var(--danger-tint);
+  }
+  .gate li.no .mark {
+    color: var(--danger);
+  }
+  .gate li.warn .mark {
+    color: var(--warn);
+  }
+  .why {
+    color: var(--ink-2);
+  }
+  .blockers li {
+    display: flex;
+    gap: var(--sp-icon);
+    align-items: flex-start;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--warn-tint);
+    color: var(--warn);
+  }
+  .blockers li + li {
+    margin-top: 4px;
+  }
+  .mode {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px var(--sp-2);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    font-size: 13px;
+  }
+  .mode legend {
+    margin-bottom: 4px;
+    padding: 0;
+    font-weight: 600;
+  }
+  .mode label {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+    min-height: 32px;
+  }
+  .rejected {
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    font-size: 13px;
+  }
+  .rejected p {
+    margin: 0 0 4px;
+    display: flex;
+    gap: var(--sp-icon);
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .rejected {
+    background: var(--danger-tint);
+    color: var(--danger);
+  }
+  pre {
+    max-height: 320px;
+    overflow: auto;
+    margin: 4px 0 0;
+    padding: 8px;
+    background: var(--surface);
+    color: var(--ink);
+    font-size: 11px;
+  }
+  @media (max-width: 767.98px) {
+    .grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

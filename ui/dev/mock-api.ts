@@ -150,7 +150,7 @@ const handle: Connect.NextHandleFunction = async (req, res, next) => {
     res.end(mockImage(url.searchParams.get("u") ?? ""));
     return;
   }
-  if (url.pathname.startsWith("/api/v2/drafts") || url.pathname === "/api/v2/register/preview") {
+  if (url.pathname.startsWith("/api/v2/drafts") || url.pathname.startsWith("/api/v2/register")) {
     const hit = handleDrafts(method, url, method === "GET" ? "" : await readBody(req));
     if (hit) return send(res, hit.status, hit.body);
   }

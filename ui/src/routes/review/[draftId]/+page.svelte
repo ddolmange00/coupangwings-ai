@@ -3,7 +3,8 @@
   import { goto, invalidate } from "$app/navigation";
   import { resolve } from "$app/paths";
   import type { Fail } from "$lib/api/contract/common";
-  import type { Decision, DraftPreview } from "$lib/api/contract/drafts";
+  import type { Decision, DraftPreview, DraftRes } from "$lib/api/contract/drafts";
+  type DraftOk = Extract<DraftRes, { ok: true }>;
   import { decideDraft, imgSrc, previewDraft, rebuildDraft, saveDraftEdit } from "$lib/api/drafts";
   import { setPage } from "$lib/shell/pageMeta.svelte";
   import { formatAsOf } from "$lib/shell/time";
@@ -23,6 +24,7 @@
   } from "$lib/review/labels";
   import Button from "$lib/ui/Button.svelte";
   import EmptyState from "$lib/ui/EmptyState.svelte";
+  import RegisterPanel from "$lib/review/RegisterPanel.svelte";
   import Icon from "$lib/ui/Icon.svelte";
   import { onEscape } from "$lib/ui/keys";
   import type { PageProps } from "./$types";
@@ -155,6 +157,51 @@
 
 <svelte:window onkeydown={onKey} />
 
+{#snippet editor(o: DraftOk)}
+          <section class="block edit" aria-labelledby="ed-title">
+            <h3 id="ed-title">편집 <span class="sub">저장하면 이 초안이 곧 전송본입니다</span></h3>
+            <label class="f">
+              <span>요약 <span class="opt">한 줄 소개 · 300자</span></span>
+              <textarea rows="2" maxlength="300" bind:value={form.summary}></textarea>
+            </label>
+            <label class="f">
+              <span>강조 문구 <span class="opt">줄마다 1개 · 8줄 · 줄당 80자</span></span>
+              <textarea rows="4" bind:value={form.highlights}></textarea>
+            </label>
+            <fieldset class="spec">
+              <legend>사양 <span class="opt">비우면 지웁니다</span></legend>
+              {#each SPEC_FIELDS as f (f.key)}
+                <label class="sf"><span>{f.label}</span><input maxlength="100" bind:value={form.spec[f.key]} /></label>
+              {/each}
+            </fieldset>
+            <fieldset class="pics">
+              <legend>사진 <span class="opt">누른 순서대로 상세에 실립니다 · 대표는 ◎</span></legend>
+              <ul class="pool">
+                {#each o.edit.pool as url (url)}
+                  {@const at = form.images.indexOf(url)}
+                  <li class:picked={at >= 0}>
+                    <button type="button" class="pic" aria-pressed={at >= 0} onclick={() => (form.images = toggleImage(form.images, url))} title={at >= 0 ? "상세에서 빼기" : "상세에 넣기"}>
+                      <img src={imgSrc(url)} alt="" width="72" height="72" loading="lazy" decoding="async" />
+                      {#if at >= 0}<span class="order num">{at + 1}</span>{/if}
+                    </button>
+                    <button type="button" class="hero" class:on={form.hero === url} aria-pressed={form.hero === url} onclick={() => (form.hero = url)} title="대표이미지로">◎</button>
+                  </li>
+                {/each}
+              </ul>
+            </fieldset>
+            <div class="save">
+              <Button kind="secondary" disabled={!diff || saving} busy={saving} busyLabel="저장 중…" onclick={() => void save()}>편집 저장</Button>
+              {#if diff}
+                <Button kind="quiet" onclick={() => (form = formFrom(o.edit))}>되돌리기</Button>
+                <span class="fine">저장 전 · 미리보기에는 반영 중</span>
+              {/if}
+            </div>
+            {#if liveFail}<p class="msg bad">{liveFail}</p>{/if}
+            {#if saveMsg}<p class="msg" class:bad={saveMsg.bad} role="status">{saveMsg.text}</p>{/if}
+          </section>
+{/snippet}
+
+
 {#if !data.res.ok}
   {#if "status" in data.res && data.res.status === 404}
     <EmptyState kind="needs-setup" title="초안을 찾지 못했습니다" body={data.res.reason} href={resolve("/review")} linkLabel="목록으로" />
@@ -185,9 +232,6 @@
         <div class="actions" role="group" aria-label="판정">
           {#if reviewable}
             <Button kind="primary" icon="check" busy={busy === "approve"} busyLabel="승인 중…" disabled={busy !== null} onclick={() => void decide("approve")}>승인</Button>
-          {/if}
-          {#if d.status === "approved"}
-            <Button kind="primary" href={ok.registerHref} reload iconEnd="outbound">등록 화면에서 올리기</Button>
           {/if}
           {#if d.status !== "dropped" && d.status !== "listed"}
             <Button
@@ -224,7 +268,16 @@
           </form>
         {/if}
         {#if actMsg}<p class="msg" class:bad={actMsg.bad} role="status">{actMsg.text}</p>{/if}
-        {#if d.status === "approved"}<p class="fine">등록은 아직 이전 화면에서 합니다 — 이 초안의 검수본이 그대로 넘어갑니다</p>{/if}
+        {#if d.status === "approved"}
+          <RegisterPanel
+            draftId={d.id}
+            legacyHref={ok.registerHref}
+            onregistered={async (summary) => {
+              actMsg = { bad: false, text: summary };
+              await invalidate("app:draft");
+            }}
+          />
+        {/if}
 
         <section class="block" aria-labelledby="ai-title">
           <h3 id="ai-title">AI 재검증</h3>
@@ -266,49 +319,13 @@
           {/if}
         </section>
 
-        {#if editable}
-          <section class="block edit" aria-labelledby="ed-title">
-            <h3 id="ed-title">편집 <span class="sub">저장하면 이 초안이 곧 전송본입니다</span></h3>
-            {#if d.status === "approved"}<p class="warnline"><Icon name="alert" size={16} />승인된 초안입니다 — 고쳐 저장하면 승인이 풀려 다시 승인해야 합니다</p>{/if}
-            <label class="f">
-              <span>요약 <span class="opt">한 줄 소개 · 300자</span></span>
-              <textarea rows="2" maxlength="300" bind:value={form.summary}></textarea>
-            </label>
-            <label class="f">
-              <span>강조 문구 <span class="opt">줄마다 1개 · 8줄 · 줄당 80자</span></span>
-              <textarea rows="4" bind:value={form.highlights}></textarea>
-            </label>
-            <fieldset class="spec">
-              <legend>사양 <span class="opt">비우면 지웁니다</span></legend>
-              {#each SPEC_FIELDS as f (f.key)}
-                <label class="sf"><span>{f.label}</span><input maxlength="100" bind:value={form.spec[f.key]} /></label>
-              {/each}
-            </fieldset>
-            <fieldset class="pics">
-              <legend>사진 <span class="opt">누른 순서대로 상세에 실립니다 · 대표는 ◎</span></legend>
-              <ul class="pool">
-                {#each ok.edit.pool as url (url)}
-                  {@const at = form.images.indexOf(url)}
-                  <li class:picked={at >= 0}>
-                    <button type="button" class="pic" aria-pressed={at >= 0} onclick={() => (form.images = toggleImage(form.images, url))} title={at >= 0 ? "상세에서 빼기" : "상세에 넣기"}>
-                      <img src={imgSrc(url)} alt="" width="72" height="72" loading="lazy" decoding="async" />
-                      {#if at >= 0}<span class="order num">{at + 1}</span>{/if}
-                    </button>
-                    <button type="button" class="hero" class:on={form.hero === url} aria-pressed={form.hero === url} onclick={() => (form.hero = url)} title="대표이미지로">◎</button>
-                  </li>
-                {/each}
-              </ul>
-            </fieldset>
-            <div class="save">
-              <Button kind="secondary" disabled={!diff || saving} busy={saving} busyLabel="저장 중…" onclick={() => void save()}>편집 저장</Button>
-              {#if diff}
-                <Button kind="quiet" onclick={() => (form = formFrom(ok.edit))}>되돌리기</Button>
-                <span class="fine">저장 전 · 미리보기에는 반영 중</span>
-              {/if}
-            </div>
-            {#if liveFail}<p class="msg bad">{liveFail}</p>{/if}
-            {#if saveMsg}<p class="msg" class:bad={saveMsg.bad} role="status">{saveMsg.text}</p>{/if}
-          </section>
+        {#if editable && d.status === "approved"}
+          <details class="fold block">
+            <summary><Icon name="chevron-right" size={16} />편집 — 승인된 초안이라 고쳐 저장하면 승인이 풀립니다</summary>
+            {@render editor(ok)}
+          </details>
+        {:else if editable}
+          {@render editor(ok)}
         {/if}
 
         {#if d.searchTags.length > 0}

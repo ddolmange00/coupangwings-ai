@@ -7,6 +7,8 @@ import type {
   DraftsRes,
   PreviewRes,
   RebuildRes,
+  RegisterPrepareRes,
+  RegisterRes,
 } from "../src/lib/api/contract/drafts.ts";
 import type { DraftEditReq, DraftEvidence, DraftSectionView, PriceBasis, SpecKey } from "../src/lib/api/contract/drafts.ts";
 
@@ -257,6 +259,46 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
     const r = applyDraftEdit(d, b as DraftEditReq);
     if (!r.ok) return { status: 400, body: { ok: false, reason: r.reason } };
     const res: PreviewRes = { ok: true, asOf: now(), preview: preview({ ...d, sections: r.sections }) };
+    return { status: 200, body: res };
+  }
+  if (method === "GET" && p === "/api/v2/register/prepare") {
+    const d = drafts.find((x) => x.id === url.searchParams.get("draftId"));
+    if (!d) return { status: 404, body: { ok: false, reason: "초안을 찾지 못했습니다" } };
+    const category = url.searchParams.get("category") || "78797";
+    const pool = draftImagePool(d);
+    const res: RegisterPrepareRes = {
+      ok: true,
+      asOf: now(),
+      prepare: {
+        draftId: d.id, no: d.supplyNo, market: d.supplySource === "도매꾹" ? "dome" : "supply", title: d.title,
+        categoryCode: category, predictedCategory: { id: "78797", name: "캠핑의자" }, categoryPredictionError: null,
+        source: { costPrice: d.supplyCost, shippingFee: 3000, shippingBearer: "P", inventory: 42, apiModel: "", imageReusable: true, heroImage: pool.hero ?? "", categoryPath: ["스포츠/레저", "캠핑"] },
+        spec: draftSpecValues(d),
+        meta: {
+          mandatoryAttributes: [{ name: "모델명/품번", hint: null }, { name: "색상", hint: "EXPOSED" }, { name: "수량", hint: "단위 개" }],
+          noticeGroups: ["스포츠용품", "기타 재화"],
+          certifications: [{ value: "KC_SAFE", label: "안전확인 · OPTIONAL" }],
+        },
+        margin: { margin: 2100, marginRate: d.marginRate ?? 0, grade: "B", breakEvenPrice: d.price.floor },
+        sellPrice: d.price.mid,
+        blockers: [],
+      },
+    };
+    return { status: 200, body: res };
+  }
+  if (method === "POST" && p === "/api/v2/register") {
+    const b = JSON.parse(body || "{}") as { draftId?: string; sellPrice?: number; requestApproval?: boolean; spec?: { madeIn?: string } };
+    const d = drafts.find((x) => x.id === b.draftId);
+    if (!d) return { status: 404, body: { ok: false, reason: "초안을 찾지 못했습니다" } };
+    if (d.status !== "approved") return { status: 409, body: { ok: false, reason: `승인된 초안만 등록합니다 — 지금 '${d.status}'` } };
+    if ((b.sellPrice ?? 0) < 1000) {
+      const res: RegisterRes = { ok: true, asOf: now(), created: false, reason: "쿠팡 400 — 판매가가 너무 낮습니다(흉내)", field: "sellPrice", missing: [], payload: { sellPrice: b.sellPrice }, httpStatus: 502 };
+      return { status: 200, body: res };
+    }
+    d.status = "listed";
+    d.updatedAt = now();
+    log(d.id, "쿠팡 등록", `상품ID 15000${d.supplyNo} · ${b.requestApproval ? "승인요청" : "임시저장"}`);
+    const res: RegisterRes = { ok: true, asOf: now(), created: true, sellerProductId: `15000${d.supplyNo}`, requested: Boolean(b.requestApproval), note: "임시저장됐습니다(흉내)", notes: ["고시 3개 항목이 '상세페이지 참조'로 전송됨 — Wing에서 보완 권장"], listingWarning: null, costWarning: null, draftStatus: "listed", logReason: null };
     return { status: 200, body: res };
   }
   const m = /^\/api\/v2\/drafts\/([^/]+)(\/(decision|rebuild))?$/.exec(p);

@@ -32,3 +32,35 @@ test("근거 줄 — 같은 상품·밴드가 없으면 그렇다고 말한다",
   assert.match(lines[0] ?? "", /못 찾음/);
   assert.equal(lines[1], "판매처 3곳");
 });
+
+import type { RegisterPrepare } from "../src/lib/api/contract/drafts.ts";
+import { canRegister, formFromPrepare, registerGate } from "../src/lib/review/register.ts";
+
+const prep: RegisterPrepare = {
+  draftId: "d", no: "1", market: "supply", title: "t", categoryCode: "100", predictedCategory: { id: "100", name: "의자" }, categoryPredictionError: null,
+  source: { costPrice: 5000, shippingFee: 3000, shippingBearer: "P", inventory: 5, apiModel: "", imageReusable: true, heroImage: "h", categoryPath: [] },
+  spec: { modelNo: "K-1", madeIn: "중국", color: "검정" },
+  meta: { mandatoryAttributes: [{ name: "모델명/품번", hint: null }, { name: "색상", hint: null }, { name: "수량", hint: null }], noticeGroups: ["기타"], certifications: [{ value: "KC", label: "KC" }] },
+  margin: null, sellPrice: 12000, blockers: [],
+};
+
+test("등록 게이트 — 필수옵션은 라벨이 같은 사양만 미리 채우고, 빈 것은 막는다", () => {
+  const f = formFromPrepare(prep);
+  assert.deepEqual(f.attrs, { "모델명/품번": "K-1", 색상: "검정" });
+  const g = registerGate(prep, f);
+  assert.equal(canRegister(g), false);
+  assert.match(g.find((i) => i.id === "attributes")?.why ?? "", /수량/);
+  assert.equal(canRegister(registerGate(prep, { ...f, attrs: { ...f.attrs, 수량: "1" } })), true);
+});
+
+test("등록 게이트 — 인증·원산지·카테고리 변경·재고", () => {
+  const f = { ...formFromPrepare(prep), attrs: { 색상: "검정", 수량: "1" } };
+  const failed = (form: typeof f, p = prep) => registerGate(p, form).filter((i) => !i.ok).map((i) => i.id);
+  assert.deepEqual(failed({ ...f, spec: { ...f.spec, kcCert: "상세페이지 참조" } }), ["cert"]);
+  assert.deepEqual(failed({ ...f, spec: { ...f.spec, kcCert: "R-R-123" } }), ["cert"], "번호만 있고 유형이 없으면 허위 '인증대상 아님'");
+  assert.deepEqual(failed({ ...f, certType: "KC", spec: { ...f.spec, kcCert: "R-R-123" } }), []);
+  assert.deepEqual(failed({ ...f, spec: { ...f.spec, madeIn: "" } }), ["madeIn"]);
+  assert.deepEqual(failed({ ...f, category: "200" }), ["category"], "카테고리를 바꾸면 다시 불러와야 한다");
+  assert.deepEqual(failed(f, { ...prep, source: { ...prep.source, inventory: 0 } }), ["inventory"]);
+  assert.equal(registerGate(prep, f).find((i) => i.id === "cert")?.warn, true, "인증 항목이 있는 카테고리는 확인 표시");
+});

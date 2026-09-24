@@ -29,7 +29,8 @@ const ACTION_LABEL: Record<string, string> = {
   "draft-reopen": "다시 열기",
   "draft-edit": "편집",
   "draft-rebuild": "다시 읽기",
-  register: "등록",
+  register: "쿠팡 등록",
+  "register-fail": "등록 실패",
 };
 export const actionLabel = (action: string) => ACTION_LABEL[action] ?? action;
 
@@ -49,6 +50,7 @@ export function reviewLines(notes: string | null): ReviewLine[] {
     else if (line.startsWith("✅")) out.push({ level: "decision", text: strip("✅") });
     else if (line.startsWith("⛔")) out.push({ level: "decision", text: strip("⛔") });
     else if (line.startsWith("↩")) out.push({ level: "decision", text: strip("↩") });
+    else if (line.startsWith("📦")) out.push({ level: "decision", text: strip("📦") });
     else out.push({ level: "text", text: line });
   }
   return out;

@@ -235,3 +235,93 @@ export interface PreviewReq extends DraftEditReq {
 }
 
 export type PreviewRes = Res<{ preview: DraftPreview }>;
+
+// ─────────────────────────────────────────────────────────────────────────
+// #33 · #35 등록(승인된 초안만)
+// ─────────────────────────────────────────────────────────────────────────
+
+/**
+ * #33 GET /api/v2/register/prepare?draftId=&category= — app/api/products/prepare/route.ts 를 **그대로** 부른 결과를 이 모양으로.
+ * 외부 호출: 도매꾹 상세·이미지 · 쿠팡 카테고리 추천(category 가 없을 때) · 쿠팡 카테고리 메타. 쓰기 0.
+ * 🔴 초안이 재료다 — 사양·사진·문장은 초안(#32 편집 반영)에서, 비전은 돌리지 않는다.
+ */
+export interface RegisterPrepare {
+  draftId: string;
+  no: string;
+  market: "supply" | "dome";
+  title: string;
+  /** 이 응답의 메타가 어느 카테고리 기준인가 — 등록에 그대로 쓴다. 바꾸면 다시 불러야 한다 */
+  categoryCode: string | null;
+  predictedCategory: { id: string; name: string } | null;
+  categoryPredictionError: string | null;
+  source: {
+    costPrice: number;
+    shippingFee: number;
+    shippingBearer: string;
+    inventory: number;
+    apiModel: string;
+    imageReusable: boolean;
+    heroImage: string;
+    categoryPath: string[];
+  };
+  /** 초안에서 온 사양(등록 화면에서 덮을 수 있다 — 덮은 칸은 등록 결과 notes 에 남는다) */
+  spec: Partial<Record<SpecKey, string>>;
+  meta: {
+    mandatoryAttributes: { name: string; hint: string | null }[];
+    noticeGroups: string[];
+    /** 인증 유형 — NOT_REQUIRED 는 빼고 싣는다(비워 두면 "인증대상 아님") */
+    certifications: { value: string; label: string }[];
+  } | null;
+  /** 초안 권장가 기준 마진(lib/margin.ts calcMargin) */
+  margin: { margin: number; marginRate: number; grade: string; breakEvenPrice: number } | null;
+  /** 초안 권장가 */
+  sellPrice: number;
+  /** 서버가 본 등록 불가 사유(재고·이미지 사용권·모델명·카테고리·초안 부족 …) */
+  blockers: string[];
+}
+
+export type RegisterPrepareRes = Res<{ prepare: RegisterPrepare }>;
+
+/** #35 POST /api/v2/register — 초안 경로만(수동 등록은 옛 화면) */
+export interface RegisterReq {
+  draftId: string;
+  categoryCode: number;
+  sellPrice: number;
+  spec: Partial<Record<SpecKey, string>>;
+  attributes: { attributeTypeName: string; attributeValueName: string }[];
+  /** 인증 유형. "NOT_REQUIRED" = 인증대상 아님 */
+  certificationType: string;
+  noticeGroup: string;
+  /** 🔴 true = 승인요청까지(실제 판매 노출) · false = 임시저장 */
+  requestApproval: boolean;
+}
+
+/**
+ * app/api/products/create/route.ts 를 **그대로** 부른다 — 승인 안 된 초안 거부(fail-closed)·법무·필수옵션·품절·이미지 사용권 게이트 전부 그 라우트 것.
+ * 쿠팡·게이트가 거절한 것은 실패가 아니라 결과다 → ok:true + created:false(사유 원문 · 막힌 칸 · 보낸 본문).
+ * 등록되면 초안을 등록됨(listed)으로 바꾸고(product_draft · 폴더 md) access_log "register" 1줄.
+ * 같은 초안의 등록이 진행 중이면 409(두 번 누름 방지).
+ */
+export type RegisterRes = Res<
+  | {
+      created: true;
+      sellerProductId: string | null;
+      requested: boolean;
+      note: string;
+      notes: string[];
+      listingWarning: string | null;
+      costWarning: string | null;
+      draftStatus: DraftStatus;
+      logReason: string | null;
+    }
+  | {
+      created: false;
+      reason: string;
+      /** 막힌 입력 칸(modelNo·madeIn·kcCert·certificationType·attributes·inventory·images·draftStatus …) */
+      field: string | null;
+      missing: string[];
+      /** 쿠팡에 보낸 본문(쿠팡이 거절했을 때만) */
+      payload: unknown | null;
+      httpStatus: number;
+    }
+>;

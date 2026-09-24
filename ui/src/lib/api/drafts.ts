@@ -11,6 +11,9 @@ import type {
   PreviewReq,
   PreviewRes,
   RebuildRes,
+  RegisterPrepareRes,
+  RegisterReq,
+  RegisterRes,
 } from "./contract/drafts";
 
 /** S7·S8 호출 — #28~#32 · #34(ui/README.md A-7). 초안 id 는 경로 조각이라 encodeURIComponent 로 싼다. */
@@ -48,6 +51,18 @@ export function saveDraftEdit(id: string, edit: DraftEditReq): Promise<DraftEdit
 /** #34 — 저장 없이 계산만 */
 export function previewDraft(req: PreviewReq, signal?: AbortSignal): Promise<PreviewRes | CallFail> {
   return sendJson<PreviewRes>("POST", "/api/v2/register/preview", req, { signal });
+}
+
+/** #33 등록 재료 — 외부 조회가 있다(도매꾹·쿠팡 메타). 버튼에서만 부른다 */
+export function prepareRegister(draftId: string, category: string | null): Promise<RegisterPrepareRes | CallFail> {
+  const sp = new URLSearchParams({ draftId });
+  if (category) sp.set("category", category);
+  return getJson<RegisterPrepareRes>(`/api/v2/register/prepare?${sp.toString()}`);
+}
+
+/** #35 🔴 쿠팡 등록(쓰기) */
+export function registerDraft(req: RegisterReq): Promise<RegisterRes | CallFail> {
+  return sendJson<RegisterRes>("POST", "/api/v2/register", req);
 }
 
 /** 원격 사진을 작업대 서버를 거쳐 받는다(공급사 핫링크 차단 회피) — 옛 /api/img(#36 은 이 경로를 옮길 예정) */
