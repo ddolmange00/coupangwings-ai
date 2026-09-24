@@ -2,7 +2,7 @@
   import markUrl from "$lib/brand/mark.svg";
 
   /**
-   * DDOL X 윙스 — 마크는 DDOL X 돌 타일(app/icon.svg 와 같은 파일, 한쪽을 고치면 다른 쪽도), 글자는 600(굵기 800·900 없음 — B-5).
+   * DDOL X 윙스 — 마크는 돌 발사대 위 로켓(app/icon.svg 와 같은 파일, 한쪽을 고치면 다른 쪽도), 글자는 600(굵기 800·900 없음 — B-5).
    * "윙스"만 포인트 색(--accent, 자두 보라).
    * compact = 마크만(접힌 내비 56px). decorative = 옆에 이름 글자가 따로 있어 마크는 읽지 않게.
    */
