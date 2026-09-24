@@ -1,0 +1,93 @@
+/**
+ * 동업자 접근(ui/README.md E-2) — Rust 네이티브(rust/server/src/auth.rs).
+ * 주인 포트(로컬·테일넷)는 로그인 없이 주인, 공개 포트(Funnel)는 로그인한 동업자만. 쿠키(ddolx_session·ddolx_request)는
+ * httpOnly 라 화면 JS 가 못 읽는다 — 그래서 /auth/me 가 "지금 누구인가"를 알려 준다.
+ */
+import type { Res } from "./common";
+
+export type Role = "owner" | "partner";
+
+/** GET /api/v2/auth/me — role null = 로그인 전(공개 포트) */
+export type AuthMeRes = Res<{ role: Role | null; name: string | null }>;
+
+/** POST /api/v2/auth/login */
+export interface LoginReq {
+  name: string;
+  password: string;
+}
+/** 틀리면 401 "남은 시도 N번", 잠김 429, 승인 전·차단 403 — 사유 문장 그대로 보여준다. */
+export type LoginRes = Res<{ name: string; role: "partner" }>;
+
+/** POST /api/v2/auth/logout */
+export type LogoutRes = Res<Record<string, never>>;
+
+/** POST /api/v2/auth/requests — 가입 요청(이름 2~12자 · 비밀번호 8~128자 · 한마디 ≤40자) */
+export interface SignupReq {
+  name: string;
+  password: string;
+  note: string;
+}
+export type SignupRes = Res<{ status: "pending"; name: string; sentAt: string }>;
+
+export type RequestStatus = "pending" | "active" | "rejected" | "blocked";
+
+/**
+ * GET /api/v2/auth/requests/mine — 이 기기가 보낸 요청(없으면 404).
+ * active 면 서버가 이 응답에서 **한 번** 세션을 만들어 준다(entered = true) — 그 뒤 /auth/me 가 partner.
+ */
+export type MyRequestRes = Res<{ status: RequestStatus; name: string; note: string; sentAt: string; entered: boolean }>;
+
+/** DELETE /api/v2/auth/requests/mine — 대기 중 요청 취소 */
+export type CancelRequestRes = Res<Record<string, never>>;
+
+// ───── 주인 전용(공개 포트에서는 403) ─────
+
+export interface PendingRequest {
+  id: number;
+  name: string;
+  note: string;
+  ip: string;
+  userAgent: string;
+  requestedAt: string;
+  loginFailures24h: number;
+}
+
+export interface Account {
+  id: number;
+  name: string;
+  role: "partner";
+  status: "active" | "blocked";
+  requestedAt: string;
+  decidedAt: string | null;
+  lastSeenAt: string | null;
+  sessions: number;
+  lastUserAgent: string | null;
+}
+
+/** GET /api/v2/people */
+export type PeopleRes = Res<{
+  owner: { name: string; role: "owner"; login: "tailscale" };
+  requests: PendingRequest[];
+  accounts: Account[];
+}>;
+
+export type PeopleAction = "approve" | "reject" | "logout-all" | "block" | "unblock";
+
+/** POST /api/v2/people/{id}/{action} — 안 맞는 상태 409 */
+export type PeopleActionRes = Res<{ id: number; status: string }>;
+
+export interface ActivityRow {
+  at: string;
+  who: string;
+  role: Role;
+  kind: "login" | "account";
+  action: string;
+  target: string;
+  ip: string;
+}
+
+/** GET /api/v2/activity?who=&kind= — 계정·로그인 기록 최근 500줄 */
+export type ActivityRes = Res<{ rows: ActivityRow[] }>;
+
+/** GET·PUT /api/v2/security */
+export type SecurityRes = Res<{ signupOpen: boolean }>;

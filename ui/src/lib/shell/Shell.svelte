@@ -11,7 +11,12 @@
    * S0 셸 — 이름이 정해진 뒤에만 그려진다(+layout.svelte). 여기서 처음으로 SSE(#5)를 연다.
    * 넓은 화면: 좌 내비 + (상단 바 · 상태 띠 · 본문). 좁은 화면(<768px): 상단 바 + [메뉴] → 전체 높이 시트.
    */
-  let { name, onsaved, children }: { name: string; onsaved: () => Promise<void>; children: Snippet } = $props();
+  let {
+    name,
+    role,
+    onsaved,
+    children,
+  }: { name: string; role: "owner" | "partner"; onsaved: () => Promise<void>; children: Snippet } = $props();
 
   const NAV_KEY = "ddolx.nav.collapsed";
   const stream = setStatusStream(new StatusStream("/api/v2/events"));
@@ -49,11 +54,11 @@
 <a class="skip" href="#main">본문으로 건너뛰기</a>
 <div class="app">
   <div class="nav">
-    <SideNav bind:collapsed />
+    <SideNav bind:collapsed {role} />
   </div>
   <div class="col">
     <div class="head">
-      <TopBar {name} {menuOpen} onmenu={() => (menuOpen = true)} {onsaved} />
+      <TopBar {name} {role} {menuOpen} onmenu={() => (menuOpen = true)} {onsaved} />
       <StatusBand {stream} />
     </div>
     <main id="main" tabindex="-1">
@@ -61,7 +66,7 @@
     </main>
   </div>
 </div>
-<NavSheet bind:open={menuOpen} {name} {onsaved} />
+<NavSheet bind:open={menuOpen} {name} {role} {onsaved} />
 
 <style>
   .app {

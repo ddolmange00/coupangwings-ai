@@ -13,6 +13,8 @@ type ServerResponse = Parameters<Connect.SimpleHandleFunction>[1];
  *   mock_status = idle(기본) · running · failed · statusfail · drop(열린 뒤 끊김 → 다시 연결 중) · closed(503 → 영구 종료)
  *   mock_recent = rows(기본) · empty · fail
  *   mock_log    = ok(기본) · fail(이름은 저장, 기록만 실패)
+ *   mock_role   = owner(기본, 주인 포트) · anon(공개 포트 로그인 전 — 로그인 게이트) · partner(동업자 "민수")
+ *   로그인 게이트 시험: mock_role=anon 에서 "민수"/"password1" 로 로그인, 가입 요청은 대기 → /__mock/approve 로 승인.
  * 이름 쿠키는 운영과 같은 kaibra_worker 를 쓴다(화면은 어차피 읽지 못한다 — httpOnly).
  */
 
@@ -126,11 +128,58 @@ function events(req: Connect.IncomingMessage, res: ServerResponse, scenario: str
   req.on("close", () => clearInterval(ping));
 }
 
+/** 가입 요청(메모리) — 서버를 다시 켜면 사라진다 */
+const mockRequests = new Map<string, { name: string; note: string; sentAt: string; status: "pending" | "active" | "rejected" }>();
+
 const handle: Connect.NextHandleFunction = async (req, res, next) => {
   const url = new URL(req.url ?? "/", "http://mock.local");
-  if (!url.pathname.startsWith("/api/")) return next();
   const jar = cookies(req);
   const method = req.method ?? "GET";
+  if (url.pathname === "/__mock/approve") {
+    for (const r of mockRequests.values()) if (r.status === "pending") r.status = "active";
+    return send(res, 200, { ok: true, asOf: new Date().toISOString() });
+  }
+  if (!url.pathname.startsWith("/api/")) return next();
+
+  if (method === "GET" && url.pathname === "/api/v2/auth/me") {
+    const role = jar.get("mock_role") ?? "owner";
+    const now = new Date().toISOString();
+    if (role === "partner") return send(res, 200, { ok: true, asOf: now, role: "partner", name: "민수" });
+    if (role === "anon") return send(res, 200, { ok: true, asOf: now, role: null, name: null });
+    const parsed = normalize(jar.get(WORKER_COOKIE) ?? "");
+    return send(res, 200, { ok: true, asOf: now, role: "owner", name: parsed.ok ? parsed.name : "대표" });
+  }
+  if (method === "POST" && url.pathname === "/api/v2/auth/login") {
+    const body = JSON.parse((await readBody(req)) || "{}") as { name?: string; password?: string };
+    if (body.name !== "민수" || body.password !== "password1") {
+      return send(res, 401, { ok: false, reason: "이름 또는 비밀번호가 맞지 않습니다 · 남은 시도 4번" } satisfies Fail);
+    }
+    return send(res, 200, { ok: true, asOf: new Date().toISOString(), name: "민수", role: "partner" }, {
+      "Set-Cookie": "mock_role=partner; Path=/; SameSite=Lax",
+    });
+  }
+  if (method === "POST" && url.pathname === "/api/v2/auth/logout") {
+    return send(res, 200, { ok: true, asOf: new Date().toISOString() }, { "Set-Cookie": "mock_role=anon; Path=/; SameSite=Lax" });
+  }
+  if (method === "POST" && url.pathname === "/api/v2/auth/requests") {
+    const body = JSON.parse((await readBody(req)) || "{}") as { name?: string; note?: string };
+    const token = String(Date.now());
+    const sentAt = new Date().toISOString();
+    mockRequests.set(token, { name: body.name ?? "", note: body.note ?? "", sentAt, status: "pending" });
+    return send(res, 200, { ok: true, asOf: sentAt, status: "pending", name: body.name, sentAt }, {
+      "Set-Cookie": `mock_request=${token}; Path=/; SameSite=Lax`,
+    });
+  }
+  if (url.pathname === "/api/v2/auth/requests/mine") {
+    const r = mockRequests.get(jar.get("mock_request") ?? "");
+    if (!r) return send(res, 404, { ok: false, reason: "이 기기에서 보낸 가입 요청이 없습니다" } satisfies Fail);
+    if (method === "DELETE") {
+      mockRequests.delete(jar.get("mock_request") ?? "");
+      return send(res, 200, { ok: true, asOf: new Date().toISOString() });
+    }
+    const entered = r.status === "active";
+    return send(res, 200, { ok: true, asOf: new Date().toISOString(), ...r, entered }, entered ? { "Set-Cookie": "mock_role=partner; Path=/; SameSite=Lax" } : {});
+  }
 
   if (method === "GET" && url.pathname === "/api/v2/me") {
     const parsed = normalize(jar.get(WORKER_COOKIE) ?? "");

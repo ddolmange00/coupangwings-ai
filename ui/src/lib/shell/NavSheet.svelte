@@ -11,8 +11,9 @@
   let {
     open = $bindable(false),
     name,
+    role,
     onsaved,
-  }: { open?: boolean; name: string; onsaved: () => Promise<void> } = $props();
+  }: { open?: boolean; name: string; role: "owner" | "partner"; onsaved: () => Promise<void> } = $props();
 
   let dialog = $state<HTMLDialogElement | null>(null);
 
@@ -41,10 +42,10 @@
       </button>
     </div>
     <nav aria-label="주 메뉴" class="items">
-      <NavList onnavigate={() => (open = false)} />
+      <NavList {role} onnavigate={() => (open = false)} />
     </nav>
     <div class="me">
-      <WorkerBadge {name} {onsaved} />
+      <WorkerBadge {name} {role} {onsaved} />
     </div>
   </div>
 </dialog>

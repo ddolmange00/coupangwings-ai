@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import { logout } from "../api/auth";
   import { saveSession } from "../api/session";
   import Button from "../ui/Button.svelte";
   import { onEscape } from "../ui/keys";
@@ -8,8 +9,29 @@
   /**
    * "OO 님" + 이름 바꾸기(S0) — 이름 표시·바꾸기는 여기 한 곳(겹침 검사: WorkerName.tsx WorkerBadge 계승).
    * rename = false 면 표시만(좁은 화면 상단 바 — 바꾸기는 메뉴 시트 안에서).
+   * 동업자(E-2)는 이름을 바꿀 수 없고(가입 때 정한 이름) 대신 "동업자" 표시 + 로그아웃.
    */
-  let { name, rename = true, onsaved }: { name: string; rename?: boolean; onsaved: () => Promise<void> } = $props();
+  let {
+    name,
+    role,
+    rename = true,
+    onsaved,
+  }: { name: string; role: "owner" | "partner"; rename?: boolean; onsaved: () => Promise<void> } = $props();
+
+  let leaving = $state(false);
+  let leaveError = $state<string | null>(null);
+
+  async function signOut() {
+    leaving = true;
+    leaveError = null;
+    const res = await logout();
+    leaving = false;
+    if (!res.ok) {
+      leaveError = res.reason;
+      return;
+    }
+    await onsaved();
+  }
 
   let editing = $state(false);
   let value = $state("");
@@ -89,10 +111,19 @@
   <div class="badge">
     <span class="initial" aria-hidden="true">{initialOf(name)}</span>
     <span class="name">{name} 님</span>
-    {#if rename}
-      <Button kind="quiet" bind:el={opener} onclick={start}>이름 바꾸기</Button>
+    {#if role === "partner"}
+      <span class="role">동업자</span>
+      {#if rename}
+        <Button kind="quiet" icon="logout" onclick={() => void signOut()} busy={leaving} busyLabel="나가는 중…">로그아웃</Button>
+      {/if}
+    {:else}
+      <span class="role owner">주인</span>
+      {#if rename}
+        <Button kind="quiet" bind:el={opener} onclick={start}>이름 바꾸기</Button>
+      {/if}
     {/if}
   </div>
+  {#if leaveError}<p class="error" role="alert">{leaveError}</p>{/if}
 {/if}
 
 <style>
@@ -113,6 +144,21 @@
     color: var(--accent-strong);
     font-size: var(--fs-table);
     font-weight: 600;
+  }
+  /* 역할 표시 — 동업자 = 보라 틴트(위치), 주인 = 검정 테두리(선택된 신분) */
+  .role {
+    flex: none;
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    background: var(--accent-tint);
+    color: var(--accent-strong);
+    font-size: var(--fs-aux);
+    font-weight: 700;
+  }
+  .role.owner {
+    background: none;
+    color: var(--ink);
+    box-shadow: inset 0 0 0 1.5px var(--ink);
   }
   .name {
     overflow: hidden;

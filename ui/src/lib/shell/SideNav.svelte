@@ -5,7 +5,7 @@
   import NavList from "./NavList.svelte";
 
   /** 좌 내비 208px / 접으면 56px(B-11 배치). 768px 이상에서만 보인다(좁은 화면은 메뉴 시트). */
-  let { collapsed = $bindable(false) }: { collapsed?: boolean } = $props();
+  let { collapsed = $bindable(false), role }: { collapsed?: boolean; role: "owner" | "partner" } = $props();
 </script>
 
 <nav class="side" class:collapsed aria-label="주 메뉴">
@@ -13,7 +13,7 @@
     <BrandMark size={28} compact={collapsed} decorative />
   </a>
   <div class="items">
-    <NavList {collapsed} />
+    <NavList {collapsed} {role} />
   </div>
   <button
     type="button"

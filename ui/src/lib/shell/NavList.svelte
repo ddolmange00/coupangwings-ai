@@ -4,18 +4,22 @@
   import type { Pathname } from "$app/types";
   import Icon from "../ui/Icon.svelte";
   import { appPath } from "./appPath";
-  import { NAV_ITEMS, navItemFor, type NavItem } from "./nav";
+  import { navItemFor, navItemsFor, type NavItem } from "./nav";
 
   /**
    * 내비 8항목(주 6 · 보조 2). 옮기지 않은 화면은 옛 Next 화면으로 가는 전체 이동 링크 + "이전 화면" 표시.
    * collapsed = 56px 레일(아이콘만, 이름은 툴팁·읽기 글).
    */
-  let { collapsed = false, onnavigate }: { collapsed?: boolean; onnavigate?: () => void } = $props();
+  let {
+    collapsed = false,
+    role,
+    onnavigate,
+  }: { collapsed?: boolean; role: "owner" | "partner"; onnavigate?: () => void } = $props();
 
   const current = $derived(navItemFor(appPath(page.url.pathname)));
 
-  const main = NAV_ITEMS.filter((i) => i.group === "main");
-  const aux = NAV_ITEMS.filter((i) => i.group === "aux");
+  const main = $derived(navItemsFor(role).filter((i) => i.group === "main"));
+  const aux = $derived(navItemsFor(role).filter((i) => i.group === "aux"));
 
   function href(item: NavItem): string {
     // 새 화면 라우트는 만들어진 뒤에만 spa=true 가 된다 — 그때 Pathname 타입에 들어 있다

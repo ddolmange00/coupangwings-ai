@@ -15,6 +15,8 @@ export interface NavItem {
   icon: IconName;
   spa: boolean;
   group: "main" | "aux";
+  /** 주인만 — 동업자 메뉴에는 없다(서버도 403, ui/README.md E-2) */
+  ownerOnly?: boolean;
 }
 
 export const NAV_ITEMS: readonly NavItem[] = [
@@ -25,8 +27,13 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { id: "orders", label: "주문·문의", route: "/orders", legacy: "/orders", icon: "orders", spa: false, group: "main" },
   { id: "results", label: "성과", route: "/results", legacy: "/ops", icon: "results", spa: false, group: "main" },
   { id: "partner", label: "파트너", route: "/partner", legacy: "/partner", icon: "partner", spa: false, group: "aux" },
-  { id: "settings", label: "설정", route: "/settings", legacy: "/settings", icon: "settings", spa: false, group: "aux" },
+  { id: "settings", label: "설정", route: "/settings", legacy: "/settings", icon: "settings", spa: false, group: "aux", ownerOnly: true },
 ];
+
+/** 이 역할이 볼 메뉴 */
+export function navItemsFor(role: "owner" | "partner"): readonly NavItem[] {
+  return NAV_ITEMS.filter((i) => role === "owner" || !i.ownerOnly);
+}
 
 /** 앱 안 경로(base 제외)가 어느 항목에 속하나 — 가장 긴 접두어. 없으면 null. */
 export function navItemFor(path: string): NavItem | null {

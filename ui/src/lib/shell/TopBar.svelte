@@ -10,10 +10,11 @@
    */
   let {
     name,
+    role,
     menuOpen,
     onmenu,
     onsaved,
-  }: { name: string; menuOpen: boolean; onmenu: () => void; onsaved: () => Promise<void> } = $props();
+  }: { name: string; role: "owner" | "partner"; menuOpen: boolean; onmenu: () => void; onsaved: () => Promise<void> } = $props();
 </script>
 
 <header class="topbar">
@@ -25,10 +26,10 @@
     <AsOf value={pageMeta.asOf} note={pageMeta.asOfNote} />
   </div>
   <div class="me wide-only">
-    <WorkerBadge {name} {onsaved} />
+    <WorkerBadge {name} {role} {onsaved} />
   </div>
   <div class="me narrow-only">
-    <WorkerBadge {name} rename={false} {onsaved} />
+    <WorkerBadge {name} {role} rename={false} {onsaved} />
   </div>
 </header>
 
