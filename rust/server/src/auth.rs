@@ -394,6 +394,8 @@ fn classify(method: &Method, path: &str) -> Class {
         || under(path, "/api/v2/activity")
         || under(path, "/api/v2/security")
         || under(path, "/api/v2/session")
+        // S14 연결·키(읽기도) — 키 상태·데이터 경로·목표는 주인만
+        || under(path, "/api/v2/settings")
         || under(path, "/settings")
         || under(path, "/api/config")
         || (under(path, "/api/settings") && !read)
@@ -1354,6 +1356,9 @@ mod tests {
         assert_eq!(classify(&g, "/api/settings"), Class::Member);
         assert_eq!(classify(&p, "/api/settings"), Class::OwnerOnly);
         assert_eq!(classify(&p, "/api/v2/session"), Class::OwnerOnly);
+        assert_eq!(classify(&g, "/api/v2/settings"), Class::OwnerOnly);
+        assert_eq!(classify(&p, "/api/v2/settings/keys"), Class::OwnerOnly);
+        assert_eq!(classify(&g, "/api/v2/settingsx"), Class::Member);
         assert_eq!(classify(&g, "/sourcing"), Class::Member);
     }
 

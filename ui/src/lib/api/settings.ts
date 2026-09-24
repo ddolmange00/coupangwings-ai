@@ -1,0 +1,17 @@
+import { getJson, sendJson, type CallFail, type Fetcher } from "./client";
+import type { CheckRes, KeysReq, SettingsRes, TargetReq } from "./contract/settings";
+
+/** S14 연결·키 — #58~#60(주인 전용) */
+
+export function fetchSettings(fetcher?: Fetcher): Promise<SettingsRes | CallFail> {
+  return getJson<SettingsRes>("/api/v2/settings", { fetcher });
+}
+export function saveKeys(req: KeysReq): Promise<SettingsRes | CallFail> {
+  return sendJson<SettingsRes>("PUT", "/api/v2/settings/keys", req);
+}
+export function saveTarget(req: TargetReq): Promise<SettingsRes | CallFail> {
+  return sendJson<SettingsRes>("PUT", "/api/v2/settings/target", req);
+}
+export function checkConnections(): Promise<CheckRes | CallFail> {
+  return sendJson<CheckRes>("POST", "/api/v2/settings/check", undefined);
+}

@@ -10,6 +10,7 @@ import { handleOrders } from "./mock-orders.ts";
 import { handleResults } from "./mock-results.ts";
 import { handleSetup } from "./mock-setup.ts";
 import { handlePartner } from "./mock-partner.ts";
+import { handleSettings } from "./mock-settings.ts";
 
 type ServerResponse = Parameters<Connect.SimpleHandleFunction>[1];
 
@@ -150,6 +151,11 @@ const handle: Connect.NextHandleFunction = async (req, res, next) => {
     return send(res, 200, { ok: true, asOf: new Date().toISOString() });
   }
   if (!url.pathname.startsWith("/api/")) return next();
+
+  if (url.pathname.startsWith("/api/v2/settings")) {
+    const hit = handleSettings(method, url, method === "GET" ? "" : await readBody(req), jar.get("mock_role") ?? "owner");
+    if (hit) return send(res, hit.status, hit.body);
+  }
 
   if (url.pathname.startsWith("/api/v2/products") || url.pathname.startsWith("/api/v2/costs/")) {
     const hit = handleProducts(method, url, method === "GET" ? "" : await readBody(req));

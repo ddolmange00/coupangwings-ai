@@ -13,6 +13,7 @@
   import FilterChip from "$lib/ui/FilterChip.svelte";
   import Icon from "$lib/ui/Icon.svelte";
   import InlineConfirm from "$lib/ui/InlineConfirm.svelte";
+  import KeysTab from "$lib/settings/KeysTab.svelte";
   import type { PageProps } from "./$types";
 
   /**
@@ -24,10 +25,11 @@
   const asOf = $derived(
     (data.people?.ok ? data.people.asOf : null) ??
       (data.activity?.ok ? data.activity.asOf : null) ??
-      (data.security?.ok ? data.security.asOf : null),
+      (data.security?.ok ? data.security.asOf : null) ??
+      (data.keys?.ok ? data.keys.asOf : null),
   );
   $effect(() => {
-    setPage("설정", asOf, data.tab === "keys" ? "연결·키는 이전 화면에서 확인합니다" : "");
+    setPage("설정", asOf, "");
   });
 
   const tabHref = (id: string) => `${resolve("/settings")}?tab=${id}`;
@@ -278,16 +280,11 @@
       {/if}
     </section>
   {:else if data.tab === "keys"}
-    <section class="block">
-      <EmptyState
-        kind="needs-setup"
-        title="연결 · 키는 아직 이전 화면에 있습니다"
-        body="키 값은 화면과 응답 어디에도 나오지 않고 길이만 보입니다. 새 화면으로 옮기는 것은 다음 차례입니다."
-        href="/settings"
-        linkLabel="이전 화면에서 연결 · 키 열기"
-        reload
-      />
-    </section>
+    {#if data.keys && !data.keys.ok}
+      <EmptyState kind="fetch-failed" title="연결·키를 읽지 못했습니다" reason={data.keys.reason} onretry={() => void refresh()} retryLabel="다시 읽기" />
+    {:else if data.keys?.ok}
+      <KeysTab initial={data.keys} />
+    {/if}
   {:else if data.tab === "security"}
     {#if data.security && !data.security.ok}
       <EmptyState kind="fetch-failed" title="보안 설정을 읽지 못했습니다" reason={data.security.reason} onretry={() => void refresh()} retryLabel="다시 읽기" />

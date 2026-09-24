@@ -1,6 +1,7 @@
 import { redirect } from "@sveltejs/kit";
 import { resolve } from "$app/paths";
 import { fetchActivity, fetchPeople, fetchSecurity } from "$lib/api/auth";
+import { fetchSettings } from "$lib/api/settings";
 import { logKind, settingsTab } from "$lib/shell/people";
 import type { PageLoad } from "./$types";
 
@@ -22,5 +23,6 @@ export const load: PageLoad = async ({ parent, url, fetch, depends }) => {
     people: tab === "people" ? await fetchPeople(fetch) : null,
     activity: tab === "log" ? await fetchActivity({ who: who ?? undefined, kind: kind === "all" ? undefined : kind }, fetch) : null,
     security: tab === "security" ? await fetchSecurity(fetch) : null,
+    keys: tab === "keys" ? await fetchSettings(fetch) : null,
   };
 };
