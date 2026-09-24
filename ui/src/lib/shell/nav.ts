@@ -26,7 +26,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { id: "products", label: "내 상품", route: "/products", legacy: "/products", icon: "products", spa: true, group: "main" },
   { id: "orders", label: "주문·문의", route: "/orders", legacy: "/orders", icon: "orders", spa: true, group: "main" },
   { id: "results", label: "성과", route: "/results", legacy: "/ops", icon: "results", spa: true, group: "main" },
-  { id: "partner", label: "파트너", route: "/partner", legacy: "/partner", icon: "partner", spa: false, group: "aux" },
+  { id: "partner", label: "파트너", route: "/partner", legacy: "/partner", icon: "partner", spa: true, group: "aux" },
   { id: "settings", label: "설정", route: "/settings", legacy: "/settings", icon: "settings", spa: true, group: "aux", ownerOnly: true },
 ];
 
