@@ -11,7 +11,9 @@
   import Icon from "../ui/Icon.svelte";
   import Skeleton from "../ui/Skeleton.svelte";
   import VerdictBadge from "../ui/VerdictBadge.svelte";
-  import { BUY_VIA_HINT, DRAFT_STATUS_LABEL, SALE_BASIS_LABEL, draftLegacyHref, marginText, percent, skuLegacyHref, stepText, vsMinText, won } from "./format";
+  import { goto } from "$app/navigation";
+  import { resolve } from "$app/paths";
+  import { BUY_VIA_HINT, DRAFT_STATUS_LABEL, SALE_BASIS_LABEL, draftLegacyHref, marginText, percent, skuLegacyHref, skuSpaPath, stepText, vsMinText, won } from "./format";
   import { keywordJobs, runningKinds, settleJobs, type Waiting } from "./jobs";
 
   /**
@@ -94,8 +96,10 @@
   ];
 
   function openSku(row: SkuRow) {
-    // S5 SKU 상세는 아직 옛 화면이다
-    window.location.assign(skuLegacyHref(row, keyword));
+    // 국내 도매는 새 S5, 해외는 아직 옛 화면
+    const spa = skuSpaPath(row, keyword);
+    if (spa) void goto(`${resolve("/")}${spa.replace(/^\//, "")}`);
+    else window.location.assign(skuLegacyHref(row, keyword));
   }
 </script>
 
@@ -218,7 +222,7 @@
       <EmptyState kind="first-use" title="조회했지만 후보 0건" body="위 소스별 사유를 보십시오. 한쪽이 실패했으면 전체 소스로 다시 시도합니다." />
     {:else}
       <DataTable rows={skus.rows} {columns} key={(r) => r.id} label="{keyword} SKU 후보" onopen={openSku} {loading} maxHeight="560px" foldBelow={760} minWidth="820px" />
-      <p class="fine">행을 누르면 SKU 상세(이전 화면)로 갑니다 · 최소마진 위탁 10% · 사입 15% · 해외 15%</p>
+      <p class="fine">행을 누르면 SKU 상세로 갑니다(해외는 이전 화면) · 최소마진 위탁 10% · 사입 15% · 해외 15%</p>
     {/if}
     {#if skus.otherProducts.length > 0}
       <details class="fold">

@@ -14,6 +14,8 @@
 
   const here = $derived.by(() => {
     const path = appPath(page.url.pathname);
+    // SKU 상세(/sourcing/sku/…)는 후보 SKU 탭 아래다
+    if (path.startsWith("/sourcing/sku/")) return "skus";
     const hit = SOURCING_TABS.filter((t) => t.spa && t.route !== "/sourcing").find((t) => path === t.route || path.startsWith(`${t.route}/`));
     return hit?.id ?? "explore";
   });
