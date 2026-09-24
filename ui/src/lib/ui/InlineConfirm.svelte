@@ -1,0 +1,109 @@
+<script lang="ts">
+  import { tick } from "svelte";
+  import Button from "./Button.svelte";
+  import { onEscape } from "./keys";
+
+  /**
+   * 쓰기 행동의 인라인 2단 확인 — window.confirm/prompt 대신(B-1 #18).
+   * 1단: [label] → 2단: 무엇이 바뀌는지(message) + [confirmLabel] [취소]. Esc = 취소, 포커스는 처음 버튼으로 돌아간다.
+   * onconfirm 은 실패하면 **사유 문장**을, 성공하면 null 을 돌려준다. 실패 사유는 지우지 않고 그 자리에 둔다.
+   */
+  let {
+    label,
+    confirmLabel,
+    busyLabel,
+    message,
+    disabled = false,
+    onconfirm,
+  }: {
+    label: string;
+    confirmLabel: string;
+    busyLabel: string;
+    message: string;
+    disabled?: boolean;
+    onconfirm: () => Promise<string | null>;
+  } = $props();
+
+  let phase = $state<"idle" | "confirming" | "busy">("idle");
+  let failure = $state<string | null>(null);
+  let trigger = $state<HTMLElement | null>(null);
+  let confirmButton = $state<HTMLElement | null>(null);
+  const id = $props.id();
+
+  async function open() {
+    failure = null;
+    phase = "confirming";
+    await tick();
+    confirmButton?.focus();
+  }
+
+  async function cancel() {
+    phase = "idle";
+    failure = null;
+    await tick();
+    trigger?.focus();
+  }
+
+  async function confirm() {
+    phase = "busy";
+    failure = null;
+    const reason = await onconfirm();
+    if (reason === null) {
+      phase = "idle";
+      await tick();
+      trigger?.focus();
+      return;
+    }
+    failure = reason;
+    phase = "confirming";
+    await tick();
+    confirmButton?.focus();
+  }
+</script>
+
+<div class="inline-confirm">
+  {#if phase === "idle"}
+    <Button kind="secondary" bind:el={trigger} {disabled} onclick={open}>{label}</Button>
+  {:else}
+    <div class="ask" role="group" aria-labelledby="{id}-msg" {@attach onEscape(() => phase === "confirming" && void cancel())}>
+      <p id="{id}-msg" class="message">{message}</p>
+      <div class="row">
+        <Button kind="primary" bind:el={confirmButton} busy={phase === "busy"} {busyLabel} onclick={confirm}>{confirmLabel}</Button>
+        <Button kind="quiet" disabled={phase === "busy"} onclick={cancel}>취소</Button>
+      </div>
+      {#if failure}
+        <p class="failure" role="alert">{failure}</p>
+      {/if}
+    </div>
+  {/if}
+</div>
+
+<style>
+  .ask {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    padding: 12px;
+    border-radius: var(--radius-md);
+    background: var(--surface-2);
+    animation: appear var(--dur) var(--ease-out-quart);
+  }
+  .message {
+    max-width: 70ch;
+    text-wrap: pretty;
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+  }
+  .failure {
+    color: var(--danger);
+    overflow-wrap: anywhere;
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
+  }
+</style>

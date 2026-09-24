@@ -67,7 +67,7 @@ fn content_type(ext: &str) -> (&'static str, bool) {
 }
 
 /// `a/b%20c/d.js` → ["a", "b c", "d.js"]. 파일 경로로 쓸 수 없는 세그먼트가 하나라도 있으면 None.
-fn decode_segments(rel: &str) -> Option<Vec<String>> {
+pub(crate) fn decode_segments(rel: &str) -> Option<Vec<String>> {
     let mut out = Vec::new();
     for raw in rel.split('/') {
         let seg = percent_decode_str(raw).decode_utf8().ok()?;
@@ -85,14 +85,14 @@ fn decode_segments(rel: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-struct Found {
+pub(crate) struct Found {
     bytes: Vec<u8>,
     etag: String,
     ext: String,
 }
 
 /// 루트 아래 `segs` 파일을 찾아 읽는다. 없으면(또는 글자 그대로 일치하지 않으면) Ok(None).
-fn locate(root: &Path, segs: &[String]) -> Result<Option<Found>, String> {
+pub(crate) fn locate(root: &Path, segs: &[String]) -> Result<Option<Found>, String> {
     let not_here = |e: &std::io::Error| {
         matches!(
             e.kind(),
@@ -171,29 +171,26 @@ pub async fn try_serve(cfg: &Config, raw_path: &str, headers: &HeaderMap) -> Opt
             None
         };
     };
-    let found = match tokio::task::spawn_blocking(move || locate(&root, &segs)).await {
-        Ok(Ok(f)) => f?,
-        Ok(Err(e)) => {
-            eprintln!("[ddolx-server] 정적 파일 읽기 실패 — {e}");
-            return Some(fail(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("정적 파일 읽기 실패 — {e}"),
-            ));
-        }
-        Err(e) => {
-            return Some(fail(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("정적 파일 작업 실패 — {e}"),
-            ));
-        }
+    let found = match find(root, segs).await {
+        Ok(f) => f?,
+        Err(resp) => return Some(resp),
     };
+    Some(respond(
+        found,
+        headers,
+        if next_static { IMMUTABLE } else { PUBLIC },
+    ))
+}
+
+/// 찾은 파일 → 응답(ETag·If-None-Match → 304·Content-Type·압축 표시·Cache-Control).
+pub(crate) fn respond(found: Found, headers: &HeaderMap, cache_control: &'static str) -> Response {
     let etag = match HeaderValue::from_str(&found.etag) {
         Ok(v) => v,
         Err(e) => {
-            return Some(fail(
+            return fail(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 &format!("ETag 생성 실패 — {e}"),
-            ));
+            );
         }
     };
     let (ctype, compressible) = content_type(&found.ext);
@@ -211,10 +208,25 @@ pub async fn try_serve(cfg: &Config, raw_path: &str, headers: &HeaderMap) -> Opt
         mark_compressible(&mut resp);
     }
     let h = resp.headers_mut();
-    h.insert(
-        CACHE_CONTROL,
-        HeaderValue::from_static(if next_static { IMMUTABLE } else { PUBLIC }),
-    );
+    h.insert(CACHE_CONTROL, HeaderValue::from_static(cache_control));
     h.insert(ETAG, etag);
-    Some(resp)
+    resp
+}
+
+/// 블로킹 스레드에서 `root` 아래 파일을 찾는다. 읽기 오류·작업 실패는 500 응답으로.
+pub(crate) async fn find(root: PathBuf, segs: Vec<String>) -> Result<Option<Found>, Response> {
+    match tokio::task::spawn_blocking(move || locate(&root, &segs)).await {
+        Ok(Ok(f)) => Ok(f),
+        Ok(Err(e)) => {
+            eprintln!("[ddolx-server] 정적 파일 읽기 실패 — {e}");
+            Err(fail(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("정적 파일 읽기 실패 — {e}"),
+            ))
+        }
+        Err(e) => Err(fail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("정적 파일 작업 실패 — {e}"),
+        )),
+    }
 }

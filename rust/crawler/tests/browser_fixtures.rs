@@ -1,26 +1,31 @@
-//! (a) 브라우저 소스(쿠팡·알리·테무) — 저장한 HTML 픽스처를 설치된 Chrome 으로 열어 추출한 결과를,
+//! (a) 브라우저 소스(쿠팡·알리·테무) — 저장한 HTML 픽스처를 브라우저로 열어 추출한 결과를,
 //! 같은 픽스처를 Python Selenium 경로(coupang.py/aliexpress.py/temu.py + chromedriver)로 돌린
-//! 기대값과 비교한다. 픽스처의 이미지는 data: URI 라 외부 요청이 없다. Chrome 설치가 전제다.
+//! 기대값과 비교한다. 픽스처의 이미지는 data: URI 라 외부 요청이 없다.
+//! 두 엔진 모두 확인한다: Chrome 은 Selenium 과 같이 file:// 로, moli 는 file:// 이동을 거부하므로
+//! 같은 파일을 루프백 HTTP 로 연다. Chrome 설치와 moli 설치(PATH·%LOCALAPPDATA%)가 전제다.
 
 use std::time::Duration;
 
-use kaibra_crawler::browser::{Browser, BrowserConfig, ProcessRecord, chrome_args, find_chrome, select_descendants};
+use kaibra_crawler::browser::{Browser, BrowserConfig, Engine, ProcessRecord, chrome_args, find_chrome, select_descendants};
 use kaibra_crawler::{aliexpress, coupang, temu};
 use serde_json::{Value, json};
 
 mod common;
-use common::{assert_matches_oracle, fixture_path};
+use common::{assert_matches_oracle, fixture_path, serve_fixtures};
 
-fn open(config: &BrowserConfig, name: &str) -> Browser {
-    let mut browser = Browser::launch(config).expect("Chrome 실행");
-    let url = format!("file:///{}", fixture_path(name).replace('\\', "/"));
+/// 엔진에 맞는 방식으로 픽스처를 연다 (Chrome = file://, moli = 루프백 HTTP).
+fn open(engine: Engine, config: &BrowserConfig, name: &str) -> Browser {
+    let mut browser = Browser::launch(engine, config).unwrap_or_else(|error| panic!("{} 실행: {error}", engine.label()));
+    let url = match engine {
+        Engine::Chrome => format!("file:///{}", fixture_path(name).replace('\\', "/")),
+        Engine::Moli => format!("{}/{name}", serve_fixtures()),
+    };
     browser.navigate(&url).expect("픽스처 열기");
     browser
 }
 
-#[test]
-fn coupang_fixture_matches_selenium() {
-    let mut browser = open(&coupang::CONFIG, "coupang_search.html");
+fn check_coupang(engine: Engine) {
+    let mut browser = open(engine, &coupang::CONFIG, "coupang_search.html");
     // coupang.py 의 덮어쓰기 스크립트가 새 문서마다 적용됐는지.
     assert_eq!(
         browser.evaluate("JSON.stringify([String(navigator.webdriver), navigator.plugins.length, navigator.languages])").unwrap(),
@@ -37,30 +42,31 @@ fn coupang_fixture_matches_selenium() {
     assert_matches_oracle("coupang", &coupang::rows_from_cards(&cards), "coupang_search.json");
 }
 
-#[test]
-fn aliexpress_gallery_fixture_matches_selenium() {
-    let mut browser = open(&aliexpress::CONFIG, "aliexpress_gallery.html");
+fn check_aliexpress_gallery(engine: Engine) {
+    let mut browser = open(engine, &aliexpress::CONFIG, "aliexpress_gallery.html");
     assert_eq!(browser.evaluate("String(navigator.webdriver)").unwrap(), json!("undefined"));
     let title = browser.title().unwrap();
     let url = browser.current_url().unwrap();
-    assert!(url.starts_with("file:///"));
+    let scheme = match engine {
+        Engine::Chrome => "file:///",
+        Engine::Moli => "http://127.0.0.1:",
+    };
+    assert!(url.starts_with(scheme), "{url}");
     assert!(!aliexpress::is_captcha(&title, &url));
     let cards = aliexpress::extract_cards(&mut browser).unwrap();
     assert_eq!(cards.len(), 5);
     assert_matches_oracle("aliexpress", &aliexpress::rows_from_cards(&cards), "aliexpress_gallery.json");
 }
 
-#[test]
-fn aliexpress_item_link_fallback_matches_selenium() {
-    let mut browser = open(&aliexpress::CONFIG, "aliexpress_item_links.html");
+fn check_aliexpress_item_links(engine: Engine) {
+    let mut browser = open(engine, &aliexpress::CONFIG, "aliexpress_item_links.html");
     let cards = aliexpress::extract_cards(&mut browser).unwrap();
     assert_eq!(cards.len(), 3);
     assert_matches_oracle("aliexpress", &aliexpress::rows_from_cards(&cards), "aliexpress_item_links.json");
 }
 
-#[test]
-fn temu_fixture_matches_selenium() {
-    let mut browser = open(&temu::CONFIG, "temu_search.html");
+fn check_temu(engine: Engine) {
+    let mut browser = open(engine, &temu::CONFIG, "temu_search.html");
     assert_eq!(
         browser.evaluate("JSON.stringify([String(navigator.webdriver), navigator.languages, navigator.platform, typeof window.chrome.runtime])").unwrap(),
         json!("[\"undefined\",[\"en-US\",\"en\"],\"Win32\",\"object\"]")
@@ -76,13 +82,69 @@ fn temu_fixture_matches_selenium() {
     assert_matches_oracle("temu", &temu::rows_from_cards(&cards), "temu_search.json");
 }
 
-#[test]
-fn navigation_error_is_reported() {
-    let mut browser = Browser::launch(&aliexpress::CONFIG).expect("Chrome 실행");
+fn check_navigation_error(engine: Engine) {
+    let mut browser = Browser::launch(engine, &aliexpress::CONFIG).unwrap_or_else(|error| panic!("{} 실행: {error}", engine.label()));
     let error = browser.navigate("http://127.0.0.1:9/unreachable").expect_err("연결 거부");
     assert!(error.starts_with("unknown error: net::ERR_"), "{error}");
     assert!(matches!(browser.evaluate("undefined_name_x"), Err(message) if message.starts_with("javascript error:")));
     assert_eq!(browser.evaluate("undefined").unwrap(), Value::Null);
+}
+
+#[test]
+fn coupang_fixture_matches_selenium() {
+    check_coupang(Engine::Chrome);
+}
+
+#[test]
+fn aliexpress_gallery_fixture_matches_selenium() {
+    check_aliexpress_gallery(Engine::Chrome);
+}
+
+#[test]
+fn aliexpress_item_link_fallback_matches_selenium() {
+    check_aliexpress_item_links(Engine::Chrome);
+}
+
+#[test]
+fn temu_fixture_matches_selenium() {
+    check_temu(Engine::Chrome);
+}
+
+#[test]
+fn navigation_error_is_reported() {
+    check_navigation_error(Engine::Chrome);
+}
+
+#[test]
+fn moli_coupang_fixture_matches_selenium() {
+    check_coupang(Engine::Moli);
+}
+
+#[test]
+fn moli_aliexpress_gallery_fixture_matches_selenium() {
+    check_aliexpress_gallery(Engine::Moli);
+}
+
+#[test]
+fn moli_aliexpress_item_link_fallback_matches_selenium() {
+    check_aliexpress_item_links(Engine::Moli);
+}
+
+#[test]
+fn moli_temu_fixture_matches_selenium() {
+    check_temu(Engine::Moli);
+}
+
+#[test]
+fn moli_navigation_error_is_reported() {
+    check_navigation_error(Engine::Moli);
+}
+
+#[test]
+fn moli_sends_chrome_lang_accept_language() {
+    // moli 에는 --lang 이 없어 CDP acceptLanguage 로 맞춘다 — 없으면 en-US 가 나온다 (쿠팡 설정).
+    let mut browser = open(Engine::Moli, &coupang::CONFIG, "coupang_search.html");
+    assert_eq!(browser.evaluate("navigator.language").unwrap(), json!("ko-KR"));
 }
 
 #[test]

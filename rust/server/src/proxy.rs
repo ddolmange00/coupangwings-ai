@@ -154,6 +154,43 @@ impl Upstream {
         }
     }
 
+    /// 서버 안에서 Next 의 `path` 를 GET 으로 읽는다(헤더·본문 전부 `timeout` 안에, 본문 상한 `limit` 바이트).
+    /// 실패는 사람이 읽을 문장으로.
+    pub async fn get_bytes(
+        &self,
+        path: &'static str,
+        timeout: Duration,
+        limit: usize,
+    ) -> Result<(StatusCode, axum::body::Bytes), String> {
+        let uri = self.uri_for(PathAndQuery::from_static(path))?;
+        let req = Request::get(uri)
+            .header(HOST, self.authority.as_str())
+            .body(Body::empty())
+            .map_err(|e| format!("요청 생성 실패: {e}"))?;
+        let base = self.base();
+        let work = async {
+            let resp = self.client.request(req).await.map_err(|e| {
+                if e.is_connect() {
+                    format!("Next 서버({base})에 연결하지 못했습니다: {}", chain(&e))
+                } else {
+                    format!("Next 서버({base}) 응답을 받지 못했습니다: {}", chain(&e))
+                }
+            })?;
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(Body::new(resp.into_body()), limit)
+                .await
+                .map_err(|e| format!("Next 서버({base}) 본문 읽기 실패: {}", chain(&e)))?;
+            Ok((status, bytes))
+        };
+        match tokio::time::timeout(timeout, work).await {
+            Ok(r) => r,
+            Err(_) => Err(format!(
+                "Next 서버({base})가 {}초 안에 답하지 않았습니다",
+                timeout.as_secs_f32()
+            )),
+        }
+    }
+
     /// `path` 에 GET 을 보내 `timeout` 안에 5xx 가 아닌 응답이 오면 true (serve.mjs probe 와 같은 기준).
     pub async fn responds(&self, path: &'static str, timeout: Duration) -> bool {
         let Ok(uri) = self.uri_for(PathAndQuery::from_static(path)) else {

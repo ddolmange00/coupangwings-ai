@@ -1,0 +1,609 @@
+<script lang="ts" generics="T">
+  import { tick, type Snippet } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
+  import Icon from "./Icon.svelte";
+  import Skeleton from "./Skeleton.svelte";
+  import {
+    VIRTUAL_THRESHOLD,
+    formatCell,
+    nextSort,
+    rowOffset,
+    sortRows,
+    windowRange,
+    type Column,
+    type SortState,
+  } from "./dataTable";
+
+  /**
+   * 공용 표 — 키워드·SKU·초안·상품 목록이 모두 이 표 하나를 쓴다(A-4 규칙 1).
+   *
+   * 키보드(APG Grid, 행 포커스형): 표 안 Tab 정지 1개(마지막으로 있던 행 또는 열 머리).
+   *   ↑↓ 행 · Home/End 처음/끝 · PageUp/PageDown · Enter 열기 · Space 선택 · Esc 목록 복귀(onescape)
+   *   첫 행에서 ↑ = 열 머리로, 열 머리에서 ←→ 이동 · Enter/Space 정렬 · ↓ 행으로
+   *   좁은 화면: → 나머지 열 펼치기 · ← 접기
+   * 200행 초과면 가상 스크롤(행 40px, 터치 48px — 고정 높이). 좁은 화면(<768px)은 core 열(≤3)만 + 행 펼침.
+   * 선택 = accent-tint 배경 한 단계, 키보드 포커스 = 2px 강조 외곽선(선택과 별개).
+   */
+  type Props = {
+    rows: readonly T[];
+    columns: readonly Column<T>[];
+    key: (row: T) => string;
+    /** 표 이름(화면 읽기용) */
+    label: string;
+    sort?: SortState | null;
+    selectedKey?: string | null;
+    loading?: boolean;
+    /** 스크롤 칸 최대 높이(CSS) */
+    maxHeight?: string;
+    /** 넓은 화면에서 표 최소 폭 — 좁아지면 표 안에서만 가로 스크롤 */
+    minWidth?: string;
+    /** 표가 놓인 칸이 이 폭(px)보다 좁으면 좁은 화면처럼 core 열만 + 행 펼침(분할 칸 안 표 — 가로 잘림 대신) */
+    foldBelow?: number;
+    onopen?: (row: T) => void;
+    onescape?: () => void;
+    /** 행이 0개일 때(불러오는 중 아님) 표 아래에 그릴 빈 상태 */
+    empty?: Snippet;
+  };
+
+  let {
+    rows,
+    columns,
+    key,
+    label,
+    sort = $bindable(null),
+    selectedKey = $bindable(null),
+    loading = false,
+    maxHeight = "calc(100dvh - 220px)",
+    minWidth,
+    foldBelow,
+    onopen,
+    onescape,
+    empty,
+  }: Props = $props();
+
+  const narrow = new MediaQuery("max-width: 767.98px");
+  const coarse = new MediaQuery("pointer: coarse");
+  const rowH = $derived(coarse.current ? 48 : 40);
+  let boxW = $state(0);
+  const fold = $derived(narrow.current || (foldBelow !== undefined && boxW > 0 && boxW < foldBelow));
+
+  const shown = $derived(fold ? columns.filter((c) => c.core) : columns);
+  const folded = $derived(fold ? columns.filter((c) => !c.core) : []);
+  const expandable = $derived(folded.length > 0);
+  const span = $derived(shown.length + (expandable ? 1 : 0));
+  const titleColumn = $derived(columns.find((c) => c.rowHeader) ?? columns[0]);
+  const sortable = $derived(shown.filter((c) => c.sortable !== false));
+
+  const sorted = $derived(sortRows(rows, columns, sort));
+  const virtual = $derived(sorted.length > VIRTUAL_THRESHOLD);
+
+  let scroller = $state<HTMLDivElement | null>(null);
+  let scrollTop = $state(0);
+  let viewportH = $state(0);
+  let expandedKey = $state<string | null>(null);
+  let expandedH = $state(0);
+  const expandedIndex = $derived(expandedKey === null ? -1 : sorted.findIndex((r) => key(r) === expandedKey));
+
+  const range = $derived(
+    virtual
+      ? windowRange({
+          count: sorted.length,
+          rowH,
+          scrollTop,
+          viewportH,
+          headH: rowH,
+          overscan: 8,
+          expandedIndex,
+          expandedH: expandedIndex >= 0 ? expandedH : 0,
+        })
+      : { start: 0, end: sorted.length, padTop: 0, padBottom: 0 },
+  );
+  const slice = $derived(sorted.slice(range.start, range.end));
+
+  // 표 안 Tab 정지 1개 — 행(body) 또는 열 머리(head) 중 한 곳만 tabindex=0
+  let activeKey = $state<string | null>(null);
+  let zone = $state<"body" | "head">("body");
+  let headAt = $state(0);
+  const activeIndex = $derived.by(() => {
+    if (activeKey === null) return 0;
+    const i = sorted.findIndex((r) => key(r) === activeKey);
+    return i < 0 ? 0 : i;
+  });
+  const tabZone = $derived(sorted.length === 0 ? "head" : zone);
+  // 가상 스크롤로 활성 행이 DOM 밖이면 보이는 첫 행이 Tab 정지를 맡는다(표 안 Tab 정지가 늘 1개)
+  const tabRow = $derived(activeIndex >= range.start && activeIndex < range.end ? activeIndex : range.start);
+
+  let frame = 0;
+  // 숨겨졌다(display:none — 좁은 화면에서 상세로 넘어감) 다시 보이면 스크롤 위치를 되돌린다
+  let savedTop = 0;
+  let wasHidden = false;
+  $effect(() => {
+    if (viewportH === 0) {
+      wasHidden = true;
+      return;
+    }
+    if (wasHidden && scroller && savedTop > 0 && scroller.scrollTop === 0) {
+      scroller.scrollTop = savedTop;
+      scrollTop = scroller.scrollTop;
+    }
+    wasHidden = false;
+  });
+
+  function onscroll() {
+    if (scroller && viewportH > 0) savedTop = scroller.scrollTop;
+    if (!virtual || frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      if (scroller) scrollTop = scroller.scrollTop;
+    });
+  }
+
+  async function focusRow(i: number) {
+    if (sorted.length === 0) return;
+    const idx = Math.min(sorted.length - 1, Math.max(0, i));
+    const row = sorted[idx];
+    if (row === undefined) return;
+    activeKey = key(row);
+    zone = "body";
+    if (virtual && scroller && (idx < range.start || idx >= range.end)) {
+      const top = rowOffset(idx, rowH, expandedIndex, expandedIndex >= 0 ? expandedH : 0);
+      scroller.scrollTop = Math.max(0, top - (viewportH - rowH) / 2);
+      scrollTop = scroller.scrollTop;
+    }
+    await tick();
+    const el = scroller?.querySelector<HTMLElement>(`tr[data-index="${idx}"]`);
+    el?.focus({ preventScroll: true });
+    el?.scrollIntoView({ block: "nearest" });
+  }
+
+  async function focusHead(j: number) {
+    if (sortable.length === 0) return;
+    headAt = Math.min(sortable.length - 1, Math.max(0, j));
+    zone = "head";
+    await tick();
+    scroller?.querySelector<HTMLElement>(`button[data-head="${headAt}"]`)?.focus();
+  }
+
+  /** 밖에서 표로 돌아올 때(상세 닫기·검색 Esc) — 선택된 행, 없으면 마지막 행 위치로. */
+  export function focusActive() {
+    const i = selectedKey === null ? -1 : sorted.findIndex((r) => key(r) === selectedKey);
+    void focusRow(i >= 0 ? i : activeIndex);
+  }
+
+  function open(row: T) {
+    activeKey = key(row);
+    selectedKey = key(row);
+    onopen?.(row);
+  }
+
+  function toggleExpand(k: string, force?: boolean) {
+    const next = force ?? expandedKey !== k;
+    expandedKey = next ? k : null;
+  }
+
+  function toggleSort(col: Column<T>) {
+    sort = nextSort(sort, col.id, col.numeric === true);
+  }
+
+  function onkeydown(event: KeyboardEvent) {
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+    const target = event.target as HTMLElement;
+    const pageRows = Math.max(1, Math.floor((viewportH - rowH) / rowH) - 1);
+
+    if (target.closest("thead")) {
+      const keys: Record<string, () => void> = {
+        ArrowLeft: () => void focusHead(headAt - 1),
+        ArrowRight: () => void focusHead(headAt + 1),
+        Home: () => void focusHead(0),
+        End: () => void focusHead(sortable.length - 1),
+        ArrowDown: () => void focusRow(activeIndex),
+        Escape: () => onescape?.(),
+      };
+      const act = keys[event.key];
+      if (act) {
+        event.preventDefault();
+        act();
+      }
+      return;
+    }
+
+    const row = sorted[activeIndex];
+    if (row === undefined) return;
+    const keys: Record<string, () => void> = {
+      ArrowDown: () => void focusRow(activeIndex + 1),
+      ArrowUp: () => {
+        if (activeIndex === 0 && sortable.length > 0) {
+          const current = sortable.findIndex((c) => c.id === sort?.id);
+          void focusHead(current >= 0 ? current : 0);
+        } else void focusRow(activeIndex - 1);
+      },
+      Home: () => void focusRow(0),
+      End: () => void focusRow(sorted.length - 1),
+      PageDown: () => void focusRow(activeIndex + pageRows),
+      PageUp: () => void focusRow(activeIndex - pageRows),
+      Enter: () => open(row),
+      " ": () => {
+        selectedKey = key(row);
+      },
+    };
+    if (onescape) keys.Escape = () => onescape();
+    if (expandable) {
+      keys.ArrowRight = () => toggleExpand(key(row), true);
+      keys.ArrowLeft = () => toggleExpand(key(row), false);
+    }
+    const act = keys[event.key];
+    if (act) {
+      event.preventDefault();
+      act();
+    }
+  }
+
+  function onRowClick(row: T) {
+    activeKey = key(row);
+    zone = "body";
+    if (fold && !onopen && expandable) toggleExpand(key(row));
+    else open(row);
+  }
+
+  function ariaSort(col: Column<T>): "ascending" | "descending" | "none" | undefined {
+    if (col.sortable === false) return undefined;
+    if (sort?.id !== col.id) return "none";
+    return sort.dir === "asc" ? "ascending" : "descending";
+  }
+</script>
+
+{#snippet value(row: T, col: Column<T>)}
+  {#if col.cell}
+    {@render col.cell(row)}
+  {:else}
+    {@const v = col.value(row)}
+    {#if v === null}
+      <span class="missing" title={col.missing?.(row)}>—<span class="visually-hidden">값 없음{col.missing ? ` — ${col.missing(row)}` : ""}</span></span>
+    {:else}
+      {formatCell(v, col.numeric, col.unit)}
+    {/if}
+  {/if}
+{/snippet}
+
+<div
+  class="scroller"
+  class:clickable={onopen !== undefined || expandable}
+  bind:this={scroller}
+  bind:clientHeight={viewportH}
+  bind:clientWidth={boxW}
+  style:max-height={maxHeight}
+  style:--row-h="{rowH}px"
+  {onscroll}
+>
+  <table
+    role="grid"
+    aria-label={label}
+    aria-rowcount={sorted.length + 1}
+    aria-busy={loading || undefined}
+    style:min-width={fold ? undefined : minWidth}
+    {onkeydown}
+  >
+    <colgroup>
+      {#each shown as col (col.id)}
+        <!-- 좁은 화면은 % 너비를 버린다(3열이 좁은 폭을 나눠 쓰도록) — px 너비만 유지 -->
+        <col style:width={fold && !col.width?.endsWith("px") ? undefined : col.width} />
+      {/each}
+      {#if expandable}<col style:width="44px" />{/if}
+    </colgroup>
+    <thead>
+      <tr aria-rowindex={1}>
+        {#each shown as col (col.id)}
+          {@const j = sortable.indexOf(col)}
+          <th scope="col" class:num={col.numeric} aria-sort={ariaSort(col)}>
+            {#if col.sortable !== false}
+              <button
+                type="button"
+                class="sort"
+                data-head={j}
+                tabindex={tabZone === "head" && headAt === j ? 0 : -1}
+                onclick={() => {
+                  headAt = j;
+                  zone = "head";
+                  toggleSort(col);
+                }}
+              >
+                <span class="head-label">{col.header}</span>
+                <span class="sort-mark" class:on={sort?.id === col.id}>
+                  <Icon name={sort?.id !== col.id ? "sort-none" : sort.dir === "asc" ? "arrow-up" : "arrow-down"} size={14} />
+                </span>
+              </button>
+            {:else}
+              <span class="head-label">{col.header}</span>
+            {/if}
+          </th>
+        {/each}
+        {#if expandable}<th scope="col"><span class="visually-hidden">나머지 열</span></th>{/if}
+      </tr>
+    </thead>
+    <tbody>
+      {#if loading}
+        {#each { length: 8 } as _, i (i)}
+          <tr class="skeleton-row" aria-hidden="true">
+            {#each shown as col (col.id)}
+              <td class:num={col.numeric}><Skeleton width={col.numeric ? "56px" : "72%"} /></td>
+            {/each}
+            {#if expandable}<td></td>{/if}
+          </tr>
+        {/each}
+      {:else}
+        {#if range.padTop > 0}
+          <tr class="spacer" aria-hidden="true"><td colspan={span} style:height="{range.padTop}px"></td></tr>
+        {/if}
+        {#each slice as row, n (key(row))}
+          {@const idx = range.start + n}
+          {@const k = key(row)}
+          {@const isOpen = expandable && expandedKey === k}
+          <tr
+            data-index={idx}
+            aria-rowindex={idx + 2}
+            aria-selected={selectedKey === k}
+            aria-expanded={expandable ? isOpen : undefined}
+            tabindex={tabZone === "body" && tabRow === idx ? 0 : -1}
+            onclick={() => onRowClick(row)}
+            onfocus={() => {
+              activeKey = k;
+              zone = "body";
+            }}
+          >
+            {#each shown as col (col.id)}
+              {#if col.rowHeader}
+                <th scope="row" class="row-head" class:num={col.numeric}>{@render value(row, col)}</th>
+              {:else}
+                <td class:num={col.numeric}>{@render value(row, col)}</td>
+              {/if}
+            {/each}
+            {#if expandable}
+              <td class="expand-cell">
+                <button
+                  type="button"
+                  class="expand"
+                  class:open={isOpen}
+                  tabindex={-1}
+                  aria-label="{titleColumn ? formatCell(titleColumn.value(row), false, undefined) : ''} 나머지 열 {isOpen ? '접기' : '펼치기'}"
+                  onclick={(event) => {
+                    event.stopPropagation();
+                    activeKey = k;
+                    toggleExpand(k);
+                  }}
+                >
+                  <Icon name="chevron-down" size={18} />
+                </button>
+              </td>
+            {/if}
+          </tr>
+          {#if isOpen}
+            <tr
+              class="expansion"
+              bind:offsetHeight={() => expandedH, (h) => {
+                if (h > 0) expandedH = h;
+              }}
+            >
+              <td colspan={span}>
+                <dl>
+                  {#each folded as col (col.id)}
+                    <div class="pair">
+                      <dt>{col.header}</dt>
+                      <dd class:num={col.numeric}>{@render value(row, col)}</dd>
+                    </div>
+                  {/each}
+                </dl>
+              </td>
+            </tr>
+          {/if}
+        {/each}
+        {#if range.padBottom > 0}
+          <tr class="spacer" aria-hidden="true"><td colspan={span} style:height="{range.padBottom}px"></td></tr>
+        {/if}
+      {/if}
+    </tbody>
+  </table>
+</div>
+{#if !loading && rows.length === 0 && empty}
+  {@render empty()}
+{/if}
+
+<style>
+  .scroller {
+    overflow: auto;
+    min-width: 0;
+    background: var(--surface);
+    border-block: var(--line);
+  }
+  table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: var(--fs-table);
+    line-height: var(--lh-table);
+  }
+  th,
+  td {
+    height: var(--row-h);
+    padding: 0 12px;
+    border-bottom: var(--line);
+    text-align: start;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-weight: 400;
+  }
+  .num {
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+  }
+
+  thead th {
+    position: sticky;
+    top: 0;
+    z-index: var(--z-sticky);
+    background: var(--surface-2);
+    border-bottom: var(--line-strong);
+    font-size: var(--fs-aux);
+    font-weight: 500;
+    color: var(--ink-2);
+  }
+  .sort {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-icon);
+    max-width: calc(100% + 16px);
+    height: 32px;
+    margin: 0 -8px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .num .sort {
+    flex-direction: row-reverse;
+  }
+  .sort:hover {
+    background: var(--rule);
+    color: var(--ink);
+  }
+  .sort:focus-visible {
+    outline-offset: -2px;
+  }
+  .head-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sort-mark {
+    color: var(--ink-3);
+  }
+  .sort-mark.on {
+    color: var(--accent);
+  }
+
+  tbody tr {
+    cursor: default;
+    scroll-margin-top: var(--row-h);
+    transition: background-color var(--dur-fast) var(--ease-out-quart);
+  }
+  .clickable tbody tr {
+    cursor: pointer;
+  }
+  .clickable tbody tr:hover {
+    background: var(--surface-2);
+  }
+  .clickable tbody tr.skeleton-row,
+  .clickable tbody tr.expansion {
+    cursor: default;
+  }
+  .clickable tbody tr.skeleton-row:hover {
+    background: none;
+  }
+  tbody tr[aria-selected="true"] {
+    background: var(--accent-tint);
+  }
+  tbody tr:focus {
+    outline: none;
+  }
+  /* 행 포커스 — 셀마다 안쪽 2px 선을 그어 행 둘레를 만든다(tr 외곽선은 브라우저마다 다르게 그려짐) */
+  tbody tr:focus-visible > * {
+    box-shadow:
+      inset 0 2px 0 var(--accent),
+      inset 0 -2px 0 var(--accent);
+  }
+  tbody tr:focus-visible > :first-child {
+    box-shadow:
+      inset 2px 0 0 var(--accent),
+      inset 0 2px 0 var(--accent),
+      inset 0 -2px 0 var(--accent);
+  }
+  tbody tr:focus-visible > :last-child {
+    box-shadow:
+      inset -2px 0 0 var(--accent),
+      inset 0 2px 0 var(--accent),
+      inset 0 -2px 0 var(--accent);
+  }
+  .row-head {
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .missing {
+    color: var(--ink-3);
+  }
+
+  .spacer td,
+  .skeleton-row td {
+    border-bottom: 0;
+  }
+  .spacer td {
+    padding: 0;
+  }
+  .num :global(.skeleton) {
+    margin-left: auto;
+  }
+
+  .expand-cell {
+    padding: 0;
+    text-align: center;
+  }
+  .expand {
+    display: inline-grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+  .expand :global(svg) {
+    transition: transform var(--dur) var(--ease-out-quart);
+  }
+  .expand.open :global(svg) {
+    transform: rotate(180deg);
+  }
+
+  @media (max-width: 767.98px) {
+    th,
+    td {
+      padding: 0 8px;
+    }
+    .expand-cell {
+      padding: 0;
+    }
+  }
+
+  .expansion,
+  .expansion:hover {
+    background: var(--surface-2);
+  }
+  .expansion td {
+    height: auto;
+    padding: 8px 12px 16px;
+    white-space: normal;
+  }
+  dl {
+    display: grid;
+    gap: var(--sp-1);
+    margin: 0;
+  }
+  .pair {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    align-items: baseline;
+  }
+  dt {
+    font-size: var(--fs-aux);
+    font-weight: 500;
+    color: var(--ink-2);
+  }
+  dd {
+    margin: 0;
+    text-align: end;
+  }
+</style>

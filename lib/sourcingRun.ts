@@ -10,7 +10,7 @@ import { judge as legalJudge } from "./legalGate.ts";
 import { calcMargin } from "./margin.ts";
 import { KEYWORD_POLICY, PRODUCT_MARGIN_POLICY, minMarginRateFor } from "./sourcingPolicy.ts";
 import { readMarketStats } from "./marketStats.ts";
-import { keywordLegalBlock } from "./sourcingSeeds.ts";
+import { keywordLegalBlock, type CuratedJudge } from "./sourcingSeeds.ts";
 import type { ProductDetail, ProductDetailDeps } from "./productResolve.ts";
 import { classifyMarket, resolveProductDetail, resolveProducts } from "./productResolve.ts";
 
@@ -551,7 +551,7 @@ function laneThreshold(lane: RecommendLane): number {
   return lane === "auto" ? KEYWORD_POLICY.autoDraftConfidence : KEYWORD_POLICY.minConfidence;
 }
 
-function judgeCoverage(
+export function judgeCoverage(
   lane: RecommendLane,
   coverage: number,
   unknown: string[],
@@ -564,6 +564,81 @@ function judgeCoverage(
       `근거 ${pct(coverage)} ${passed ? "≥" : "<"} 기준 ${pct(threshold)}(${lane})` +
       (unknown.length ? ` — 미확인: ${unknown.join("·")}` : " — 전 성분 확인"),
   };
+}
+
+/**
+ * 추천 풀 밖으로 빼는 이유 — 채점(scoreKeywordSnapshot)과 검색 행(lib/keywordLookup.ts)과 Rust #10 이 **같은 규칙**을 쓴다.
+ *   scope      = 발굴 시드가 꺼진 수집 시장의 것(seed_universe.active=0) — 수집 범위 밖. 시드가 없는 키워드(직접 검색·직접 추가)는 해당 없음
+ *   outOfRange = 월 검색이 풀 창(KEYWORD_POLICY.intakeMinMonthlyQc~maxMonthlyQc) 밖이거나 광고 클릭 0
+ *   nonProduct = 상품성 분류가 비상품(is_product=0)·소싱 부적합(sourcing_fit=0), 또는 검색어 형태 규칙(서비스·장소·정보탐색)
+ *   legal      = 키워드 자체가 법무 차단(keywordLegalBlock — BLOCK·GATE·CERT, 시장 보정 반영)
+ *   noSupply   = 도매 매물 0건으로 **확인됨**(null 은 미확인이라 풀에 남는다)
+ *   hardGate   = 등급 하드 게이트(gradeKeyword blocked — 성인 등)
+ */
+export type PoolExclusionKind = "scope" | "legal" | "nonProduct" | "hardGate" | "noSupply" | "outOfRange";
+
+export interface PoolExclusionInput {
+  keyword: string;
+  /** 발굴 시드(keyword_daily.seed)의 seed_universe.active — true 켜짐 · false 꺼짐 · null 시드 없음(직접 검색·직접 추가·계보 밖) */
+  seedActive: boolean | null;
+  /** 월 검색량(keyword_daily.total_qc). null 이면 창 밖으로 본다 */
+  monthlyQc: number | null;
+  /** 광고 클릭 합(모바일+PC). null 은 0 으로 본다(풀 SQL 의 COALESCE 와 같다) */
+  clicks: number | null;
+  /** keyword_category.is_product · sourcing_fit(1/0). null = 분류 없음 — **제외가 아니다**(호출부가 "분류 대기"로 말한다) */
+  isProduct: number | null;
+  sourcingFit: number | null;
+  /** keyword_category.product_note — 비상품 사유 꼬리. 없으면 null */
+  productNote: string | null;
+  /** 발굴 시드 경로(seed_universe.path) — 법무 시장 보정(ignoreRules)을 찾는 열쇠 */
+  seedPath: string | null;
+  /** 도매 매물 수(supply_daily market='supply' 최신). null = 미확인 */
+  supplyCount: number | null;
+  /** gradeKeyword(…, sourcingFit: true).blocked — 채점과 같은 입력으로 잰 하드 게이트. 없으면 null */
+  hardGate: string | null;
+}
+
+const SHAPE_LABEL: Record<"service" | "place" | "research", string> = {
+  service: "서비스·용역",
+  place: "장소",
+  research: "정보 탐색",
+};
+
+/**
+ * 추천 풀 진입 판정 — 걸리면 `{ kind, reason }`, 풀 안이면 null. 순서가 규칙이다(처음 걸린 것 하나).
+ * 🔴 분류 없음(isProduct·sourcingFit null)은 여기서 빼지 않는다 — 채점 SQL 은 풀에 안 넣고 unclassified 로 세며,
+ *    검색 행은 "분류 대기"로 말한다. 나머지 조건(형태·법무·매물·게이트)은 분류와 무관하게 본다.
+ */
+export function poolExclusion(
+  input: PoolExclusionInput,
+  judgeFn: CuratedJudge = legalJudge,
+): { kind: PoolExclusionKind; reason: string } | null {
+  // 수집 범위 밖이면 나머지 판정이 의미 없다 — 가장 먼저 본다(채점 SQL 의 seed_universe.active = 1 조인과 같은 조건)
+  if (input.seedActive === false) return { kind: "scope", reason: "꺼진 수집 시장의 시드 — 수집 범위 밖" };
+  const qc = input.monthlyQc;
+  if (qc == null || qc < KEYWORD_POLICY.intakeMinMonthlyQc || qc > KEYWORD_POLICY.maxMonthlyQc) {
+    return {
+      kind: "outOfRange",
+      reason:
+        qc == null
+          ? "월 검색량 미확인"
+          : `월 검색 ${qc.toLocaleString("ko-KR")}회 — 추천 풀 창(${KEYWORD_POLICY.intakeMinMonthlyQc.toLocaleString("ko-KR")}~${KEYWORD_POLICY.maxMonthlyQc.toLocaleString("ko-KR")}회) 밖`,
+    };
+  }
+  if ((input.clicks ?? 0) <= 0) return { kind: "outOfRange", reason: "광고 클릭 0 — 탐색 키워드 범위 밖(정보성 의심)" };
+  const note = input.productNote ? ` — ${input.productNote}` : "";
+  if (input.isProduct === 0) return { kind: "nonProduct", reason: `비상품 판정${note}` };
+  if (input.sourcingFit === 0) return { kind: "nonProduct", reason: `소싱 부적합 판정${note}` };
+  // 분류가 놓친 서비스·장소·정보탐색을 규칙이 한 번 더 거른다.
+  const shape = keywordShape(input.keyword);
+  if (shape) return { kind: "nonProduct", reason: `${SHAPE_LABEL[shape]} 검색어 — 상품을 등록할 말이 아닙니다` };
+  // 카테고리를 걸러도 그 아래 키워드 자체가 인증 품목일 수 있다(보조배터리·EMS마사지기) — 트리와 같은 수준으로 뺀다.
+  const block = keywordLegalBlock(input.keyword, input.seedPath, judgeFn);
+  if (block) return { kind: "legal", reason: `${block.label}: ${block.action}` };
+  // 도매 매물이 0건으로 **확인된** 키워드는 뺀다 — 아무리 좋아도 팔 물건이 없다. (null 은 미확인이라 남긴다)
+  if (input.supplyCount === 0) return { kind: "noSupply", reason: "도매 매물 0건 — 팔 물건이 없습니다" };
+  if (input.hardGate) return { kind: "hardGate", reason: input.hardGate };
+  return null;
 }
 
 /** 저장 표에 들어가는 키워드 한 줄 — 레인 둘의 판정을 함께 굳힌다(읽을 때 다시 재지 않는다). */
@@ -600,11 +675,15 @@ export interface KeywordScoreSnapshot {
  *    두 벌로 나뉘면 "화면이 A 라 한 것"과 "자동화가 고른 것"이 갈라진다.
  */
 export function scoreKeywordSnapshot(db: DatabaseSync, snapshotDate: string): KeywordScoreSnapshot {
+  // 🔴 JOIN 의 seed_universe.active = 1 과 WHERE 의 검색량 창·상품성 분류·광고 클릭은 poolExclusion 의 scope(꺼진 시드)·outOfRange·
+  //    nonProduct(분류) 조건을 **SQL 로 먼저 좁힌 것**이다
+  //    (스냅샷 전량을 JS 로 올리지 않으려고). 조건을 바꾸면 poolExclusion 과 같이 바꾼다 — 아래 루프가 같은 함수로 다시 확인한다.
   const rows = db
     .prepare(
       `SELECT d.keyword AS keyword, d.total_qc AS total_qc, d.pl_avg_depth AS depth,
               (COALESCE(d.mobile_clk, 0) + COALESCE(d.pc_clk, 0)) AS clicks,
               d.bid1 AS bid1, d.bid3 AS bid3, c.news_share AS news_share, c.adult AS adult,
+              c.is_product AS is_product, c.sourcing_fit AS sourcing_fit, su.active AS seed_active,
               su.cat1 AS top, su.cat2 AS mid, su.path AS seed_path,
               (SELECT s.supply_count FROM supply_daily s
                 WHERE s.keyword = d.keyword AND s.market = 'supply'
@@ -628,6 +707,9 @@ export function scoreKeywordSnapshot(db: DatabaseSync, snapshotDate: string): Ke
     bid3: number | null;
     news_share: number | null;
     adult: number | null;
+    is_product: number | null;
+    sourcing_fit: number | null;
+    seed_active: number;
     top: string | null;
     mid: string | null;
     seed_path: string | null;
@@ -656,16 +738,6 @@ export function scoreKeywordSnapshot(db: DatabaseSync, snapshotDate: string): Ke
   const stats = readMarketStats(db, rows.map((r) => r.keyword));
   const scored: KeywordScoreRow[] = [];
   for (const row of rows) {
-    // 분류가 놓친 서비스·장소·정보탐색을 규칙이 한 번 더 거른다.
-    if (keywordShape(row.keyword)) continue;
-    // 카테고리를 걸러도 그 아래 키워드 자체가 인증 품목일 수 있다(보조배터리·EMS마사지기) — 트리와 같은 수준으로 뺀다.
-    const block = keywordLegalBlock(row.keyword, row.seed_path, legalJudge);
-    if (block) {
-      legal.push({ keyword: row.keyword, reason: `${block.label}: ${block.action}` });
-      continue;
-    }
-    // 도매 매물이 0건으로 **확인된** 키워드는 뺀다 — 아무리 좋아도 팔 물건이 없다. (null 은 미확인이라 남긴다)
-    if (row.supply_count === 0) continue;
     const stat = stats.get(row.keyword);
     const graded = gradeKeyword({
       keyword: row.keyword,
@@ -680,7 +752,27 @@ export function scoreKeywordSnapshot(db: DatabaseSync, snapshotDate: string): Ke
       reviewMedian: stat?.reviewMedian ?? null,
       marketMedianPrice: stat?.medianPrice ?? null,
     });
-    if (graded.blocked) continue;
+    // 풀 진입 조건은 poolExclusion 한 곳 — 법무만 사유와 함께 남기고(수를 숨기지 않는다) 나머지는 풀 밖이다.
+    const excluded = poolExclusion(
+      {
+        keyword: row.keyword,
+        monthlyQc: row.total_qc,
+        clicks: row.clicks,
+        isProduct: row.is_product,
+        sourcingFit: row.sourcing_fit,
+        seedActive: row.seed_active === 1,
+        // SQL 이 is_product=1·sourcing_fit=1 행만 올리므로 비상품 사유 꼬리가 쓰일 일이 없다
+        productNote: null,
+        seedPath: row.seed_path,
+        supplyCount: row.supply_count,
+        hardGate: graded.blocked,
+      },
+      legalJudge,
+    );
+    if (excluded) {
+      if (excluded.kind === "legal") legal.push({ keyword: row.keyword, reason: excluded.reason });
+      continue;
+    }
     const coverage = graded.evidence.coverage;
     const unknown = graded.components.filter((c) => c.value === null).map((c) => c.label);
     const auto = judgeCoverage("auto", coverage, unknown);

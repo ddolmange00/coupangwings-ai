@@ -1,0 +1,186 @@
+import type { Connect, Plugin } from "vite";
+import type { MeRes, RecentRes, SessionRes } from "../src/lib/api/contract/session.ts";
+import type { JobState, StatusRes } from "../src/lib/api/contract/status.ts";
+import type { Fail } from "../src/lib/api/contract/common.ts";
+
+type ServerResponse = Parameters<Connect.SimpleHandleFunction>[1];
+
+/**
+ * 가짜 /api/v2 — `npm run dev:mock` 에서만 켜진다(vite.config.ts). 운영 서버에 이름을 쓰지 않고 게이트·상태 띠를 시험하려고 둔다.
+ * 운영 접속 기록에 시험 이름이 쌓이면 두 사람의 "최근 들어온 사람"에 뜬다 — 그래서 쓰기 시험은 여기서만 한다.
+ *
+ * 시나리오는 쿠키로 고른다(스크린샷 스크립트가 심는다):
+ *   mock_status = idle(기본) · running · failed · statusfail · drop(열린 뒤 끊김 → 다시 연결 중) · closed(503 → 영구 종료)
+ *   mock_recent = rows(기본) · empty · fail
+ *   mock_log    = ok(기본) · fail(이름은 저장, 기록만 실패)
+ * 이름 쿠키는 운영과 같은 kaibra_worker 를 쓴다(화면은 어차피 읽지 못한다 — httpOnly).
+ */
+
+const WORKER_COOKIE = "kaibra_worker";
+const NAME_MAX = 20;
+
+function cookies(req: Connect.IncomingMessage): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const part of (req.headers.cookie ?? "").split(";")) {
+    const at = part.indexOf("=");
+    if (at < 0) continue;
+    out.set(part.slice(0, at).trim(), decodeURIComponent(part.slice(at + 1).trim()));
+  }
+  return out;
+}
+
+/** lib/worker.ts normalizeWorkerName 과 같은 규칙·같은 거절 문장. */
+function normalize(raw: unknown): { ok: true; name: string } | Fail {
+  if (typeof raw !== "string") return { ok: false, reason: "이름은 글자로 보내야 합니다" };
+  const name = raw.trim();
+  if (!name) return { ok: false, reason: "이름을 입력하십시오 — 빈 값은 저장하지 않습니다" };
+  if (/\p{C}/u.test(name)) return { ok: false, reason: "이름에 제어문자가 들어 있습니다 — 눈에 보이는 글자만 씁니다" };
+  const length = [...name].length;
+  if (length > NAME_MAX) return { ok: false, reason: `이름은 ${NAME_MAX}자 이하여야 합니다 — 지금 ${length}자입니다` };
+  return { ok: true, name };
+}
+
+function send(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}) {
+  res.statusCode = status;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  for (const [k, v] of Object.entries(extra)) res.setHeader(k, v);
+  res.end(JSON.stringify(body));
+}
+
+function readBody(req: Connect.IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let text = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk: string) => (text += chunk));
+    req.on("end", () => resolve(text));
+    req.on("error", reject);
+  });
+}
+
+const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+
+function idleJob(kind: JobState["kind"], label: string): JobState {
+  return { kind, jobId: null, target: null, label, running: false, phase: null, done: null, total: null, failed: null, current: null, startedAt: null, finishedAt: minutesAgo(300), lastError: null };
+}
+
+/** 키워드 단위 작업(#15 조회 · #16 대조) — 진행 중이거나 10분 안에 끝난 것만 싣는다(계약 status.ts). */
+function keywordJob(kind: "lookup" | "match", jobId: string, target: string, patch: Partial<JobState>): JobState {
+  const label = kind === "lookup" ? "상품 조회" : "상품단위 대조";
+  return { ...idleJob(kind, label), jobId, target, finishedAt: null, ...patch };
+}
+
+/**
+ * mock_status 시나리오:
+ *   running — 수집 1건 진행  ·  busy — 수집 + 조회 3 + 대조 1 진행(띠 접기 시험)
+ *   failed — 매일 소싱 실패 + 대조 실패(키워드)  ·  statusfail — 상태 확인 실패
+ */
+function statusFor(scenario: string): StatusRes {
+  const asOf = new Date().toISOString();
+  const collect = idleJob("collect", "키워드 수집");
+  const daily = idleJob("daily", "매일 소싱");
+  const ops = idleJob("ops", "판매 적재");
+  const extra: JobState[] = [];
+  if (scenario === "statusfail") {
+    return { ok: false, reason: "Node(127.0.0.1:3001) 가 응답하지 않습니다 — connect ECONNREFUSED" };
+  }
+  if (scenario === "running" || scenario === "busy") {
+    Object.assign(collect, { running: true, phase: "bids", done: 412, total: 1280, failed: 3, current: "캠핑 폴딩 의자", startedAt: minutesAgo(14), finishedAt: null });
+  }
+  if (scenario === "busy") {
+    extra.push(
+      keywordJob("lookup", "lk-1", "무선 청소기 거치대", { running: true, phase: "도매꾹", done: 2, total: 6, failed: 0, startedAt: minutesAgo(1) }),
+      keywordJob("lookup", "lk-2", "차박 매트", { running: true, phase: "1688", done: 4, total: 6, failed: 1, startedAt: minutesAgo(2) }),
+      keywordJob("lookup", "lk-3", "고양이 스크래쳐", { running: true, phase: "네이버쇼핑", done: 1, total: 6, failed: 0, startedAt: minutesAgo(0.5) }),
+      keywordJob("match", "mt-1", "욕실 수납 선반", { running: true, phase: null, done: 12, total: 40, failed: 0, startedAt: minutesAgo(1.5) }),
+    );
+  }
+  if (scenario === "failed") {
+    Object.assign(daily, { finishedAt: minutesAgo(22), lastError: "도매꾹 상품 조회 429 — 요청 한도를 넘었습니다. 10분 뒤 다시 실행하십시오" });
+    extra.push(
+      keywordJob("match", "mt-9", "캠핑 폴딩 의자", { finishedAt: minutesAgo(3), lastError: "시장가 체인 응답 없음 — 30초 제한 초과" }),
+    );
+  }
+  return { ok: true, asOf, jobs: [collect, daily, ops, ...extra] };
+}
+
+function events(req: Connect.IncomingMessage, res: ServerResponse, scenario: string) {
+  if (scenario === "closed") {
+    res.statusCode = 503;
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.end("가짜 503");
+    return;
+  }
+  res.statusCode = 200;
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Connection", "keep-alive");
+  res.write(`event: status\ndata: ${JSON.stringify(statusFor(scenario))}\n\n`);
+  if (scenario === "drop") {
+    // 다시 연결 대기를 10분으로 늘려 두고 끊는다 — 브라우저가 "다시 연결 중"에 머문다(스크린샷용 고정 상태).
+    res.write("retry: 600000\n\n");
+    setTimeout(() => res.end(), 400);
+    return;
+  }
+  const ping = setInterval(() => res.write("event: ping\ndata: {}\n\n"), 20_000);
+  req.on("close", () => clearInterval(ping));
+}
+
+const handle: Connect.NextHandleFunction = async (req, res, next) => {
+  const url = new URL(req.url ?? "/", "http://mock.local");
+  if (!url.pathname.startsWith("/api/")) return next();
+  const jar = cookies(req);
+  const method = req.method ?? "GET";
+
+  if (method === "GET" && url.pathname === "/api/v2/me") {
+    const parsed = normalize(jar.get(WORKER_COOKIE) ?? "");
+    const body: MeRes = { ok: true, asOf: new Date().toISOString(), name: parsed.ok ? parsed.name : null };
+    return send(res, 200, body);
+  }
+  if (method === "GET" && url.pathname === "/api/v2/session/recent") {
+    const mode = jar.get("mock_recent") ?? "rows";
+    if (mode === "fail") {
+      const body: Fail = { ok: false, reason: "접속 기록을 읽지 못했습니다 — sourcing.db 가 잠겨 있습니다(SQLITE_BUSY)" };
+      return send(res, 500, body);
+    }
+    const rows = mode === "empty" ? [] : [
+      { name: "이정민", lastSeenAt: minutesAgo(95) },
+      { name: "김하늘", lastSeenAt: minutesAgo(60 * 26) },
+    ];
+    const body: RecentRes = { ok: true, asOf: new Date().toISOString(), rows };
+    return send(res, 200, body);
+  }
+  if (method === "POST" && url.pathname === "/api/v2/session") {
+    let raw: unknown;
+    try {
+      raw = (JSON.parse(await readBody(req)) as { name?: unknown }).name;
+    } catch (e) {
+      return send(res, 400, { ok: false, reason: `본문이 JSON 이 아닙니다 — ${String(e)}` } satisfies Fail);
+    }
+    const parsed = normalize(raw);
+    if (!parsed.ok) return send(res, 400, parsed);
+    const logReason = jar.get("mock_log") === "fail" ? "접속 기록을 남기지 못했습니다 — database is locked" : null;
+    const body: SessionRes = { ok: true, asOf: new Date().toISOString(), name: parsed.name, logReason };
+    return send(res, 200, body, {
+      "Set-Cookie": `${WORKER_COOKIE}=${encodeURIComponent(parsed.name)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=157680000`,
+    });
+  }
+  if (method === "GET" && url.pathname === "/api/v2/events") {
+    return events(req, res, jar.get("mock_status") ?? "idle");
+  }
+  const body: Fail = { ok: false, reason: `가짜 응답 모드에는 없는 경로입니다 — ${method} ${url.pathname}` };
+  return send(res, 404, body);
+};
+
+/** 개발 서버(dev:mock)와 빌드 미리보기(preview --mode mock) 둘 다에 같은 가짜 응답을 단다. */
+export function mockApi(): Plugin {
+  return {
+    name: "ddolx-mock-api",
+    configureServer(server) {
+      server.middlewares.use(handle);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(handle);
+    },
+  };
+}

@@ -4,6 +4,7 @@
 use std::process::Command;
 use std::sync::LazyLock;
 
+use kaibra_crawler::browser::Engine;
 use kaibra_crawler::cli::CliArgs;
 use kaibra_crawler::normalize::normalize;
 use kaibra_crawler::runner::{
@@ -100,6 +101,27 @@ fn executable_argument_error_exits_two_with_usage_on_stderr() {
     assert!(stderr.ends_with("kaibra-crawler.exe: error: the following arguments are required: --keyword\n"));
 }
 
+#[test]
+fn executable_rejects_bad_engine_env_unless_cli_engine_given() {
+    let run = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_kaibra-crawler"))
+            .args(["--keyword", "a", "--sources", "foo"])
+            .args(extra)
+            .env("KAIBRA_BROWSER_ENGINE", "firefox")
+            .output()
+            .expect("실행")
+    };
+    let rejected = run(&[]);
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(rejected.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(rejected.stderr).unwrap(),
+        "kaibra-crawler.exe: error: KAIBRA_BROWSER_ENGINE: invalid choice: 'firefox' (choose from moli, chrome)\n"
+    );
+    // CLI --engine 이 환경변수보다 우선한다.
+    assert_eq!(run(&["--engine", "chrome"]).status.code(), Some(0));
+}
+
 fn settings() -> RunSettings {
     RunSettings::from_args(&CliArgs {
         keyword: "수납함".into(),
@@ -108,7 +130,8 @@ fn settings() -> RunSettings {
         max_pages: 1,
         max_items: 5,
         extended: false,
-    })
+        engine: None,
+    }, Engine::Moli)
 }
 
 #[test]
@@ -168,14 +191,16 @@ fn run_settings_normalize_like_runner_py() {
         max_pages: 0,
         max_items: 500,
         extended: true,
+        engine: Some(Engine::Chrome),
     };
-    let settings = RunSettings::from_args(&base);
+    let settings = RunSettings::from_args(&base, Engine::Chrome);
     assert_eq!(settings.keyword.chars().count(), 100);
     assert!(settings.keyword.starts_with("가 가"));
     assert_eq!(settings.overseas_keyword, settings.keyword);
     assert_eq!(settings.requested, ["naver", "coupang", "1688"]);
     assert_eq!((settings.max_pages, settings.max_items, settings.extended), (1, 80, true));
-    let clamped = RunSettings::from_args(&CliArgs { max_pages: 5, max_items: -3, ..base });
+    assert_eq!(settings.engine, Engine::Chrome);
+    let clamped = RunSettings::from_args(&CliArgs { max_pages: 5, max_items: -3, ..base }, Engine::Moli);
     assert_eq!((clamped.max_pages, clamped.max_items), (2, 1));
     assert_eq!(runner::SOURCE_NAMES, ["naver", "coupang", "1688", "temu", "aliexpress"]);
 }

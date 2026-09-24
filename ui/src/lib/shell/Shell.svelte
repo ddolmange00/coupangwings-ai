@@ -1,0 +1,111 @@
+<script lang="ts">
+  import { onMount, type Snippet } from "svelte";
+  import NavSheet from "./NavSheet.svelte";
+  import { pageMeta } from "./pageMeta.svelte";
+  import SideNav from "./SideNav.svelte";
+  import StatusBand from "./StatusBand.svelte";
+  import { StatusStream, setStatusStream } from "./statusStream.svelte";
+  import TopBar from "./TopBar.svelte";
+
+  /**
+   * S0 셸 — 이름이 정해진 뒤에만 그려진다(+layout.svelte). 여기서 처음으로 SSE(#5)를 연다.
+   * 넓은 화면: 좌 내비 + (상단 바 · 상태 띠 · 본문). 좁은 화면(<768px): 상단 바 + [메뉴] → 전체 높이 시트.
+   */
+  let { name, onsaved, children }: { name: string; onsaved: () => Promise<void>; children: Snippet } = $props();
+
+  const NAV_KEY = "ddolx.nav.collapsed";
+  const stream = setStatusStream(new StatusStream("/api/v2/events"));
+
+  let collapsed = $state(readCollapsed());
+  let menuOpen = $state(false);
+
+  function readCollapsed(): boolean {
+    try {
+      return localStorage.getItem(NAV_KEY) === "1";
+    } catch {
+      return false; // 저장소를 못 쓰면 펼친 상태로 시작한다(보는 사람 편의 설정일 뿐)
+    }
+  }
+
+  $effect(() => {
+    const value = collapsed ? "1" : "0";
+    try {
+      localStorage.setItem(NAV_KEY, value);
+    } catch {
+      // 위와 같음 — 이번 탭에서만 유지
+    }
+  });
+
+  onMount(() => {
+    stream.start();
+    return () => stream.stop();
+  });
+</script>
+
+<svelte:head>
+  <title>{pageMeta.title ? `${pageMeta.title} · DDOL X 윙스` : "DDOL X 윙스"}</title>
+</svelte:head>
+
+<a class="skip" href="#main">본문으로 건너뛰기</a>
+<div class="app">
+  <div class="nav">
+    <SideNav bind:collapsed />
+  </div>
+  <div class="col">
+    <div class="head">
+      <TopBar {name} {menuOpen} onmenu={() => (menuOpen = true)} {onsaved} />
+      <StatusBand {stream} />
+    </div>
+    <main id="main" tabindex="-1">
+      {@render children()}
+    </main>
+  </div>
+</div>
+<NavSheet bind:open={menuOpen} {name} {onsaved} />
+
+<style>
+  .app {
+    display: flex;
+    min-height: 100dvh;
+  }
+  .col {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    flex-direction: column;
+  }
+  .head {
+    position: sticky;
+    top: 0;
+    z-index: var(--z-topbar);
+  }
+  main {
+    flex: 1;
+    min-width: 0;
+    padding: var(--sp-3);
+  }
+  main:focus {
+    outline: none;
+  }
+  .skip {
+    position: absolute;
+    left: 8px;
+    top: -48px;
+    z-index: var(--z-sheet);
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--ink);
+    color: var(--canvas);
+  }
+  .skip:focus {
+    top: 8px;
+  }
+  @media (max-width: 767.98px) {
+    .nav {
+      display: none;
+    }
+    main {
+      padding: var(--sp-2) 16px var(--sp-3);
+    }
+  }
+</style>

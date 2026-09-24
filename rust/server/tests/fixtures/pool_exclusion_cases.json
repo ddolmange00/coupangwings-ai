@@ -1,0 +1,304 @@
+{
+  "source": "lib/sourcingRun.ts poolExclusion — 표 정본은 tests/v2Adapters.test.ts POOL_EXCLUSION_CASES(이 파일과 같아야 테스트가 통과한다)",
+  "rules": {
+    "order": [
+      "scope(꺼진 시드)",
+      "outOfRange(월 검색)",
+      "outOfRange(광고 클릭)",
+      "nonProduct(is_product=0)",
+      "nonProduct(sourcing_fit=0)",
+      "nonProduct(keywordShape)",
+      "legal(keywordLegalBlock)",
+      "noSupply(supplyCount=0)",
+      "hardGate"
+    ],
+    "monthlyQcWindow": [
+      1000,
+      60000
+    ],
+    "legalRulesFile": "defaults/legal_gates.json",
+    "unclassified": "isProduct·sourcingFit 가 null 이면 제외가 아니다(expected null) — 호출부가 '분류 대기'로 말한다",
+    "seedActive": "발굴 시드의 seed_universe.active — true 켜짐 · false 꺼짐 · null 시드 없음(직접 검색·직접 추가). false 면 가장 먼저 scope"
+  },
+  "cases": [
+    {
+      "name": "풀 안",
+      "input": {
+        "keyword": "도마꽂이",
+        "seedActive": true,
+        "monthlyQc": 5000,
+        "clicks": 30,
+        "isProduct": 1,
+        "sourcingFit": 1,
+        "productNote": null,
+        "seedPath": "주방용품 > 조리용품 > 조리도구",
+        "supplyCount": 12,
+        "hardGate": null
+      },
+      "expected": null
+    },
+    {
+      "name": "분류 없음은 제외가 아니다",
+      "input": {
+        "keyword": "도마꽂이",
+        "seedActive": null,
+        "monthlyQc": 5000,
+        "clicks": 30,
+        "isProduct": null,
+        "sourcingFit": null,
+        "productNote": null,
+        "seedPath": null,
+        "supplyCount": null,
+        "hardGate": null
+      },
+      "expected": null
+    },
+    {
+      "name": "꺼진 시드(검색량보다 먼저)",
+      "input": {
+        "keyword": "도마꽂이",
+        "seedActive": false,
+        "monthlyQc": 500,
+        "clicks": 30,
+        "isProduct": 1,
+        "sourcingFit": 1,
+        "productNote": null,
+        "seedPath": "주방용품 > 조리용품 > 조리도구",
+        "supplyCount": 12,
+        "hardGate": null
+      },
+      "expected": {
+        "kind": "scope",
+        "reason": "꺼진 수집 시장의 시드 — 수집 범위 밖"
+      }
+    },
+    {
+      "name": "월 검색 창 아래",
+      "input": {
+        "keyword": "도마꽂이",
+        "seedActive": null,
+        "monthlyQc": 500,
+        "clicks": 30,
+        "isProduct": 1,
+        "sourcingFit": 1,
+        "productNote": null,
+        "seedPath": null,
+        "supplyCount": 12,
+        "hardGate": null
+      },
+      "expected": {
+        "kind": "outOfRange",
+        "reason": "월 검색 500회 — 추천 풀 창(1,000~60,000회) 밖"
+      }
+    },
+    {
+      "name": "월 검색 창 위",
+      "input": {
+        "keyword": "도마꽂이",
+        "seedActive": null,
+        "monthlyQc": 80000,
+        "clicks": 30,
+        "isProduct": 1,
+        "sourcingFit": 1,
+        "productNote": null,
+        "seedPath": null,
+        "supplyCount": 12,
+        "hardGate": null
+      },
+      "expected": {
+        "kind": "outOfRange",
+        "reason": "월 검색 80,000회 — 추천 풀 창(1,000~60,000회) 밖"
+      }
+    },
+    {
+      "name": "월 검색 미확인",
+      "input": {
+        "keyword": "도마꽂이",
+        "seedActive": null,
+        "monthlyQc": null,
+        "clicks": 30,
+        "isProduct": 1,
+        "sourcingFit": 1,
+        "productNote": null,
+        "seedPath": null,
+        "supplyCount": 12,
+        "hardGate": null
+      },
+      "expected": {
+        "kind": "outOfRange",
+        "reason": "월 검색량 미확인"
+      }
+    },
+    {
+      "name": "광고 클릭 0",
+      "input": {
+        "keyword": "도마꽂이",
+        "seedActive": null,
+        "monthlyQc": 5000,
+        "clicks": 0,
+        "isProduct": 1,
+        "sourcingFit": 1,
+        "productNote": null,
+        "seedPath": null,
+        "supplyCount": 12,
+        "hardGate": null
+      },
+      "expected": {
+        "kind": "outOfRange",
+        "reason": "광고 클릭 0 — 탐색 키워드 범위 밖(정보성 의심)"
+      }
+    },
+    {
+      "name": "비상품 판정(+사유)",
+      "input": {
+        "keyword": "도마꽂이",
+        "seedActive": null,
+        "monthlyQc": 5000,
+        "clicks": 30,
+        "isProduct": 0,
+        "sourcingFit": 1,
+        "productNote": "원자재",
+        "seedPath": null,
+        "supplyCount": 12,
+        "hardGate": null
+      },
+      "expected": {
+        "kind": "nonProduct",
+        "reason": "비상품 판정 — 원자재"
+      }
+    },
+    {
+      "name": "소싱 부적합",
+      "input": {
+        "keyword": "도마꽂이",
+        "seedActive": null,
+        "monthlyQc": 5000,
+        "clicks": 30,
+        "isProduct": 1,
+        "sourcingFit": 0,
+        "productNote": null,
+        "seedPath": null,
+        "supplyCount": 12,
+        "hardGate": null
+      },
+      "expected": {
+        "kind": "nonProduct",
+        "reason": "소싱 부적합 판정"
+      }
+    },
+    {
+      "name": "서비스형 검색어",
+      "input": {
+        "keyword": "도마수리",
+        "seedActive": null,
+        "monthlyQc": 5000,
+        "clicks": 30,
+        "isProduct": 1,
+        "sourcingFit": 1,
+        "productNote": null,
+        "seedPath": null,
+        "supplyCount": 12,
+        "hardGate": null
+      },
+      "expected": {
+        "kind": "nonProduct",
+        "reason": "서비스·용역 검색어 — 상품을 등록할 말이 아닙니다"
+      }
+    },
+    {
+      "name": "장소형 검색어",
+      "input": {
+        "keyword": "도마꽂이매장",
+        "seedActive": null,
+        "monthlyQc": 5000,
+        "clicks": 30,
+        "isProduct": 1,
+        "sourcingFit": 1,
+        "productNote": null,
+        "seedPath": null,
+        "supplyCount": 12,
+        "hardGate": null
+      },
+      "expected": {
+        "kind": "nonProduct",
+        "reason": "장소 검색어 — 상품을 등록할 말이 아닙니다"
+      }
+    },
+    {
+      "name": "정보 탐색형 검색어",
+      "input": {
+        "keyword": "도마꽂이추천",
+        "seedActive": null,
+        "monthlyQc": 5000,
+        "clicks": 30,
+        "isProduct": 1,
+        "sourcingFit": 1,
+        "productNote": null,
+        "seedPath": null,
+        "supplyCount": 12,
+        "hardGate": null
+      },
+      "expected": {
+        "kind": "nonProduct",
+        "reason": "정보 탐색 검색어 — 상품을 등록할 말이 아닙니다"
+      }
+    },
+    {
+      "name": "법무 차단(매물 0 보다 먼저)",
+      "input": {
+        "keyword": "전자담배케이스",
+        "seedActive": true,
+        "monthlyQc": 5000,
+        "clicks": 30,
+        "isProduct": 1,
+        "sourcingFit": 1,
+        "productNote": null,
+        "seedPath": "주방용품 > 조리용품 > 조리도구",
+        "supplyCount": 0,
+        "hardGate": null
+      },
+      "expected": {
+        "kind": "legal",
+        "reason": "담배 — 통신판매 불가: 소싱 대상에서 제외하십시오."
+      }
+    },
+    {
+      "name": "도매 매물 0건 확인",
+      "input": {
+        "keyword": "도마꽂이",
+        "seedActive": null,
+        "monthlyQc": 5000,
+        "clicks": 30,
+        "isProduct": 1,
+        "sourcingFit": 1,
+        "productNote": null,
+        "seedPath": null,
+        "supplyCount": 0,
+        "hardGate": null
+      },
+      "expected": {
+        "kind": "noSupply",
+        "reason": "도매 매물 0건 — 팔 물건이 없습니다"
+      }
+    },
+    {
+      "name": "등급 하드 게이트",
+      "input": {
+        "keyword": "도마꽂이",
+        "seedActive": null,
+        "monthlyQc": 5000,
+        "clicks": 30,
+        "isProduct": 1,
+        "sourcingFit": 1,
+        "productNote": null,
+        "seedPath": null,
+        "supplyCount": null,
+        "hardGate": "성인 검색어 — 취급 대상이 아닙니다"
+      },
+      "expected": {
+        "kind": "hardGate",
+        "reason": "성인 검색어 — 취급 대상이 아닙니다"
+      }
+    }
+  ]
+}

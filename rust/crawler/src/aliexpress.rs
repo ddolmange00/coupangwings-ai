@@ -6,7 +6,7 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::browser::{Browser, BrowserConfig};
+use crate::browser::{Browser, BrowserConfig, Engine};
 use crate::http::human_delay;
 use crate::normalize::RawRow;
 use crate::pycompat::py_strip;
@@ -15,6 +15,7 @@ pub const CAPTCHA_MESSAGE: &str = "AliExpress가 슬라이더 인증을 요구�
 
 pub const CONFIG: BrowserConfig = BrowserConfig {
     lang: "en-US",
+    accept_language: "en-US,en;q=0.9",
     init_script: r#"
                 Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
             "#,
@@ -154,8 +155,8 @@ pub fn extract_cards(browser: &mut Browser) -> Result<Vec<Card>, String> {
 }
 
 /// `AliExpressCrawler(headless=True).search(keyword, max_pages)`
-pub fn search(keyword: &str, max_pages: u32) -> Result<Vec<RawRow>, String> {
-    let mut browser = Browser::launch(&CONFIG)?;
+pub fn search(keyword: &str, max_pages: u32, engine: Engine) -> Result<Vec<RawRow>, String> {
+    let mut browser = Browser::launch(engine, &CONFIG)?;
     let mut all_items = Vec::new();
     for page in 1..=max_pages {
         let url = format!("https://www.aliexpress.com/wholesale?SearchText={keyword}&page={page}");

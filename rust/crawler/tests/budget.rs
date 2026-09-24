@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use kaibra_crawler::budget;
+use kaibra_crawler::browser::Engine;
 use kaibra_crawler::cli::CliArgs;
 use kaibra_crawler::http::Session;
 use kaibra_crawler::runner::{DEFAULT_BUDGET, EXTENDED_PLATFORM, NAVER_ONLY_BUDGET, RunSettings, budget_for, run_with_budget};
@@ -50,7 +51,8 @@ fn run_budget_follows_bridge_timeouts_and_stops_waiting() {
         max_pages: 1,
         max_items: 5,
         extended: true,
-    });
+        engine: None,
+    }, Engine::Moli);
     let started = Instant::now();
     let payload = serde_json::to_value(run_with_budget(&settings, Duration::ZERO)).unwrap();
     assert!(started.elapsed() < Duration::from_secs(1));

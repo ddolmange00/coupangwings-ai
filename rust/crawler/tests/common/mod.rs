@@ -64,6 +64,39 @@ pub fn assert_matches_oracle(platform: &str, rows: &[RawRow], oracle_name: &str)
     assert_items_match(platform, rows, &oracle);
 }
 
+/// tests/fixtures 를 경로 그대로 내주는 루프백 HTTP 서버 (moli 는 file:// 이동을 거부한다).
+/// 없는 파일은 404. 테스트 프로세스가 끝날 때까지 돈다.
+pub fn serve_fixtures() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            if reader.read_line(&mut request_line).is_err() {
+                continue;
+            }
+            let mut header = String::new();
+            while reader.read_line(&mut header).map(|read| read > 2).unwrap_or(false) {
+                header.clear();
+            }
+            let path = request_line.split_whitespace().nth(1).unwrap_or("/").trim_start_matches('/');
+            let found = (!path.is_empty() && !path.contains("..")).then(|| std::fs::read(fixture_path(path)).ok()).flatten();
+            let (status, body) = match found {
+                Some(body) => ("200 OK", body),
+                None => ("404 Not Found", b"not found".to_vec()),
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body));
+        }
+    });
+    address
+}
+
 /// 로컬 루프백 서버 — 응답 목록을 차례로 돌려주고 받은 요청 수를 센다.
 pub fn serve(responses: Vec<&'static str>) -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");

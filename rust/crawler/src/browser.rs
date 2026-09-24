@@ -1,6 +1,10 @@
-//! Selenium(chromedriver) 대신 설치된 Chrome 을 DevTools 프로토콜로 직접 구동한다.
+//! Selenium(chromedriver) 대신 헤드리스 브라우저를 DevTools 프로토콜로 직접 구동한다.
 //!
-//! * 실행 인자: Python 크롤러가 준 옵션 + chromedriver 가 덧붙이던 기본 스위치
+//! * 엔진([`Engine`]): 기본은 moli(`moli serve --layout`, 단일 프로세스·Chrome 대비 메모리 약 1/5),
+//!   `--engine chrome` 이면 설치된 Chrome. moli 를 못 찾거나 실패하면 Chrome 으로 넘어가지 않고 오류다.
+//!   moli 는 `file://` 이동을 거부하고, `--lang` 대신 CDP `Emulation.setUserAgentOverride` 의
+//!   acceptLanguage 로 Chrome `--lang` 과 같은 Accept-Language 를 보낸다.
+//! * Chrome 실행 인자: Python 크롤러가 준 옵션 + chromedriver 가 덧붙이던 기본 스위치
 //!   (Python 이 `excludeSwitches=["enable-automation"]` 으로 뺀 것과 로그 스위치는 제외).
 //!   chromedriver·webdriver-manager 다운로드는 없다.
 //! * 각 크롤러의 `navigator.webdriver` 등 덮어쓰기 스크립트는 Python 과 같은 원문을
@@ -66,12 +70,143 @@ const attr = (el, name) => {
 };
 "#;
 
-/// 크롤러별 Chrome 설정.
+/// 크롤러별 브라우저 설정.
 pub struct BrowserConfig {
-    /// `--lang=` 값 (쿠팡 `ko_KR`, 알리·테무 `en-US`).
+    /// Chrome `--lang=` 값 (쿠팡 `ko_KR`, 알리·테무 `en-US`).
     pub lang: &'static str,
+    /// moli 에 넣는 Accept-Language — Chrome 이 위 `--lang` 으로 보내는 헤더 값(실측).
+    pub accept_language: &'static str,
     /// Python 이 `Page.addScriptToEvaluateOnNewDocument` 로 넣던 원문.
     pub init_script: &'static str,
+}
+
+/// 헤드리스 브라우저 엔진.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Engine {
+    Moli,
+    Chrome,
+}
+
+/// `--engine`·[`ENGINE_ENV`] 가 받는 값 (argparse choices 순서).
+pub const ENGINE_CHOICES: [&str; 2] = ["moli", "chrome"];
+/// CLI `--engine` 이 없을 때 엔진을 정하는 환경변수.
+pub const ENGINE_ENV: &str = "KAIBRA_BROWSER_ENGINE";
+/// moli 실행 파일 경로를 직접 지정하는 환경변수.
+pub const MOLI_PATH_ENV: &str = "KAIBRA_MOLI_PATH";
+const MOLI_EXE: &str = if cfg!(windows) { "moli.exe" } else { "moli" };
+
+impl Engine {
+    /// [`ENGINE_CHOICES`] 의 값만 받는다 (대소문자 구분 — argparse choices 와 같다).
+    pub fn parse(value: &str) -> Option<Engine> {
+        match value {
+            "moli" => Some(Engine::Moli),
+            "chrome" => Some(Engine::Chrome),
+            _ => None,
+        }
+    }
+
+    /// stderr 로그에 쓰는 이름.
+    pub fn label(self) -> &'static str {
+        match self {
+            Engine::Moli => "moli",
+            Engine::Chrome => "Chrome",
+        }
+    }
+}
+
+/// 엔진 결정: CLI `--engine` → [`ENGINE_ENV`] → moli. 환경변수 값이 잘못됐으면 오류.
+pub fn resolve_engine(cli: Option<Engine>, env: Option<&str>) -> Result<Engine, String> {
+    if let Some(engine) = cli {
+        return Ok(engine);
+    }
+    match env {
+        None => Ok(Engine::Moli),
+        Some(value) => Engine::parse(value).ok_or_else(|| {
+            format!(
+                "{ENGINE_ENV}: invalid choice: {} (choose from {})",
+                crate::pycompat::py_repr_str(value),
+                ENGINE_CHOICES.join(", ")
+            )
+        }),
+    }
+}
+
+/// moli 실행 파일 경로: [`MOLI_PATH_ENV`] → PATH 의 moli.exe → `%LOCALAPPDATA%\Moli\bin\moli.exe`.
+/// [`MOLI_PATH_ENV`] 가 설정돼 있으면 그 경로만 본다(틀렸으면 다른 후보로 넘어가지 않고 오류).
+pub fn resolve_moli_path(
+    explicit: Option<&std::ffi::OsStr>,
+    path_var: Option<&std::ffi::OsStr>,
+    local_app_data: Option<&std::ffi::OsStr>,
+) -> Result<PathBuf, String> {
+    if let Some(explicit) = explicit {
+        let path = PathBuf::from(explicit);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(format!("{MOLI_PATH_ENV}={} 에 moli 실행 파일이 없습니다", path.display()));
+    }
+    let path_dirs: Vec<PathBuf> = path_var.map(|value| std::env::split_paths(value).collect()).unwrap_or_default();
+    if let Some(found) = path_dirs.iter().map(|dir| dir.join(MOLI_EXE)).find(|path| path.is_file()) {
+        return Ok(found);
+    }
+    let installed = local_app_data.map(|base| PathBuf::from(base).join("Moli").join("bin").join(MOLI_EXE));
+    if let Some(path) = installed.as_ref().filter(|path| path.is_file()) {
+        return Ok(path.clone());
+    }
+    Err(format!(
+        "moli 실행 파일을 찾지 못했습니다 ({MOLI_PATH_ENV} 미설정 · PATH {}개 디렉터리에 {MOLI_EXE} 없음 · {}) — moli 를 설치하거나 {MOLI_PATH_ENV} 로 지정하십시오",
+        path_dirs.len(),
+        installed.map_or_else(|| "LOCALAPPDATA 미설정".to_string(), |path| format!("{} 없음", path.display()))
+    ))
+}
+
+/// 이 프로세스의 환경변수로 [`resolve_moli_path`].
+pub fn find_moli() -> Result<PathBuf, String> {
+    resolve_moli_path(
+        std::env::var_os(MOLI_PATH_ENV).as_deref(),
+        std::env::var_os("PATH").as_deref(),
+        std::env::var_os("LOCALAPPDATA").as_deref(),
+    )
+}
+
+/// `moli serve` 인자 — 빈 포트(0)로 열고 실제 포트는 stderr 의 listening 로그에서 읽는다.
+/// `--layout` 은 필수다: [`DOM_HELPERS`] 의 가시성 판정(getBoundingClientRect·checkVisibility)이
+/// 실제 배치 없이는 표시 중인 요소를 놓친다.
+pub fn moli_args(user_agent: &str) -> Vec<OsString> {
+    ["serve", "--host", "127.0.0.1", "--port", "0", "--layout", "--user-agent", user_agent]
+        .into_iter()
+        .map(OsString::from)
+        .collect()
+}
+
+/// ANSI 색 코드를 뺀 moli 로그 한 줄에서 `protocol server listening addr=127.0.0.1:PORT` 의 포트.
+pub fn moli_listening_port(line: &str) -> Option<u16> {
+    let plain = strip_ansi(line);
+    if !plain.contains("listening") {
+        return None;
+    }
+    let addr = plain.split_whitespace().find_map(|field| field.strip_prefix("addr="))?;
+    addr.rsplit_once(':')?.1.parse().ok()
+}
+
+fn strip_ansi(line: &str) -> String {
+    let mut plain = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            // CSI: ESC [ ... 최종 바이트(0x40–0x7E)
+            if chars.next() == Some('[') {
+                for code in chars.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&code) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        plain.push(ch);
+    }
+    plain
 }
 
 /// 설치된 Chrome 경로 (Program Files → Program Files (x86) → 사용자 설치).
@@ -125,9 +260,9 @@ pub fn chrome_args(user_agent: &str, lang: &str, profile_dir: &Path) -> Vec<OsSt
     args
 }
 
-/// 수집기 프로세스가 강제 종료돼도 Chrome 이 남지 않도록, 이 프로세스(와 이후 자식)를
+/// 수집기 프로세스가 강제 종료돼도 브라우저(Chrome·moli)가 남지 않도록, 이 프로세스(와 이후 자식)를
 /// "핸들이 닫히면 전부 종료" 작업 개체에 넣는다. 핸들은 일부러 닫지 않는다 — 프로세스가
-/// 끝날 때 OS 가 닫으며 작업 개체 안의 Chrome 을 함께 정리한다.
+/// 끝날 때 OS 가 닫으며 작업 개체 안의 브라우저를 함께 정리한다.
 #[cfg(windows)]
 fn bind_children_to_process_lifetime() {
     use std::sync::Once;
@@ -164,7 +299,7 @@ fn bind_children_to_process_lifetime() {
             }
         };
         if let Some(reason) = failure {
-            eprintln!("  ⚠️ [브라우저] 작업 개체 연결 실패 — 수집기가 강제 종료되면 Chrome 이 남을 수 있습니다: {reason}");
+            eprintln!("  ⚠️ [브라우저] 작업 개체 연결 실패 — 수집기가 강제 종료되면 브라우저가 남을 수 있습니다: {reason}");
         }
     });
 }
@@ -280,6 +415,74 @@ fn sweep_stale_profiles() {
             }
         });
     });
+}
+
+/// `moli serve` 프로세스 한 개 (하위 프로세스·프로필 없음) — Drop 에서 종료한다.
+struct MoliProcess {
+    child: Child,
+}
+
+impl MoliProcess {
+    /// 띄우고 listening 로그의 포트를 기다린다. 그 뒤의 stderr 는 스레드가 계속 읽어(파이프가 차서
+    /// moli 가 멈추지 않게) INFO 이하가 아닌 줄만 수집기 stderr 로 넘긴다.
+    fn spawn(moli: &Path, user_agent: &str) -> Result<(MoliProcess, u16), String> {
+        let mut child = Command::new(moli)
+            .args(moli_args(user_agent))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("moli 실행 실패 {}: {error}", moli.display()))?;
+        let stderr = child.stderr.take().ok_or_else(|| "moli stderr 파이프를 얻지 못했습니다".to_string())?;
+        let mut process = MoliProcess { child };
+        let (sender, receiver) = std::sync::mpsc::channel::<u16>();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            let mut sender = Some(sender);
+            for line in std::io::BufReader::new(stderr).split(b'\n') {
+                let Ok(line) = line else { break };
+                let line = strip_ansi(String::from_utf8_lossy(&line).trim_end());
+                if let Some(port) = moli_listening_port(&line)
+                    && let Some(sender) = sender.take()
+                {
+                    // 받는 쪽이 이미 시간 초과로 떠났으면 보낼 곳이 없다 — 그 경우는 기동 실패로 이미 보고됐다.
+                    let _ = sender.send(port);
+                    continue;
+                }
+                let quiet = [" INFO ", " DEBUG ", " TRACE "].iter().any(|level| line.contains(level));
+                if !quiet && !line.is_empty() {
+                    eprintln!("   [moli] {line}");
+                }
+            }
+        });
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        while Instant::now() < deadline {
+            match receiver.recv_timeout(Duration::from_millis(50)) {
+                Ok(port) => return Ok((process, port)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err("moli 가 포트를 알리기 전에 stderr 를 닫았습니다".to_string());
+                }
+            }
+            if let Some(status) = process.child.try_wait().map_err(|error| format!("moli 상태 확인 실패: {error}"))? {
+                return Err(format!("moli 가 CDP 포트를 열기 전에 종료되었습니다 ({status})"));
+            }
+        }
+        Err(format!("moli CDP 포트를 {}초 안에 확인하지 못했습니다", STARTUP_TIMEOUT.as_secs()))
+    }
+}
+
+impl Drop for MoliProcess {
+    fn drop(&mut self) {
+        let started = Instant::now();
+        if let Err(error) = self.child.kill() {
+            eprintln!("  ⚠️ [브라우저] moli 종료 실패: {error}");
+        }
+        if let Err(error) = self.child.wait() {
+            eprintln!("  ⚠️ [브라우저] moli 종료 대기 실패: {error}");
+        }
+        eprintln!("   [브라우저] moli 종료 {:.1}초", started.elapsed().as_secs_f64());
+    }
 }
 
 /// 프로세스 한 개의 기록 — 핸들을 연 뒤에 다시 찍은 스냅숏의 부모 PID 와, 그 핸들로 읽은 생성 시각.
@@ -592,45 +795,71 @@ fn exception_text(details: &Value) -> String {
         .unwrap_or_else(|| details.to_string())
 }
 
-/// 한 크롤러가 쓰는 헤드리스 Chrome 한 개 (Selenium `webdriver.Chrome` 대응).
-/// 버릴 때 필드 순서대로 웹소켓을 닫고 ChromeProcess 가 프로세스 트리·임시 프로필을 정리한다.
+/// 엔진별 프로세스 — 값은 읽지 않고 Drop(종료·정리)만을 위해 쥔다.
+enum BrowserProcess {
+    /// 프로세스 트리 종료·임시 프로필 삭제.
+    Chrome { _process: ChromeProcess },
+    /// 단일 프로세스 종료.
+    Moli { _process: MoliProcess },
+}
+
+/// 한 크롤러가 쓰는 헤드리스 브라우저 한 개 (Selenium `webdriver.Chrome` 대응).
+/// 버릴 때 필드 순서대로 웹소켓을 닫고 엔진 프로세스를 정리한다.
 pub struct Browser {
     cdp: Cdp,
-    /// 값은 읽지 않고 Drop(프로세스 트리 종료·프로필 삭제)만을 위해 쥔다.
-    _process: ChromeProcess,
+    _process: BrowserProcess,
+}
+
+fn launch_chrome(config: &BrowserConfig, user_agent: &str) -> Result<(BrowserProcess, u16), String> {
+    let chrome = find_chrome()?;
+    sweep_stale_profiles();
+    let profile_dir = make_profile_dir()?;
+    let args = chrome_args(user_agent, config.lang, &profile_dir);
+    let child = match Command::new(&chrome)
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            if let Err(cleanup) = std::fs::remove_dir_all(&profile_dir) {
+                eprintln!("  ⚠️ [브라우저] 임시 프로필 삭제 실패 {}: {cleanup}", profile_dir.display());
+            }
+            return Err(format!("Chrome 실행 실패 {}: {error}", chrome.display()));
+        }
+    };
+    let mut process = ChromeProcess { child, profile_dir };
+    let port = process.wait_devtools_port()?;
+    Ok((BrowserProcess::Chrome { _process: process }, port))
 }
 
 impl Browser {
-    pub fn launch(config: &BrowserConfig) -> Result<Browser, String> {
+    pub fn launch(engine: Engine, config: &BrowserConfig) -> Result<Browser, String> {
         let started = Instant::now();
-        let chrome = find_chrome()?;
+        let user_agent = useragent::fake_random();
         #[cfg(windows)]
         bind_children_to_process_lifetime();
-        sweep_stale_profiles();
-        let profile_dir = make_profile_dir()?;
-        let user_agent = useragent::fake_random();
-        let args = chrome_args(user_agent, config.lang, &profile_dir);
-        let child = match Command::new(&chrome)
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(child) => child,
-            Err(error) => {
-                if let Err(cleanup) = std::fs::remove_dir_all(&profile_dir) {
-                    eprintln!("  ⚠️ [브라우저] 임시 프로필 삭제 실패 {}: {cleanup}", profile_dir.display());
-                }
-                return Err(format!("Chrome 실행 실패 {}: {error}", chrome.display()));
+        let (process, port) = match engine {
+            Engine::Moli => {
+                let (process, port) = MoliProcess::spawn(&find_moli()?, user_agent)?;
+                (BrowserProcess::Moli { _process: process }, port)
             }
+            Engine::Chrome => launch_chrome(config, user_agent)?,
         };
-        let mut process = ChromeProcess { child, profile_dir };
-        let port = process.wait_devtools_port()?;
         let mut cdp = Cdp::connect(&page_websocket_url(port)?)?;
         cdp.call("Page.enable", json!({}), COMMAND_TIMEOUT)?;
         cdp.call("Page.addScriptToEvaluateOnNewDocument", json!({ "source": config.init_script }), COMMAND_TIMEOUT)?;
-        eprintln!("   [브라우저] Chrome 시작 {:.1}초 · UA {user_agent}", started.elapsed().as_secs_f64());
+        if engine == Engine::Moli {
+            // moli 에는 --lang 이 없다 — Chrome --lang 이 보내는 Accept-Language·navigator.language 를 맞춘다.
+            cdp.call(
+                "Emulation.setUserAgentOverride",
+                json!({ "userAgent": user_agent, "acceptLanguage": config.accept_language }),
+                COMMAND_TIMEOUT,
+            )?;
+        }
+        eprintln!("   [브라우저] {} 시작 {:.1}초 · UA {user_agent}", engine.label(), started.elapsed().as_secs_f64());
         Ok(Browser { cdp, _process: process })
     }
 

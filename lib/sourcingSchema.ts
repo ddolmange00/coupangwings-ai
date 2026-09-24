@@ -258,6 +258,18 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
       payload TEXT NOT NULL
     );
 
+    /**
+     * 직접 검색(POST /api/v2/sourcing/search)이 그 자리에서 조회한 키워드 — 키워드당 마지막 1건. 적재·조회는 lib/keywordLookup.ts.
+     * row_json = 공용 키워드 표 한 줄(Rust #10 scope=search 가 그대로 싣는다) · candidate_json = KeywordCandidate 전체(12개월 추이 포함, #12 가 읽는다).
+     */
+    CREATE TABLE IF NOT EXISTS keyword_lookup (
+      keyword TEXT PRIMARY KEY,
+      looked_up_at TEXT NOT NULL,
+      looked_up_by TEXT,
+      row_json TEXT NOT NULL,
+      candidate_json TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_draft_status ON product_draft(status, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_draft_keyword ON product_draft(keyword, created_at DESC);
 

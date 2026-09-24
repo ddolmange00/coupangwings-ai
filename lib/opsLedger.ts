@@ -627,6 +627,11 @@ interface Flight {
 const flightBag = globalThis as unknown as Record<symbol, Flight | undefined>;
 const flight: Flight = (flightBag[FLIGHT_KEY] ??= { promise: null });
 
+/** 지금 이 프로세스에서 적재가 도는 중인가 — 상태 띠(GET /api/v2/status)가 읽는다. 읽기만 한다. */
+export function opsSnapshotInFlight(): boolean {
+  return flight.promise !== null;
+}
+
 /** 원장을 적재한다. 이미 도는 중이면 새로 부르지 않고 그 결과를 함께 받는다(joined). */
 export async function snapshotOpsLedger(
   trigger: string,

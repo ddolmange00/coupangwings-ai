@@ -1,0 +1,196 @@
+/*
+ * 디자인 토큰 — 정본은 ui/README.md B-3(색)·B-4(서체)·B-5(간격·테두리·굵기)·B-7(모션).
+ * 🔴 색값은 이 파일에만 쓴다. 컴포넌트는 var(--토큰)만 쓴다.
+ * 색은 hex 를 먼저 두고, OKLCH 를 이해하는 브라우저에서만 @supports 로 덮는다
+ * (사용자 속성은 값 검사를 하지 않아 같은 규칙 안 두 번 선언으로는 폴백이 되지 않는다).
+ */
+
+:root {
+  /* ── 색 16개 (B-3) — 바탕·잉크·괘선은 무채색(R=G=B), 포인트는 자두 보라 1색(커맨더센터 --pt 와 같은 값) ── */
+  --canvas: #f7f7f7;
+  --surface: #ffffff;
+  --surface-2: #f2f2f2;
+  --ink: #1d1d1d;
+  --ink-2: #585858;
+  --ink-3: #6c6c6c;
+  --rule: #d9d9d9;
+  --rule-strong: #bebebe;
+  --accent: #8f2fc4;
+  --accent-strong: #7620a4;
+  --accent-tint: #f5ecfd;
+  --ok: #247a57;
+  --warn: #975700;
+  --warn-tint: #fff1de;
+  --danger: #b42316;
+  --danger-tint: #ffedeb;
+
+  /* 겹치는 층(메뉴·시트)만 쓰는 그림자 1단 (B-5) */
+  --shadow-layer: 0 12px 32px rgb(0 0 0 / 0.16), 0 1px 2px rgb(0 0 0 / 0.08);
+  --scrim: rgb(0 0 0 / 0.32);
+
+  /* ── 서체 (B-4) ── */
+  /* 시스템 서체 — Pretendard 자가 호스팅은 첫 화면(이름 게이트) 폰트 전송이 239,452B(부분 파일 9개)로
+     C-10 예산 150KB 를 넘었다(2026-09-24 헤드리스 Chrome 실측). 현행 globals.css 스택을 그대로 쓴다. */
+  --font-ui: system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
+
+  --fs-title: 22px; /* 화면 제목 · 700 (예산 1) */
+  --lh-title: 1.3;
+  --fs-section: 18px; /* 구역 제목 · 600 */
+  --lh-section: 1.4;
+  --fs-body: 15px; /* 본문·설명 · 400 */
+  --lh-body: 1.6;
+  --fs-table: 14px; /* 표 · 400 값 / 500 행 제목 */
+  --lh-table: 1.5;
+  --fs-aux: 12px; /* 보조 · 500 — 최소 크기, 설명 문장엔 쓰지 않는다 */
+  --lh-aux: 1.4;
+
+  /* ── 간격 · 모양 (B-5) ── */
+  --sp-icon: 4px; /* 아이콘-글자 사이에만 */
+  --sp-1: 8px; /* 라벨 → 내용 */
+  --sp-2: 16px; /* 묶음 ↔ 묶음 */
+  --sp-3: 24px; /* 구역 ↔ 구역 — 섹션 간격은 8·16·24 만(32 는 쓰지 않는다) */
+  --radius-lg: 12px; /* 이름 게이트 카드 · 시트 */
+  --radius-md: 8px; /* 입력 묶음 · 타일 */
+  --radius-sm: 4px; /* 버튼 · 입력 · 배지 */
+  --radius-pill: 999px; /* 켜고 끄는 칩 · 계량기만 */
+  --line: 1px solid var(--rule);
+  --line-strong: 1px solid var(--rule-strong);
+
+  --row-h: 40px; /* 표 행 — 터치 48px */
+  --control-h: 36px; /* 버튼·입력 — 터치 44px */
+  --nav-w: 208px;
+  --nav-w-collapsed: 56px;
+  --topbar-h: 56px;
+
+  /* ── 모션 (B-7) ── */
+  --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
+  --dur-fast: 150ms;
+  --dur: 200ms;
+
+  /* ── 겹침 순서 ── */
+  --z-sticky: 10;
+  --z-topbar: 20;
+  --z-sheet: 50;
+
+  color-scheme: light;
+}
+
+/* 무채색과 포인트 색은 hex 가 정본(sRGB 안의 값이라 OKLCH 로 덮을 이득이 없다). 상태색만 OKLCH 로 덮는다. */
+@supports (color: oklch(0% 0 0)) {
+  :root {
+    --ok: oklch(51.9% 0.099 162);
+    --warn: oklch(52% 0.118 64);
+    --warn-tint: oklch(96.5% 0.03 75);
+    --danger: oklch(50% 0.182 30);
+    --danger-tint: oklch(96.2% 0.022 25);
+  }
+}
+
+@media (pointer: coarse) {
+  :root {
+    --row-h: 48px;
+    --control-h: 44px;
+  }
+}
+
+/* ── 바탕 ── */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  font-kerning: normal;
+  /* 한국어 조판 — 단어 중간 개행 금지, 한글 자간 0 */
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  letter-spacing: 0;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+}
+
+a {
+  color: var(--accent);
+}
+
+img,
+svg {
+  display: block;
+}
+
+/* 키보드 포커스 — 선택(틴트)과 별개로 2px 강조 외곽선 (B-6) */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: var(--accent-tint);
+  color: var(--ink);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 0.93em;
+}
+
+.visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 움직임 줄이기 — 전부 즉시 전환 (B-7) */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::browser::Engine;
 use crate::cli::CliArgs;
 use crate::extended::NaverSample;
 use crate::normalize::{RawRow, SourceItem, normalize};
@@ -59,10 +60,13 @@ pub struct RunSettings {
     pub max_items: usize,
     pub requested: Vec<String>,
     pub extended: bool,
+    /// 브라우저 소스(쿠팡·테무·알리)의 헤드리스 엔진.
+    pub engine: Engine,
 }
 
 impl RunSettings {
-    pub fn from_args(args: &CliArgs) -> RunSettings {
+    /// `engine` 은 [`crate::browser::resolve_engine`] 으로 CLI·환경변수에서 정한 값.
+    pub fn from_args(args: &CliArgs, engine: Engine) -> RunSettings {
         let keyword = slice_chars(&text(&Value::from(args.keyword.as_str())), 100);
         let overseas = slice_chars(&text(&Value::from(args.overseas_keyword.as_str())), 100);
         let overseas_keyword = if overseas.is_empty() { keyword.clone() } else { overseas };
@@ -78,6 +82,7 @@ impl RunSettings {
                 .filter(|value| !value.is_empty())
                 .collect(),
             extended: args.extended,
+            engine,
         }
     }
 }
@@ -98,17 +103,17 @@ impl Crawled {
 }
 
 /// runner.py `crawl(platform, keyword, max_pages)`.
-fn crawl(platform: &str, keyword: &str, max_pages: u32) -> Result<Crawled, String> {
+fn crawl(platform: &str, keyword: &str, max_pages: u32, engine: Engine) -> Result<Crawled, String> {
     match platform {
         "naver" => naver::search(keyword, max_pages).map(|found| Crawled {
             rows: found.rows,
             warning: found.warning,
             integrated_fallback: found.integrated_fallback,
         }),
-        "coupang" => coupang::search(keyword, max_pages).map(Crawled::plain),
+        "coupang" => coupang::search(keyword, max_pages, engine).map(Crawled::plain),
         "1688" => ali1688::search(keyword, max_pages).map(Crawled::plain),
-        "temu" => temu::search(keyword, max_pages).map(Crawled::plain),
-        "aliexpress" => aliexpress::search(keyword, max_pages).map(Crawled::plain),
+        "temu" => temu::search(keyword, max_pages, engine).map(Crawled::plain),
+        "aliexpress" => aliexpress::search(keyword, max_pages, engine).map(Crawled::plain),
         other => Err(format!("지원하지 않는 소스: {other}")),
     }
 }
@@ -236,9 +241,9 @@ pub fn run_with_budget(settings: &RunSettings, budget: Duration) -> Payload {
         } else {
             settings.keyword.clone()
         };
-        let (name, pages, limit) = (platform.clone(), settings.max_pages, settings.max_items);
+        let (name, pages, limit, engine) = (platform.clone(), settings.max_pages, settings.max_items, settings.engine);
         let outcome = within_deadline(deadline, move || {
-            let crawled = crawl(&name, &source_keyword, pages)?;
+            let crawled = crawl(&name, &source_keyword, pages, engine)?;
             let mut items = normalize(&name, &crawled.rows);
             items.truncate(limit);
             Ok((crawled, items))

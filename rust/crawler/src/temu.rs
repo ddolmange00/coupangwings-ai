@@ -6,7 +6,7 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::browser::{Browser, BrowserConfig};
+use crate::browser::{Browser, BrowserConfig, Engine};
 use crate::http::human_delay;
 use crate::normalize::RawRow;
 use crate::pycompat::py_strip;
@@ -16,6 +16,7 @@ pub const CAPTCHA_MESSAGE: &str = "Temu가 CAPTCHA 또는 접근 확인을 요�
 
 pub const CONFIG: BrowserConfig = BrowserConfig {
     lang: "en-US",
+    accept_language: "en-US,en;q=0.9",
     // stealth 우회 (temu.py 원문 그대로)
     init_script: r#"
                 Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
@@ -145,7 +146,7 @@ fn crawl(browser: &mut Browser, keyword: &str, max_pages: u32) -> Result<Vec<Raw
 }
 
 /// `TemuCrawler(headless=True).search(keyword, max_pages)`
-pub fn search(keyword: &str, max_pages: u32) -> Result<Vec<RawRow>, String> {
-    let mut browser = Browser::launch(&CONFIG)?;
+pub fn search(keyword: &str, max_pages: u32, engine: Engine) -> Result<Vec<RawRow>, String> {
+    let mut browser = Browser::launch(engine, &CONFIG)?;
     crawl(&mut browser, keyword, max_pages).inspect_err(|error| eprintln!("  ❌ [테무] 오류: {error}"))
 }

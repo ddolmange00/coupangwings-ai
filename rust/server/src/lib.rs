@@ -16,9 +16,18 @@
 //! 건드리지 않는다 — 채팅 스트림이 압축 버퍼에 막히면 안 된다.
 
 pub mod api;
+pub mod curated;
 pub mod db;
+pub mod events;
+pub mod keywords;
+pub mod legal;
 pub mod proxy;
+pub mod session;
+pub mod sourcing;
+pub mod spa;
 pub mod statics;
+pub mod unicode_other;
+pub mod worker;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,7 +40,7 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, VARY};
 use axum::http::uri::{Authority, Scheme};
 use axum::http::{Extensions, HeaderMap, HeaderValue, Method, StatusCode, Uri, Version};
 use axum::response::Response;
-use axum::routing::get;
+use axum::routing::{get, post};
 use tower_http::compression::CompressionLayer;
 use tower_http::compression::predicate::{DefaultPredicate, Predicate};
 
@@ -54,6 +63,12 @@ pub struct Config {
     pub db_busy_timeout: Duration,
     /// `/api/v2/health` 의 Next 응답 확인 대기 상한
     pub node_probe_timeout: Duration,
+    /// #5 SSE — Node #4 를 읽는 주기(연결된 브라우저가 있을 때만)
+    pub events_poll: Duration,
+    /// #5 SSE — ping 간격
+    pub events_ping: Duration,
+    /// #5 SSE — Node #4 한 번 읽기 대기 상한
+    pub events_fetch_timeout: Duration,
 }
 
 impl Config {
@@ -85,6 +100,9 @@ impl Config {
             db_pool_size: 4,
             db_busy_timeout: Duration::from_secs(5),
             node_probe_timeout: Duration::from_secs(3),
+            events_poll: Duration::from_secs(2),
+            events_ping: Duration::from_secs(20),
+            events_fetch_timeout: Duration::from_secs(5),
         })
     }
 
@@ -109,12 +127,50 @@ impl Config {
     pub fn db_path(&self) -> PathBuf {
         self.data_dir.join("sourcing.db")
     }
+
+    /// 새 화면(Svelte SPA) 빌드 — URL `/v2/*`
+    pub fn ui_build_dir(&self) -> PathBuf {
+        self.root.join("ui").join("build")
+    }
+
+    /// 큐레이션 시장 — 돌고 있는 Next 가 읽는 standalone 복사본(scripts/prepare-standalone.mjs 가 defaults 를 복사).
+    /// Node 를 은퇴시킬 때 `<ROOT>/defaults` 로 옮길지 다시 본다.
+    pub fn curated_markets_path(&self) -> PathBuf {
+        self.root
+            .join(".next")
+            .join("standalone")
+            .join("defaults")
+            .join("curated_markets.json")
+    }
+
+    /// lib/settings.ts FILE = dataPath("settings.json") — KAIBRA_DATA_DIR 아래(KAIBRA_CONFIG_DIR 가 아니다)
+    pub fn settings_path(&self) -> PathBuf {
+        self.data_dir.join("settings.json")
+    }
+
+    /// 법무 규칙표 — lib/paths.ts readableDataPath("legal_gates.json"): 사용자 파일(KAIBRA_DATA_DIR) → 없으면 기본 자료(standalone)
+    pub fn legal_files(&self) -> keywords::LegalFiles {
+        keywords::LegalFiles {
+            user_gates: self.data_dir.join("legal_gates.json"),
+            bundled_gates: self
+                .root
+                .join(".next")
+                .join("standalone")
+                .join("defaults")
+                .join("legal_gates.json"),
+            markets: self.curated_markets_path(),
+        }
+    }
 }
 
 pub struct Inner {
     pub config: Config,
     pub upstream: proxy::Upstream,
     pub db: Arc<db::Pool>,
+    /// access_log·watchlist 쓰기 연결 1개
+    pub writer: Arc<db::Writer>,
+    /// #5 SSE 방송
+    pub events: events::Events,
 }
 
 pub type AppState = Arc<Inner>;
@@ -129,10 +185,13 @@ pub fn build_state(config: Config) -> Result<AppState, String> {
         config.db_pool_size,
         config.db_busy_timeout,
     ));
+    let writer = Arc::new(db::Writer::new(config.db_path(), config.db_busy_timeout));
     Ok(Arc::new(Inner {
         config,
         upstream,
         db,
+        writer,
+        events: events::Events::new(),
     }))
 }
 
@@ -140,6 +199,16 @@ pub fn router(st: AppState) -> Router {
     Router::new()
         .route("/api/v2/health", get(api::health))
         .route("/api/v2/summary/{key}", get(api::summary))
+        .route("/api/v2/me", get(session::me))
+        .route("/api/v2/session/recent", get(session::recent))
+        .route("/api/v2/session", post(session::set_session))
+        .route("/api/v2/events", get(events::events))
+        .route("/api/v2/sourcing/tree", get(sourcing::tree))
+        .route("/api/v2/sourcing/keywords", get(sourcing::keywords))
+        .route("/api/v2/sourcing/keywords/{kw}/watch", post(sourcing::watch))
+        .route("/v2", get(spa::serve))
+        .route("/v2/", get(spa::serve))
+        .route("/v2/{*rest}", get(spa::serve))
         .fallback(fallback)
         .layer(CompressionLayer::new().compress_when(DefaultPredicate::new().and(marked)))
         .with_state(st)

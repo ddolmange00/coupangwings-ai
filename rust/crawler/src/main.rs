@@ -2,6 +2,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
+use kaibra_crawler::browser::{ENGINE_ENV, resolve_engine};
 use kaibra_crawler::cli::{ParseOutcome, parse_args};
 use kaibra_crawler::runner::{RunSettings, run};
 
@@ -26,7 +27,16 @@ fn main() -> ExitCode {
         }
     };
 
-    let payload = run(&RunSettings::from_args(&cli));
+    let engine_env = std::env::var_os(ENGINE_ENV).map(|value| value.to_string_lossy().into_owned());
+    let engine = match resolve_engine(cli.engine, engine_env.as_deref()) {
+        Ok(engine) => engine,
+        Err(message) => {
+            eprintln!("{prog}: error: {message}");
+            return ExitCode::from(2);
+        }
+    };
+
+    let payload = run(&RunSettings::from_args(&cli, engine));
     let mut stdout = std::io::stdout().lock();
     let written = serde_json::to_writer(&mut stdout, &payload)
         .map_err(|error| error.to_string())
