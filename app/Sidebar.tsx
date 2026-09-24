@@ -78,7 +78,7 @@ export default function Sidebar({
           collapsed ? "justify-center px-0" : "px-2"
         }`}
       >
-        {/* 앱 아이콘(app/icon.svg)과 같은 날개 마크 */}
+        {/* 앱 아이콘(app/icon.svg)과 같은 DDOL X 돌 마크 */}
         <BrandMark size={28} />
         {!collapsed && (
           <span className="whitespace-nowrap">
