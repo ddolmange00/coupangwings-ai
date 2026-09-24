@@ -24,8 +24,34 @@ function body(): SettingsRes {
     paths: { dataDir: "C:/Users/ddolm/AppData/Roaming/kaibra/data", configFile: "C:/Users/ddolm/AppData/Roaming/kaibra/.env" },
   };
 }
+const ago = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
+function logs(url: URL) {
+  const who = url.searchParams.get("who");
+  const kind = url.searchParams.get("kind");
+  const pick = <T extends { who: string; kind: string }>(rows: T[]) => rows.filter((r) => (!who || r.who === who) && (!kind || r.kind === kind));
+  return {
+    account: pick([
+      { at: ago(0.5), who: "민수", role: "partner" as const, kind: "login" as const, action: "로그인", target: "", ip: "121.134.**.** · 서울(추정)" },
+      { at: ago(26), who: "대표", role: "owner" as const, kind: "account" as const, action: "가입 승인", target: "민수", ip: "Tailscale" },
+      { at: ago(27), who: "민수", role: "partner" as const, kind: "login" as const, action: "로그인 실패", target: "", ip: "121.134.**.** · 서울(추정)" },
+    ]),
+    work: pick([
+      { at: ago(0.3), who: "민수", role: null, kind: "coupang" as const, action: "송장 등록", target: "1001", ip: "", result: "ok" as const, detail: null },
+      { at: ago(0.4), who: "민수", role: null, kind: "decision" as const, action: "초안 승인", target: "supply:5000@2026-09-20", ip: "", detail: null },
+      { at: ago(2), who: "대표", role: null, kind: "coupang" as const, action: "판매가 변경 실패", target: "8800001", ip: "", result: "fail" as const, detail: "HTTP 400 — 가격을 50% 넘게 바꿀 수 없습니다" },
+      { at: ago(3), who: "대표", role: null, kind: "coupang" as const, action: "주문 승인(상품준비중)", target: "5003", ip: "", result: "attempt" as const, detail: "결과 기록 없음 — 쿠팡에서 실제로 됐는지 확인하십시오" },
+      { at: ago(5), who: "대표", role: null, kind: "work" as const, action: "소싱 조건 저장", target: "auto", ip: "", detail: "자동 추출 조건" },
+    ]),
+  };
+}
+
 export function handleSettings(method: string, url: URL, raw: string, role: string): { status: number; body: unknown } | null {
   const p = url.pathname;
+  if (p === "/api/v2/activity" || p === "/api/v2/activity/work") {
+    if (role !== "owner") return { status: 403, body: { ok: false, reason: "대표님(주인) 전용입니다" } };
+    const l = logs(url);
+    return p === "/api/v2/activity" ? { status: 200, body: { ok: true, asOf: now(), rows: l.account } } : { status: 200, body: { ok: true, asOf: now(), rows: l.work, issues: [] } };
+  }
   if (!p.startsWith("/api/v2/settings")) return null;
   if (role !== "owner") return { status: 403, body: { ok: false, reason: "대표님(주인) 전용입니다 — 설정·작업 기록·계정 관리는 동업자 계정으로 열 수 없습니다" } };
   if (method === "GET" && p === "/api/v2/settings") return { status: 200, body: body() };

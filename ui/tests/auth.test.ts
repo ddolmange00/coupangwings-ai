@@ -51,6 +51,9 @@ test("설정 표시 규칙 — 기기 이름 · 탭 · 종류 · 경고 행동",
   assert.equal(settingsTab("nope"), "people");
   assert.equal(logKind("account"), "account");
   assert.equal(logKind(null), "all");
+  assert.equal(logKind("coupang"), "coupang");
+  assert.equal(logKind("decision"), "decision");
+  assert.equal(logKind("zzz"), "all");
   assert.ok(isWarningAction("로그인 실패 5회 → 10분 잠김"));
   assert.ok(isWarningAction("차단된 계정 로그인 시도"));
   assert.ok(!isWarningAction("가입 승인"));

@@ -1,6 +1,7 @@
-import { getJson, sendJson, type Fetcher } from "./client";
+import { getJson, sendJson, type CallFail, type Fetcher } from "./client";
 import type {
   ActivityRes,
+  WorkLogRes,
   AuthMeRes,
   CancelRequestRes,
   LoginRes,
@@ -54,6 +55,15 @@ export function fetchActivity(filter: { who?: string; kind?: "login" | "account"
   if (filter.kind) q.set("kind", filter.kind);
   const tail = q.size ? `?${q.toString()}` : "";
   return getJson<ActivityRes>(`/api/v2/activity${tail}`, { fetcher });
+}
+
+/** 작업 기록(초안 판정·작업·쿠팡 쓰기) — 주인 전용 */
+export function fetchWorkLog(filter: { who?: string; kind?: "decision" | "coupang" | "work" }, fetcher?: Fetcher): Promise<WorkLogRes | CallFail> {
+  const q = new URLSearchParams();
+  if (filter.who) q.set("who", filter.who);
+  if (filter.kind) q.set("kind", filter.kind);
+  const tail = q.size ? `?${q.toString()}` : "";
+  return getJson<WorkLogRes>(`/api/v2/activity/work${tail}`, { fetcher });
 }
 
 export function fetchSecurity(fetcher?: Fetcher): Promise<SecurityRes> {

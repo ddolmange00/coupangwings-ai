@@ -1359,6 +1359,7 @@ mod tests {
         assert_eq!(classify(&g, "/api/v2/settings"), Class::OwnerOnly);
         assert_eq!(classify(&p, "/api/v2/settings/keys"), Class::OwnerOnly);
         assert_eq!(classify(&g, "/api/v2/settingsx"), Class::Member);
+        assert_eq!(classify(&g, "/api/v2/activity/work"), Class::OwnerOnly);
         assert_eq!(classify(&g, "/sourcing"), Class::Member);
     }
 

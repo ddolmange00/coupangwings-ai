@@ -24,10 +24,20 @@ export function settingsTab(raw: string | null): SettingsTab {
 }
 
 /** 작업 기록 종류 필터 */
-export type LogKind = "all" | "login" | "account";
+export type LogKind = "all" | "login" | "account" | "decision" | "coupang" | "work";
+export const LOG_KINDS: readonly { id: LogKind; label: string }[] = [
+  { id: "all", label: "전체" },
+  { id: "login", label: "로그인" },
+  { id: "account", label: "계정" },
+  { id: "decision", label: "초안 판정" },
+  { id: "coupang", label: "쿠팡 쓰기" },
+  { id: "work", label: "작업" },
+];
 export function logKind(raw: string | null): LogKind {
-  return raw === "login" || raw === "account" ? raw : "all";
+  return LOG_KINDS.find((k) => k.id === raw)?.id ?? "all";
 }
+/** 계정 기록(Rust auth_log)에서 오는 종류인가 */
+export const isAccountKind = (k: LogKind) => k === "login" || k === "account";
 
 /** 로그인 실패·잠김·차단 시도는 빨갛게(판정 "위험") */
 export function isWarningAction(action: string): boolean {

@@ -79,15 +79,30 @@ export type PeopleAction = "approve" | "reject" | "logout-all" | "block" | "unbl
 /** POST /api/v2/people/{id}/{action} — 안 맞는 상태 409 */
 export type PeopleActionRes = Res<{ id: number; status: string }>;
 
+/** 기록 종류 — login·account = Rust auth_log · decision(초안 판정)·work(그 밖 작업) = access_log · coupang = approvals.log(쿠팡 쓰기 원장) */
+export type ActivityKind = "login" | "account" | "decision" | "coupang" | "work";
+
 export interface ActivityRow {
   at: string;
   who: string;
-  role: Role;
-  kind: "login" | "account";
+  /** 계정 기록만 안다. 작업·쿠팡 기록은 이름만 남아 있어 null */
+  role: Role | null;
+  kind: ActivityKind;
   action: string;
   target: string;
+  /** 계정 기록만(작업·쿠팡 기록은 빈 문자열) */
   ip: string;
+  /** 쿠팡 쓰기의 결과 — 성공·실패·결과 기록 없음(시도만). 그 밖은 없음 */
+  result?: "ok" | "fail" | "attempt";
+  /** 실패 사유·작업 내용 한 줄 */
+  detail?: string | null;
 }
+
+/**
+ * GET /api/v2/activity/work?who=&kind=decision|coupang|work — 🔴 주인 전용(게이트웨이 /api/v2/activity 아래).
+ * 초안 판정·작업(access_log)과 쿠팡 쓰기(approvals.log — 시도→결과를 한 줄로)를 최근 순 500줄씩. 깨진 줄은 issues 로.
+ */
+export type WorkLogRes = Res<{ rows: ActivityRow[]; issues: string[] }>;
 
 /** GET /api/v2/activity?who=&kind= — 계정·로그인 기록 최근 500줄 */
 export type ActivityRes = Res<{ rows: ActivityRow[] }>;

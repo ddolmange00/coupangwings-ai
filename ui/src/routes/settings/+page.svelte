@@ -5,7 +5,7 @@
   import { actOnPerson, saveSecurity } from "$lib/api/auth";
   import { initialOf } from "$lib/shell/nameFlow";
   import { setPage } from "$lib/shell/pageMeta.svelte";
-  import { isWarningAction, SETTINGS_TABS, uaLabel, type LogKind } from "$lib/shell/people";
+  import { isWarningAction, LOG_KINDS, SETTINGS_TABS, uaLabel, type LogKind } from "$lib/shell/people";
   import { formatAsOf } from "$lib/shell/time";
   import DataTable from "$lib/ui/DataTable.svelte";
   import type { Column } from "$lib/ui/dataTable";
@@ -65,11 +65,7 @@
   ];
 
   // ───── 작업 기록 ─────
-  const kinds: { id: LogKind; label: string }[] = [
-    { id: "all", label: "전체" },
-    { id: "login", label: "로그인" },
-    { id: "account", label: "계정" },
-  ];
+  const kinds = LOG_KINDS;
   const whoOptions = $derived.by(() => {
     const names = new Set<string>();
     if (data.activity?.ok) for (const r of data.activity.rows) names.add(r.who);
@@ -88,7 +84,8 @@
     { id: "who", header: "사람", value: (r) => r.who, width: "120px", core: true },
     { id: "action", header: "행동", value: (r) => r.action, rowHeader: true, cell: actionText, core: true },
     { id: "target", header: "대상", value: (r) => r.target || null },
-    { id: "ip", header: "접속", value: (r) => r.ip, width: "150px" },
+    { id: "detail", header: "내용", value: (r) => r.detail ?? null },
+    { id: "ip", header: "접속", value: (r) => r.ip || null, width: "150px" },
   ];
 
   // ───── 보안 ─────
@@ -154,7 +151,7 @@
 {/snippet}
 
 {#snippet actionText(r: ActivityRow)}
-  <span class:warn={isWarningAction(r.action)}>{r.action}</span>
+  <span class:warn={isWarningAction(r.action) || r.result === "fail"} class:pending={r.result === "attempt"}>{#if r.kind === "coupang"}<span class="kc">쿠팡</span>{/if}{r.action}{#if r.result === "attempt"} · 결과 없음{/if}</span>
 {/snippet}
 
 <div class="settings">
@@ -269,13 +266,14 @@
             {#if data.who !== null || data.kind !== "all"}
               <EmptyState kind="filter-zero" title="조건에 맞는 기록이 없습니다" onclear={() => void go(filterHref(null, "all"))} clearLabel="조건 지우기" />
             {:else}
-              <EmptyState kind="first-use" title="아직 기록이 없습니다" body="가입 요청·승인·로그인이 생기면 사람·시각·접속 IP 와 함께 여기에 쌓입니다." />
+              <EmptyState kind="first-use" title="아직 기록이 없습니다" body="로그인·초안 판정·쿠팡 쓰기가 생기면 사람·시각과 함께 여기에 쌓입니다." />
             {/if}
           {/snippet}
         </DataTable>
+        {#each data.activity.issues as issue, i (i)}<p class="issue" role="alert">{issue}</p>{/each}
         <p class="fine">
-          계정·로그인 기록만 보입니다. 쿠팡에 쓰는 행동(등록·가격·재고·주문·문의)은 지금도 이름과 함께 기록되지만 이 표에는
-          아직 합치지 않았습니다 — 이전 화면의 작업 기록에서 봅니다. 기록은 지우거나 고칠 수 없습니다.
+          계정·로그인 · 초안 판정 · 쿠팡 쓰기(등록·가격·재고·판매 상태·주문 승인·송장·문의 답변·반품) · 그 밖 작업을 시각순으로 합쳤습니다.
+          쿠팡 쓰기는 시도와 결과를 한 줄로 묶고, 결과가 없으면 "결과 없음"으로 남깁니다. 기록은 지우거나 고칠 수 없습니다.
         </p>
       {/if}
     </section>
@@ -546,6 +544,27 @@
   .warn {
     color: var(--danger);
     font-weight: 600;
+  }
+  .pending {
+    color: var(--warn);
+    font-weight: 600;
+  }
+  .kc {
+    margin-right: 6px;
+    padding: 0 6px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    color: var(--ink-2);
+    font-size: var(--fs-aux);
+    font-weight: 700;
+  }
+  .issue {
+    margin: 0;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--warn-tint);
+    color: var(--warn);
+    font-size: 13px;
   }
   .acts {
     display: flex;

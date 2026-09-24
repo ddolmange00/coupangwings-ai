@@ -152,7 +152,7 @@ const handle: Connect.NextHandleFunction = async (req, res, next) => {
   }
   if (!url.pathname.startsWith("/api/")) return next();
 
-  if (url.pathname.startsWith("/api/v2/settings")) {
+  if (url.pathname.startsWith("/api/v2/settings") || url.pathname.startsWith("/api/v2/activity")) {
     const hit = handleSettings(method, url, method === "GET" ? "" : await readBody(req), jar.get("mock_role") ?? "owner");
     if (hit) return send(res, hit.status, hit.body);
   }
