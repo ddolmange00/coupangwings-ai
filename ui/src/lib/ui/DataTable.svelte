@@ -442,8 +442,8 @@
     position: sticky;
     top: 0;
     z-index: var(--z-sticky);
-    background: var(--surface-2);
-    border-bottom: var(--line-strong);
+    background: var(--head);
+    border-bottom: 1px solid var(--ink);
     font-size: var(--fs-aux);
     font-weight: 500;
     color: var(--ink-2);
@@ -493,7 +493,10 @@
     cursor: pointer;
   }
   .clickable tbody tr:hover {
-    background: var(--surface-2);
+    background: var(--hover);
+  }
+  .clickable tbody tr:hover .row-head {
+    font-weight: 700;
   }
   .clickable tbody tr.skeleton-row,
   .clickable tbody tr.expansion {
@@ -502,8 +505,26 @@
   .clickable tbody tr.skeleton-row:hover {
     background: none;
   }
-  tbody tr[aria-selected="true"] {
-    background: var(--accent-tint);
+  /* 역할 "선택" — 굵은 검정 테두리 2px + 행 제목 굵게 (포커스 외곽선보다 먼저 선언해 포커스가 이긴다) */
+  tbody tr[aria-selected="true"] > * {
+    box-shadow:
+      inset 0 2px 0 var(--select-line),
+      inset 0 -2px 0 var(--select-line);
+  }
+  tbody tr[aria-selected="true"] > :first-child {
+    box-shadow:
+      inset 2px 0 0 var(--select-line),
+      inset 0 2px 0 var(--select-line),
+      inset 0 -2px 0 var(--select-line);
+  }
+  tbody tr[aria-selected="true"] > :last-child {
+    box-shadow:
+      inset -2px 0 0 var(--select-line),
+      inset 0 2px 0 var(--select-line),
+      inset 0 -2px 0 var(--select-line);
+  }
+  tbody tr[aria-selected="true"] .row-head {
+    font-weight: 700;
   }
   tbody tr:focus {
     outline: none;

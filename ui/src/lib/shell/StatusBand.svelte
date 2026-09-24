@@ -120,7 +120,7 @@
     display: flex;
     flex-direction: column;
     border-bottom: var(--line);
-    background: var(--surface-2);
+    background: var(--surface);
     font-size: var(--fs-table);
   }
   .line {
@@ -139,8 +139,16 @@
     font-weight: 600;
     white-space: nowrap;
   }
+  /* 역할 "진행" — 보라 틴트 띠 + 보라 막대 */
+  .progress {
+    background: var(--accent-tint);
+  }
   .progress .state {
     color: var(--accent-strong);
+    font-weight: 700;
+  }
+  .progress .meter {
+    background: var(--accent-line);
   }
   .what {
     display: inline-flex;

@@ -39,18 +39,23 @@
       border-color var(--dur-fast) var(--ease-out-quart);
   }
   .chip:hover {
-    background: var(--surface-2);
+    background: var(--hover);
+    font-weight: 700;
   }
+  /* 역할 "켜진 조건" — 검정 채움 */
   .chip[aria-pressed="true"] {
-    background: var(--accent-tint);
-    border-color: var(--accent);
-    color: var(--accent-strong);
+    background: var(--ink);
+    border-color: var(--ink);
+    color: var(--surface);
+  }
+  .chip[aria-pressed="true"]:hover {
+    background: var(--ink-hover);
   }
   .count {
     color: var(--ink-2);
   }
   .chip[aria-pressed="true"] .count {
-    color: var(--accent-strong);
+    color: var(--surface);
   }
   @media (pointer: coarse) {
     .chip {

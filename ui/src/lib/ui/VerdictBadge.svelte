@@ -54,14 +54,14 @@
     border: 1px solid transparent;
     border-radius: var(--radius-sm);
     font-size: var(--fs-aux);
-    font-weight: 500;
+    font-weight: 600;
     line-height: 1;
     white-space: nowrap;
     vertical-align: middle;
   }
+  /* 역할 "판정" — 상태색 글씨 + 옅은 상태색 면 + 모양 */
   .pos {
-    border-color: var(--ok);
-    background: var(--surface);
+    background: var(--ok-tint);
     color: var(--ok);
   }
   .pend {

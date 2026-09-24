@@ -38,7 +38,7 @@
     height: 100dvh;
     padding: 12px 8px;
     border-right: var(--line);
-    background: var(--surface-2);
+    background: var(--side);
   }
   .side.collapsed {
     width: var(--nav-w-collapsed);

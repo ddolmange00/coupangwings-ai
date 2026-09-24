@@ -78,13 +78,19 @@
   .item :global(svg) {
     color: var(--ink-2);
   }
+  /* 역할 "가리킴" — 회색 면 + 굵게 */
   .item:hover {
-    background: var(--rule);
+    background: var(--hover);
+    font-weight: 700;
   }
+  /* 역할 "위치" — 보라 틴트 + 보라 굵은 글씨 */
   .item.here {
     background: var(--accent-tint);
     color: var(--accent-strong);
-    font-weight: 600;
+    font-weight: 700;
+  }
+  .item.here:hover {
+    background: var(--accent-tint-hover);
   }
   .item.here :global(svg) {
     color: var(--accent);

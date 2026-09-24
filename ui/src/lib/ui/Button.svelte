@@ -115,6 +115,7 @@
   }
   .primary:hover {
     background: var(--accent-strong);
+    font-weight: 700;
   }
   .primary:active {
     background: var(--accent-strong);
@@ -127,7 +128,8 @@
     color: var(--ink);
   }
   .secondary:hover {
-    background: var(--surface-2);
+    background: var(--hover);
+    font-weight: 700;
   }
   .secondary:active {
     background: var(--accent-tint);
@@ -136,12 +138,13 @@
 
   .quiet {
     background: transparent;
-    color: var(--accent);
+    color: var(--ink-2);
     padding: 0 8px;
   }
   .quiet:hover {
-    background: var(--surface-2);
-    color: var(--accent-strong);
+    background: var(--hover);
+    color: var(--ink);
+    font-weight: 700;
   }
   .quiet:active {
     background: var(--accent-tint);
@@ -157,12 +160,15 @@
   }
   .primary:disabled:hover {
     background: var(--accent);
+    font-weight: inherit;
   }
   .secondary:disabled:hover {
     background: var(--surface);
+    font-weight: inherit;
   }
   .quiet:disabled:hover {
     background: transparent;
-    color: var(--accent);
+    color: var(--ink-2);
+    font-weight: inherit;
   }
 </style>
