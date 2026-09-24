@@ -24,7 +24,10 @@ test("등록 재료 — 매입가는 시장 구분을 따르고, 필수옵션 �
   assert.equal(p.source.costPrice, 4200);
   assert.equal(p.sellPrice, 12000);
   assert.deepEqual(p.spec, { modelNo: "K-3", madeIn: "중국" }, "빈 칸·extra 는 싣지 않는다");
-  assert.deepEqual(p.meta?.mandatoryAttributes, [{ name: "색상", hint: "EXPOSED" }, { name: "수량", hint: "단위 개" }]);
+  const attrs = p.meta?.mandatoryAttributes ?? [];
+  assert.deepEqual(attrs.map((a) => [a.name, a.exposed, a.basicUnit]), [["색상", "EXPOSED", null], ["수량", null, "개"]]);
+  assert.match(attrs[0]?.hint ?? "", /값 하나만/);
+  assert.match(attrs[1]?.hint ?? "", /글자|숫자/);
   assert.deepEqual(p.blockers, ["도매꾹 재고 0"]);
 });
 
@@ -47,4 +50,30 @@ test("거절 결과 — 사유 원문·막힌 칸·보낸 본문을 그대로", 
   const r = rejection(502, { error: "쿠팡 400", payload: { a: 1 } });
   assert.deepEqual(r.payload, { a: 1 });
   assert.match(rejection(500, {}).reason, /HTTP 500/);
+});
+
+test("등록 재료 — 오늘 도매꾹 옵션을 이 시장 추가금으로, 초안 날 매입가를 함께", () => {
+  const p = reshapePrepare("supply:3@x", {
+    no: "3", market: "supply", title: "t", categoryCode: "1", predictedCategory: null, categoryPredictionError: null,
+    draft: { id: "supply:3@x", price: { mid: 12000 }, supplyCost: 8000, createdAt: "2026-09-20T00:00:00Z" },
+    source: {
+      priceSupply: 5000, priceDome: 4200, shippingFee: 3000, shippingBearer: "P", inventory: 40, apiModel: "", imageReusable: true, heroImage: "h", categoryPath: [],
+      optionCount: 2, options: [{ name: "블랙", domDelta: 0, supDelta: 0, qty: 3, hidden: false }, { name: "대형", domDelta: 800, supDelta: 1000, qty: null, hidden: false }], optionsRaw: "{}",
+    },
+    vision: { spec: {} },
+    meta: { mandatoryAttributes: [{ attributeTypeName: "수량", dataType: "NUMBER", basicUnit: "개", usableUnits: ["개", "세트"] }], noticeGroups: ["x"], certifications: [] },
+    margin: null, blockers: [],
+  });
+  assert.deepEqual(p.source.options?.map((o) => o.delta), [0, 1000], "위탁이면 도매매 추가금");
+  assert.equal(p.source.draftCost, 8000);
+  assert.deepEqual(p.meta?.mandatoryAttributes[0]?.usableUnits, ["개", "세트"]);
+});
+
+test("등록 본문 — 판매 옵션 여러 줄이면 축이 있어야 하고, 추가금은 정수", () => {
+  const good = { draftId: "a", categoryCode: "7890", sellPrice: 12000, noticeGroup: "x", certificationType: "", requestApproval: false, spec: {}, attributes: [] };
+  const rows = [{ name: "블랙", axisValue: "블랙", priceDelta: 0 }, { name: "화이트", axisValue: "", priceDelta: 500 }];
+  assert.equal(parseRegister({ ...good, options: rows }).ok, false);
+  const r = parseRegister({ ...good, options: rows, axis: "색상" });
+  assert.ok(r.ok && r.req.options?.length === 2 && r.req.axis === "색상");
+  assert.equal(parseRegister({ ...good, options: [{ name: "a", priceDelta: 1.5 }], axis: "색상" }).ok, false);
 });

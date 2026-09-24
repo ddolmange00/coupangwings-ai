@@ -23,6 +23,11 @@ interface MetaBody {
     exposureStandard?: string;
     dataType?: string;
     basicUnit?: string;
+    /** 쓸 수 있는 단위(NUMBER) · 선택지(SELECT) · 구매자가 고르는 옵션인가(EXPOSED) — 등록 값 검사에 쓴다 */
+    usableUnits?: string[];
+    inputType?: string;
+    inputValues?: string[];
+    exposed?: string;
   }[];
   noticeCategories?: {
     noticeCategoryName: string;
@@ -42,6 +47,10 @@ interface MandatoryAttribute {
   exposureStandard?: string;
   dataType?: string;
   basicUnit?: string;
+  usableUnits?: string[];
+  inputType?: string;
+  inputValues?: string[];
+  exposed?: string;
 }
 
 /**
@@ -71,6 +80,9 @@ export async function GET(req: NextRequest) {
     priceBasis: string;
     marginRate: number | null;
     reviewNotes: string | null;
+    /** 초안을 만든 날의 매입가(셀러 부담 배송비 포함) — 오늘 값과 비교해 보여 준다 */
+    supplyCost: number;
+    createdAt: string;
     spec: ProductSpec;
     summary: string | null;
     images: string[];
@@ -102,6 +114,8 @@ export async function GET(req: NextRequest) {
         priceBasis: draft.priceBasis,
         marginRate: draft.marginRate,
         reviewNotes: draft.reviewNotes,
+        supplyCost: draft.supplyCost,
+        createdAt: draft.createdAt,
         spec: rendered.spec,
         summary: rendered.summary,
         images: rendered.detailImages,
@@ -170,6 +184,10 @@ export async function GET(req: NextRequest) {
             ...(a.exposureStandard ? { exposureStandard: a.exposureStandard } : {}),
             ...(a.dataType ? { dataType: a.dataType } : {}),
             ...(a.basicUnit ? { basicUnit: a.basicUnit } : {}),
+            ...(Array.isArray(a.usableUnits) ? { usableUnits: a.usableUnits.map(String) } : {}),
+            ...(a.inputType ? { inputType: a.inputType } : {}),
+            ...(Array.isArray(a.inputValues) ? { inputValues: a.inputValues.map((x) => String(typeof x === "object" && x ? ((x as { attributeValueName?: unknown }).attributeValueName ?? JSON.stringify(x)) : x)) } : {}),
+            ...(a.exposed ? { exposed: a.exposed } : {}),
           })),
         noticeGroups: groups.map((g) => g.noticeCategoryName),
         noticeDetails: (groups[0]?.noticeCategoryDetailNames ?? []).map(
@@ -252,6 +270,8 @@ export async function GET(req: NextRequest) {
           priceBasis: draftInfo.priceBasis,
           marginRate: draftInfo.marginRate,
           reviewNotes: draftInfo.reviewNotes,
+          supplyCost: draftInfo.supplyCost,
+          createdAt: draftInfo.createdAt,
         }
       : null,
     /** 이 응답의 메타가 어느 카테고리 기준인지 — 화면이 그대로 등록에 쓴다 */
@@ -270,6 +290,12 @@ export async function GET(req: NextRequest) {
       heroImage: detail.data.thumbOriginal,
       categoryPath: detail.data.categoryPath,
       imageCount: images.length,
+      /** 오늘 조회한 계단가 — 매입가(costPrice)는 최소 수량 구간 값 */
+      tiers: market === "dome" ? detail.data.priceDomeTiers : detail.data.priceSupplyTiers,
+      optionCount: detail.data.optionCount,
+      options: detail.data.options,
+      optionsRaw: detail.data.optionsRaw,
+      fetchedAt: new Date().toISOString(),
     },
     vision: vision.ok
       ? {

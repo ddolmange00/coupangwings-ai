@@ -61,6 +61,10 @@ export interface SupplyDetail {
   countryName: string;
   /** selectOpt 조합 수. 없으면 1 */
   optionCount: number;
+  /** selectOpt 를 읽어 낸 옵션(색상 등) — 못 읽으면 null(원문은 optionsRaw). 옵션이 없는 상품이면 빈 배열 */
+  options: SupplyOption[] | null;
+  /** selectOpt 원문(최대 4,000자) — 파서가 모르는 모양이면 화면이 그대로 보여 준다 */
+  optionsRaw: string;
   sellerType: string;
   categoryCode: string;
 }
@@ -344,6 +348,8 @@ export async function supplyDetail(
       countryRaw: String(detail.country ?? ""),
       countryName: parseCountry(String(detail.country ?? "")),
       optionCount: countOptions(g.selectOpt),
+      options: parseOptions(g.selectOpt),
+      optionsRaw: rawOptions(g.selectOpt),
       sellerType: String(((g.seller ?? {}) as Record<string, unknown>).type ?? ""),
       categoryCode: String(current.code ?? ""),
       manufacturer: String(detail.manufacturer ?? ""),
@@ -457,6 +463,85 @@ export function countOptions(v: unknown): number {
     /* 파싱 실패 — 옵션 없음으로 본다 */
   }
   return 1;
+}
+
+/** 도매꾹 선택옵션 한 줄(조합 하나) */
+export interface SupplyOption {
+  name: string;
+  /** 기본가에 더해지는 금액 — 사입(도매꾹)·위탁(도매매) 각각. 모르면 0 */
+  domDelta: number;
+  supDelta: number;
+  /** 옵션 재고. 모르면 null */
+  qty: number | null;
+  /** 공급사가 숨긴(판매 중지) 옵션 */
+  hidden: boolean;
+}
+
+function rawOptions(v: unknown): string {
+  if (!v) return "";
+  const s = typeof v === "string" ? v : JSON.stringify(v);
+  return s.length > 4000 ? `${s.slice(0, 4000)}…` : s;
+}
+
+const pick = (o: Record<string, unknown>, keys: string[]): unknown => keys.map((k) => o[k]).find((x) => x !== undefined && x !== null && x !== "");
+const delta = (v: unknown): number => {
+  const n = Number(String(v ?? "0").replace(/[,\s원]/g, ""));
+  return Number.isFinite(n) ? Math.round(n) : 0;
+};
+
+/**
+ * selectOpt → 옵션 목록. 🔴 도매꾹 공개 문서의 모양({set:[{name,opts,domPrice,supPrice}], data:{"00":{name,dom,sup,qty,hid}}})과
+ * 흔한 배열 모양을 받는다. 실응답 표본이 저장소에 없다 — 모르는 모양이면 null 을 돌려 화면이 원문(optionsRaw)과 함께
+ * "직접 확인"을 띄운다(지어내지 않는다). 옵션이 없으면 [].
+ */
+export function parseOptions(v: unknown): SupplyOption[] | null {
+  if (v === undefined || v === null || v === "") return [];
+  let o: unknown;
+  try {
+    o = typeof v === "string" ? JSON.parse(v) : v;
+  } catch {
+    return null;
+  }
+  const fromRow = (r: Record<string, unknown>): SupplyOption | null => {
+    const name = String(pick(r, ["name", "optName", "opt", "title", "value"]) ?? "").trim();
+    if (!name) return null;
+    const q = pick(r, ["qty", "stock", "inventory", "cnt"]);
+    const hid = pick(r, ["hid", "hide", "hidden", "soldout"]);
+    return {
+      name,
+      domDelta: delta(pick(r, ["dom", "domPrice", "price", "add", "addPrice"])),
+      supDelta: delta(pick(r, ["sup", "supPrice", "supply", "price", "add", "addPrice"])),
+      qty: q === undefined ? null : delta(q),
+      hidden: hid === true || hid === 1 || hid === "1" || hid === "Y" || hid === "true",
+    };
+  };
+  if (Array.isArray(o)) {
+    const rows = o.filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === "object").map(fromRow);
+    return rows.length && rows.every(Boolean) ? (rows as SupplyOption[]) : null;
+  }
+  if (!o || typeof o !== "object") return null;
+  const rec = o as Record<string, unknown>;
+  // ① 조합별 data 맵 — 가장 정확하다(조합마다 가격·재고)
+  if (rec.data && typeof rec.data === "object") {
+    const vals = Object.values(rec.data as Record<string, unknown>).filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === "object");
+    const rows = vals.map(fromRow);
+    if (rows.length && rows.every(Boolean)) return rows as SupplyOption[];
+  }
+  // ② set 하나(색상만) — opts 와 같은 순서의 domPrice·supPrice
+  if (Array.isArray(rec.set) && rec.set.length === 1) {
+    const s = rec.set[0] as Record<string, unknown>;
+    const opts = Array.isArray(s?.opts) ? s.opts : null;
+    if (opts?.length) {
+      const dp = Array.isArray(s.domPrice) ? s.domPrice : [];
+      const sp = Array.isArray(s.supPrice) ? s.supPrice : [];
+      return opts.map((name, i) => ({ name: String(name).trim(), domDelta: delta(dp[i]), supDelta: delta(sp[i]), qty: null, hidden: false })).filter((r) => r.name);
+    }
+  }
+  for (const k of ["list", "items", "opts", "options"]) {
+    const arr = rec[k];
+    if (Array.isArray(arr)) return parseOptions(arr);
+  }
+  return null;
 }
 
 /** 모델명이 실제 식별자인지 placeholder 인지 판정 (쿠팡 GTIN 의무화 대응 판정용) */

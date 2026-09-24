@@ -1,4 +1,5 @@
 import type { RegisterPrepare, SpecKey } from "../api/contract/drafts";
+import { checkOptions, isAxis, normalizeAttr, type AttrMeta, type OptionRow } from "./attrs.ts";
 
 /**
  * S8 등록 게이트 — 화면에서 먼저 막는 체크(ui/README.md S8 "등록 게이트 체크"). 순수 함수(시험 대상).
@@ -18,6 +19,26 @@ export interface RegisterForm {
   spec: Partial<Record<SpecKey, string>>;
   attrs: Record<string, string>;
   requestApproval: boolean;
+  /** 판매 옵션 줄(줄마다 쿠팡 옵션 하나). 비었거나 1줄이면 단품 */
+  options: OptionRow[];
+  /** 줄마다 값이 달라지는 필수 구매옵션(예: 색상). 없으면 null */
+  axis: string | null;
+}
+
+type MandatoryAttr = NonNullable<RegisterPrepare["meta"]>["mandatoryAttributes"][number];
+export const attrMetaOf = (a: MandatoryAttr): AttrMeta => ({ name: a.name, dataType: a.dataType, inputType: a.inputType, inputValues: a.inputValues, basicUnit: a.basicUnit, usableUnits: a.usableUnits, exposed: a.exposed });
+
+/** 옵션을 나눌 항목 기본값 — 색상 > 그 밖 구매자가 고르는 항목 */
+export function defaultAxis(p: RegisterPrepare): string | null {
+  const list = (p.meta?.mandatoryAttributes ?? []).filter((a) => a.name !== "모델명/품번");
+  return list.find((a) => /색상|컬러/.test(a.name))?.name ?? list.find((a) => isAxis(attrMetaOf(a)))?.name ?? null;
+}
+
+/** 도매꾹 옵션 → 판매 옵션 줄(숨긴 옵션 뺌). 옵션이 1개 이하면 빈 목록(단품) */
+export function optionRowsFrom(p: RegisterPrepare): OptionRow[] {
+  const opts = (p.source.options ?? []).filter((o) => !o.hidden);
+  if (opts.length < 2) return [];
+  return opts.map((o) => ({ name: o.name, axisValue: o.name, priceDelta: o.delta }));
 }
 
 export interface GateItem {
@@ -50,12 +71,26 @@ export function formFromPrepare(p: RegisterPrepare): RegisterForm {
     spec: { ...p.spec },
     attrs,
     requestApproval: false,
+    options: optionRowsFrom(p),
+    axis: defaultAxis(p),
   };
 }
 
+/** 여러 줄 옵션인가(1줄이면 단품과 같다) */
+export const multiOption = (f: RegisterForm) => f.options.length > 1;
+
 export function registerGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
   const mandatory = p.meta?.mandatoryAttributes ?? [];
-  const missingAttrs = mandatory.filter((a) => (a.name === "모델명/품번" ? !filled(f.spec.modelNo) : !filled(f.attrs[a.name]))).map((a) => a.name);
+  const byRows = (name: string) => multiOption(f) && f.axis === name;
+  const missingAttrs = mandatory.filter((a) => (a.name === "모델명/품번" ? !filled(f.spec.modelNo) : !byRows(a.name) && !filled(f.attrs[a.name]))).map((a) => a.name);
+  // 값 규칙(단위·선택지·한 칸 한 값) — 서버와 같은 파일(attrs.ts)
+  const badAttrs = mandatory
+    .filter((a) => a.name !== "모델명/품번" && !byRows(a.name) && filled(f.attrs[a.name]))
+    .map((a) => normalizeAttr(attrMetaOf(a), f.attrs[a.name] ?? ""))
+    .flatMap((r) => (r.ok ? [] : [r.reason]));
+  const axisAttr = mandatory.find((a) => a.name === f.axis);
+  const optionProblems = multiOption(f) ? checkOptions(axisAttr ? attrMetaOf(axisAttr) : f.axis ? { name: f.axis } : null, f.options) : [];
+  const unreadOptions = p.source.optionCount > 1 && p.source.options === null && !multiOption(f);
   const kc = f.spec.kcCert?.trim() ?? "";
   const madeIn = f.spec.madeIn?.trim() ?? "";
   const categoryChanged = Boolean(p.categoryCode && f.category.trim() && f.category.trim() !== p.categoryCode);
@@ -76,7 +111,33 @@ export function registerGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
             : `${f.category}${p.predictedCategory?.id === f.category ? ` · ${p.predictedCategory.name}` : ""}`,
     },
     { id: "notice", label: "상품정보고시", ok: filled(f.noticeGroup), why: filled(f.noticeGroup) ? f.noticeGroup : "고시 그룹을 고르십시오" },
-    { id: "attributes", label: "필수 구매옵션", ok: missingAttrs.length === 0, why: missingAttrs.length ? `비었음: ${missingAttrs.join(", ")} — 비운 채 등록하면 노출제한(MOTA_V2)` : mandatory.length ? `${mandatory.length}개 채움` : "필수 옵션 없음" },
+    {
+      id: "attributes",
+      label: "필수 구매옵션",
+      ok: missingAttrs.length === 0 && badAttrs.length === 0,
+      why: missingAttrs.length
+        ? `비었음: ${missingAttrs.join(", ")} — 비운 채 등록하면 노출제한(MOTA_V2)`
+        : badAttrs.length
+          ? badAttrs.join(" / ")
+          : mandatory.length
+            ? `${mandatory.length}개 채움`
+            : "필수 옵션 없음",
+    },
+    {
+      id: "options",
+      label: "판매 옵션",
+      ok: optionProblems.length === 0 && !(multiOption(f) && !f.axis),
+      why: multiOption(f)
+        ? !f.axis
+          ? "줄마다 달라지는 항목(예: 색상)을 고르십시오"
+          : optionProblems.length
+            ? optionProblems.join(" / ")
+            : `${f.options.length}개 옵션 — 줄마다 ${f.axis} 값이 다른 쿠팡 옵션 하나씩`
+        : unreadOptions
+          ? `도매꾹 옵션 ${p.source.optionCount}개를 읽지 못했습니다 — 한 가지만 팔면 단품 그대로, 여러 개면 줄을 나누십시오`
+          : "단품(옵션 하나)",
+      warn: unreadOptions,
+    },
     {
       id: "cert",
       label: "인증 표기",

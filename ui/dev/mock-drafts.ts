@@ -243,6 +243,18 @@ export function mockImage(u: string): string {
 
 export function handleDrafts(method: string, url: URL, body: string): { status: number; body: unknown } | null {
   const p = url.pathname;
+  if (method === "GET" && p === "/api/v2/register/categories") {
+    const all = [
+      { code: "78797", path: ["스포츠/레저", "캠핑", "캠핑가구", "캠핑의자"] },
+      { code: "80211", path: ["반려/애완용품", "강아지 훈련용품", "클리커"] },
+      { code: "63541", path: ["문구/오피스", "사무기기", "계수기"] },
+      { code: "63542", path: ["문구/오피스", "사무기기", "핸드 카운터"] },
+    ];
+    const q = (url.searchParams.get("q") ?? "").trim();
+    const code = url.searchParams.get("code");
+    const rows = code ? all.filter((r) => r.code === code) : all.filter((r) => q.split(/\s+/).every((w) => r.path.join(" ").includes(w)));
+    return { status: 200, body: { ok: true, asOf: new Date().toISOString(), rows, note: null } };
+  }
   if (method === "POST" && p === "/api/v2/drafts/from-sku") {
     const b = JSON.parse(body) as { no?: string };
     if (b.no === "999") return { status: 422, body: { ok: false, reason: "초안 안 만듦 — 공급사 최소 재판매가 15,000원 > 시장 실판매가 11,900원" } };
@@ -279,10 +291,21 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
       prepare: {
         draftId: d.id, no: d.supplyNo, market: d.supplySource === "도매꾹" ? "dome" : "supply", title: d.title,
         categoryCode: category, predictedCategory: { id: "78797", name: "캠핑의자" }, categoryPredictionError: null,
-        source: { costPrice: d.supplyCost, shippingFee: 3000, shippingBearer: "P", inventory: 42, apiModel: "", imageReusable: true, heroImage: pool.hero ?? "", categoryPath: ["스포츠/레저", "캠핑"] },
+        source: {
+          costPrice: d.supplyCost - 3000 + 400, shippingFee: 3000, shippingBearer: "P", inventory: 42, apiModel: "", imageReusable: true, heroImage: pool.hero ?? "", categoryPath: ["스포츠/레저", "캠핑"],
+          tiers: [{ qty: 1, price: d.supplyCost - 3000 + 400 }, { qty: 10, price: d.supplyCost - 3000 }],
+          optionCount: 3,
+          options: url.searchParams.get("category") === "1" ? null : [{ name: "블랙", delta: 0, qty: 30, hidden: false }, { name: "화이트", delta: 0, qty: 12, hidden: false }, { name: "그레이(대형)", delta: 1500, qty: 0, hidden: true }],
+          optionsRaw: '{"set":[{"name":"색상","opts":["블랙","화이트","그레이(대형)"]}]}',
+          fetchedAt: now(), draftCost: d.supplyCost, draftCreatedAt: d.createdAt,
+        },
         spec: draftSpecValues(d),
         meta: {
-          mandatoryAttributes: [{ name: "모델명/품번", hint: null }, { name: "색상", hint: "EXPOSED" }, { name: "수량", hint: "단위 개" }],
+          mandatoryAttributes: [
+            { name: "모델명/품번", hint: null, dataType: "STRING", inputType: "INPUT", inputValues: [], basicUnit: null, usableUnits: [], exposed: "NONE" },
+            { name: "색상", hint: "값 하나만 — 여러 개면 아래 '판매 옵션'에서 줄을 나누십시오(줄마다 쿠팡 옵션 하나)", dataType: "STRING", inputType: "INPUT", inputValues: [], basicUnit: null, usableUnits: [], exposed: "EXPOSED" },
+            { name: "수량", hint: "숫자 + 단위 한 개 — 예: 1개 (단위: 개 · 세트)", dataType: "NUMBER", inputType: "INPUT", inputValues: [], basicUnit: "개", usableUnits: ["개", "세트"], exposed: "EXPOSED" },
+          ],
           noticeGroups: ["스포츠용품", "기타 재화"],
           certifications: [{ value: "KC_SAFE", label: "안전확인 · OPTIONAL" }],
         },

@@ -5,7 +5,11 @@
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import InlineConfirm from "../ui/InlineConfirm.svelte";
-  import { NOT_REQUIRED, canRegister, formFromPrepare, registerGate, type RegisterForm } from "./register";
+  import { NOT_REQUIRED, attrMetaOf, canRegister, formFromPrepare, multiOption, registerGate, type RegisterForm } from "./register";
+  import { isAxis, normalizeAttr } from "./attrs";
+  import CategoryPicker from "./CategoryPicker.svelte";
+  import CostCheck from "./CostCheck.svelte";
+  import OptionRows from "./OptionRows.svelte";
   import { pct, won } from "./labels";
 
   /**
@@ -34,7 +38,16 @@
       const keep = form;
       form = formFromPrepare(prep.prepare);
       // 다시 불러와도 사람이 채운 값은 지킨다(카테고리 바꿔 재수집할 때)
-      if (keep) form = { ...form, sellPrice: keep.sellPrice, spec: { ...form.spec, ...keep.spec }, requestApproval: keep.requestApproval };
+      if (keep)
+        form = {
+          ...form,
+          sellPrice: keep.sellPrice,
+          spec: { ...form.spec, ...keep.spec },
+          attrs: { ...form.attrs, ...keep.attrs },
+          requestApproval: keep.requestApproval,
+          options: keep.options.length ? keep.options : form.options,
+          axis: keep.axis && prep.prepare.meta?.mandatoryAttributes.some((a) => a.name === keep.axis) ? keep.axis : form.axis,
+        };
     }
   }
 
@@ -46,7 +59,11 @@
       categoryCode: Number(f.category),
       sellPrice: f.sellPrice,
       spec: f.spec,
-      attributes: (p.meta?.mandatoryAttributes ?? []).map((a) => ({ attributeTypeName: a.name, attributeValueName: f.attrs[a.name] ?? "" })),
+      attributes: (p.meta?.mandatoryAttributes ?? [])
+        .filter((a) => !(multiOption(f) && a.name === f.axis))
+        .map((a) => ({ attributeTypeName: a.name, attributeValueName: f.attrs[a.name] ?? "" })),
+      options: multiOption(f) ? f.options.map((o) => ({ name: o.name.trim(), axisValue: o.axisValue.trim() || o.name.trim(), priceDelta: Math.round(Number(o.priceDelta) || 0) })) : undefined,
+      axis: multiOption(f) ? f.axis : null,
       certificationType: f.certType,
       noticeGroup: f.noticeGroup,
       requestApproval: f.requestApproval,
@@ -72,14 +89,17 @@
     {#if prep && !prep.ok}<p class="bad" role="alert">등록 정보를 불러오지 못했습니다 — {prep.reason}</p>{/if}
   {:else if form}
     {@const f = form}
+    <CostCheck {p} />
+    <CategoryPicker
+      {p}
+      code={f.category}
+      busy={loading}
+      onpick={(code) => {
+        f.category = code;
+        void load(code);
+      }}
+    />
     <div class="grid">
-      <label class="f wide">
-        <span>카테고리 코드 {#if p.predictedCategory}<span class="opt">추천: {p.predictedCategory.name} ({p.predictedCategory.id})</span>{/if}</span>
-        <span class="inline">
-          <input inputmode="numeric" bind:value={f.category} />
-          <Button kind="secondary" busy={loading} busyLabel="불러오는 중…" disabled={f.category.trim() === (p.categoryCode ?? "")} onclick={() => void load(f.category.trim())}>이 카테고리로 다시 불러오기</Button>
-        </span>
-      </label>
       <label class="f">
         <span>판매가(원) <span class="opt">초안 권장 {won(p.sellPrice)}</span></span>
         <input type="number" min="1" step="10" bind:value={f.sellPrice} />
@@ -110,14 +130,38 @@
         <input bind:value={f.spec.kcCert} maxlength="100" />
       </label>
       {#each p.meta?.mandatoryAttributes.filter((a) => a.name !== "모델명/품번") ?? [] as a (a.name)}
+        {@const m = attrMetaOf(a)}
+        {@const byRows = multiOption(f) && f.axis === a.name}
+        {@const check = f.attrs[a.name]?.trim() ? normalizeAttr(m, f.attrs[a.name] ?? "") : null}
         <label class="f">
-          <span>{a.name} <span class="opt">필수 구매옵션{a.hint ? ` · ${a.hint}` : ""}</span></span>
-          <input bind:value={f.attrs[a.name]} maxlength="100" />
+          <span>{a.name} <span class="opt">필수{isAxis(m) ? " · 구매자가 고르는 옵션" : ""}</span></span>
+          {#if byRows}
+            <input value="판매 옵션 줄마다 들어갑니다" disabled />
+          {:else if a.inputValues.length}
+            <select bind:value={f.attrs[a.name]}>
+              <option value="">— 고르십시오 —</option>
+              {#each a.inputValues as v (v)}<option value={v}>{v}</option>{/each}
+            </select>
+          {:else}
+            <input bind:value={f.attrs[a.name]} maxlength="100" placeholder={a.dataType === "NUMBER" ? `예: 1${a.usableUnits[0] ?? a.basicUnit ?? ""}` : ""} />
+          {/if}
+          {#if !byRows}
+            {#if check && !check.ok}<span class="attr-bad">{check.reason}</span>
+            {:else if check?.ok && check.value !== f.attrs[a.name]?.trim()}<span class="attr-ok">쿠팡에 이렇게 보냅니다: {check.value}</span>
+            {:else if a.hint}<span class="attr-hint">{a.hint}</span>{/if}
+          {/if}
         </label>
       {/each}
     </div>
+    <OptionRows
+      {p}
+      bind:rows={f.options}
+      bind:axis={f.axis}
+      axes={(p.meta?.mandatoryAttributes ?? []).filter((a) => a.name !== "모델명/품번" && isAxis(attrMetaOf(a))).map((a) => a.name)}
+      sellPrice={f.sellPrice}
+    />
     {#if p.margin}
-      <p class="fine">초안 권장가 기준 마진 {won(p.margin.margin)} · {pct(p.margin.marginRate)} · 손익분기 {won(p.margin.breakEvenPrice)}</p>
+      <p class="fine">초안 권장가 {won(p.sellPrice)} · 오늘 매입가 기준 마진 {won(p.margin.margin)} · {pct(p.margin.marginRate)} · 손익분기 {won(p.margin.breakEvenPrice)}</p>
     {/if}
 
     <ul class="gate" aria-label="등록 게이트">
@@ -188,13 +232,24 @@
   .fine {
     margin: 0;
   }
+  .attr-bad {
+    color: var(--danger);
+    font-size: var(--fs-aux);
+  }
+  .attr-ok {
+    color: var(--ok);
+    font-size: var(--fs-aux);
+  }
+  .attr-hint {
+    color: var(--ink-3);
+    font-size: var(--fs-aux);
+  }
   .bad {
     margin: 0;
     color: var(--danger);
     font-size: 13px;
   }
-  .row,
-  .inline {
+  .row {
     display: flex;
     flex-wrap: wrap;
     gap: var(--sp-1);
@@ -212,12 +267,6 @@
     font-size: 13px;
     font-weight: 600;
     min-width: 0;
-  }
-  .f.wide {
-    grid-column: 1 / -1;
-  }
-  .inline input {
-    flex: 1 1 120px;
   }
   input:not([type="radio"]),
   select {

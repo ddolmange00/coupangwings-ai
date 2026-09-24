@@ -223,7 +223,7 @@
           <p class="meta"><span class="st st-{d.status}">{statusLabel(d.status)}</span> {d.keyword} · {d.supplySource} {d.supplyNo} · 만든 때 {formatAsOf(d.createdAt).text}</p>
           <h2 class="title">{d.title}</h2>
           <p class="money"><span class="lbl">마진</span><span class="key num">{pct(d.marginRate)}</span></p>
-          <p class="money-sub">매입 <b class="num">{won(d.supplyCost)}</b> → 판매 <b class="num">{won(d.price.mid)}</b>
+          <p class="money-sub">매입 <b class="num" title="초안을 만든 날 도매꾹 값 + 셀러 부담 배송비. 오늘 값은 아래 쿠팡 등록에서 다시 읽습니다">{won(d.supplyCost)}</b><span class="range">(초안 만든 날 · 배송비 포함)</span> → 판매 <b class="num">{won(d.price.mid)}</b>
             <span class="range num">({won(d.price.low)}~{won(d.price.high)} · 하한 {won(d.price.floor)})</span></p>
           <p class="basis">가격 근거 <b>{BASIS_LABEL[d.priceBasis]}</b></p>
           {#if ok.handled}<p class="handled">마지막 처리 {ok.handled.action} · <b>{ok.handled.name}</b> · {formatAsOf(ok.handled.at).text}</p>{/if}

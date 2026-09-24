@@ -1,5 +1,6 @@
 import { getJson, sendJson, type CallFail, type Fetcher } from "./client";
 import type {
+  CategorySearchRes,
   DraftFromSkuReq,
   DraftFromSkuRes,
   Decision,
@@ -60,6 +61,12 @@ export function prepareRegister(draftId: string, category: string | null): Promi
   const sp = new URLSearchParams({ draftId });
   if (category) sp.set("category", category);
   return getJson<RegisterPrepareRes>(`/api/v2/register/prepare?${sp.toString()}`);
+}
+
+/** #33b 쿠팡 카테고리 찾기(이름) · 코드의 경로 */
+export function searchCategories(by: { q: string } | { code: string }, signal?: AbortSignal): Promise<CategorySearchRes | CallFail> {
+  const sp = new URLSearchParams("q" in by ? { q: by.q } : { code: by.code });
+  return getJson<CategorySearchRes>(`/api/v2/register/categories?${sp.toString()}`, { signal });
 }
 
 /** #28b SKU 하나로 초안 만들기 — 수 분(사진·판독·검수까지 끝난 뒤 응답) */

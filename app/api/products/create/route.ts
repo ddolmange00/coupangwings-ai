@@ -8,6 +8,8 @@ import { cookies } from "next/headers";
 import { writeCost } from "@/lib/costs";
 import { env } from "@/lib/env";
 
+import { checkOptions, normalizeAttr, type AttrMeta } from "../../../../ui/src/lib/review/attrs.ts";
+
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
@@ -33,6 +35,10 @@ interface Body {
   noticeGroup: string;
   /** 🔴 true 면 승인요청까지 간다 = 실제 판매 노출. 기본 false(임시저장) */
   requestApproval?: boolean;
+  /** 판매 옵션(여러 색상 등) — 줄마다 쿠팡 아이템 하나. 없거나 1줄이면 단품(예전과 같다) */
+  options?: { name: string; axisValue?: string; priceDelta?: number }[];
+  /** 줄마다 값이 달라지는 필수 구매옵션 이름(예: 색상) */
+  axis?: string | null;
   /**
    * 검수를 거친 **초안 id**. 주면 상세페이지·사양·사진을 그 초안에서 가져온다.
    *
@@ -60,7 +66,16 @@ interface PlaceBody {
 }
 
 interface MetaBody {
-  attributes?: { attributeTypeName?: string; required?: string }[];
+  attributes?: {
+    attributeTypeName?: string;
+    required?: string;
+    dataType?: string;
+    inputType?: string;
+    inputValues?: unknown[];
+    basicUnit?: string;
+    usableUnits?: unknown[];
+    exposed?: string;
+  }[];
   noticeCategories?: {
     noticeCategoryName: string;
     noticeCategoryDetailNames?: { noticeCategoryDetailName: string }[];
@@ -301,9 +316,11 @@ export async function POST(req: Request) {
       .filter((a) => a?.attributeTypeName)
       .map((a) => [a.attributeTypeName, String(a.attributeValueName ?? "").trim()]),
   );
+  // 판매 옵션 줄이 있으면 축(색상 등) 값은 줄마다 들어간다 — 공통 칸이 비어도 빠진 것이 아니다
+  const axisFromRows = Boolean(b.axis && (b.options ?? []).some((o) => o?.name?.trim()));
   const missingMandatory = mandatoryNames.filter(
     (name) =>
-      !(name === "모델명/품번" ? specIn.modelNo?.trim() : givenAttrs.get(name)),
+      !(name === "모델명/품번" ? specIn.modelNo?.trim() : axisFromRows && name === b.axis ? true : givenAttrs.get(name)),
   );
   if (missingMandatory.length > 0) {
     return Response.json(
@@ -315,6 +332,46 @@ export async function POST(req: Request) {
       { status: 400 },
     );
   }
+
+  // 🔴 구매옵션 값 규칙 — 쿠팡이 "유효하지 않은 구매 옵션 값 혹은 단위"로 거절하기 전에 여기서 사유와 함께 막는다
+  //    (실사고 2026-09-24). 단위 없는 숫자는 기본 단위를 붙이고, 선택지 표기는 쿠팡 것으로 맞춘다 — 규칙은 화면과 한 파일(ui/src/lib/review/attrs.ts).
+  const attrMeta = new Map(
+    (metaBody?.attributes ?? [])
+      .filter((a) => a.attributeTypeName)
+      .map((a) => [
+        String(a.attributeTypeName),
+        {
+          name: String(a.attributeTypeName),
+          dataType: a.dataType ?? null,
+          inputType: a.inputType ?? null,
+          inputValues: Array.isArray(a.inputValues) ? a.inputValues.map((x) => String(typeof x === "object" && x ? ((x as { attributeValueName?: unknown }).attributeValueName ?? "") : x)).filter(Boolean) : [],
+          basicUnit: a.basicUnit ?? null,
+          usableUnits: Array.isArray(a.usableUnits) ? a.usableUnits.map(String) : [],
+          exposed: a.exposed ?? null,
+        } satisfies AttrMeta,
+      ]),
+  );
+  const normalized = new Map<string, string>();
+  for (const [name, value] of givenAttrs) {
+    const m = attrMeta.get(name);
+    // 옵션 줄이 있으면 축 값은 줄마다 따로 본다(아래 checkOptions) — 공통 칸에서는 빼 둔다
+    if (!value || name === "모델명/품번" || (axisFromRows && name === b.axis)) continue;
+    if (!m) {
+      normalized.set(name, value);
+      continue;
+    }
+    const n = normalizeAttr(m, value);
+    if (!n.ok) return Response.json({ error: n.reason, field: "attributes", missing: [name] }, { status: 400 });
+    normalized.set(name, n.value);
+  }
+  // 판매 옵션(여러 줄) — 줄마다 축(색상 등) 값을 같은 규칙으로 본다
+  const optionRows = (b.options ?? []).filter((o) => o && typeof o.name === "string" && o.name.trim());
+  const axisMeta = b.axis ? (attrMeta.get(b.axis) ?? { name: b.axis }) : null;
+  if (optionRows.length > 1 && !axisMeta) {
+    return Response.json({ error: "판매 옵션이 여러 줄이면 줄마다 달라지는 항목(예: 색상)을 정해야 합니다", field: "options" }, { status: 400 });
+  }
+  const optionProblems = checkOptions(axisMeta, optionRows.map((o) => ({ name: o.name.trim(), axisValue: String(o.axisValue ?? ""), priceDelta: Number(o.priceDelta ?? 0) })));
+  if (optionProblems.length) return Response.json({ error: optionProblems.join(" / "), field: "options" }, { status: 400 });
 
   // ── 🔴 등록 법무 검증 (SOURCING-REPORT §7 P2-6) ──────────────────────────
   //    화면에서 막아도 서버가 다시 막는다 — 여기가 최종 게이트다.
@@ -453,18 +510,20 @@ export async function POST(req: Request) {
   // 필수 구매옵션 — 화면에서 받은 값을 전부 싣는다. 비면 MOTA_V2(노출제한)가 된다.
   const attributes = [
     { attributeTypeName: "모델명/품번", attributeValueName: specIn.modelNo },
-    ...(b.attributes ?? [])
-      .filter(
-        (a) =>
-          a?.attributeTypeName &&
-          a.attributeTypeName !== "모델명/품번" &&
-          String(a.attributeValueName ?? "").trim(),
-      )
-      .map((a) => ({
-        attributeTypeName: a.attributeTypeName,
-        attributeValueName: String(a.attributeValueName).trim(),
-      })),
+    ...[...normalized.entries()].map(([attributeTypeName, attributeValueName]) => ({ attributeTypeName, attributeValueName })),
   ];
+  // 판매 옵션 → 쿠팡 아이템. 1줄 이하면 예전처럼 단품 하나
+  const axisOf = (o: { name: string; axisValue?: string }) => {
+    if (!axisMeta) return null;
+    const n = normalizeAttr(axisMeta, String(o.axisValue ?? "").trim() || o.name.trim());
+    return n.ok ? n.value : o.name.trim();
+  };
+  const variants =
+    optionRows.length > 1
+      ? optionRows.map((o) => ({ name: o.name.trim().slice(0, 150), price: b.sellPrice + Math.round(Number(o.priceDelta ?? 0)), axisValue: axisOf(o) }))
+      : [{ name: (optionRows[0]?.name.trim() || specIn.color?.trim() || "1개").slice(0, 150), price: b.sellPrice + Math.round(Number(optionRows[0]?.priceDelta ?? 0)), axisValue: optionRows[0] ? axisOf(optionRows[0]) : null }];
+  const badPrice = variants.find((v) => !Number.isInteger(v.price) || v.price <= 0);
+  if (badPrice) return Response.json({ error: `옵션 "${badPrice.name}" 판매가가 0원 이하입니다 — 추가금을 확인하십시오`, field: "options" }, { status: 400 });
 
   // --- 페이로드 --------------------------------------------------------------
   const payload = {
@@ -494,11 +553,10 @@ export async function POST(req: Request) {
     outboundShippingPlaceCode: outbound.outboundShippingPlaceCode,
     vendorUserId,
     requested: Boolean(b.requestApproval),
-    items: [
-      {
-        itemName: specIn.color?.trim() || "1개",
-        originalPrice: b.sellPrice,
-        salePrice: b.sellPrice,
+    items: variants.map((v) => ({
+        itemName: v.name,
+        originalPrice: v.price,
+        salePrice: v.price,
         maximumBuyCount: Math.min(detail.data.inventory, 999),
         maximumBuyForPerson: 0,
         maximumBuyForPersonPeriod: 1,
@@ -509,7 +567,7 @@ export async function POST(req: Request) {
         parallelImported: "NOT_PARALLEL_IMPORTED",
         overseasPurchased: "NOT_OVERSEAS_PURCHASED",
         pccNeeded: false,
-        externalVendorSku: `DOMEGGOOK-${b.no}`,
+        externalVendorSku: variants.length > 1 ? `DOMEGGOOK-${b.no}-${variants.indexOf(v) + 1}` : `DOMEGGOOK-${b.no}`,
         emptyBarcode: true,
         emptyBarcodeReason: "바코드 없음",
         modelNo: specIn.modelNo,
@@ -521,10 +579,9 @@ export async function POST(req: Request) {
         contents: [
           { contentsType: "HTML", contentDetails: [{ content: html, detailType: "TEXT" }] },
         ],
-        attributes,
+        attributes: v.axisValue && b.axis ? [...attributes.filter((x) => x.attributeTypeName !== b.axis), { attributeTypeName: b.axis, attributeValueName: v.axisValue }] : attributes,
         notices,
-      },
-    ],
+      })),
   };
 
   // 🔴 되돌리기 어려운 쿠팡 쓰기다 — 누가·무엇을·어떤 근거로 올렸는지 다른 쓰기 호출과 같은 장부에 남긴다.
@@ -534,7 +591,7 @@ export async function POST(req: Request) {
     action: "product-create",
     worker,
     target: String(b.no),
-    before: { market, title, sellPrice: b.sellPrice, costPrice, shippingFee, categoryCode: b.categoryCode, draftId: b.draftId ?? null, requestApproval: Boolean(b.requestApproval) },
+    before: { market, title, sellPrice: b.sellPrice, costPrice, shippingFee, categoryCode: b.categoryCode, draftId: b.draftId ?? null, requestApproval: Boolean(b.requestApproval), options: variants.map((v) => `${v.name}${v.axisValue && v.axisValue !== v.name ? `(${v.axisValue})` : ""} ${v.price}원`), attributes },
   } as const;
   appendApprovalLog({ ...logBase, at: new Date().toISOString(), result: "attempt" });
 

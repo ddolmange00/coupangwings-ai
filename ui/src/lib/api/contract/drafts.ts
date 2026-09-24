@@ -264,11 +264,33 @@ export interface RegisterPrepare {
     imageReusable: boolean;
     heroImage: string;
     categoryPath: string[];
+    /** 오늘 조회한 계단가(costPrice = 최소 수량 구간) */
+    tiers: { qty: number; price: number }[];
+    /** 도매꾹 선택옵션 조합 수(없으면 1) */
+    optionCount: number;
+    /** 도매꾹 옵션(이 시장 추가금으로) — 못 읽었으면 null + optionsRaw */
+    options: { name: string; delta: number; qty: number | null; hidden: boolean }[] | null;
+    optionsRaw: string;
+    /** 이 값들을 도매꾹에서 받은 시각(= 등록 정보 불러오기) */
+    fetchedAt: string;
+    /** 초안을 만든 날의 매입가(셀러 부담 배송비 포함)와 그날 — 오늘 값과 다르면 화면이 짚는다 */
+    draftCost: number | null;
+    draftCreatedAt: string | null;
   };
   /** 초안에서 온 사양(등록 화면에서 덮을 수 있다 — 덮은 칸은 등록 결과 notes 에 남는다) */
   spec: Partial<Record<SpecKey, string>>;
   meta: {
-    mandatoryAttributes: { name: string; hint: string | null }[];
+    /** 필수 구매옵션 — 쿠팡 메타 그대로(단위·선택지·EXPOSED). 값 규칙은 ui/src/lib/review/attrs.ts 한 곳 */
+    mandatoryAttributes: {
+      name: string;
+      hint: string | null;
+      dataType: string | null;
+      inputType: string | null;
+      inputValues: string[];
+      basicUnit: string | null;
+      usableUnits: string[];
+      exposed: string | null;
+    }[];
     noticeGroups: string[];
     /** 인증 유형 — NOT_REQUIRED 는 빼고 싣는다(비워 두면 "인증대상 아님") */
     certifications: { value: string; label: string }[];
@@ -295,6 +317,12 @@ export interface RegisterReq {
   noticeGroup: string;
   /** 🔴 true = 승인요청까지(실제 판매 노출) · false = 임시저장 */
   requestApproval: boolean;
+  /**
+   * 판매 옵션(여러 색상 등) — 줄마다 쿠팡 옵션(아이템) 하나. 없거나 1줄이면 단품.
+   * axis = 줄마다 값이 달라지는 필수 구매옵션 이름(예: 색상). 그 옵션의 값은 attributes 대신 줄의 axisValue 를 쓴다.
+   */
+  options?: { name: string; axisValue: string; priceDelta: number }[];
+  axis?: string | null;
 }
 
 /**
@@ -346,3 +374,8 @@ export type DraftFromSkuRes = Res<{
   missing: string[];
   failures: string[];
 }>;
+
+// ─────────────────────────────────────────────────────────────────────────
+// #33b GET /api/v2/register/categories?q=|code= — 쿠팡 카테고리 이름으로 찾기(말단만) · 코드의 경로 보기
+// ─────────────────────────────────────────────────────────────────────────
+export type CategorySearchRes = Res<{ rows: { code: string; path: string[] }[]; note: string | null }>;

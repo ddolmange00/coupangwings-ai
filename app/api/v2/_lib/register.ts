@@ -1,4 +1,5 @@
 import type { RegisterPrepare, RegisterReq, SpecKey } from "@/ui/src/lib/api/contract/drafts";
+import { attrGuide } from "../../../../ui/src/lib/review/attrs.ts";
 
 /**
  * #33·#35 어댑터 — 옛 등록 라우트(app/api/products/prepare · create)의 응답을 v2 계약 모양으로 옮긴다. 순수 함수(시험 대상).
@@ -40,11 +41,35 @@ interface LegacyPrepare {
   categoryCode: string | null;
   predictedCategory: { id: string; name: string } | null;
   categoryPredictionError: string | null;
-  draft: { id: string; price: { mid: number } } | null;
-  source: { priceSupply: number; priceDome: number; shippingFee: number; shippingBearer: string; inventory: number; apiModel: string; imageReusable: boolean; heroImage: string; categoryPath: string[] };
+  draft: { id: string; price: { mid: number }; supplyCost?: number; createdAt?: string } | null;
+  source: {
+    priceSupply: number;
+    priceDome: number;
+    shippingFee: number;
+    shippingBearer: string;
+    inventory: number;
+    apiModel: string;
+    imageReusable: boolean;
+    heroImage: string;
+    categoryPath: string[];
+    tiers?: { qty: number; price: number }[];
+    optionCount?: number;
+    options?: { name: string; domDelta: number; supDelta: number; qty: number | null; hidden: boolean }[] | null;
+    optionsRaw?: string;
+    fetchedAt?: string;
+  };
   vision: { spec?: unknown } | { error: string };
   meta: {
-    mandatoryAttributes: { attributeTypeName: string; exposureStandard?: string; dataType?: string; basicUnit?: string }[];
+    mandatoryAttributes: {
+      attributeTypeName: string;
+      exposureStandard?: string;
+      dataType?: string;
+      basicUnit?: string;
+      usableUnits?: string[];
+      inputType?: string;
+      inputValues?: string[];
+      exposed?: string;
+    }[];
     noticeGroups: string[];
     certifications: unknown[];
   } | null;
@@ -53,8 +78,10 @@ interface LegacyPrepare {
 }
 
 export function reshapePrepare(draftId: string, j: LegacyPrepare): RegisterPrepare {
-  const hint = (a: NonNullable<LegacyPrepare["meta"]>["mandatoryAttributes"][number]) =>
-    [a.exposureStandard, a.dataType, a.basicUnit && `단위 ${a.basicUnit}`].filter(Boolean).join(" · ") || null;
+  type Attr = NonNullable<LegacyPrepare["meta"]>["mandatoryAttributes"][number];
+  const exposed = (a: Attr) => a.exposed ?? (a.exposureStandard === "EXPOSED" ? "EXPOSED" : null);
+  const hint = (a: Attr) =>
+    attrGuide({ name: a.attributeTypeName, dataType: a.dataType, inputType: a.inputType, inputValues: a.inputValues, basicUnit: a.basicUnit, usableUnits: a.usableUnits, exposed: exposed(a) });
   return {
     draftId,
     no: j.no,
@@ -72,11 +99,30 @@ export function reshapePrepare(draftId: string, j: LegacyPrepare): RegisterPrepa
       imageReusable: j.source.imageReusable,
       heroImage: j.source.heroImage,
       categoryPath: j.source.categoryPath ?? [],
+      tiers: j.source.tiers ?? [],
+      optionCount: j.source.optionCount ?? 1,
+      options:
+        j.source.options === undefined || j.source.options === null
+          ? null
+          : j.source.options.map((o) => ({ name: o.name, delta: j.market === "dome" ? o.domDelta : o.supDelta, qty: o.qty, hidden: o.hidden })),
+      optionsRaw: j.source.optionsRaw ?? "",
+      fetchedAt: j.source.fetchedAt ?? new Date().toISOString(),
+      draftCost: j.draft?.supplyCost ?? null,
+      draftCreatedAt: j.draft?.createdAt ?? null,
     },
     spec: "spec" in j.vision ? pickSpec(j.vision.spec) : {},
     meta: j.meta
       ? {
-          mandatoryAttributes: j.meta.mandatoryAttributes.map((a) => ({ name: a.attributeTypeName, hint: hint(a) })),
+          mandatoryAttributes: j.meta.mandatoryAttributes.map((a) => ({
+            name: a.attributeTypeName,
+            hint: hint(a),
+            dataType: a.dataType ?? null,
+            inputType: a.inputType ?? null,
+            inputValues: a.inputValues ?? [],
+            basicUnit: a.basicUnit ?? null,
+            usableUnits: a.usableUnits ?? [],
+            exposed: exposed(a),
+          })),
           noticeGroups: j.meta.noticeGroups,
           certifications: certOptions(j.meta.certifications),
         }
@@ -109,9 +155,26 @@ export function parseRegister(body: unknown): { ok: true; req: RegisterReq } | {
       attributes.push({ attributeTypeName: o.attributeTypeName, attributeValueName: o.attributeValueName });
     }
   }
+  let options: RegisterReq["options"];
+  if (b.options !== undefined && b.options !== null) {
+    if (!Array.isArray(b.options) || b.options.length > 50) return { ok: false, reason: "options 는 50줄 이하 배열이어야 합니다" };
+    options = [];
+    for (const o of b.options as Record<string, unknown>[]) {
+      const name = typeof o?.name === "string" ? o.name.trim() : "";
+      const axisValue = typeof o?.axisValue === "string" ? o.axisValue.trim() : "";
+      const priceDelta = Number(o?.priceDelta ?? 0);
+      if (!name) return { ok: false, reason: "판매 옵션 이름이 비었습니다" };
+      if (!Number.isInteger(priceDelta) || Math.abs(priceDelta) > 10_000_000) return { ok: false, reason: `옵션 "${name}" 추가금은 원 단위 정수여야 합니다` };
+      options.push({ name: name.slice(0, 150), axisValue: axisValue.slice(0, 100), priceDelta });
+    }
+  }
+  const axis = typeof b.axis === "string" && b.axis.trim() ? b.axis.trim() : null;
+  if (options && options.length > 1 && !axis) return { ok: false, reason: "판매 옵션이 여러 줄이면 줄마다 달라지는 항목(axis — 예: 색상)을 정해야 합니다" };
   return {
     ok: true,
     req: {
+      options,
+      axis,
       draftId,
       categoryCode,
       sellPrice,

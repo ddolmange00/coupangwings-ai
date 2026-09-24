@@ -67,6 +67,7 @@ export async function POST(req: NextRequest) {
           certificationType: r.certificationType,
           noticeGroup: r.noticeGroup,
           requestApproval: r.requestApproval,
+          ...(r.options?.length ? { options: r.options, axis: r.axis ?? null } : {}),
         }),
       }),
     );
