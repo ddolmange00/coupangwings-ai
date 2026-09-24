@@ -1,9 +1,11 @@
 <script lang="ts">
   import type { Note, NoteReq } from "$lib/api/contract/partner";
   import { writeNote } from "$lib/api/partner";
+  import { slide } from "svelte/transition";
   import { formatAsOf } from "$lib/shell/time";
   import Button from "$lib/ui/Button.svelte";
   import InlineConfirm from "$lib/ui/InlineConfirm.svelte";
+  import { DUR, easeOut, ms } from "$lib/ui/motion";
 
   /** S13 메모 — 상담 맥락에 최근 12개가 실린다. 0개면 입력칸만. 지우기 = 인라인 2단 확인 */
   let { initial }: { initial: Note[] } = $props();
@@ -41,7 +43,8 @@
   {#if err}<p class="err" role="alert">{err}</p>{/if}
   <ul>
     {#each notes as n (n.id)}
-      <li>
+      <!-- 메모 추가·지우기 — 200ms 에 펼쳐지고 접힌다 -->
+      <li transition:slide={{ duration: ms(DUR), easing: easeOut }}>
         {#if editing?.id === n.id}
           <textarea rows="3" bind:value={editing.text} aria-label="메모 고치기"></textarea>
           <div class="row">

@@ -1,7 +1,10 @@
 <script lang="ts" generics="T">
   import { tick, type Snippet } from "svelte";
+  import type { AnimationConfig } from "svelte/animate";
   import { MediaQuery } from "svelte/reactivity";
+  import { fade } from "svelte/transition";
   import Icon from "./Icon.svelte";
+  import { DUR, DUR_FAST, easeOut, ms } from "./motion";
   import Skeleton from "./Skeleton.svelte";
   import {
     VIRTUAL_THRESHOLD,
@@ -23,6 +26,10 @@
    *   좁은 화면: → 나머지 열 펼치기 · ← 접기
    * 200행 초과면 가상 스크롤(행 40px, 터치 48px — 고정 높이). 좁은 화면(<768px)은 core 열(≤3)만 + 행 펼침.
    * 선택 = accent-tint 배경 한 단계, 키보드 포커스 = 2px 강조 외곽선(선택과 별개).
+   * 모션(B-7): 정렬·필터·새 데이터로 행 순서가 바뀌면 남아 있는 행이 200ms 에 새 자리로 미끄러지고(보이는 칸보다 멀리
+   * 가는 행은 이동 대신 제자리에서 나타남), 새로 들어온 행은 150ms 에 나타난다. 불러오기가 끝나면 행이 150ms 에 나타난다.
+   * 스크롤(가상 창 이동)·행 펼침으로 DOM 이 바뀔 때는 움직이지 않는다. 사라지는 행은 바로 빠진다
+   * (표 칸을 겹쳐 둘 수 없어 — 남은 행이 올라오는 이동이 사라짐을 대신 보여 준다).
    */
   type Props = {
     rows: readonly T[];
@@ -99,6 +106,31 @@
       : { start: 0, end: sorted.length, padTop: 0, padBottom: 0 },
   );
   const slice = $derived(sorted.slice(range.start, range.end));
+
+  /**
+   * 행 모션은 데이터·정렬·불러오기 상태가 바뀐 그 갱신에서만 — 가상 스크롤로 창이 옮겨 가거나 행을 펼칠 때는 0.
+   * 같은 갱신 안에서 animate(마이크로태스크)·intro(효과)가 이 값을 읽고, 다음 매크로태스크에서 끈다.
+   */
+  let dataMotion = false;
+  $effect.pre(() => {
+    void sorted;
+    void loading;
+    dataMotion = true;
+    const t = setTimeout(() => (dataMotion = false), 0);
+    return () => clearTimeout(t);
+  });
+
+  /** 행 이동 — 세로로만(행은 가로로 움직이지 않는다). tbody 에 transform 을 건다. */
+  function rowMove(_node: Element, { from, to }: { from: DOMRect; to: DOMRect }): AnimationConfig {
+    const dy = from.top - to.top;
+    if (!dataMotion || ms(DUR) === 0 || dy === 0) return { duration: 0 };
+    // 보이는 칸보다 멀리서 오는 행이 화면을 가로질러 날아가면 어지럽다 — 제자리에서 나타나게
+    if (scroller && Math.abs(dy) > scroller.clientHeight) {
+      return { duration: DUR_FAST, easing: easeOut, css: (t) => `opacity: ${t}` };
+    }
+    return { duration: DUR, easing: easeOut, css: (_t, u) => `transform: translateY(${u * dy}px)` };
+  }
+  const rowFade = () => (dataMotion ? ms(DUR_FAST) : 0);
 
   // 표 안 Tab 정지 1개 — 행(body) 또는 열 머리(head) 중 한 곳만 tabindex=0
   let activeKey = $state<string | null>(null);
@@ -320,8 +352,9 @@
         {#if expandable}<th scope="col"><span class="visually-hidden">나머지 열</span></th>{/if}
       </tr>
     </thead>
-    <tbody>
-      {#if loading}
+    <!-- 행마다 tbody 하나 — 펼침 행이 같은 묶음에 붙어 함께 움직인다(animate: 는 each 의 유일한 자식 요소에만 걸린다) -->
+    {#if loading}
+      <tbody>
         {#each { length: 8 } as _, i (i)}
           <tr class="skeleton-row" aria-hidden="true">
             {#each shown as col (col.id)}
@@ -330,77 +363,81 @@
             {#if expandable}<td></td>{/if}
           </tr>
         {/each}
-      {:else}
-        {#if range.padTop > 0}
-          <tr class="spacer" aria-hidden="true"><td colspan={span} style:height="{range.padTop}px"></td></tr>
-        {/if}
-        {#each slice as row, n (key(row))}
-          {@const idx = range.start + n}
-          {@const k = key(row)}
-          {@const isOpen = expandable && expandedKey === k}
+      </tbody>
+    {:else if range.padTop > 0}
+      <tbody>
+        <tr class="spacer" aria-hidden="true"><td colspan={span} style:height="{range.padTop}px"></td></tr>
+      </tbody>
+    {/if}
+    {#each loading ? [] : slice as row, n (key(row))}
+      {@const idx = range.start + n}
+      {@const k = key(row)}
+      {@const isOpen = expandable && expandedKey === k}
+      <tbody animate:rowMove in:fade={{ duration: rowFade(), easing: easeOut }}>
+        <tr
+          data-index={idx}
+          aria-rowindex={idx + 2}
+          aria-selected={selectedKey === k}
+          aria-expanded={expandable ? isOpen : undefined}
+          tabindex={tabZone === "body" && tabRow === idx ? 0 : -1}
+          onclick={() => onRowClick(row)}
+          onfocus={() => {
+            activeKey = k;
+            zone = "body";
+          }}
+        >
+          {#each shown as col (col.id)}
+            {#if col.rowHeader}
+              <th scope="row" class="row-head" class:num={col.numeric}>{@render value(row, col)}</th>
+            {:else}
+              <td class:num={col.numeric}>{@render value(row, col)}</td>
+            {/if}
+          {/each}
+          {#if expandable}
+            <td class="expand-cell">
+              <button
+                type="button"
+                class="expand"
+                class:open={isOpen}
+                tabindex={-1}
+                aria-label="{titleColumn ? formatCell(titleColumn.value(row), false, undefined) : ''} 나머지 열 {isOpen ? '접기' : '펼치기'}"
+                onclick={(event) => {
+                  event.stopPropagation();
+                  activeKey = k;
+                  toggleExpand(k);
+                }}
+              >
+                <Icon name="chevron-down" size={18} />
+              </button>
+            </td>
+          {/if}
+        </tr>
+        {#if isOpen}
           <tr
-            data-index={idx}
-            aria-rowindex={idx + 2}
-            aria-selected={selectedKey === k}
-            aria-expanded={expandable ? isOpen : undefined}
-            tabindex={tabZone === "body" && tabRow === idx ? 0 : -1}
-            onclick={() => onRowClick(row)}
-            onfocus={() => {
-              activeKey = k;
-              zone = "body";
+            class="expansion"
+            bind:offsetHeight={() => expandedH, (h) => {
+              if (h > 0) expandedH = h;
             }}
           >
-            {#each shown as col (col.id)}
-              {#if col.rowHeader}
-                <th scope="row" class="row-head" class:num={col.numeric}>{@render value(row, col)}</th>
-              {:else}
-                <td class:num={col.numeric}>{@render value(row, col)}</td>
-              {/if}
-            {/each}
-            {#if expandable}
-              <td class="expand-cell">
-                <button
-                  type="button"
-                  class="expand"
-                  class:open={isOpen}
-                  tabindex={-1}
-                  aria-label="{titleColumn ? formatCell(titleColumn.value(row), false, undefined) : ''} 나머지 열 {isOpen ? '접기' : '펼치기'}"
-                  onclick={(event) => {
-                    event.stopPropagation();
-                    activeKey = k;
-                    toggleExpand(k);
-                  }}
-                >
-                  <Icon name="chevron-down" size={18} />
-                </button>
-              </td>
-            {/if}
+            <td colspan={span}>
+              <dl>
+                {#each folded as col (col.id)}
+                  <div class="pair">
+                    <dt>{col.header}</dt>
+                    <dd class:num={col.numeric}>{@render value(row, col)}</dd>
+                  </div>
+                {/each}
+              </dl>
+            </td>
           </tr>
-          {#if isOpen}
-            <tr
-              class="expansion"
-              bind:offsetHeight={() => expandedH, (h) => {
-                if (h > 0) expandedH = h;
-              }}
-            >
-              <td colspan={span}>
-                <dl>
-                  {#each folded as col (col.id)}
-                    <div class="pair">
-                      <dt>{col.header}</dt>
-                      <dd class:num={col.numeric}>{@render value(row, col)}</dd>
-                    </div>
-                  {/each}
-                </dl>
-              </td>
-            </tr>
-          {/if}
-        {/each}
-        {#if range.padBottom > 0}
-          <tr class="spacer" aria-hidden="true"><td colspan={span} style:height="{range.padBottom}px"></td></tr>
         {/if}
-      {/if}
-    </tbody>
+      </tbody>
+    {/each}
+    {#if !loading && range.padBottom > 0}
+      <tbody>
+        <tr class="spacer" aria-hidden="true"><td colspan={span} style:height="{range.padBottom}px"></td></tr>
+      </tbody>
+    {/if}
   </table>
 </div>
 {#if !loading && rows.length === 0 && empty}
@@ -484,10 +521,14 @@
     color: var(--accent);
   }
 
+  /* 행 묶음은 불투명 — 정렬 이동 중 겹친 행의 글자가 비쳐 섞이지 않게(가만히 있을 때는 표 바탕과 같은 색) */
+  tbody {
+    background: var(--surface);
+  }
   tbody tr {
     cursor: default;
     scroll-margin-top: var(--row-h);
-    transition: background-color var(--dur-fast) var(--ease-out-quart);
+    transition: background-color var(--dur-hover) var(--ease-out-quart);
   }
   .clickable tbody tr {
     cursor: pointer;

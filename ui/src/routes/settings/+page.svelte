@@ -1,6 +1,7 @@
 <script lang="ts">
   import { goto, invalidate } from "$app/navigation";
   import { resolve } from "$app/paths";
+  import { slide } from "svelte/transition";
   import type { Account, ActivityRow, PeopleAction } from "$lib/api/contract/auth";
   import { actOnPerson, saveSecurity } from "$lib/api/auth";
   import { initialOf } from "$lib/shell/nameFlow";
@@ -13,6 +14,7 @@
   import FilterChip from "$lib/ui/FilterChip.svelte";
   import Icon from "$lib/ui/Icon.svelte";
   import InlineConfirm from "$lib/ui/InlineConfirm.svelte";
+  import { DUR, easeOut, ms } from "$lib/ui/motion";
   import KeysTab from "$lib/settings/KeysTab.svelte";
   import type { PageProps } from "./$types";
 
@@ -189,7 +191,8 @@
         {:else}
           <ul class="requests">
             {#each data.people.requests as q (q.id)}
-              <li class="req">
+              <!-- 승인·거절로 빠지는 요청은 200ms 에 접히며 사라진다 -->
+              <li class="req" out:slide={{ duration: ms(DUR), easing: easeOut }}>
                 <span class="initial partner big" aria-hidden="true">{initialOf(q.name)}</span>
                 <div class="req-body">
                   <p class="req-head"><b>{q.name}</b> <span class="muted num">{formatAsOf(q.requestedAt).text} 요청</span></p>

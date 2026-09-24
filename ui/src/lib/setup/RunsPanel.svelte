@@ -75,7 +75,7 @@
       <p class="counts">초안 상태 — {Object.entries(runs.drafts).map(([k, v]) => `${DRAFT_LABEL[k] ?? k} ${n(v)}`).join(" · ")}</p>
     {/if}
     {#if d.details.length}
-      <details class="fold" open>
+      <details class="fold disclosure" open>
         <summary>마지막 실행 결과 — 키워드마다 한 줄 · 상품별 한 줄 ({d.details.length}줄)</summary>
         <ul class="lines plain">{#each d.details as line, i (i)}<li class:bad={line.trimStart().startsWith("!")} class:sub1={line.startsWith("  ")}>{line.trim().replace(/^[·!] /, "")}</li>{/each}</ul>
       </details>
@@ -115,7 +115,7 @@
     {#if runs.gate}
       <p class="counts">후보 선별 — {Object.entries(runs.gate.counts).map(([k, v]) => `${GATE_LABEL[k] ?? k} ${n(v)}`).join(" · ") || "아직 선별 전"} · 공급 수집 {runs.gate.supplyDays}일</p>
       {#if runs.gate.rejected.length}
-        <details class="fold">
+        <details class="fold disclosure">
           <summary>선별 제외 사유 (수요 높은 순 {runs.gate.rejected.length}개)</summary>
           <ul class="lines">{#each runs.gate.rejected as x (x.keyword)}<li><b>{x.keyword}</b> <span class="sub">수요 {n(x.baseQc)} — {x.note}</span></li>{/each}</ul>
         </details>

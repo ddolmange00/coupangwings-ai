@@ -1,8 +1,10 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
+  import { fade } from "svelte/transition";
   import type { ChatMessage, LlmStatusRes } from "$lib/api/contract/partner";
   import { streamChat } from "$lib/api/partner";
   import Button from "$lib/ui/Button.svelte";
+  import { DUR_FAST, easeOut, ms } from "$lib/ui/motion";
   import { SUGGESTIONS } from "./labels";
 
   /**
@@ -91,7 +93,8 @@
       </div>
     {/if}
     {#each turns as t, i (i)}
-      <div class="turn {t.role}">
+      <!-- 새 말차례는 150ms 에 나타난다(대화 비우기는 바로 지운다) -->
+      <div class="turn {t.role}" in:fade={{ duration: ms(DUR_FAST), easing: easeOut }}>
         {#if t.role === "assistant" && busy && i === turns.length - 1 && !t.content}
           <p class="wait">답을 만드는 중…</p>
         {:else if t.content}

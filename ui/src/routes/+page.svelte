@@ -9,12 +9,14 @@
   import Button from "$lib/ui/Button.svelte";
   import EmptyState from "$lib/ui/EmptyState.svelte";
   import Icon from "$lib/ui/Icon.svelte";
+  import TweenedNumber from "$lib/ui/TweenedNumber.svelte";
   import type { PageProps } from "./$types";
 
   /**
    * S1 오늘 — 지금 사람이 처리할 일이 몇 건이고 어디서 처리하나(A-5 S1).
    * 한 패널 안 8행(건수 · 가장 오래된 건 · 이동 · 실패 사유) + 이번 달 목표 1줄 + 소싱 1줄. 첫 진입 요청 1회(#7).
    * 0 건 행도 지우지 않고 흐린 숫자로 둔다. 실패한 행은 건수 대신 사유.
+   * 모션: 새로고침으로 건수·30일 매출이 바뀌면 200ms 에 새 값으로 흐르고 목표 막대도 따라간다(첫 화면은 바로 최종값).
    */
   let { data }: PageProps = $props();
 
@@ -35,6 +37,7 @@
     refreshing = false;
   }
 
+  const count = (n: number) => n.toLocaleString("ko-KR");
   const rowHref = (r: TodayRow) => (r.spa ? `${resolve("/")}${r.href.replace(/^\//, "")}` : r.href);
   function openRow(r: TodayRow) {
     if (r.spa) void goto(rowHref(r));
@@ -77,7 +80,7 @@
                 {#if r.reason}<span class="reason">{r.reason}</span>{:else}<span class="note">{r.note}</span>{/if}
               </span>
               <span class="age" class:old={stale(r.oldestAt)}>{r.reason ? "—" : elapsed(r.oldestAt)}</span>
-              <span class="n num">{r.count === null ? "—" : r.count.toLocaleString("ko-KR")}</span>
+              <span class="n num"><TweenedNumber value={r.count} format={count} /></span>
               <Icon name={r.spa ? "chevron-right" : "outbound"} size={16} />
             </a>
           </li>
@@ -91,7 +94,7 @@
     <div class="pair">
       <section class="block" aria-labelledby="goal-title">
         <h2 id="goal-title">이번 달 목표</h2>
-        <p class="money"><span class="lbl">최근 30일 매출</span><span class="key num">{won(ok.goal.sales)}</span></p>
+        <p class="money"><span class="lbl">최근 30일 매출</span><span class="key num"><TweenedNumber value={ok.goal.sales} format={won} /></span></p>
         {#if ok.goal.reason}<p class="bad">정산 조회 실패 — {ok.goal.reason}</p>{/if}
         <dl class="facts">
           <div><dt>목표</dt><dd class="num">{won(ok.goal.target)}{ok.goal.isSet ? "" : " (기본값)"}</dd></div>
@@ -99,7 +102,7 @@
           <div><dt>남은 일수</dt><dd class="num">{ok.goal.daysLeft}일</dd></div>
         </dl>
         {#if ok.goal.sales !== null && ok.goal.target > 0}
-          <span class="meter" aria-hidden="true"><span style:width="{Math.min(100, (ok.goal.sales / ok.goal.target) * 100)}%"></span></span>
+          <span class="meter" aria-hidden="true"><span style:transform="scaleX({Math.min(1, Math.max(0, ok.goal.sales / ok.goal.target))})"></span></span>
         {/if}
         <p class="sub">출처 {ok.goal.source}{owner ? " · 목표 바꾸기는 설정" : ""}</p>
       </section>
@@ -202,7 +205,7 @@
     border-bottom: var(--line);
     color: var(--ink);
     text-decoration: none;
-    transition: background-color var(--dur-fast) var(--ease-out-quart);
+    transition: background-color var(--dur-hover) var(--ease-out-quart);
   }
   .row:hover {
     background: var(--hover);
@@ -313,10 +316,13 @@
     background: var(--rule);
     overflow: hidden;
   }
+  /* 막대 길이는 transform 으로 — 값이 바뀔 때만 200ms 에 따라간다(처음 그릴 때는 전환 없이 제 길이) */
   .meter span {
     display: block;
     height: 100%;
     background: var(--ink);
+    transform-origin: left center;
+    transition: transform var(--dur) var(--ease-out-quart);
   }
   .links {
     margin: 0;

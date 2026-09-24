@@ -565,10 +565,38 @@ S4 레인과 8단계 최종 판정(S급/검토/관찰/탈락)의 대응은 현�
 
 ## B-7 모션
 
-- 150~200ms, ease-out-quart. 움직이는 것: 행 선택 배경, 분할 칸 열림(opacity + 12px 이동), 탭 표시자, 진행 막대 값, 행 추가·제거 높이(목록 재정렬은 즉시).
-- 로딩: 최종 배치와 같은 치수의 스켈레톤을 **한 번 쓸기**(SP-FEEDBACK-LOADER-SET 차용 역할). 가운데 스피너 금지.
-- 금지: 페이지 진입 연출, 카운트업, 흔들·튀는 점, 무한 반복 맥박. 이름 게이트의 기존 1회 상승(globals.css:61-68, 220ms)만 유지.
-- `prefers-reduced-motion`: 전부 즉시 전환. 화면 밖·숨은 탭에서는 애니메이션과 렌더 정지.
+- **2026-09-24 개정(대표님: "모서리는 괜찮은데 모션이 조금 아쉽다")** — Svelte 내장 모션(`svelte/transition`·`svelte/animate`·`svelte/motion`)과 View Transitions 로 넓힌다. 외부 모션 라이브러리는 쓰지 않는다.
+- 120~250ms, ease-out-quart(`--ease-out-quart`). transform·opacity 위주.
+
+| 자리 | 효과 | 도구 |
+| --- | --- | --- |
+| 메뉴·탭 화면 전환 | 본문만 150~200ms 크로스페이드 + 4~8px 위로(내비·상단 바 고정) | SvelteKit `onNavigate` + `document.startViewTransition` |
+| 표 정렬·필터 | 행이 새 자리로 미끄러짐 200ms (가상화 표는 보이는 행만) | `animate:flip` |
+| 행 추가·삭제, 팝업·시트·분할 칸 | 페이드·접힘·떠오름 | `transition:fade/slide/fly` |
+| 핵심 수치·진행 막대 | 값이 **바뀔 때만** 보간(첫 렌더는 최종값) | `Tween` |
+| 버튼·칩 | 누름 `scale(0.98)` 100ms, 호버 120~150ms | CSS |
+| 로딩 → 내용 | 같은 치수 스켈레톤 한 번 쓸기 → 크로스페이드. 가운데 스피너 금지 | `transition:fade` |
+
+- 금지: 페이지 첫 진입 연출, 카운트업, 흔들·튀는 점, 무한 반복 맥박.
+- `prefers-reduced-motion`: 전부 즉시 전환(Svelte 전환은 `prefersReducedMotion` 으로 duration 0). 화면 밖·숨은 탭에서는 애니메이션과 렌더 정지.
+- 공용값: `src/lib/ui/motion.ts`(`DUR_FAST` 150 · `DUR` 200 · `easeOut` · `ms()` — 움직임 줄이기면 0), 숫자 보간 `src/lib/ui/TweenedNumber.svelte`, 접힘 `<details class="disclosure">`(app.css). CSS 토큰 `--dur-press` 100ms · `--dur-hover` 120ms.
+
+### B-7a 모션 2차 인계 (2026-09-24 — 소싱 탐색 작업 세션이 이어받는다)
+
+1차(셸·공용 부품·오늘·주문·설정·파트너·성과·기준 화면)는 적용 완료. 아래 파일은 다른 세션이 작업 중이라 1차에서 **손대지 않았다**. 그 세션이 자기 작업을 커밋할 때 함께 반영한다. `motion.ts` 의 `ms()`·`easeOut` 을 쓴다.
+
+| 파일 | 자리 | 넣을 것 |
+| --- | --- | --- |
+| `routes/sourcing/(explore)/+layout.svelte` | detail 스니펫 | `{#key keyword}<div in:fade={{ duration: ms(DUR_FAST), easing: easeOut }}>…</div>{/key}` — 상세가 열린 채 키워드만 바뀔 때 내용 크로스페이드(out 없음) |
+| 〃 | 190행 `<details class="scope-fold">` | `disclosure` 클래스 추가 |
+| `lib/ui/SplitView.svelte` | `{#if open}` section | 넓은 화면(그리드 칸)일 때만 `out:fly={{ x: 16, duration: ms(DUR_FAST) }}` — 지금 `.detail` CSS `animation: slide` 는 키워드 변경 때 다시 돌지 않음 |
+| `lib/sourcing/ExploreList.svelte` | 51·135행 `<details class="fold">` · 103행 스켈레톤→목록 | `disclosure` 추가 · 목록 컨테이너 `in:fade` 150ms |
+| `lib/sourcing/ScopeList.svelte` | 89행 `<ul class="mids">` · 157행 hover | `transition:slide={{ duration: ms(DUR), easing: easeOut }}` · `--dur-fast` → `--dur-hover` |
+| `lib/sourcing/SkuPanel.svelte` | 179행 진행 막대 · 175행 진행 줄 · 225행 details | `style:width` → `transform: scaleX(r)` + `transform-origin: left` + `transition: transform var(--dur)`(오늘 화면과 같은 방식) · `div.progress` 에 `transition:slide` 200ms · `disclosure` 추가 |
+| `lib/sourcing/KeywordSearchPopup.svelte` | 185행 모달 | `NavSheet.svelte` 와 같은 `::backdrop` opacity 페이드 + `@starting-style` + 움직임 줄이기 규칙. 본체 `translateY(8px)`+opacity 200ms 는 유지 |
+| `lib/sourcing/KeywordTable.svelte` | — | `DataTable` 을 쓰므로 정렬 이동·행 페이드 자동 적용, 할 일 없음 |
+
+확인 방법: `npm run check`(경고 0) · `npm test` · 움직임 줄이기 에뮬레이션에서 전환 0 확인.
 
 ## B-8 레퍼런스 (역할 하나씩만 차용)
 

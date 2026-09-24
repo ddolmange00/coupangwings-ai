@@ -1,13 +1,16 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
+  import { fade } from "svelte/transition";
   import AsOf from "../ui/AsOf.svelte";
   import Icon from "../ui/Icon.svelte";
+  import { DUR_FAST, easeOut, ms } from "../ui/motion";
   import { pageMeta } from "./pageMeta.svelte";
   import WorkerBadge from "./WorkerBadge.svelte";
 
   /**
    * 상단 바(S0) — 화면 이름(화면 제목 22px/700, 화면당 1곳) · 기준 시각 · "OO 님"(+ 이름 바꾸기).
    * 좁은 화면: [메뉴] + 제목(기준 시각은 제목 아래) + "OO 님"(바꾸기는 메뉴 시트 안).
+   * 가입 요청 알림은 새로 생기거나 사라질 때 150ms 에 나타나고 사라진다.
    */
   let {
     name,
@@ -35,7 +38,7 @@
     <AsOf value={pageMeta.asOf} note={pageMeta.asOfNote} />
   </div>
   {#if role === "owner" && pending}
-    <a class="alert" href={resolve("/settings")}><span class="dot" aria-hidden="true"></span>가입 요청 <span class="num">{pending}</span>건</a>
+    <a class="alert" href={resolve("/settings")} transition:fade={{ duration: ms(DUR_FAST), easing: easeOut }}><span class="dot" aria-hidden="true"></span>가입 요청 <span class="num">{pending}</span>건</a>
   {/if}
   <div class="me wide-only">
     <WorkerBadge {name} {role} {onsaved} />
@@ -86,7 +89,7 @@
     font-weight: 700;
     text-decoration: none;
     white-space: nowrap;
-    transition: background-color var(--dur-fast) var(--ease-out-quart);
+    transition: background-color var(--dur-hover) var(--ease-out-quart);
   }
   .alert:hover {
     background: var(--accent-tint-hover);
@@ -108,6 +111,12 @@
     background: none;
     color: var(--ink);
     cursor: pointer;
+    transition:
+      background-color var(--dur-hover) var(--ease-out-quart),
+      transform var(--dur-press) var(--ease-out-quart);
+  }
+  .menu:active {
+    transform: scale(0.96);
   }
   .menu:hover {
     background: var(--surface-2);

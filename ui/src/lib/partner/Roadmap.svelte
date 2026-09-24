@@ -29,7 +29,7 @@
   <h3>성장 로드맵</h3>
   {#if err}<p class="err" role="alert">{err}</p>{/if}
   {#each r.stages as s (s.id)}
-    <details class="stage" class:cur={s.id === r.currentId} open={s.id === r.currentId}>
+    <details class="stage disclosure" class:cur={s.id === r.currentId} open={s.id === r.currentId}>
       <summary>
         <span class="t">{s.title}</span>
         <span class="range">{s.range}</span>

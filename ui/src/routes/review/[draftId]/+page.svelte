@@ -301,7 +301,7 @@
             {#if d.evidence.matched?.url}· <a href={d.evidence.matched.url} target="_blank" rel="noopener noreferrer">같은 상품(시장) 열기</a>{/if}
           </p>
           {#if d.evidence.band && d.evidence.band.samples.length > 0}
-            <details class="fold">
+            <details class="fold disclosure">
               <summary><Icon name="chevron-right" size={16} />시세 표본 {d.evidence.band.samples.length}건</summary>
               <ul class="samples">
                 {#each d.evidence.band.samples as s, i (i)}<li><span class="num">{won(s.price)}</span> {s.title}</li>{/each}
@@ -309,7 +309,7 @@
             </details>
           {/if}
           {#if d.evidence.alternatives.length > 0}
-            <details class="fold">
+            <details class="fold disclosure">
               <summary><Icon name="chevron-right" size={16} />더 싼 매입 후보 {d.evidence.alternatives.length}건(같은 물건인지 미확인)</summary>
               <ul class="samples">
                 {#each d.evidence.alternatives as a, i (i)}<li><span class="num">{won(a.landedCost)}</span> {a.source} · <a href={a.url} target="_blank" rel="noopener noreferrer">열기</a></li>{/each}
@@ -319,7 +319,7 @@
         </section>
 
         {#if editable && d.status === "approved"}
-          <details class="fold block">
+          <details class="fold block disclosure">
             <summary><Icon name="chevron-right" size={16} />편집 — 승인된 초안이라 고쳐 저장하면 승인이 풀립니다</summary>
             {@render editor(ok)}
           </details>

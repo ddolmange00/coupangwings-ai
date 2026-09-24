@@ -95,9 +95,14 @@
     white-space: nowrap;
     cursor: pointer;
     transition:
-      background-color var(--dur-fast) var(--ease-out-quart),
-      border-color var(--dur-fast) var(--ease-out-quart),
-      color var(--dur-fast) var(--ease-out-quart);
+      background-color var(--dur-hover) var(--ease-out-quart),
+      border-color var(--dur-hover) var(--ease-out-quart),
+      color var(--dur-hover) var(--ease-out-quart),
+      transform var(--dur-press) var(--ease-out-quart);
+  }
+  /* 누름 되먹임 — 누르는 순간 살짝 눌린다(누를 수 없는 버튼은 제외) */
+  .btn:active:not(:disabled) {
+    transform: scale(0.98);
   }
   .full {
     display: flex;

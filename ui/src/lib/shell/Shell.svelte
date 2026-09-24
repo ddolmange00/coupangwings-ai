@@ -93,11 +93,14 @@
     position: sticky;
     top: 0;
     z-index: var(--z-topbar);
+    /* 화면 전환 때 본문 위에 그대로 남는다(app.css "화면 전환") */
+    view-transition-name: shell-head;
   }
   main {
     flex: 1;
     min-width: 0;
     padding: var(--sp-3);
+    view-transition-name: main;
   }
   main:focus {
     outline: none;

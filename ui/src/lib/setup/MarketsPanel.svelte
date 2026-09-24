@@ -84,7 +84,7 @@
   {#if msg}<p class="msg {msg.tone}" role="status">{msg.text}</p>{/if}
 
   {#if cur.markets}
-    <details class="fold">
+    <details class="fold disclosure">
       <summary>시장별 근거 · 제외 {cur.excluded.length} · 보정 {cur.corrections.length}</summary>
       <ul class="notes">
         {#each cur.markets as m (m.label)}

@@ -87,7 +87,7 @@
   {/if}
   {#each [{ title: "못 메운 구간 — 조회 상한(30일)을 넘어 원장에 비어 있는 기간", items: runs?.gaps ?? [] }, { title: `마지막 적재에서 실패·잘림·제외 ${last?.failures.length ?? 0}건 — 나머지는 적재됐습니다`, items: last?.failures ?? [] }, { title: "상품 연결 재료를 읽다가 생긴 문제 — \"연결 안 됨\"·\"원가 미등록\"이 늘 수 있습니다", items: res.issues }] as w (w.title)}
     {#if w.items.length > 0}
-      <details class="warnlist">
+      <details class="warnlist disclosure">
         <summary>{w.title} ({w.items.length})</summary>
         <ul>{#each w.items as it, i (i)}<li>{it}</li>{/each}</ul>
       </details>
@@ -179,7 +179,7 @@
         {/each}
       </nav>
       <p class="legend sub"><i class="sw s"></i>순매출 <i class="sw m"></i>실마진(원가 등록분) · 막대 높이는 이 {points.length}{unit} 중 최대 {won(maxPoint)} 기준</p>
-      <details class="numtable">
+      <details class="numtable disclosure">
         <summary>기간별 수치 표</summary>
         <div class="scroll">
           <table>

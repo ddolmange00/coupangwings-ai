@@ -32,7 +32,7 @@
     {:else}
       <EmptyState kind="fetch-failed" title="메모를 읽지 못했습니다" reason={data.notes.reason} onretry={retry} />
     {/if}
-    <details class="playbook">
+    <details class="playbook disclosure">
       <summary><h3>참고사항 <span class="sub">플레이북{#if data.playbook.ok} · {data.playbook.cards.length}장{/if}</span></h3></summary>
       {#if !data.playbook.ok}
         <p class="err">{data.playbook.reason}</p>
@@ -41,7 +41,7 @@
       {:else}
         {#if data.playbook.source}<p class="sub">출처 — {data.playbook.source}</p>{/if}
         {#each data.playbook.cards as c (c.id)}
-          <details class="pcard">
+          <details class="pcard disclosure">
             <summary><b>{c.title}</b>{#if c.tag}<span class="tag">{c.tag}</span>{/if}<br /><span class="sub">{c.summary}</span></summary>
             <ul>{#each c.body as line, i (i)}<li>{line}</li>{/each}</ul>
             {#if c.evidence}<p class="sub">근거 — {c.evidence}</p>{/if}

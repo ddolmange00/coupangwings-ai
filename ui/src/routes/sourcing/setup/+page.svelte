@@ -96,7 +96,7 @@
   </section>
 
   <section id="special" class="block">
-    <details class="special">
+    <details class="special disclosure">
       <summary><h3>특수상품 안내 <span class="q">인증·자격·신고가 필요한 카테고리 지도 (2026-08-18 조사 · 법령은 개정되므로 진입 전 재확인)</span></h3></summary>
       {#each SPECIAL as g (g.title)}
         <div class="sgroup {g.tone}">

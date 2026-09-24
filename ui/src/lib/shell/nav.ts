@@ -46,6 +46,18 @@ export function navItemFor(path: string): NavItem | null {
 }
 
 /**
+ * 화면 전환 연출(+layout.svelte onNavigate)을 할 이동인가 — 라우트 id(예 "/orders", "/sourcing/(explore)/k/[keyword]") 비교.
+ * 하지 않는 이동: 같은 라우트(탭·필터처럼 주소 query 만 바뀜) · 같은 (묶음) 레이아웃 안 이동(분할 칸 목록↔상세 —
+ * 목록이 그대로 있는데 본문 전체가 깜박이면 안 된다) · 앱 밖/처음 진입(한쪽이 null).
+ */
+export function crossesScreens(from: string | null, to: string | null): boolean {
+  if (from === null || to === null || from === to) return false;
+  const group = (id: string) => /^(.*\/\([^/)]+\))(?:\/|$)/.exec(id)?.[1] ?? null;
+  const g = group(from);
+  return g === null || g !== group(to);
+}
+
+/**
  * 소싱 하위 탭(A-2: 탐색 · 후보 SKU · 기준). 아직 옮기지 않은 탭은 옛 화면으로 — 새 소싱 화면으로 바꾼 뒤에도
  * 옛 화면에만 있는 SKU 손익 카드(/sourcing)·조건·수집 시장(/sourcing/criteria)에 닿을 길을 남긴다.
  */

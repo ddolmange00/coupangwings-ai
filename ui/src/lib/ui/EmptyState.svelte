@@ -19,9 +19,11 @@
 </script>
 
 <script lang="ts">
+  import { fade } from "svelte/transition";
   import Button from "./Button.svelte";
   import Icon from "./Icon.svelte";
   import type { IconName } from "./icons";
+  import { DUR_FAST, easeOut, ms } from "./motion";
 
   let props: EmptyProps = $props();
 
@@ -35,7 +37,8 @@
   const alerting = $derived(props.kind === "fetch-failed" || props.kind === "disconnected");
 </script>
 
-<div class="empty {props.kind}" role={alerting ? "alert" : "status"}>
+<!-- 화면을 처음 그릴 때는 바로, 필터·조회 결과로 바뀌어 나타날 때만 150ms 에 나타난다(Svelte 지역 전환) -->
+<div class="empty {props.kind}" role={alerting ? "alert" : "status"} in:fade={{ duration: ms(DUR_FAST), easing: easeOut }}>
   <span class="glyph"><Icon name={ICON[props.kind]} /></span>
   <div class="text">
     <p class="title">{props.title}</p>

@@ -4,7 +4,10 @@
   import BrandMark from "./BrandMark.svelte";
   import NavList from "./NavList.svelte";
 
-  /** 좌 내비 208px / 접으면 56px(B-11 배치). 768px 이상에서만 보인다(좁은 화면은 메뉴 시트). */
+  /**
+   * 좌 내비 208px / 접으면 56px(B-11 배치). 768px 이상에서만 보인다(좁은 화면은 메뉴 시트).
+   * 접고 펼 때 폭이 200ms 에 따라 바뀐다(본문이 한 번에 튀지 않게 — 드물게 누르는 단추라 폭 전환의 재배치 비용을 감수).
+   */
   let { collapsed = $bindable(false), role }: { collapsed?: boolean; role: "owner" | "partner" } = $props();
 </script>
 
@@ -39,6 +42,8 @@
     padding: 12px 8px;
     border-right: var(--line);
     background: var(--side);
+    overflow-x: hidden;
+    transition: width var(--dur) var(--ease-out-quart);
   }
   .side.collapsed {
     width: var(--nav-w-collapsed);
@@ -72,6 +77,13 @@
     cursor: pointer;
     white-space: nowrap;
     overflow: hidden;
+    transition:
+      background-color var(--dur-hover) var(--ease-out-quart),
+      color var(--dur-hover) var(--ease-out-quart),
+      transform var(--dur-press) var(--ease-out-quart);
+  }
+  .fold:active {
+    transform: scale(0.98);
   }
   .fold:hover {
     background: var(--rule);

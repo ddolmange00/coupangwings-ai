@@ -1,8 +1,10 @@
 <script lang="ts">
   import "../app.css";
-  import { invalidate } from "$app/navigation";
+  import { invalidate, onNavigate } from "$app/navigation";
+  import { prefersReducedMotion } from "svelte/motion";
   import markUrl from "$lib/brand/mark.svg";
   import LoginGate from "$lib/shell/LoginGate.svelte";
+  import { crossesScreens } from "$lib/shell/nav";
   import Shell from "$lib/shell/Shell.svelte";
   import EmptyState from "$lib/ui/EmptyState.svelte";
   import type { LayoutProps } from "./$types";
@@ -22,6 +24,36 @@
   }
 
   const refreshMe = () => invalidate("app:me");
+
+  /**
+   * 화면 전환(B-7) — 다른 화면으로 갈 때만 본문을 크로스페이드한다(모양은 app.css "화면 전환").
+   * View Transitions 를 모르는 브라우저·움직임 줄이기·셸 밖(로그인·연결 실패) 화면에서는 그냥 바뀐다.
+   */
+  onNavigate((navigation) => {
+    if (!("startViewTransition" in document) || prefersReducedMotion.current) return;
+    if (!crossesScreens(navigation.from?.route.id ?? null, navigation.to?.route.id ?? null)) return;
+    const main = document.getElementById("main");
+    if (main === null) return;
+    const oldTop = main.getBoundingClientRect().top;
+    const root = document.documentElement;
+    return new Promise<void>((ready) => {
+      const vt = document.startViewTransition(async () => {
+        ready();
+        try {
+          await navigation.complete;
+        } catch {
+          // 이 이동이 취소·중단됐다(다음 이동이 이어받음) — 연출만 여기서 끝낸다. 이동 오류 표시는 SvelteKit 몫.
+          return;
+        }
+        const now = document.getElementById("main");
+        if (now) root.style.setProperty("--vt-old-shift", `${oldTop - now.getBoundingClientRect().top}px`);
+      });
+      const clear = () => root.style.removeProperty("--vt-old-shift");
+      vt.finished.then(clear, clear);
+      // 다른 전환이 끼어들면 이번 전환은 건너뛴다(ready 가 거부됨) — 화면은 이미 새 상태라 할 일이 없다.
+      vt.ready.catch(clear);
+    });
+  });
 </script>
 
 <svelte:head>

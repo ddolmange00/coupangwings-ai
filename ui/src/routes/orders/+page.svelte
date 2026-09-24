@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invalidate } from "$app/navigation";
   import { resolve } from "$app/paths";
+  import { slide } from "svelte/transition";
   import type { OrdersTab } from "$lib/api/contract/orders";
   import { actOnReturn, approveOrder } from "$lib/api/orders";
   import { invalidateCache } from "$lib/api/today";
@@ -12,6 +13,7 @@
   import Button from "$lib/ui/Button.svelte";
   import EmptyState from "$lib/ui/EmptyState.svelte";
   import InlineConfirm from "$lib/ui/InlineConfirm.svelte";
+  import { DUR, easeOut, ms } from "$lib/ui/motion";
   import type { PageProps } from "./$types";
 
   /**
@@ -86,7 +88,8 @@
     {:else if data.tab === "approve"}
       <ul class="list">
         {#each ok.approve.rows as r (r.shipmentBoxId)}
-          <li class="row">
+          <!-- 처리해서 목록에서 빠지는 행은 200ms 에 접히며 사라진다(아래 행이 한 번에 튀어 오르지 않게) -->
+          <li class="row" out:slide={{ duration: ms(DUR), easing: easeOut }}>
             <div class="what">
               <b>{r.productName}</b>
               <span class="sub">×{r.qty} · {won(r.salesPrice)} · {r.ordererName ?? "주문자 —"}{r.orderedAt ? ` · ${formatAsOf(r.orderedAt).text}` : ""}</span>
@@ -122,7 +125,7 @@
     {:else}
       <ul class="list">
         {#each ok.return.rows as r, i (r.receiptId ?? i)}
-          <li class="row">
+          <li class="row" out:slide={{ duration: ms(DUR), easing: easeOut }}>
             <div class="what">
               <b>{r.items || "반품 상품"}</b>
               <span class="st">{r.statusLabel}</span>

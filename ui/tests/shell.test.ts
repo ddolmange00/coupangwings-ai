@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { bandLines, failureKey, foldProgress, phaseLabel, progressRatio } from "../src/lib/shell/band.ts";
 import { initialOf, submitName } from "../src/lib/shell/nameFlow.ts";
+import { crossesScreens } from "../src/lib/shell/nav.ts";
 import { formatAsOf } from "../src/lib/shell/time.ts";
 import type { JobState, StatusRes } from "../src/lib/api/contract/status.ts";
 
@@ -123,4 +124,20 @@ test("기준 시각 표기 — 오늘 · 어제 · 올해 · 다른 해 · 형�
   assert.equal(formatAsOf(new Date(2025, 11, 31, 18, 0).toISOString(), now).text, "2025년 12월 31일");
   assert.equal(formatAsOf(new Date(2026, 8, 24, 0, 6, 5).toISOString(), now).full, "2026년 9월 24일 00:06:05");
   assert.equal(formatAsOf("not-a-date", now).text, "시각 형식 오류");
+});
+
+test("화면 전환 연출은 다른 화면으로 갈 때만 — 같은 라우트(query 만)·같은 (묶음) 레이아웃 안·처음 진입은 제외", () => {
+  assert.equal(crossesScreens("/", "/orders"), true);
+  assert.equal(crossesScreens("/products", "/products/[id]"), true);
+  assert.equal(crossesScreens("/sourcing/skus", "/sourcing/sku/[origin]/[no]"), true);
+  // 묶음 밖 ↔ 묶음 안은 다른 화면
+  assert.equal(crossesScreens("/sourcing/skus", "/sourcing/(explore)"), true);
+  assert.equal(crossesScreens("/sourcing/(explore)/k/[keyword]", "/sourcing/setup"), true);
+  // 탭(?tab=)·필터 — 같은 라우트
+  assert.equal(crossesScreens("/orders", "/orders"), false);
+  // 분할 칸 목록 ↔ 상세 — 같은 (explore) 레이아웃
+  assert.equal(crossesScreens("/sourcing/(explore)", "/sourcing/(explore)/k/[keyword]"), false);
+  assert.equal(crossesScreens("/sourcing/(explore)/k/[keyword]", "/sourcing/(explore)"), false);
+  assert.equal(crossesScreens(null, "/"), false);
+  assert.equal(crossesScreens("/", null), false);
 });
