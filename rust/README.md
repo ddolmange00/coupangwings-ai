@@ -36,6 +36,15 @@
 | 9 | `GET /api/v2/sourcing/tree` | sourcing.rs | 큐레이션 시장 › 상위 › 중위(키워드 수 = categoryReport 요약, 통과 수 = keyword_score) |
 | 10 | `GET /api/v2/sourcing/keywords` | keywords.rs | 공용 키워드 표 — recommend(recommendKeywords)·cat(categoryKeywords)·starred·search(채점분 ∪ keyword_lookup), 필터 뒤 최대 400행 |
 | 13 | `POST /api/v2/sourcing/keywords/{kw}/watch` | sourcing.rs | ★ 확정/숨김/해제 — watchlist(없으면 저장분으로 새 줄) + access_log |
+| — | `GET /api/v2/auth/me` | auth.rs | `{role: owner·partner·null, name}` — 두 포트 모두 |
+| — | `POST /api/v2/auth/login` | auth.rs | `{name, password}` → 세션 쿠키 `ddolx_session`(30일). 틀리면 401 "남은 시도 N번", IP 10분 5회 실패면 429 잠김, 승인 전·차단 403 |
+| — | `POST /api/v2/auth/logout` | auth.rs | 이 기기 세션 삭제 |
+| — | `POST /api/v2/auth/requests` | auth.rs | 가입 요청 `{name 2~12자, password 8~128자, note ≤40자}` → pending + 요청 쿠키 `ddolx_request`(7일). 중복 409 · 예약 이름 400 · 요청 받기 끔 403 · IP 10분 5회 429 · 거절된 IP 24시간 429 · 대기 20건 503 |
+| — | `GET·DELETE /api/v2/auth/requests/mine` | auth.rs | 대기 화면 상태(pending·active·rejected·blocked). active 면 **한 번** 세션을 만들어 준다(`entered: true`). DELETE = 대기 중 요청 취소 |
+| — | `GET /api/v2/people` | auth.rs | 🔒주인 — 가입 요청(이름·한마디·IP·기기·24시간 로그인 실패) + 계정(상태·마지막 접속·세션 수) |
+| — | `POST /api/v2/people/{id}/{action}` | auth.rs | 🔒주인 — approve · reject · logout-all · block · unblock(차단·거절·로그아웃시키기 = 세션 전부 삭제). 안 맞는 상태 409 |
+| — | `GET /api/v2/activity?who=&kind=` | auth.rs | 🔒주인 — 계정·로그인 기록 최근 500줄(kind = login·account). 쿠팡 쓰기 기록(Node 소유)은 화면이 합친다 |
+| — | `GET·PUT /api/v2/security` | auth.rs | 🔒주인 — `{signupOpen}` 가입 요청 받기 |
 
 - 읽기는 `SQLITE_OPEN_READ_ONLY` 풀(DB 파일이 없으면 만들지 않는다). 쓰기(access_log·watchlist)는 풀과 분리된 **쓰기 연결 1개**
   (`SQLITE_OPEN_READ_WRITE`, CREATE 없음, journal_mode=WAL 확인, busy_timeout 5초, 뮤텍스로 한 번에 하나, spawn_blocking).
@@ -48,6 +57,24 @@
   `src/unicode_other.rs` 는 Node 에서 뽑은 `\p{C}` 표다(생성물 — 머리말의 명령으로 다시 뽑는다).
 - 새 API 는 모듈에 핸들러를 두고 `server/src/lib.rs` `router()` 에 라우트를 더한다.
 
+### 동업자 접근 (ui/README.md E-2)
+
+Funnel 과 serve 는 둘 다 127.0.0.1 로 들어와 주소로 못 가른다 — **포트로 가른다.**
+
+```
+대표님 기기 ─ tailscale serve(:8444, 테일넷 전용) ─→ 127.0.0.1:PORT(3000)              주인 포트 = 전부 주인
+친구       ─ tailscale funnel(:443, 공개 https)  ─→ 127.0.0.1:KAIBRA_PUBLIC_PORT(3100) 공개 포트 = 로그인한 동업자만
+```
+
+- 공개 포트: 로그인 없이 열리는 것은 `/v2/*`(로그인 화면)·`/api/v2/auth/*` 뿐. 나머지는 API 401 · 화면 303 → `/v2/login`.
+  주인 전용(`/api/v2/{people,activity,security,session}` · `/settings` · `/api/config` · `POST /api/settings`)은 API 403 · 화면 303 → `/v2/denied`.
+  Tailscale-User-* 헤더는 지우고, 쓰기 요청의 Origin 이 Host 와 다르면 403. 뒤(Next·핸들러)로 넘길 때 로그인 쿠키는 빼고
+  `kaibra_worker` 를 로그인한 사람 이름으로 고정한다 — 기존 기록(approvals.log·access_log)이 그대로 "누가"를 남긴다.
+- 주인 포트: 들어온 요청은 전부 주인(작업자 이름 쿠키가 없으면 "대표"). `Tailscale-Funnel-Request` 헤더가 붙은 요청은 403(Funnel 이 이 포트를 잘못 가리킨 사고 방어 — 헤더 이름은 배포 때 실측).
+- 저장소 `<KAIBRA_DATA_DIR>/auth.db`(Rust 소유, 처음 쓸 때 표를 만든다). 비밀번호 argon2id, 세션·요청 토큰은 SHA-256 해시만. 접속 IP 는 X-Forwarded-For 의 마지막 값(Funnel 이 붙인 값).
+- 켜는 순서: ① `KAIBRA_PUBLIC_PORT=3100` 으로 기동(`serve.mjs` 는 환경 변수를 그대로 넘긴다) ② `tailscale funnel --bg --https=443 http://127.0.0.1:3100`
+  ③ **주인 포트(3000)는 절대 funnel 하지 않는다.** 끌 때 `tailscale funnel --https=443 off`.
+
 ### 새 화면 `/v2`
 
 `<KAIBRA_ROOT>/ui/build`(SvelteKit 정적 빌드, base `/v2`). `/v2/_app/immutable/*` = `public, max-age=31536000, immutable` + gzip,
@@ -58,9 +85,10 @@
 
 | 이름 | 기본 | 뜻 |
 |---|---|---|
-| `PORT` | 3000 | 바인딩 포트(주소는 127.0.0.1 고정) |
+| `PORT` | 3000 | 주인 포트(주소는 127.0.0.1 고정) — 로컬·`tailscale serve` 만 |
+| `KAIBRA_PUBLIC_PORT` | (없음) | 공개 포트 — `tailscale funnel` 만 가리킨다. 없으면 열지 않는다. PORT 와 같으면 기동 거부 |
 | `KAIBRA_NODE_URL` | `http://127.0.0.1:3001` | Next standalone |
-| `KAIBRA_DATA_DIR` | (필수) | `sourcing.db` 폴더 — `%APPDATA%\카이브라 AI\data` |
+| `KAIBRA_DATA_DIR` | (필수) | `sourcing.db`·`auth.db` 폴더 — `%APPDATA%\카이브라 AI\data` |
 | `KAIBRA_ROOT` | (필수) | 저장소 루트 — `.next/standalone/...` 정적 경로 계산 |
 
 로그: `%APPDATA%\카이브라 AI\logs\카이브라-AI-serve-rs.log` (Next 는 기존 `카이브라-AI-serve.log`).

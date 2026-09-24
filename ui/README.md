@@ -700,9 +700,9 @@ S0·S1·S2/S3·S5·S8·S11·S14·동업자 막힘·390px 화면. 대표님: "확
 반드시 같이 들어가는 것(공개 주소이므로):
 - 비밀번호는 argon2id 해시로만 저장. 원문은 로그·응답 어디에도 없다.
 - 로그인·가입 요청은 같은 IP 10분 5회 제한(넘으면 10분 잠김). 거절된 IP 는 24시간 재요청 불가. 대기 중 요청 상한을 둔다.
-- 세션: HttpOnly · Secure · SameSite=Strict 쿠키, 30일, 서버 저장(토큰 해시). 차단·로그아웃시키기 = 그 사람 세션 전부 삭제. POST 는 Origin 검사.
+- 세션: HttpOnly · Secure · SameSite=Lax 쿠키(카톡 등 바깥 링크로 들어와도 로그인 유지), 30일, 서버 저장(토큰 해시). 차단·로그아웃시키기 = 그 사람 세션 전부 삭제. 쓰기 요청은 Origin 이 Host 와 다르면 거부.
 - **권한 검사는 Rust 게이트웨이에서** — `/api/v2/*` 와 뒤의 Next 프록시 모두. 주인 전용 경로는 역할이 owner 가 아니면 403.
-- **주인 판정은 헤더를 믿지 않는다**: Funnel 로 들어온 요청은 주인이 될 수 없어야 한다. 접속 주소를 Tailscale LocalAPI whois 로 확인해 대표님 로그인일 때만 owner(또는 주인 전용 리스너를 tailnet 에만 여는 구성). 구현 때 실제 헤더·whois 동작을 실측으로 확인한다.
+- **주인 판정은 포트로 한다(구현됨)**: Funnel·serve 모두 127.0.0.1 로 들어와 주소로는 못 가른다. 주인 포트(`PORT`, serve·로컬)와 공개 포트(`KAIBRA_PUBLIC_PORT`, Funnel 전용)를 나눠, 공개 포트에서는 누구도 주인이 될 수 없다(Tailscale-User-* 헤더도 지운다). 주인 포트는 `Tailscale-Funnel-Request` 헤더가 붙은 요청을 거부한다(Funnel 오설정 방어 — 실제 헤더 이름은 배포 때 실측). 운영 절차는 rust/README.md "동업자 접근".
 - 모든 쓰기(특히 쿠팡 쓰기)는 사람·시각·IP 와 함께 추가 전용 기록. 기록은 주인만 본다. 기존 이름 쿠키(S0 이름 게이트)는 로그인한 계정 이름으로 대체된다.
 
 추가 API(A-7 이어서, 번호는 구현 때 확정): `POST /api/v2/auth/login` · `POST /api/v2/auth/logout` · `POST /api/v2/auth/requests`(가입 요청) ·

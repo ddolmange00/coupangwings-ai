@@ -11,11 +11,14 @@
 //!   `router` 에 라우트를 더한다.
 //! - 그 외 전부 — Next standalone(기본 127.0.0.1:3001)으로 무손실 스트리밍 프록시(`proxy`).
 //!
+//! 리스너 둘(auth): 주인 포트(`router`) — 로컬·테일넷 serve, 공개 포트(`public_router`) — Funnel, 로그인한 동업자만.
+//!
 //! 압축: Rust 가 만든 응답(정적 파일 중 압축 가능한 형식·JSON)만 Accept-Encoding 에 맞춰 gzip 한다
 //! (Next 도 정적 파일을 gzip 으로 보냈다 — router-server.js `compress`). 프록시 응답은 Next 가 스스로 압축하므로
 //! 건드리지 않는다 — 채팅 스트림이 압축 버퍼에 막히면 안 된다.
 
 pub mod api;
+pub mod auth;
 pub mod curated;
 pub mod db;
 pub mod events;
@@ -128,6 +131,11 @@ impl Config {
         self.data_dir.join("sourcing.db")
     }
 
+    /// 계정·세션·로그인 기록 — Rust 소유(auth)
+    pub fn auth_db_path(&self) -> PathBuf {
+        self.data_dir.join("auth.db")
+    }
+
     /// 새 화면(Svelte SPA) 빌드 — URL `/v2/*`
     pub fn ui_build_dir(&self) -> PathBuf {
         self.root.join("ui").join("build")
@@ -171,6 +179,8 @@ pub struct Inner {
     pub writer: Arc<db::Writer>,
     /// #5 SSE 방송
     pub events: events::Events,
+    /// 동업자 계정·세션
+    pub auth: Arc<auth::AuthDb>,
 }
 
 pub type AppState = Arc<Inner>;
@@ -186,16 +196,34 @@ pub fn build_state(config: Config) -> Result<AppState, String> {
         config.db_busy_timeout,
     ));
     let writer = Arc::new(db::Writer::new(config.db_path(), config.db_busy_timeout));
+    let auth = Arc::new(auth::AuthDb::new(config.auth_db_path()));
     Ok(Arc::new(Inner {
         config,
         upstream,
         db,
         writer,
         events: events::Events::new(),
+        auth,
     }))
 }
 
+/// 주인 포트 — 로컬·`tailscale serve`(테일넷)만 가리킨다. 들어온 요청은 전부 주인.
 pub fn router(st: AppState) -> Router {
+    routes()
+        .layer(axum::middleware::from_fn(auth::owner_guard))
+        .layer(CompressionLayer::new().compress_when(DefaultPredicate::new().and(marked)))
+        .with_state(st)
+}
+
+/// 공개 포트 — `tailscale funnel` 만 가리킨다. 로그인한 동업자만, 주인 전용 경로는 403.
+pub fn public_router(st: AppState) -> Router {
+    routes()
+        .layer(axum::middleware::from_fn_with_state(Arc::clone(&st), auth::public_guard))
+        .layer(CompressionLayer::new().compress_when(DefaultPredicate::new().and(marked)))
+        .with_state(st)
+}
+
+fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v2/health", get(api::health))
         .route("/api/v2/summary/{key}", get(api::summary))
@@ -203,6 +231,18 @@ pub fn router(st: AppState) -> Router {
         .route("/api/v2/session/recent", get(session::recent))
         .route("/api/v2/session", post(session::set_session))
         .route("/api/v2/events", get(events::events))
+        .route("/api/v2/auth/me", get(auth::me))
+        .route("/api/v2/auth/login", post(auth::login))
+        .route("/api/v2/auth/logout", post(auth::logout))
+        .route("/api/v2/auth/requests", post(auth::create_request))
+        .route(
+            "/api/v2/auth/requests/mine",
+            get(auth::my_request).delete(auth::cancel_request),
+        )
+        .route("/api/v2/people", get(auth::people))
+        .route("/api/v2/people/{id}/{action}", post(auth::people_action))
+        .route("/api/v2/activity", get(auth::activity))
+        .route("/api/v2/security", get(auth::security).put(auth::set_security))
         .route("/api/v2/sourcing/tree", get(sourcing::tree))
         .route("/api/v2/sourcing/keywords", get(sourcing::keywords))
         .route("/api/v2/sourcing/keywords/{kw}/watch", post(sourcing::watch))
@@ -210,8 +250,6 @@ pub fn router(st: AppState) -> Router {
         .route("/v2/", get(spa::serve))
         .route("/v2/{*rest}", get(spa::serve))
         .fallback(fallback)
-        .layer(CompressionLayer::new().compress_when(DefaultPredicate::new().and(marked)))
-        .with_state(st)
 }
 
 /// 압축 대상 표시 — Rust 가 만든 응답에만 붙인다. 표시가 없는 응답(= Next 프록시)은 압축 레이어가

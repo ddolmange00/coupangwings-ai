@@ -4,14 +4,17 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+argon2 = "0.5"
 axum = "0.8"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.3"
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 jiff = "0.2"
 percent-encoding = "2"
 rusqlite = { version = "0.40", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
 tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tower-http = { version = "0.6", features = ["compression-gzip"] }
 
@@ -19,3 +22,9 @@ tower-http = { version = "0.6", features = ["compression-gzip"] }
 flate2 = "1"
 http-body-util = "0.1"
 tempfile = "3"
+
+# argon2 는 디버그 빌드에서 수십 배 느리다 — 테스트(개발 빌드)에서도 해시 한 번이 수 초가 되지 않게 최적화한다.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
