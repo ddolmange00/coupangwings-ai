@@ -6,6 +6,7 @@
  *   #31 POST  /api/v2/drafts/{id}/rebuild             사진·사양 다시 읽기(수 분 — 끝난 뒤 응답)
  *   #32 PATCH /api/v2/drafts/{id}                     편집 저장(요약 · 강조 문구 · 사양 · 사진 고르기) — C-5 신설
  *   #34 POST  /api/v2/register/preview                편집 중 미리보기(저장 없이 계산만) — C-6 서버 1곳
+ *   #28b POST /api/v2/drafts/from-sku                 SKU 하나로 초안 만들기(S5 [등록 준비] → /review/new) — 옛 /products/new 직행 대신
  *
  * 🔴 미리보기 = 전송 HTML: #29·#34 모두 lib/draftRender.ts renderDraft 한 함수로 만든다(쿠팡 등록 #35 도 같은 함수).
  * 🔴 GET(#28·#29)은 읽기 전용 DB — 부작용 0. 쓰기(#30~#32)는 쿠키 이름을 처리자로 access_log 1줄(logReason).
@@ -325,3 +326,23 @@ export type RegisterRes = Res<
       httpStatus: number;
     }
 >;
+
+// ─────────────────────────────────────────────────────────────────────────
+// #28b POST /api/v2/drafts/from-sku — 러너와 같은 머리·꼬리(lib/sourcingRun.ts draftOne). 수 분 걸린다 — 끝난 뒤 응답.
+// 🔴 같은 상품의 살아 있는 초안이 있으면 새로 만들지 않고 그 id(existing=true). 공급사 최소 재판매가 위반이면 만들지 않는다.
+// ─────────────────────────────────────────────────────────────────────────
+
+export interface DraftFromSkuReq {
+  origin: "supply" | "dome";
+  no: string;
+  /** 발견 키워드 — 초안이 시장 표본을 다시 찾는 앵커 */
+  keyword: string;
+}
+
+export type DraftFromSkuRes = Res<{
+  draftId: string;
+  existing: boolean;
+  note: string;
+  missing: string[];
+  failures: string[];
+}>;

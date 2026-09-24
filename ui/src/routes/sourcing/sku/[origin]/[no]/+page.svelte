@@ -132,8 +132,8 @@
         </ul>
         <div class="row">
           {#if s.registerHref}
-            <Button kind="primary" href={s.registerHref} reload iconEnd="outbound">등록 준비</Button>
-            <span class="fine">등록 화면(이전 화면)으로 넘깁니다 — 승인 전에는 올라가지 않습니다</span>
+            <Button kind="primary" href={`${resolve("/")}${s.registerHref.slice(1)}`}>등록 준비</Button>
+            <span class="fine">이 상품으로 초안을 만들어 검수로 보냅니다 — 승인 전에는 올라가지 않습니다</span>
           {:else}
             <Button kind="primary" disabled>등록 준비</Button>
             <span class="bad">{s.blockReason}</span>

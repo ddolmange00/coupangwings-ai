@@ -13,6 +13,7 @@ test("로드맵 링크 — 새 화면으로, 동업자에게 설정 링크 없�
   assert.deepEqual(roadmapLink("/tax", true), { href: "/results?tab=tax", spa: true });
   assert.equal(roadmapLink("/settings", false), null);
   assert.deepEqual(roadmapLink("/settings", true), { href: "/settings", spa: true });
-  assert.deepEqual(roadmapLink("/products/new", true), { href: "/products/new", spa: false });
+  assert.deepEqual(roadmapLink("/products/new", true), { href: "/review", spa: true });
+  assert.deepEqual(roadmapLink("/somewhere-old", true), { href: "/somewhere-old", spa: false });
   assert.equal(roadmapLink(null, true), null);
 });

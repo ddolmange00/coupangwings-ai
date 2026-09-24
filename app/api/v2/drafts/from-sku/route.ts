@@ -1,0 +1,61 @@
+import type { NextRequest } from "next/server";
+import { DatabaseSync } from "node:sqlite";
+import type { DraftFromSkuRes } from "@/ui/src/lib/api/contract/drafts";
+import { refreshDraftFile } from "@/lib/approvalQueue";
+import { invalidate } from "@/lib/coupangCache";
+import { DB_PATH } from "@/lib/db";
+import { readDraft } from "@/lib/productDraft";
+import { realRunDeps } from "@/lib/sourcingDeps";
+import { draftOne } from "@/lib/sourcingRun";
+import { ensureSourcingSchema } from "@/lib/sourcingSchema";
+import { fail, logWrite, message, workerName } from "../../_lib/http";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 600;
+
+/** 같은 SKU 를 두 번 누르면 두 번째는 첫 번째를 기다린다(초안 두 벌 방지) */
+const inFlight = new Map<string, Promise<Awaited<ReturnType<typeof draftOne>>>>();
+
+/**
+ * #28b SKU 하나로 초안 만들기 — S5 [등록 준비]. 러너와 같은 머리(상세·가격 근거)와 꼬리(사진→판독→조각→검수)를 돈다.
+ * 만든 초안은 S8 검수 → 승인 → 등록(#35)으로 간다. 🔴 검수 안 한 것은 나가지 않는다.
+ */
+export async function POST(req: NextRequest) {
+  let body: { origin?: unknown; no?: unknown; keyword?: unknown };
+  try {
+    body = (await req.json()) as typeof body;
+  } catch {
+    return fail("JSON 본문이 필요합니다", 400);
+  }
+  const origin = body.origin === "dome" ? "dome" : body.origin === "supply" ? "supply" : null;
+  const no = typeof body.no === "string" ? body.no.trim() : "";
+  const keyword = typeof body.keyword === "string" ? body.keyword.trim().slice(0, 100) : "";
+  if (!origin) return fail("origin 은 supply(위탁) 또는 dome(사입)입니다 — 해외 SKU 는 도매 초안이 없어 여기서 만들지 않습니다", 400);
+  if (!/^\d{1,20}$/.test(no)) return fail("상품번호는 숫자여야 합니다", 400);
+  if (!keyword) return fail("발견 키워드가 필요합니다 — 초안이 시장 표본을 다시 찾는 기준입니다", 400);
+
+  const worker = await workerName();
+  const key = `${origin}:${no}`;
+  const db = new DatabaseSync(DB_PATH);
+  try {
+    ensureSourcingSchema(db);
+    let job = inFlight.get(key);
+    if (!job) {
+      job = draftOne(db, { keyword, origin, no }, realRunDeps()).finally(() => inFlight.delete(key));
+      inFlight.set(key, job);
+    }
+    const r = await job;
+    invalidate("sourcing");
+    if (r.ok && r.draftId && !r.existing) {
+      const draft = readDraft(db, r.draftId);
+      if (draft) refreshDraftFile(draft);
+      logWrite(worker, "draft-create", r.draftId, `SKU ${key} · ${keyword} — ${r.note}`);
+    }
+    if (!r.ok || !r.draftId) return fail(r.note, r.existing ? 409 : 422);
+    return Response.json({ ok: true, asOf: new Date().toISOString(), draftId: r.draftId, existing: r.existing, note: r.note, missing: r.missing, failures: r.failures } satisfies DraftFromSkuRes);
+  } catch (error) {
+    return fail(`초안을 만들지 못했습니다 — ${message(error)}`, 500);
+  } finally {
+    db.close();
+  }
+}

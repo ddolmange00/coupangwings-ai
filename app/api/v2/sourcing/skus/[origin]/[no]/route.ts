@@ -110,9 +110,10 @@ export async function GET(req: NextRequest) {
       legal,
       difficulty: it.difficulty ? { level: it.difficulty.label, reasons: it.difficulty.factors.map((f) => f.reason) } : null,
       certReason: it.certReason,
+      // 등록 준비 = S8 초안 만들기(/review/new, 앱 안 경로) — 옛 /products/new 직행 대신(검수한 것만 나간다)
       registerHref: blockReason
         ? null
-        : `/products/new?no=${encodeURIComponent(no)}&market=${origin}${keyword ? `&keyword=${encodeURIComponent(keyword)}` : ""}${same?.price ? `&price=${same.price}` : ""}`,
+        : `/review/new?${new URLSearchParams({ origin, no, ...((keyword ?? same?.keyword) ? { keyword: (keyword ?? same?.keyword) as string } : {}) }).toString()}`,
       blockReason,
     };
     return Response.json({ ok: true, asOf: new Date().toISOString(), sku } satisfies SkuDetailRes);

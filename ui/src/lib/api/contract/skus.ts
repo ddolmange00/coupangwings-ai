@@ -118,7 +118,7 @@ export interface SkuDetail {
   legal: LegalJudgement;
   difficulty: { level: string; reasons: string[] } | null;
   certReason: string;
-  /** 등록 준비(옛 등록 화면) — 법무 차단이면 null + blockReason */
+  /** 등록 준비 — S8 초안 만들기(/review/new?origin=&no=&keyword=, 앱 안 경로). 법무 차단이면 null + blockReason */
   registerHref: string | null;
   blockReason: string | null;
 }

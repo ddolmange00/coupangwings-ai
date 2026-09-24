@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 
-import { pickKeywords, rebuildDraft, recommendKeywords, runSourcing, type RunDeps } from "../lib/sourcingRun.ts";
+import { draftOne, pickKeywords, rebuildDraft, recommendKeywords, runSourcing, type RunDeps } from "../lib/sourcingRun.ts";
 import { storeKeywordScores } from "../lib/sourcingCollector.ts";
 import { ensureSourcingSchema } from "../lib/sourcingSchema.ts";
 
@@ -638,5 +638,41 @@ test("🔴 채점 표가 범위 제외 열 없는 옛 형식이면 죽지도, �
   assert.deepEqual(result.rows, []);
   assert.match(result.reason ?? "", /옛 형식.*scope_blocked.*ensureSourcingDb/);
   assert.match(pickKeywords(database, { limit: 10 }).reason ?? "", /옛 형식/);
+  database.close();
+});
+
+test("🔴 SKU 하나 → 초안 하나(draftOne) — 러너와 같은 꼬리, 살아 있는 초안이 있으면 그것을 돌려준다", async () => {
+  const database = db();
+  const r = await draftOne(database, { keyword: "수저통", origin: "supply", no: "1" }, deps());
+  assert.equal(r.ok, true, r.note);
+  assert.equal(r.existing, false);
+  assert.ok(r.draftId);
+  const { readDraft } = await import("../lib/productDraft.ts");
+  const d = readDraft(database, r.draftId!)!;
+  assert.equal(d.supplyNo, "1");
+  assert.ok(d.sections!.some((s) => s.kind === "image"), "사진까지 실렸다(같은 꼬리)");
+  const again = await draftOne(database, { keyword: "수저통", origin: "supply", no: "1" }, deps());
+  assert.equal(again.existing, true);
+  assert.equal(again.draftId, r.draftId);
+  database.close();
+});
+
+test("draftOne — 공급사 최소 재판매가 위반은 초안을 만들지 않는다(마진 하한으로는 막지 않는다)", async () => {
+  const database = db();
+  const r = await draftOne(database, { keyword: "수저통", origin: "supply", no: "1" }, deps({
+    supplyDetail: async () => {
+      const base = await deps().supplyDetail("1", "supply");
+      return base.ok ? { ok: true, data: { ...base.data, resaleMinimum: 50_000 } } : base;
+    },
+  }));
+  assert.equal(r.ok, false, r.note);
+  assert.match(r.note, /최소 재판매가/);
+  const low = await draftOne(database, { keyword: "수저통", origin: "dome", no: "1" }, deps({
+    supplyDetail: async () => {
+      const base = await deps().supplyDetail("1", "dome");
+      return base.ok ? { ok: true, data: { ...base.data, priceDome: 11_500, priceSupply: 11_500 } } : base;
+    },
+  }));
+  assert.equal(low.ok, true, `얇은 마진도 사람이 고른 것이면 초안 — ${low.note}`);
   database.close();
 });

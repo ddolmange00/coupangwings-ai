@@ -243,6 +243,13 @@ export function mockImage(u: string): string {
 
 export function handleDrafts(method: string, url: URL, body: string): { status: number; body: unknown } | null {
   const p = url.pathname;
+  if (method === "POST" && p === "/api/v2/drafts/from-sku") {
+    const b = JSON.parse(body) as { no?: string };
+    if (b.no === "999") return { status: 422, body: { ok: false, reason: "초안 안 만듦 — 공급사 최소 재판매가 15,000원 > 시장 실판매가 11,900원" } };
+    const first = drafts[0];
+    if (!first) return { status: 422, body: { ok: false, reason: "초안 불가" } };
+    return { status: 200, body: { ok: true, asOf: new Date().toISOString(), draftId: first.id, existing: false, note: "사진 4장(원본 9장) · 조각 6개 · 근거 confirmed · 검수 통과", missing: [], failures: [] } };
+  }
   if (method === "GET" && p === "/api/v2/drafts") {
     const status = (url.searchParams.get("status") ?? "ai_reviewed") as DraftStatus;
     const q = url.searchParams.get("q");

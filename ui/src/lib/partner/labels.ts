@@ -31,6 +31,8 @@ export function roadmapLink(href: string | null, owner: boolean): { href: string
     "/tax": "/results?tab=tax",
     "/ops": "/results",
     "/settings": "/settings",
+    // 상품 등록은 검수 흐름으로(SKU → 초안 → 검수 → 등록)
+    "/products/new": "/review",
   };
   if (href === "/settings" && !owner) return null;
   const to = MAP[href];

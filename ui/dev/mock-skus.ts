@@ -54,7 +54,7 @@ export function handleSkus(method: string, url: URL): { status: number; body: un
       matches: r.sellPrice ? [{ source: "naver", title: "스텐 수저통 동일", price: r.sellPrice, similarity: 0.91, verdict: "matched", note: "사진 일치", date: "2026-09-23", keyword: r.keyword }] : [],
       legal: { hits: [], worst: null, reason: null, blocked: false, needsAck: false, summary: "규칙표 해당 없음 — 블랙리스트 방식(안전 보증 아님)" },
       difficulty: { level: "보통", reasons: ["옵션 3가지 — 품절 감시 부담"] }, certReason: "자동 확인 불가 — 도매꾹 API 에 인증 데이터가 없습니다(실측). 공급사에 KC·전파인증 번호를 확인한 뒤 등록하십시오.",
-      registerHref: `/products/new?no=${no}&market=${r.origin}`, blockReason: null,
+      registerHref: `/review/new?origin=${r.origin}&no=${no}&keyword=${encodeURIComponent(r.keyword)}`, blockReason: null,
     },
   };
   return { status: 200, body: res };

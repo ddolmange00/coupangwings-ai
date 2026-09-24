@@ -1044,3 +1044,57 @@ export async function rebuildDraft(db: DatabaseSync, id: string, deps: RunDeps):
   });
   return { ok: step.ok, note: step.note, missing: step.missing, failures, status: readDraft(db, id)?.status ?? null };
 }
+
+export interface DraftOneResult {
+  ok: boolean;
+  /** 만든(또는 이미 있던) 초안 id. 못 만들었으면 null */
+  draftId: string | null;
+  /** 이미 살아 있는 초안이 있어 새로 만들지 않았다 */
+  existing: boolean;
+  note: string;
+  missing: string[];
+  failures: string[];
+}
+
+/**
+ * **SKU 하나 → 초안 하나** — 사람이 S5 에서 [등록 준비]를 눌렀을 때(옛 /products/new 직행 대신).
+ * 러너(runSourcing)와 같은 머리(resolveProductDetail → draftFrom)와 같은 꼬리(completeDraft)를 쓴다 — 두 경로가 다른 초안을 만들면 검수의 의미가 없다.
+ *
+ * 🔴 같은 상품의 살아 있는 초안(draft·ai_reviewed·approved)이 있으면 새로 만들지 않고 그것을 돌려준다(같은 것을 두 번 검토하지 않게).
+ * 🔴 사람이 고른 것이라 마진·이익 하한으로 막지 않는다(검수 화면이 근거와 함께 보여 준다). 공급사 최소 재판매가 위반만 막는다 — 규정이라 풀 수 없다.
+ */
+export async function draftOne(
+  db: DatabaseSync,
+  input: { keyword: string; origin: "supply" | "dome"; no: string },
+  deps: RunDeps,
+): Promise<DraftOneResult> {
+  const source = input.origin === "dome" ? "도매꾹" : "도매매";
+  const live = db
+    .prepare("SELECT id FROM product_draft WHERE supply_no=? AND supply_source=? AND status IN ('draft','ai_reviewed','approved') ORDER BY created_at DESC LIMIT 1")
+    .get(input.no, source) as { id: string } | undefined;
+  if (live) return { ok: true, draftId: live.id, existing: true, note: "이미 검수 중인 초안이 있습니다 — 그 초안을 엽니다", missing: [], failures: [] };
+
+  const detail = await resolveProductDetail(db, { keyword: input.keyword, origin: input.origin, no: input.no, minMarginRate: 0 }, deps);
+  if (!detail.ok) return { ok: false, draftId: null, existing: false, note: `상세 조회 실패 — ${detail.reason}`, missing: [], failures: [] };
+
+  const resaleMinimum = detail.data.operations?.resaleMinimum ?? null;
+  if (resaleMinimum != null && detail.data.sale && detail.data.sale.price < resaleMinimum) {
+    return {
+      ok: false, draftId: null, existing: false, missing: [], failures: [],
+      note: `초안 안 만듦 — 공급사 최소 재판매가 ${resaleMinimum.toLocaleString("ko-KR")}원 > 시장 실판매가 ${detail.data.sale.price.toLocaleString("ko-KR")}원`,
+    };
+  }
+  const draft = draftFrom(detail.data, input.keyword, deps.now ?? (() => new Date()));
+  if (!draft) return { ok: false, draftId: null, existing: false, note: "초안 불가 — 살 곳이나 팔 값이 없습니다", missing: [], failures: [] };
+  const saved = saveDraft(db, draft);
+  if (!saved.saved) return { ok: false, draftId: draft.id, existing: true, note: `저장 안 됨 — ${saved.reason}`, missing: [], failures: [] };
+
+  const failures: string[] = [];
+  const guards = llmGuards(deps);
+  const step: RunStep = { title: draft.title, no: input.no, ok: false, note: "", draft: null, missing: [], review: null };
+  await completeDraft({
+    db, draft, detail: detail.data, market: input.origin, no: input.no, title: draft.title, deps,
+    write: guards.write, doubtBand: guards.doubtBand, seen: [], failures, step,
+  });
+  return { ok: true, draftId: draft.id, existing: false, note: step.note, missing: step.missing, failures };
+}

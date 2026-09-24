@@ -29,6 +29,7 @@ const ACTION_LABEL: Record<string, string> = {
   "draft-reopen": "다시 열기",
   "draft-edit": "편집",
   "draft-rebuild": "다시 읽기",
+  "draft-create": "초안 만들기",
   register: "쿠팡 등록",
   "register-fail": "등록 실패",
 };

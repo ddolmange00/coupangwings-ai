@@ -1,5 +1,7 @@
 import { getJson, sendJson, type CallFail, type Fetcher } from "./client";
 import type {
+  DraftFromSkuReq,
+  DraftFromSkuRes,
   Decision,
   DecisionReq,
   DecisionRes,
@@ -58,6 +60,11 @@ export function prepareRegister(draftId: string, category: string | null): Promi
   const sp = new URLSearchParams({ draftId });
   if (category) sp.set("category", category);
   return getJson<RegisterPrepareRes>(`/api/v2/register/prepare?${sp.toString()}`);
+}
+
+/** #28b SKU 하나로 초안 만들기 — 수 분(사진·판독·검수까지 끝난 뒤 응답) */
+export function draftFromSku(req: DraftFromSkuReq): Promise<DraftFromSkuRes | CallFail> {
+  return sendJson<DraftFromSkuRes>("POST", "/api/v2/drafts/from-sku", req);
 }
 
 /** #35 🔴 쿠팡 등록(쓰기) */
