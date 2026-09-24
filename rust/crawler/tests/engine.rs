@@ -113,3 +113,19 @@ fn moli_listening_port_reads_colored_log_line() {
     assert_eq!(moli_listening_port("2026-09-24T01:18:40Z  WARN something else addr=127.0.0.1:1"), None);
     assert_eq!(moli_listening_port("protocol server listening addr=127.0.0.1:notaport"), None);
 }
+
+#[test]
+fn moli_desktop_pool_excludes_every_mobile_agent() {
+    use kaibra_crawler::useragent::{fake_desktop_pool, fake_desktop_random, fake_pool, is_mobile};
+    let desktop = fake_desktop_pool();
+    // fake-useragent 2.2.0 풀 6,933건 중 데스크톱 2,090건 (2026-09-24 집계).
+    assert_eq!(fake_pool().len(), 6933);
+    assert_eq!(desktop.len(), 2090);
+    assert!(desktop.iter().all(|user_agent| !is_mobile(user_agent)));
+    assert!(is_mobile("Mozilla/5.0 (iPhone; CPU iPhone OS 18_3_2 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148"));
+    assert!(is_mobile("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 Chrome/135.0.0.0 Mobile Safari/537.36"));
+    assert!(!is_mobile("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36"));
+    for _ in 0..200 {
+        assert!(!is_mobile(fake_desktop_random()));
+    }
+}

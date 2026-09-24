@@ -58,6 +58,31 @@ fn check_aliexpress_gallery(engine: Engine) {
     assert_matches_oracle("aliexpress", &aliexpress::rows_from_cards(&cards), "aliexpress_gallery.json");
 }
 
+/// 데스크톱 `us--price` 칸: 할인율·정가가 같은 칸에 있어도 판매가(price-sale)만 읽는다.
+fn check_aliexpress_desktop_price(engine: Engine) {
+    let mut browser = open(engine, &aliexpress::CONFIG, "aliexpress_desktop_us.html");
+    let cards = aliexpress::extract_cards(&mut browser).unwrap();
+    let rows = aliexpress::rows_from_cards(&cards);
+    let prices: Vec<(Value, Value, Value)> =
+        rows.iter().map(|row| (row["가격"].clone(), row["가격_최대"].clone(), row["통화"].clone())).collect();
+    assert_eq!(
+        prices,
+        [(json!(4500.0), Value::Null, json!("KRW")), (json!(3530.0), Value::Null, json!("KRW"))],
+        "{} 엔진",
+        engine.label()
+    );
+}
+
+#[test]
+fn aliexpress_desktop_price_reads_sale_price_only() {
+    check_aliexpress_desktop_price(Engine::Chrome);
+}
+
+#[test]
+fn moli_aliexpress_desktop_price_reads_sale_price_only() {
+    check_aliexpress_desktop_price(Engine::Moli);
+}
+
 fn check_aliexpress_item_links(engine: Engine) {
     let mut browser = open(engine, &aliexpress::CONFIG, "aliexpress_item_links.html");
     let cards = aliexpress::extract_cards(&mut browser).unwrap();

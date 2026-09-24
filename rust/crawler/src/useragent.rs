@@ -33,3 +33,24 @@ pub fn fake_random() -> &'static str {
 pub fn fake_pool() -> &'static [&'static str] {
     &FAKE_POOL
 }
+
+/// 휴대폰·태블릿 UA 표지.
+const MOBILE_MARKERS: [&str; 10] =
+    ["mobile", "android", "iphone", "ipad", "ipod", "silk", "kindle", "opera mini", "blackberry", "tablet"];
+
+pub fn is_mobile(user_agent: &str) -> bool {
+    let lower = user_agent.to_ascii_lowercase();
+    MOBILE_MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
+static FAKE_DESKTOP_POOL: LazyLock<Vec<&'static str>> =
+    LazyLock::new(|| FAKE_POOL.iter().copied().filter(|user_agent| !is_mobile(user_agent)).collect());
+
+/// fake 풀에서 데스크톱 항목만 — moli 엔진 전용(모바일 페이지를 그리지 못한다).
+pub fn fake_desktop_random() -> &'static str {
+    FAKE_DESKTOP_POOL[rand::random_range(0..FAKE_DESKTOP_POOL.len())]
+}
+
+pub fn fake_desktop_pool() -> &'static [&'static str] {
+    &FAKE_DESKTOP_POOL
+}

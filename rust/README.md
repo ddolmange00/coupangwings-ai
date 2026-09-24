@@ -147,6 +147,7 @@ Next 를 다시 빌드할 때(`npm run build:app`)도 먼저 `--stop` — standa
   `%LOCALAPPDATA%\Moli\bin\moli.exe`. 못 찾거나 실패하면 Chrome 으로 넘어가지 않고 그 소스를 실패로 기록한다.
   moli 는 `moli serve --host 127.0.0.1 --port 0 --layout --user-agent <UA>` 단일 프로세스(`--layout` 필수 — 가시성 판정).
   moli 는 `file://` 이동을 거부하고, Accept-Language 는 CDP `Emulation.setUserAgentOverride` 로 Chrome `--lang` 과 같게 맞춘다.
+  moli 는 fake UA 풀의 **데스크톱 항목(2,090/6,933)만** 쓴다 — 모바일 알리 페이지의 상품 카드를 그리지 못해 0건이 된다.
 - Chrome 은 전용 임시 프로필(`%TEMP%\kaibra-crawler-chrome-*`)로 띄운다. 끝날 때 종료하는 것은 (1) 수집기가 띄운
   Chrome 본 프로세스(자기 `Child` 핸들)와 (2) 그 아래 `chrome.exe` 중 **핸들을 먼저 연 뒤** 다시 찍은 프로세스 목록에서
   부모 PID 가 이어지고, 핸들로 읽은 생성 시각이 부모(→본 프로세스)보다 늦은 것뿐이다. 부모 PID 만 맞고 부모보다 먼저

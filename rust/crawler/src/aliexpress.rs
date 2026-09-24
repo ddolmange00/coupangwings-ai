@@ -29,7 +29,9 @@ pub struct Card {
     /// `div.product-price span` 의 텍스트 (없으면 None).
     #[serde(rename = "priceSpan")]
     pub price_span: Option<String>,
-    /// `div[class*='price-sale'], div[class*='price']` 의 텍스트 (없으면 None).
+    /// `div[class*='price-sale']` → 없으면 `div[class*='price']` 의 텍스트 (없으면 None).
+    /// 두 선택자를 쉼표로 묶으면 문서 순서상 먼저인 바깥 `us--price` 칸(할인율 "-78%"·정가 포함)이 잡혀
+    /// 최저가가 78 이 된다(2026-09-24 데스크톱 페이지 실측 — Python 원본도 같은 결함).
     #[serde(rename = "priceDiv")]
     pub price_div: Option<String>,
     pub orders: String,
@@ -50,7 +52,7 @@ return JSON.stringify(items.map((item) => {
   else if ((el = one("a[class*='title']"))) name = text(el);
   else if ((el = one("div[title], img[alt]"))) name = attr(el, "title") || attr(el, "alt") || text(el) || "";
   const priceSpan = one("div.product-price span");
-  const priceDiv = one("div[class*='price-sale'], div[class*='price']");
+  const priceDiv = one("div[class*='price-sale']") || one("div[class*='price']");
   let orders = "";
   if ((el = one("span.product-review-count"))) orders = text(el);
   else if ((el = one("span[class*='trade']"))) orders = text(el);

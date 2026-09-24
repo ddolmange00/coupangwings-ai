@@ -838,7 +838,12 @@ fn launch_chrome(config: &BrowserConfig, user_agent: &str) -> Result<(BrowserPro
 impl Browser {
     pub fn launch(engine: Engine, config: &BrowserConfig) -> Result<Browser, String> {
         let started = Instant::now();
-        let user_agent = useragent::fake_random();
+        // moli 는 모바일 UA 로 받은 알리 모바일 페이지의 상품 카드를 그리지 않는다(크기 0·글자 없음 → 0건,
+        // 2026-09-24 실측 5/5회). 데스크톱 UA 로만 고른다.
+        let user_agent = match engine {
+            Engine::Moli => useragent::fake_desktop_random(),
+            Engine::Chrome => useragent::fake_random(),
+        };
         #[cfg(windows)]
         bind_children_to_process_lifetime();
         let (process, port) = match engine {
