@@ -127,17 +127,9 @@ export function vsMinText(vsMin: number | null): { text: string; below: boolean 
   return { text: `+${p}%p`, below: false };
 }
 
-/** 국내 도매 SKU 는 새 S5(/v2/sourcing/sku/:origin/:no) — 앱 안 경로(base 제외). 해외는 null(옛 화면) */
-export function skuSpaPath(row: Pick<SkuRow, "origin" | "no">, keyword: string | null): string | null {
-  if (row.origin !== "supply" && row.origin !== "dome") return null;
+/** SKU 상세 S5(/v2/sourcing/sku/:origin/:no) — 앱 안 경로(base 제외). 해외 SKU 는 발견 키워드가 있어야 스냅샷을 찾는다 */
+export function skuSpaPath(row: Pick<SkuRow, "origin" | "no">, keyword: string | null): string {
   return `/sourcing/sku/${row.origin}/${encodeURIComponent(row.no)}${keyword ? `?keyword=${encodeURIComponent(keyword)}` : ""}`;
-}
-
-/** 해외 SKU 상세는 아직 옛 화면 — 도매는 /sourcing/item, 해외는 /sourcing/product(키워드 문맥) */
-export function skuLegacyHref(row: Pick<SkuRow, "origin" | "no">, keyword: string): string {
-  const no = encodeURIComponent(row.no);
-  if (row.origin === "supply" || row.origin === "dome") return `/sourcing/item/${row.origin}/${no}`;
-  return `/sourcing/product/${row.origin}/${no}?keyword=${encodeURIComponent(keyword)}`;
 }
 
 /** 초안 검수(S8) — 앱 안 경로(resolve 앞에 붙여 쓴다) */

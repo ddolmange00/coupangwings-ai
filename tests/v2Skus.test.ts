@@ -38,7 +38,7 @@ test("레인 — 최소마진 이상 / 미달 / 판매가 미확인, 판매 방�
 
 test("SKU 경로 · 판정", () => {
   assert.deepEqual(skuFromPath("/api/v2/sourcing/skus/dome/123"), { ok: true, origin: "dome", no: "123" });
-  assert.equal((skuFromPath("/api/v2/sourcing/skus/1688/9") as { status: number }).status, 501);
+  assert.equal((skuFromPath("/api/v2/sourcing/skus/1688/9") as { status: number }).status, 400, "해외는 overseas 경로로");
   assert.equal(skuFromPath("/api/v2/sourcing/skus/supply/abc").ok, false);
   assert.equal(skuVerdictOf({ legalBlocked: true, marginRate: 0.5, minRate: 0.1, exact: true }).verdict, "탈락");
   assert.equal(skuVerdictOf({ legalBlocked: false, marginRate: null, minRate: 0.1, exact: false }).verdict, "관찰");

@@ -13,7 +13,7 @@
   import VerdictBadge from "../ui/VerdictBadge.svelte";
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
-  import { BUY_VIA_HINT, DRAFT_STATUS_LABEL, SALE_BASIS_LABEL, draftSpaPath, marginText, percent, skuLegacyHref, skuSpaPath, stepText, vsMinText, won } from "./format";
+  import { BUY_VIA_HINT, DRAFT_STATUS_LABEL, SALE_BASIS_LABEL, draftSpaPath, marginText, percent, skuSpaPath, stepText, vsMinText, won } from "./format";
   import { keywordJobs, runningKinds, settleJobs, type Waiting } from "./jobs";
 
   /**
@@ -96,10 +96,7 @@
   ];
 
   function openSku(row: SkuRow) {
-    // 국내 도매는 새 S5, 해외는 아직 옛 화면
-    const spa = skuSpaPath(row, keyword);
-    if (spa) void goto(`${resolve("/")}${spa.replace(/^\//, "")}`);
-    else window.location.assign(skuLegacyHref(row, keyword));
+    void goto(`${resolve("/")}${skuSpaPath(row, keyword).slice(1)}`);
   }
 </script>
 

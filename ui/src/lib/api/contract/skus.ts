@@ -134,3 +134,145 @@ export type SkuMatchRes = Res<{
   persisted: boolean;
   persistWarning: string | null;
 }>;
+
+// ─────────────────────────────────────────────────────────────────────────
+// #18c GET /api/v2/sourcing/skus/{origin}/{no}/compare — 매입 방식 비교표(위탁·사입 — 같은 상품번호를 두 시장에서)
+// #20  POST /api/v2/sourcing/skus/{origin}/{no}/overseas — 해외 교차 확인(상품명 기준, 참고 채널 · 1일 캐시)
+// ─────────────────────────────────────────────────────────────────────────
+
+/** 같은 판매가에 비춘 한 매입 경로 */
+export interface CompareRow {
+  via: "위탁" | "사입";
+  origin: "supply" | "dome";
+  /** 이 시장에 없거나 조회 실패면 false + reason */
+  available: boolean;
+  reason: string | null;
+  cost: number | null;
+  moq: number | null;
+  initialCapital: number | null;
+  tiers: SkuTier[];
+  shippingFee: number | null;
+  shippingBearer: string | null;
+  inventory: number | null;
+  breakEven: number | null;
+  marginUnit: number | null;
+  marginRate: number | null;
+  minMarginRate: number;
+  /** 최소마진 이상인가. 판매가를 모르면 null */
+  pass: boolean | null;
+  /** 지금 보고 있는 SKU 인가 */
+  current: boolean;
+}
+
+export type SkuCompareRes = Res<{
+  /** 비교에 쓴 판매가 — 저장된 같은 상품 대조가. 없으면 null(손익분기만 비교) */
+  salePrice: number | null;
+  saleLabel: string;
+  rows: CompareRow[];
+}>;
+
+export interface OverseasAlt {
+  name: string;
+  site: string;
+  url: string | null;
+  currency: string | null;
+  priceValue: number | null;
+  /** 환산 원화(상품가) */
+  krw: number | null;
+  /** 매입원가 = CIF + 관세(부가세 제외) — 국제배송 미표기면 하한 */
+  landedKrw: number | null;
+  shippingMissing: boolean;
+  dutyLabel: string | null;
+  vatPrepay: number | null;
+  moq: string | null;
+  landedReason: string | null;
+  /** 같은 판매가에 비춘 개당 마진·마진율(해외 최소마진 기준). 판매가·원가를 모르면 null */
+  marginUnit: number | null;
+  marginRate: number | null;
+  pass: boolean | null;
+}
+
+export type OverseasAltRes = Res<{
+  query: string;
+  translated: boolean;
+  translateNote: string | null;
+  items: OverseasAlt[];
+  minMarginRate: number;
+  salePrice: number | null;
+  fxReason: string | null;
+  importRatesReady: boolean;
+  cached: boolean;
+}>;
+
+export interface OverseasAltReq {
+  /** 검색할 상품명(화면의 SKU 이름) */
+  name: string;
+  /** 비교할 판매가(화면의 판매 근거가). 없으면 null */
+  salePrice: number | null;
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// #18b GET  /api/v2/sourcing/overseas/{platform}/{id}?keyword=        해외 SKU 상세(읽기 — 저장된 스냅샷 + 저장된 국내 시세)
+//      POST /api/v2/sourcing/overseas/{platform}/{id}/market?keyword= 국내 시세 조회(네이버·쿠팡 — 6시간 캐시) 뒤 같은 모양
+// 🔴 동일 SKU 매칭이 아니다 — 이 해외 상품 자체를 국내에 신규등록했을 때의 사업성. 가격 격차가 크면 오역·다른 상품군 경고.
+// ─────────────────────────────────────────────────────────────────────────
+
+export type OverseasPlatform = "1688" | "temu" | "aliexpress";
+
+export interface OverseasOpportunity {
+  priceKrw: number | null;
+  shippingKrw: number | null;
+  landedCostKrw: number | null;
+  shippingMissing: boolean;
+  dutyKrw: number | null;
+  vatPrepayKrw: number | null;
+  marketSampleN: number;
+  soldSampleN: number;
+  marketLow: number | null;
+  marketP25: number | null;
+  marketMedian: number | null;
+  marketP75: number | null;
+  marketHigh: number | null;
+  floorPrice: number | null;
+  suggestedPrice: number | null;
+  marginRate: number | null;
+  marginKrw: number | null;
+  minMarginRate: number;
+  /** strong · viable · watch · uncompetitive · floor_only */
+  viability: string;
+  priceGapRatio: number | null;
+  priceGapWarning: boolean;
+  autoReady: boolean;
+  note: string;
+}
+
+export interface OverseasSku {
+  platform: OverseasPlatform;
+  platformLabel: string;
+  id: string;
+  keyword: string;
+  title: string;
+  image: string | null;
+  url: string | null;
+  currency: string;
+  priceOriginal: number;
+  priceKrw: number | null;
+  fxRate: number | null;
+  shippingOriginal: number | null;
+  moq: number | null;
+  seller: string;
+  rating: number | null;
+  reviewCount: number | null;
+  salesText: string;
+  firstSeen: string;
+  lastSeen: string;
+  /** 보조 경로로 읽었거나 원문 시점을 보증 못 하면 그 사실 */
+  sourceNote: string | null;
+  /** 저장된 국내 시세 — 조회 전이면 null */
+  market: { collectedAt: string; sampleN: number; attempts: { platform: string; ok: boolean; itemCount: number; reason: string }[] } | null;
+  /** 국내 시세가 있을 때만 */
+  opportunity: OverseasOpportunity | null;
+  legal: LegalJudgement;
+}
+
+export type OverseasSkuRes = Res<{ sku: OverseasSku }>;

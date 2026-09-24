@@ -8,7 +8,7 @@ export function skuFromPath(pathname: string): { ok: true; origin: "supply" | "d
   const origin = parts[at + 1];
   const no = parts[at + 2];
   if (!origin || !no) return { ok: false, reason: "경로는 /api/v2/sourcing/skus/{origin}/{no} 입니다", status: 400 };
-  if (origin !== "supply" && origin !== "dome") return { ok: false, reason: `해외 SKU(${origin}) 상세는 아직 이전 화면입니다`, status: 501 };
+  if (origin !== "supply" && origin !== "dome") return { ok: false, reason: `해외 SKU(${origin})는 /api/v2/sourcing/overseas/${origin}/{id}?keyword= 로 읽습니다`, status: 400 };
   if (!/^\d{1,20}$/.test(no)) return { ok: false, reason: "상품번호는 숫자여야 합니다", status: 400 };
   return { ok: true, origin, no };
 }

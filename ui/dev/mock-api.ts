@@ -206,7 +206,7 @@ const handle: Connect.NextHandleFunction = async (req, res, next) => {
     const hit = handleResults(method, url);
     if (hit) return send(res, hit.status, hit.body);
   }
-  if (url.pathname.startsWith("/api/v2/sourcing/skus")) {
+  if (url.pathname.startsWith("/api/v2/sourcing/skus") || url.pathname.startsWith("/api/v2/sourcing/overseas/")) {
     const hit = handleSkus(method, url);
     if (hit) return send(res, hit.status, hit.body);
   }

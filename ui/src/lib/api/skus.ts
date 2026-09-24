@@ -1,7 +1,7 @@
 import { getJson, sendJson, type CallFail, type Fetcher } from "./client";
-import type { SkuDetailRes, SkuLane, SkuListRes, SkuMatchRes, SkuSort } from "./contract/skus";
+import type { OverseasAltReq, OverseasAltRes, OverseasSkuRes, SkuCompareRes, SkuDetailRes, SkuLane, SkuListRes, SkuMatchRes, SkuSort } from "./contract/skus";
 
-/** S4·S5 호출 — #17~#19 */
+/** S4·S5 호출 — #17~#20 */
 
 export function fetchSkuList(lane: SkuLane, sort: SkuSort, fetcher?: Fetcher): Promise<SkuListRes | CallFail> {
   return getJson<SkuListRes>(`/api/v2/sourcing/skus?${new URLSearchParams({ lane, sort }).toString()}`, { fetcher });
@@ -15,4 +15,25 @@ export function fetchSku(origin: string, no: string, keyword: string | null, fet
 /** 시장가 대조 — 외부 조회 + 저장 */
 export function matchSku(origin: string, no: string, keyword: string | null): Promise<SkuMatchRes | CallFail> {
   return sendJson<SkuMatchRes>("POST", `/api/v2/sourcing/skus/${encodeURIComponent(origin)}/${encodeURIComponent(no)}/match`, { keyword: keyword ?? "" });
+}
+
+/** #18c 매입 방식 비교표(위탁·사입) — 도매꾹 조회 2건 */
+export function fetchSkuCompare(origin: string, no: string, fetcher?: Fetcher): Promise<SkuCompareRes | CallFail> {
+  return getJson<SkuCompareRes>(`/api/v2/sourcing/skus/${encodeURIComponent(origin)}/${encodeURIComponent(no)}/compare`, { fetcher });
+}
+
+/** #20 해외 교차 확인 — 유료 검색(1일 캐시), 버튼으로만 */
+export function crossCheckOverseas(origin: string, no: string, req: OverseasAltReq): Promise<OverseasAltRes | CallFail> {
+  return sendJson<OverseasAltRes>("POST", `/api/v2/sourcing/skus/${encodeURIComponent(origin)}/${encodeURIComponent(no)}/overseas`, req);
+}
+
+/** #18b 해외 SKU 상세(읽기만) */
+export function fetchOverseasSku(platform: string, id: string, keyword: string, fetcher?: Fetcher): Promise<OverseasSkuRes | CallFail> {
+  return getJson<OverseasSkuRes>(`/api/v2/sourcing/overseas/${encodeURIComponent(platform)}/${encodeURIComponent(id)}?keyword=${encodeURIComponent(keyword)}`, { fetcher });
+}
+
+/** #18b 국내 시세 조회(네이버·쿠팡, 6시간 캐시 · refresh 면 새로) */
+export function fetchOverseasMarket(platform: string, id: string, keyword: string, refresh: boolean): Promise<OverseasSkuRes | CallFail> {
+  const sp = new URLSearchParams({ keyword, ...(refresh ? { refresh: "1" } : {}) });
+  return sendJson<OverseasSkuRes>("POST", `/api/v2/sourcing/overseas/${encodeURIComponent(platform)}/${encodeURIComponent(id)}/market?${sp.toString()}`, undefined);
 }

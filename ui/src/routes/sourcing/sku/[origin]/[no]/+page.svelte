@@ -12,6 +12,8 @@
   import EmptyState from "$lib/ui/EmptyState.svelte";
   import Icon from "$lib/ui/Icon.svelte";
   import VerdictBadge from "$lib/ui/VerdictBadge.svelte";
+  import BuyCompare from "$lib/sku/BuyCompare.svelte";
+  import OverseasSkuView from "$lib/sku/OverseasSkuView.svelte";
   import type { PageProps } from "./$types";
 
   /**
@@ -20,10 +22,12 @@
    * 🔴 광고비 항목 0(C-8). 마진 옆에는 늘 판매가 근거 수준.
    */
   let { data }: PageProps = $props();
-  const ok = $derived(data.res.ok ? data.res : null);
+  const ok = $derived(data.res?.ok ? data.res : null);
   const s = $derived(ok?.sku ?? null);
+  const ov = $derived(data.overseas?.ok ? data.overseas : null);
   $effect(() => {
-    setPage("SKU 상세", ok ? ok.asOf : null, data.res.ok ? "" : data.res.reason);
+    const r = data.overseas ?? data.res;
+    setPage("SKU 상세", r?.ok ? r.asOf : null, r && !r.ok ? r.reason : "");
   });
 
   let matching = $state(false);
@@ -37,12 +41,12 @@
   const VERDICT_TEXT = { matched: "같은 상품 찾음", ambiguous: "애매함 — 사람이 확인", no_match: "같은 상품 없음" } as const;
 </script>
 
-{#if !data.res.ok}
-  {#if "status" in data.res && data.res.status === 501}
-    <EmptyState kind="needs-setup" title="해외 SKU 상세는 아직 이전 화면입니다" body={data.res.reason} href="/sourcing/product/{data.origin}/{data.no}{data.keyword ? `?keyword=${encodeURIComponent(data.keyword)}` : ''}" linkLabel="이전 화면에서 열기" reload />
-  {:else}
-    <EmptyState kind="fetch-failed" title="SKU 를 읽지 못했습니다" reason={data.res.reason} onretry={() => void invalidate("app:sku")} />
-  {/if}
+{#if data.overseas && !data.overseas.ok}
+  <EmptyState kind="fetch-failed" title="해외 SKU 를 읽지 못했습니다" reason={data.overseas.reason} onretry={() => void invalidate("app:sku")} />
+{:else if ov}
+  <OverseasSkuView initial={ov.sku} />
+{:else if data.res && !data.res.ok}
+  <EmptyState kind="fetch-failed" title="SKU 를 읽지 못했습니다" reason={data.res.reason} onretry={() => void invalidate("app:sku")} />
 {:else if s}
   <div class="s5">
     <div class="nav"><Button kind="quiet" icon="chevron-left" href={resolve("/sourcing/skus")}>후보 SKU</Button>{#if s.keyword}<Button kind="quiet" href="{resolve('/sourcing')}/k/{encodeURIComponent(s.keyword)}">키워드 {s.keyword}</Button>{/if}</div>
@@ -87,7 +91,6 @@
         {#if s.tiers.length > 1}
           <p class="fine">계단가: {s.tiers.map((t) => `${t.qty}개 이상 ${won(t.price)}`).join(" · ")}</p>
         {/if}
-        <p class="fine">위탁·사입·해외 비교 표는 다음 단계에서 붙입니다.</p>
       </section>
 
       <section class="block" aria-labelledby="sale-title">
@@ -138,6 +141,7 @@
         </div>
       </section>
     </div>
+    <BuyCompare origin={s.origin} no={s.no} title={s.title} salePrice={s.sale.price} />
     <p class="fine">확인 {formatAsOf(ok!.asOf).text} · 광고 집행 시 마진은 싣지 않습니다(입찰가는 수익성 증거일 뿐 — C-8)</p>
   </div>
 {/if}
