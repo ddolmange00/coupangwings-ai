@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import type { SkuDetail, SkuDetailRes } from "@/ui/src/lib/api/contract/skus";
 import { GET as legacyItem } from "@/app/api/item/route";
 import { productByNo } from "@/lib/db";
-import { supplyPageUrl } from "@/lib/domeggook";
+import { supplyPageUrl } from "@/lib/sourcingLinks";
 import { judgeSale, saleView } from "@/lib/margin";
 import { minMarginRateFor } from "@/lib/sourcingPolicy";
 import { fail, message } from "../../../../_lib/http";

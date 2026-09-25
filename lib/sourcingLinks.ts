@@ -1,6 +1,16 @@
 import { SOURCE_LABEL, type SourceItem } from "./multiSource.ts";
 import type { SupplyMatchVerdict } from "./supplyMatchInterpretation.ts";
 
+/**
+ * 🔴 이 파일은 화면(브라우저 번들)에서도 읽힌다 — lib/domeggook.ts(node:fs)에 두면 옛 /sourcing 화면 빌드가 깨진다(2026-09-25).
+ * 매입처 상품 원문 주소 — 시장별로 다르다. 도매매(위탁) 상품을 도매꾹 주소로 열면 사입가(다른 가격·최소 수량)가 보인다
+ * (실측 2026-09-25: 49959915 도매매 1,500원·최소 1개 / 도매꾹 1,200원·최소 5개). 도매매 상품 주소 domeme.domeggook.com/s/{번호} 는 200 확인.
+ */
+export function supplyPageUrl(no: string, market: "dome" | "supply"): string {
+  const id = encodeURIComponent(no);
+  return market === "dome" ? `https://domeggook.com/${id}` : `https://domeme.domeggook.com/s/${id}`;
+}
+
 export function productAnalysisHref(item: Pick<SourceItem, "platform" | "id">, keyword: string): string {
   return `/sourcing/product/${encodeURIComponent(item.platform)}/${encodeURIComponent(item.id)}?keyword=${encodeURIComponent(keyword)}`;
 }

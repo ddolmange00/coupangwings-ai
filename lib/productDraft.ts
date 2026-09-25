@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ProductDetail } from "./productResolve.ts";
 import { judgeSale, type SaleDecision } from "./margin.ts";
 import { minMarginRateFor } from "./sourcingPolicy.ts";
-import { supplyPageUrl } from "./domeggook.ts";
+import { supplyPageUrl } from "./sourcingLinks.ts";
 
 /**
  * 등록 초안 — 상세페이지 생성부터 사람 승인까지가 여기서 산다.

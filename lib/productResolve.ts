@@ -8,7 +8,7 @@ import {
   overseasOption,
   type SupplyComparison,
 } from "./supplyOptions.ts";
-import { supplyPageUrl } from "./domeggook.ts";
+import { supplyPageUrl } from "./sourcingLinks.ts";
 import {
   DEFAULT_CUTOFFS,
   GRADE_ACTION,

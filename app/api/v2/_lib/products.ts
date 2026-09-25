@@ -11,7 +11,7 @@ import type { ApprovalRecord } from "../../../../lib/approvalsLog.ts";
 import type { CostBook } from "../../../../lib/costs.ts";
 import type { SellerProduct } from "../../../../lib/coupangOps.ts";
 import type { Listing } from "../../../../lib/listings.ts";
-import { supplyPageUrl } from "../../../../lib/domeggook.ts";
+import { supplyPageUrl } from "../../../../lib/sourcingLinks.ts";
 import type { FloorCheck } from "../../../../lib/priceFloor.ts";
 
 /**
