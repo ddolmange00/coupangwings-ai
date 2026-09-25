@@ -39,7 +39,7 @@ test("등록 이력 — 원천·등록자·초안, 기록 없으면 null", () =>
   const d = registrationDetail("900", registrationIndex(log), [{ coupang_product_id: "900", dome_no: "5001", market: "supply", name: "수저통", registered_at: "2026-09-20" }]);
   assert.equal(d?.by, "민수");
   assert.equal(d?.domeNo, "5001");
-  assert.equal(d?.sourceUrl, "https://domeggook.com/5001");
+  assert.equal(d?.sourceUrl, "https://domeme.domeggook.com/s/5001", "위탁(도매매) 상품은 도매매 원문 — 도매꾹 주소는 사입가 화면이다");
   assert.equal(d?.sellPrice, 12000);
   assert.equal(d?.draftId, "supply:5001@x");
   assert.equal(registrationDetail("1", registrationIndex(log), []), null);

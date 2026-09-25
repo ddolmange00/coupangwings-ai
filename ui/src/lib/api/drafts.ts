@@ -13,6 +13,8 @@ import type {
   PreviewReq,
   PreviewRes,
   RebuildRes,
+  RegisterMarginReq,
+  RegisterMarginRes,
   RegisterPrepareRes,
   RegisterReq,
   RegisterRes,
@@ -60,6 +62,11 @@ export function prepareRegister(draftId: string, category: string | null): Promi
   const sp = new URLSearchParams({ draftId });
   if (category) sp.set("category", category);
   return getJson<RegisterPrepareRes>(`/api/v2/register/prepare?${sp.toString()}`);
+}
+
+/** 등록 화면 원가·최소마진가·마진 재계산(계산만) — 판매가·수량을 바꿀 때 */
+export function registerMargin(req: RegisterMarginReq, signal?: AbortSignal): Promise<RegisterMarginRes | CallFail> {
+  return sendJson<RegisterMarginRes>("POST", "/api/v2/register/margin", req, { signal });
 }
 
 /** #28b SKU 하나로 초안 만들기 — 수 분(사진·판독·검수까지 끝난 뒤 응답) */

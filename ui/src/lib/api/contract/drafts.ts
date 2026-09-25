@@ -287,6 +287,10 @@ export interface RegisterPrepare {
     shippingFee: number;
     shippingBearer: string;
     inventory: number;
+    /** 원가 내역 — 위탁(도매매) 공급가 · 사입(도매꾹) 공급가·최소 주문 수량(모르면 null). costPrice 는 market 쪽 값이다 */
+    priceSupply: number;
+    priceDome: number;
+    domeMoq: number | null;
     apiModel: string;
     imageReusable: boolean;
     heroImage: string;
@@ -295,7 +299,11 @@ export interface RegisterPrepare {
   /** 초안에서 온 사양(등록 화면에서 덮을 수 있다 — 덮은 칸은 등록 결과 notes 에 남는다) */
   spec: Partial<Record<SpecKey, string>>;
   meta: {
-    mandatoryAttributes: { name: string; hint: string | null }[];
+    /**
+     * 필수 구매옵션 — 값 규격(lib/coupangAttributes.ts normalizeAttributeValue): NUMBER 는 숫자+단위(usableUnits 중), 고르는 칸(inputValues)은 목록 값만,
+     * 글자 칸은 값 하나. basicUnit 은 쿠팡 "없음"이면 null.
+     */
+    mandatoryAttributes: { name: string; hint: string | null; dataType: string | null; basicUnit: string | null; usableUnits: string[]; inputValues: string[] }[];
     noticeGroups: string[];
     /** 인증 유형 — NOT_REQUIRED 는 빼고 싣는다(비워 두면 "인증대상 아님") */
     certifications: { value: string; label: string }[];
@@ -309,12 +317,36 @@ export interface RegisterPrepare {
    * 🔴 판정은 초안 권장가(sellPrice) 기준 — 화면이 판매가를 고치면 minMarginPrice·resaleMinimum 으로 입력가를 다시 본다(format.ts saleJudgeView).
    * resaleMinimum = 공급사 최소 재판매가(미설정이면 null). 이보다 낮은 판매가는 등록(create)이 400 으로 거절한다.
    */
-  sale: { basis: SaleBasisKind; basisLabel: string; minMarginPrice: number | null; resaleMinimum: number | null; judgement: SaleJudgement; reason: string };
+  sale: { basis: SaleBasisKind; basisLabel: string; minMarginPrice: number | null; minMarginRate: number; resaleMinimum: number | null; judgement: SaleJudgement; reason: string };
   /** 서버가 본 등록 불가 사유(재고·이미지 사용권·모델명·카테고리·초안 부족 …) */
   blockers: string[];
 }
 
 export type RegisterPrepareRes = Res<{ prepare: RegisterPrepare }>;
+
+/**
+ * POST /api/v2/register/margin — 등록 화면이 판매가·수량을 바꿀 때 원가·최소마진가·마진을 다시 낸다(계산만, 외부 호출·쓰기 0).
+ * 판매 한 건 원가 = 단가(unitCost) × 수량(qty) + 셀러 부담 배송비(선불이면 한 건에 한 번). 식은 lib/margin.ts 하나(minMarginPrice·calcMargin).
+ */
+export interface RegisterMarginReq {
+  unitCost: number;
+  qty: number;
+  shippingFee: number;
+  shippingBearer: string;
+  minMarginRate: number;
+  sellPrice: number;
+}
+export type RegisterMarginRes = Res<{
+  /** 단가 × 수량(배송비 제외) */
+  goodsCost: number;
+  /** 셀러가 부담하는 배송비(착불이면 0) */
+  shippingBorne: number;
+  /** 최소마진율을 맞추는 판매가. 수수료+최소마진이 100% 이상이면 null */
+  minMarginPrice: number | null;
+  margin: number;
+  marginRate: number;
+  breakEvenPrice: number;
+}>;
 
 /** #35 POST /api/v2/register — 초안 경로만(수동 등록은 옛 화면) */
 export interface RegisterReq {

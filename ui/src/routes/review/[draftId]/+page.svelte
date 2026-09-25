@@ -94,20 +94,22 @@
 
   let saving = $state(false);
   let saveMsg = $state<{ bad: boolean; text: string } | null>(null);
-  async function save() {
-    if (!d || !diff) return;
+  /** @returns 저장했거나 저장할 것이 없으면 true */
+  async function save(): Promise<boolean> {
+    if (!d || !diff) return true;
     saving = true;
     const res = await saveDraftEdit(d.id, diff);
     saving = false;
     if (!res.ok) {
       saveMsg = { bad: true, text: `저장하지 못했습니다 — ${res.reason}` };
-      return;
+      return false;
     }
     await invalidate("app:draft");
     saveMsg = {
       bad: res.reopened,
       text: `${res.changed.join(", ") || "바뀐 것 없음"} 저장${res.reopened ? " · 승인이 풀렸습니다 — 다시 승인하십시오" : ""}${res.logReason ? ` · 기록 실패: ${res.logReason}` : ""}`,
     };
+    return true;
   }
 
   // ───── 판정 ─────
@@ -121,6 +123,14 @@
     if (!d || !ok) return;
     busy = decision;
     actMsg = null;
+    // 🔴 저장 안 한 편집(모델명 등 사양)을 두고 승인하면 그 입력이 버려지고 등록 단계에서 다시 비어 보인다 — 승인이 먼저 저장한다
+    if (decision === "approve" && diff) {
+      if (!(await save())) {
+        busy = null;
+        actMsg = { bad: true, text: "편집을 저장하지 못해 승인하지 않았습니다 — 편집 칸 아래 사유를 확인하십시오" };
+        return;
+      }
+    }
     const res = await decideDraft(d.id, decision, note);
     busy = null;
     if (!res.ok) {
@@ -240,14 +250,14 @@
           {#if sale?.badge}<p class="judge {sale.tone}"><VerdictBadge verdict={sale.badge} /><span>{sale.text}</span></p>{/if}
           <p class="basis">
             {d.sale.basisLabel} ·
-            {#if d.sale.costUnit !== null}원가 <span class="num">{won(d.sale.costUnit)}</span> + 셀러 부담 배송 <span class="num">{won(d.sale.shipBorne)}</span> = 실질원가 <span class="num">{won(d.sale.realCost)}</span>{:else}실질원가 <span class="num">{won(d.sale.realCost)}</span>(옛 초안 — 원가 분해 없음){/if}
+            {#if d.sale.costUnit !== null}{d.supplySource === "도매매" ? "도매매 위탁" : d.supplySource === "도매꾹" ? "도매꾹 사입" : d.supplySource} 공급가(1개) <span class="num">{won(d.sale.costUnit)}</span> + 셀러 부담 배송 <span class="num">{won(d.sale.shipBorne)}</span> = 실질원가 <span class="num">{won(d.sale.realCost)}</span>{:else}실질원가 <span class="num">{won(d.sale.realCost)}</span>(옛 초안 — 원가 분해 없음){/if}
           </p>
           {#if ok.handled}<p class="handled">마지막 처리 {ok.handled.action} · <b>{ok.handled.name}</b> · {formatAsOf(ok.handled.at).text}</p>{/if}
         </header>
 
         <div class="actions" role="group" aria-label="판정">
           {#if reviewable}
-            <Button kind="primary" icon="check" busy={busy === "approve"} busyLabel="승인 중…" disabled={busy !== null} onclick={() => void decide("approve")}>승인</Button>
+            <Button kind="primary" icon="check" busy={busy === "approve"} busyLabel="승인 중…" disabled={busy !== null} onclick={() => void decide("approve")}>{diff ? "편집 저장 후 승인" : "승인"}</Button>
           {/if}
           {#if d.status !== "dropped" && d.status !== "listed"}
             <Button

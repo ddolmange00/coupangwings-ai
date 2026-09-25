@@ -11,6 +11,7 @@ import type { ApprovalRecord } from "../../../../lib/approvalsLog.ts";
 import type { CostBook } from "../../../../lib/costs.ts";
 import type { SellerProduct } from "../../../../lib/coupangOps.ts";
 import type { Listing } from "../../../../lib/listings.ts";
+import { supplyPageUrl } from "../../../../lib/domeggook.ts";
 import type { FloorCheck } from "../../../../lib/priceFloor.ts";
 
 /**
@@ -141,7 +142,7 @@ export function registrationDetail(id: string, index: Map<string, ApprovalRecord
     by: r?.worker ?? null,
     market: b.market ?? l?.market ?? null,
     domeNo,
-    sourceUrl: `https://domeggook.com/${encodeURIComponent(domeNo)}`,
+    sourceUrl: supplyPageUrl(domeNo, (b.market ?? l?.market) === "dome" ? "dome" : "supply"),
     title: b.title ?? l?.name ?? null,
     sellPrice: typeof b.sellPrice === "number" ? b.sellPrice : null,
     costPrice: typeof b.costPrice === "number" ? b.costPrice : (l?.supplyPrice ?? null),

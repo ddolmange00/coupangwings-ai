@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ProductDetail } from "./productResolve.ts";
 import { judgeSale, type SaleDecision } from "./margin.ts";
 import { minMarginRateFor } from "./sourcingPolicy.ts";
+import { supplyPageUrl } from "./domeggook.ts";
 
 /**
  * 등록 초안 — 상세페이지 생성부터 사람 승인까지가 여기서 산다.
@@ -340,7 +341,11 @@ function toDraft(row: Row): ProductDraft {
     title: row.title,
     supplySource: row.supply_source,
     supplyNo: row.supply_no,
-    supplyUrl: row.supply_url,
+    // 국내 매입처는 시장별 원문 주소를 번호로 다시 만든다 — 2026-09-25 전 초안은 도매매 상품도 도매꾹 주소(사입가 화면)로 저장됐다
+    supplyUrl:
+      row.supply_source === "도매꾹" || row.supply_source === "도매매"
+        ? supplyPageUrl(row.supply_no, row.supply_source === "도매꾹" ? "dome" : "supply")
+        : row.supply_url,
     supplyCost: row.supply_cost,
     priceBasis: row.price_basis as PriceBasis,
     price: { low: row.price_low, mid: row.price_mid, high: row.price_high, floor: row.price_floor },

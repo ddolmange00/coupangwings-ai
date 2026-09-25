@@ -6,6 +6,7 @@ import { appendApprovalLog } from "@/lib/approvalsLog";
 import { WORKER_COOKIE, workerNameFromCookie } from "@/lib/worker";
 import { cookies } from "next/headers";
 import { writeCost } from "@/lib/costs";
+import { normalizeAttributeValue, unitsPerSale, type AttributeMeta } from "@/lib/coupangAttributes";
 import { env } from "@/lib/env";
 import { purchaseCost } from "@/lib/margin";
 import { isBlocked, judge as legalJudge } from "@/lib/legalGate";
@@ -62,7 +63,7 @@ interface PlaceBody {
 }
 
 interface MetaBody {
-  attributes?: { attributeTypeName?: string; required?: string }[];
+  attributes?: (Partial<AttributeMeta> & { required?: string })[];
   noticeCategories?: {
     noticeCategoryName: string;
     noticeCategoryDetailNames?: { noticeCategoryDetailName: string }[];
@@ -352,6 +353,38 @@ export async function POST(req: Request) {
     );
   }
 
+  // 🔴 구매옵션 값 규격(lib/coupangAttributes.ts) — 숫자 옵션은 단위와 함께("5" → "5개"), 한 칸에 값 하나.
+  //    못 맞추면 쿠팡에 보내기 전에 칸 이름·값·이유를 그대로 돌려준다(쿠팡은 "유효하지 않은 구매 옵션 값 혹은 단위"만 말한다).
+  const metaByName = new Map(
+    (metaBody?.attributes ?? []).filter((a) => a.attributeTypeName).map((a) => [String(a.attributeTypeName), a]),
+  );
+  const optionValues: { attributeTypeName: string; attributeValueName: string }[] = [];
+  const optionProblems: string[] = [];
+  for (const [name, raw] of givenAttrs) {
+    if (name === "모델명/품번" || !raw) continue;
+    const m = metaByName.get(name);
+    const norm = m ? normalizeAttributeValue(raw, { ...m, attributeTypeName: name }) : { ok: true as const, value: raw };
+    if (norm.ok) optionValues.push({ attributeTypeName: name, attributeValueName: norm.value });
+    else optionProblems.push(norm.reason);
+  }
+  if (optionProblems.length > 0) {
+    return Response.json({ error: `구매옵션 값 오류 — ${optionProblems.join(" / ")}`, field: "attributes" }, { status: 400 });
+  }
+  // 판매 한 건에 보내는 개수(구매옵션 "수량") — 원가 장부·단위가격(unitCount)이 이 개수를 따른다
+  const perSale = unitsPerSale(optionValues);
+  if (perSale === null) {
+    return Response.json(
+      { error: `구매옵션 수량 "${optionValues.find((a) => a.attributeTypeName === "수량")?.attributeValueName}" — 개수(개)로 넣어야 원가(단가 × 개수)를 셀 수 있습니다. 박스·세트는 몇 개인지 "N개"로 넣으십시오`, field: "attributes" },
+      { status: 400 },
+    );
+  }
+  if (detail.data.inventory < perSale) {
+    return Response.json(
+      { error: `도매 재고 ${detail.data.inventory}개 < 한 건에 보내는 수량 ${perSale}개 — 한 건도 보낼 수 없습니다`, field: "attributes" },
+      { status: 400 },
+    );
+  }
+
   // ── 🔴 등록 법무 검증 (SOURCING-REPORT §7 P2-6) ──────────────────────────
   //    화면에서 막아도 서버가 다시 막는다 — 여기가 최종 게이트다.
   const PLACEHOLDER = /상세\s*페이지\s*참조|상세정보\s*별도\s*표시|별도\s*표기|해당\s*없음/;
@@ -486,21 +519,8 @@ export async function POST(req: Request) {
       highlights: b.highlights,
     });
 
-  // 필수 구매옵션 — 화면에서 받은 값을 전부 싣는다. 비면 MOTA_V2(노출제한)가 된다.
-  const attributes = [
-    { attributeTypeName: "모델명/품번", attributeValueName: specIn.modelNo },
-    ...(b.attributes ?? [])
-      .filter(
-        (a) =>
-          a?.attributeTypeName &&
-          a.attributeTypeName !== "모델명/품번" &&
-          String(a.attributeValueName ?? "").trim(),
-      )
-      .map((a) => ({
-        attributeTypeName: a.attributeTypeName,
-        attributeValueName: String(a.attributeValueName).trim(),
-      })),
-  ];
+  // 필수 구매옵션 — 화면에서 받은 값을 규격대로 맞춘 것(optionValues)을 전부 싣는다. 비면 MOTA_V2(노출제한)가 된다.
+  const attributes = [{ attributeTypeName: "모델명/품번", attributeValueName: specIn.modelNo }, ...optionValues];
 
   // --- 페이로드 --------------------------------------------------------------
   const payload = {
@@ -532,14 +552,17 @@ export async function POST(req: Request) {
     requested: Boolean(b.requestApproval),
     items: [
       {
-        itemName: specIn.color?.trim() || "1개",
+        // 아이템 이름 = 보내는 구성 — 구매옵션 색상(값 하나로 맞춘 것), 없으면 개수. 사양의 색상 목록("블루, 화이트, …")은 한 아이템 이름이 아니다
+        itemName: optionValues.find((a) => a.attributeTypeName === "색상")?.attributeValueName ?? `${perSale}개`,
         originalPrice: b.sellPrice,
         salePrice: b.sellPrice,
-        maximumBuyCount: Math.min(detail.data.inventory, 999),
+        // 한 건에 perSale 개를 보낸다 — 도매 재고를 그 개수로 나눈 만큼만 팔 수 있다
+        maximumBuyCount: Math.min(Math.floor(detail.data.inventory / perSale), 999),
         maximumBuyForPerson: 0,
         maximumBuyForPersonPeriod: 1,
         outboundShippingTimeDay: 2,
-        unitCount: 1,
+        // 단위가격(개당 가격) 표시용 구성 개수 — 구매옵션 수량과 같다(쿠팡 문서: 단일 단위면 1)
+        unitCount: perSale,
         adultOnly: "EVERYONE",
         taxType: "TAX",
         parallelImported: "NOT_PARALLEL_IMPORTED",
@@ -570,7 +593,7 @@ export async function POST(req: Request) {
     action: "product-create",
     worker,
     target: String(b.no),
-    before: { market, title, sellPrice: b.sellPrice, costPrice, shippingFee, categoryCode: b.categoryCode, draftId: b.draftId ?? null, requestApproval: Boolean(b.requestApproval) },
+    before: { market, title, sellPrice: b.sellPrice, costPrice, unitsPerSale: perSale, shippingFee, categoryCode: b.categoryCode, draftId: b.draftId ?? null, requestApproval: Boolean(b.requestApproval) },
   } as const;
   appendApprovalLog({ ...logBase, at: new Date().toISOString(), result: "attempt" });
 
@@ -622,10 +645,10 @@ export async function POST(req: Request) {
       costSaved = `원가 장부 기록 안 함 — ${bought.reason} · 감시의 매입가 인상 경보도 기준가가 없어 돌지 않습니다`;
     } else {
       try {
-        // 마진 계산에 쓴 것과 같은 원가: 도매꾹 단가 + 셀러가 부담하는 배송비만
-        // (착불이면 구매자 부담이라 0 — lib/margin.ts:68 과 같은 규칙)
+        // 마진 계산에 쓴 것과 같은 원가: 판매 한 건 원가 = 단가 × 보내는 개수(구매옵션 수량) + 셀러가 부담하는 배송비만
+        // (착불이면 구매자 부담이라 0 — lib/margin.ts:68 과 같은 규칙). 배송은 한 건에 한 번이다.
         writeCost(sellerProductId, {
-          cost: bought.cost,
+          cost: bought.cost * perSale,
           shipping: detail.data.shippingBearer === "P" ? shippingFee : 0,
           name: title,
         });

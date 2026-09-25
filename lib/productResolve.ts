@@ -8,6 +8,7 @@ import {
   overseasOption,
   type SupplyComparison,
 } from "./supplyOptions.ts";
+import { supplyPageUrl } from "./domeggook.ts";
 import {
   DEFAULT_CUTOFFS,
   GRADE_ACTION,
@@ -1059,7 +1060,8 @@ function buildCandidate(
       moq: raw.moq ?? null,
       shipFee: raw.shipFee ?? null,
       shipBearer: raw.shipBearer ?? null,
-      url: raw.url ?? `https://domeggook.com/${raw.no}`,
+      // 국내는 시장별 원문 주소(도매매 상품을 도매꾹 주소로 열면 사입가가 보인다) — 해외는 검색이 준 주소
+      url: origin === "overseas" ? (raw.url ?? "") : supplyPageUrl(raw.no, origin),
     },
     competition: ctx.competition,
     sale: paired
@@ -1410,7 +1412,7 @@ export async function resolveProductDetail(
       moq: input.origin === "supply" ? null : d.domeMoq,
       shipFee: d.shippingFee,
       shipBearer: d.shippingBearer,
-      url: `https://domeggook.com/${input.no}`,
+      url: supplyPageUrl(input.no, input.origin),
     },
     market,
     minMarginRate,
@@ -1435,7 +1437,7 @@ export async function resolveProductDetail(
     domesticOption({
       source: input.origin === "supply" ? "도매매" : "도매꾹",
       title: d.title,
-      url: `https://domeggook.com/${input.no}`,
+      url: supplyPageUrl(input.no, input.origin),
       price,
       shipFee: d.shippingFee,
       shipBearer: d.shippingBearer,

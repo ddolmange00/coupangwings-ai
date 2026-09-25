@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import type { SkuDetail, SkuDetailRes } from "@/ui/src/lib/api/contract/skus";
 import { GET as legacyItem } from "@/app/api/item/route";
 import { productByNo } from "@/lib/db";
+import { supplyPageUrl } from "@/lib/domeggook";
 import { judgeSale, saleView } from "@/lib/margin";
 import { minMarginRateFor } from "@/lib/sourcingPolicy";
 import { fail, message } from "../../../../_lib/http";
@@ -113,7 +114,7 @@ export async function GET(req: NextRequest) {
       image: it.thumbOriginal || null,
       keyword: keyword ?? same?.keyword ?? null,
       buyVia: origin === "dome" ? "사입" : "위탁",
-      sourceUrl: origin === "dome" ? `https://domeggook.com/${encodeURIComponent(no)}` : `https://domemedb.domeggook.com/index/item/supplyView.php?no=${encodeURIComponent(no)}`,
+      sourceUrl: supplyPageUrl(no, origin),
       cost: it.cost,
       costConfirmed: it.cost > 0,
       costNote: it.cost > 0 ? it.costBasis : it.costReason,

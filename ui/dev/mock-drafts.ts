@@ -7,6 +7,7 @@ import type {
   DraftsRes,
   PreviewRes,
   RebuildRes,
+  RegisterMarginRes,
   RegisterPrepareRes,
   RegisterRes,
 } from "../src/lib/api/contract/drafts.ts";
@@ -234,6 +235,7 @@ function prepareCost(d: ProductDraft): { source: Pick<RegisterPrepare["source"],
           ? "판매가 미상 — 초안 가격은 판매가 근거가 아닙니다(최소마진가 임시값 또는 옛 키워드 표본가) · 판매가를 직접 정하십시오"
           : j.basisLabel,
       minMarginPrice: j.minMarginPrice,
+      minMarginRate: d.supplySource === "도매꾹" ? 0.15 : 0.1,
       resaleMinimum: resaleOf(d),
       judgement: j.judgement,
       reason: j.reason,
@@ -338,10 +340,16 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
       prepare: {
         draftId: d.id, no: d.supplyNo, market: d.supplySource === "도매꾹" ? "dome" : "supply", title: d.title,
         categoryCode: category, predictedCategory: { id: "78797", name: "캠핑의자" }, categoryPredictionError: null,
-        source: { ...cost.source, shippingFee: 3000, shippingBearer: "P", inventory: 42, apiModel: "", imageReusable: true, heroImage: pool.hero ?? "", categoryPath: ["스포츠/레저", "캠핑"] },
+        // 원가 내역 흉내 — 도매매 위탁가 = 원가, 도매꾹 사입가는 그보다 싸고 최소 5개(실측 49959915: 위탁 1,500원 · 사입 1,200원 · 최소 5개)
+        source: { ...cost.source, shippingFee: 3000, shippingBearer: "P", inventory: 42, priceSupply: cost.source.costPrice, priceDome: Math.round(cost.source.costPrice * 0.8), domeMoq: 5, apiModel: "", imageReusable: true, heroImage: pool.hero ?? "", categoryPath: ["스포츠/레저", "캠핑"] },
         spec: draftSpecValues(d),
         meta: {
-          mandatoryAttributes: [{ name: "모델명/품번", hint: null }, { name: "색상", hint: "EXPOSED" }, { name: "수량", hint: "단위 개" }],
+          // 실측 카테고리 79995 메타 모양(색상 STRING · 수량 NUMBER 개/박스/세트)
+          mandatoryAttributes: [
+            { name: "모델명/품번", hint: null, dataType: "STRING", basicUnit: null, usableUnits: [], inputValues: [] },
+            { name: "색상", hint: "EXPOSED · STRING", dataType: "STRING", basicUnit: null, usableUnits: [], inputValues: [] },
+            { name: "수량", hint: "EXPOSED · NUMBER · 단위 개", dataType: "NUMBER", basicUnit: "개", usableUnits: ["개", "박스", "세트"], inputValues: [] },
+          ],
           noticeGroups: ["스포츠용품", "기타 재화"],
           certifications: [{ value: "KC_SAFE", label: "안전확인 · OPTIONAL" }],
         },
@@ -350,6 +358,24 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
         sale: cost.sale,
         blockers: [],
       },
+    };
+    return { status: 200, body: res };
+  }
+  if (method === "POST" && p === "/api/v2/register/margin") {
+    // 흉내 수수료(mock-skus.ts judgeOf 와 같은 12% + 300원) — 운영은 lib/margin.ts
+    const b = JSON.parse(body || "{}") as { unitCost: number; qty: number; shippingFee: number; shippingBearer: string; minMarginRate: number; sellPrice: number };
+    const goodsCost = b.unitCost * b.qty;
+    const shippingBorne = b.shippingBearer === "P" ? b.shippingFee : 0;
+    const margin = Math.round(b.sellPrice * 0.88 - goodsCost - shippingBorne - 300);
+    const res: RegisterMarginRes = {
+      ok: true,
+      asOf: now(),
+      goodsCost,
+      shippingBorne,
+      minMarginPrice: Math.ceil((goodsCost + shippingBorne + 300) / (0.88 - b.minMarginRate)),
+      margin,
+      marginRate: margin / b.sellPrice,
+      breakEvenPrice: Math.ceil((goodsCost + shippingBorne + 300) / 0.88),
     };
     return { status: 200, body: res };
   }

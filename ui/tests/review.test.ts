@@ -34,29 +34,66 @@ test("근거 줄 — 같은 상품·밴드가 없으면 그렇다고 말한다",
 });
 
 import type { RegisterPrepare } from "../src/lib/api/contract/drafts.ts";
-import { canRegister, formFromPrepare, registerGate } from "../src/lib/review/register.ts";
+import { canRegister, formFromPrepare, normalizeAttr, registerGate, unitsPerSale } from "../src/lib/review/register.ts";
 
 const prep: RegisterPrepare = {
   draftId: "d", no: "1", market: "supply", title: "t", categoryCode: "100", predictedCategory: { id: "100", name: "의자" }, categoryPredictionError: null,
-  source: { costPrice: 5000, costNote: null, shippingFee: 3000, shippingBearer: "P", inventory: 5, apiModel: "", imageReusable: true, heroImage: "h", categoryPath: [] },
+  source: { costPrice: 5000, costNote: null, shippingFee: 3000, shippingBearer: "P", inventory: 5, priceSupply: 5000, priceDome: 4000, domeMoq: 5, apiModel: "", imageReusable: true, heroImage: "h", categoryPath: [] },
   spec: { modelNo: "K-1", madeIn: "중국", color: "검정" },
-  meta: { mandatoryAttributes: [{ name: "모델명/품번", hint: null }, { name: "색상", hint: null }, { name: "수량", hint: null }], noticeGroups: ["기타"], certifications: [{ value: "KC", label: "KC" }] },
+  meta: {
+    mandatoryAttributes: [
+      { name: "모델명/품번", hint: null, dataType: "STRING", basicUnit: null, usableUnits: [], inputValues: [] },
+      { name: "색상", hint: null, dataType: "STRING", basicUnit: null, usableUnits: [], inputValues: [] },
+      // 실측 카테고리 79995 메타: 수량 = NUMBER · 기본 단위 개 · 쓸 수 있는 단위 개·박스·세트
+      { name: "수량", hint: null, dataType: "NUMBER", basicUnit: "개", usableUnits: ["개", "박스", "세트"], inputValues: [] },
+    ],
+    noticeGroups: ["기타"],
+    certifications: [{ value: "KC", label: "KC" }],
+  },
   margin: null, sellPrice: 12000,
-  sale: { basis: "same", basisLabel: "동일상품", minMarginPrice: 9000, resaleMinimum: null, judgement: "추천", reason: "동일상품가 12,000원 ≥ 최소마진가 9,000원" },
+  sale: { basis: "same", basisLabel: "동일상품", minMarginPrice: 9000, minMarginRate: 0.1, resaleMinimum: null, judgement: "추천", reason: "동일상품가 12,000원 ≥ 최소마진가 9,000원" },
   blockers: [],
 };
 
-test("등록 게이트 — 필수옵션은 라벨이 같은 사양만 미리 채우고, 빈 것은 막는다", () => {
+test("등록 게이트 — 필수옵션은 라벨이 같은 사양만 미리 채우고(수량은 1개 구성), 빈 것은 막는다", () => {
   const f = formFromPrepare(prep);
-  assert.deepEqual(f.attrs, { "모델명/품번": "K-1", 색상: "검정" });
-  const g = registerGate(prep, f);
+  assert.deepEqual(f.attrs, { "모델명/품번": "K-1", 색상: "검정", 수량: "1개" });
+  assert.equal(canRegister(registerGate(prep, f)), true);
+  const g = registerGate(prep, { ...f, attrs: { ...f.attrs, 색상: "" } });
   assert.equal(canRegister(g), false);
-  assert.match(g.find((i) => i.id === "attributes")?.why ?? "", /수량/);
-  assert.equal(canRegister(registerGate(prep, { ...f, attrs: { ...f.attrs, 수량: "1" } })), true);
+  assert.match(g.find((i) => i.id === "attributes")?.why ?? "", /색상/);
+});
+
+test("구매옵션 값 규격 — 숫자는 단위와 함께, 글자 칸은 값 하나(쿠팡 '유효하지 않은 구매 옵션 값 혹은 단위' 사고 2026-09-25)", () => {
+  const [, color, qty] = prep.meta!.mandatoryAttributes;
+  assert.deepEqual(normalizeAttr("5", qty!), { ok: true, value: "5개" }, "숫자만 넣으면 기본 단위를 붙인다");
+  assert.deepEqual(normalizeAttr("2 박스", qty!), { ok: true, value: "2박스" });
+  assert.equal(normalizeAttr("5kg", qty!).ok, false, "쓸 수 없는 단위");
+  assert.equal(normalizeAttr("블루, 화이트, 핑크", color!).ok, false, "여러 색상은 단일 상품에 못 싣는다");
+  assert.deepEqual(normalizeAttr(" 블루 ", color!), { ok: true, value: "블루" });
+  const f = formFromPrepare(prep);
+  const bad = registerGate(prep, { ...f, attrs: { ...f.attrs, 색상: "블루, 화이트" } }).find((i) => i.id === "attributes");
+  assert.equal(bad?.ok, false);
+  assert.match(bad?.why ?? "", /값이 여러 개/);
+});
+
+test("판매 한 건 개수 — 수량 N개면 N, 박스·세트는 셀 수 없음, 수량 칸이 없으면 1", () => {
+  const f = formFromPrepare(prep);
+  assert.equal(unitsPerSale(prep, { ...f, attrs: { ...f.attrs, 수량: "5" } }), 5);
+  assert.equal(unitsPerSale(prep, { ...f, attrs: { ...f.attrs, 수량: "1박스" } }), null);
+  assert.equal(unitsPerSale({ ...prep, meta: { ...prep.meta!, mandatoryAttributes: [] } }, f), 1);
+});
+
+test("모델명 — 비었을 때만 '확보 실패'로 막고, 넣으면 통과", () => {
+  const f = formFromPrepare(prep);
+  const empty = registerGate(prep, { ...f, spec: { ...f.spec, modelNo: "" } }).find((i) => i.id === "modelNo");
+  assert.equal(empty?.ok, false);
+  assert.match(empty?.why ?? "", /모델명 확보 실패/);
+  assert.equal(registerGate(prep, f).find((i) => i.id === "modelNo")?.ok, true);
 });
 
 test("등록 게이트 — 인증·원산지·카테고리 변경·재고", () => {
-  const f = { ...formFromPrepare(prep), attrs: { 색상: "검정", 수량: "1" } };
+  const f = { ...formFromPrepare(prep), attrs: { 색상: "검정", 수량: "1개" } };
   const failed = (form: typeof f, p = prep) => registerGate(p, form).filter((i) => !i.ok).map((i) => i.id);
   assert.deepEqual(failed({ ...f, spec: { ...f.spec, kcCert: "상세페이지 참조" } }), ["cert"]);
   assert.deepEqual(failed({ ...f, spec: { ...f.spec, kcCert: "R-R-123" } }), ["cert"], "번호만 있고 유형이 없으면 허위 '인증대상 아님'");

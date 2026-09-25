@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { supplyDetail, detailImages, isUsableModel } from "@/lib/domeggook";
+import { supplyDetail, detailImages } from "@/lib/domeggook";
 import { extractSpec } from "@/lib/vision";
 import { buildDetailHtml, pickDetailImages, type ProductSpec } from "@/lib/detailPage";
 import { coupangGet } from "@/lib/coupang";
@@ -23,6 +23,9 @@ interface MetaBody {
     exposureStandard?: string;
     dataType?: string;
     basicUnit?: string;
+    usableUnits?: string[];
+    inputType?: string;
+    inputValues?: string[];
   }[];
   noticeCategories?: {
     noticeCategoryName: string;
@@ -42,6 +45,9 @@ interface MandatoryAttribute {
   exposureStandard?: string;
   dataType?: string;
   basicUnit?: string;
+  /** 쓸 수 있는 단위(숫자 옵션) · 고르는 값 목록 — 등록 값 규격(lib/coupangAttributes.ts)이 쓴다 */
+  usableUnits?: string[];
+  inputValues?: string[];
 }
 
 /**
@@ -170,6 +176,8 @@ export async function GET(req: NextRequest) {
             ...(a.exposureStandard ? { exposureStandard: a.exposureStandard } : {}),
             ...(a.dataType ? { dataType: a.dataType } : {}),
             ...(a.basicUnit ? { basicUnit: a.basicUnit } : {}),
+            ...(a.usableUnits?.length ? { usableUnits: a.usableUnits } : {}),
+            ...(a.inputValues?.length ? { inputValues: a.inputValues } : {}),
           })),
         noticeGroups: groups.map((g) => g.noticeCategoryName),
         noticeDetails: (groups[0]?.noticeCategoryDetailNames ?? []).map(
@@ -236,8 +244,8 @@ export async function GET(req: NextRequest) {
     blockers.push(`초안 상태가 '${draftInfo.status}' — 승인 대기 화면에서 승인해야 등록됩니다`);
   }
   for (const m of draftInfo?.missing ?? []) blockers.push(`초안 부족: ${m}`);
-  if (!isUsableModel(detail.data.model) && !spec.modelNo)
-    blockers.push("모델명 확보 실패 — 쿠팡 필수 항목입니다");
+  // 모델명은 여기서 막지 않는다 — 등록 화면이 입력 칸으로 받고 화면 게이트(ui/src/lib/review/register.ts)·create 가 입력값으로 본다.
+  //    불러올 때 한 번 판정한 문구를 여기 두면 입력해도 사라지지 않아 다른 거절 사유를 가렸다(2026-09-25). 확보 여부는 source.apiModel·spec.modelNo 로 보인다.
   if (detail.data.inventory <= 0)
     blockers.push(`도매꾹 재고 ${detail.data.inventory} — 품절 상품은 등록할 수 없습니다`);
   if (!categoryCode)
@@ -277,6 +285,8 @@ export async function GET(req: NextRequest) {
       shippingFee: detail.data.shippingFee,
       shippingBearer: detail.data.shippingBearer,
       inventory: detail.data.inventory,
+      /** 사입(도매꾹) 최소 주문 수량 — 화면이 위탁 원가 옆에 사입 조건으로 보인다 */
+      domeMoq: detail.data.domeMoq,
       apiModel: detail.data.model,
       imageReusable: detail.data.imageReusable,
       heroImage: detail.data.thumbOriginal,

@@ -28,7 +28,7 @@ test("등록 재료 — 원가는 옛 prepare 가 purchaseCost 로 낸 값 그�
     draft: { id: "dome:3@x", price: { mid: 12000 } },
     source: { costPrice: 4200, costNote: "사입(도매꾹) 상세 공급가 · 최소 주문 1개 기준 개당 4,200원", priceSupply: 5000, priceDome: 4200, resaleMinimum: 0, shippingFee: 3000, shippingBearer: "P", inventory: 40, apiModel: "", imageReusable: true, heroImage: "h.jpg", categoryPath: ["주방"] },
     vision: { spec: { modelNo: "K-3", madeIn: "중국", extra: { a: "b" }, brand: " " } },
-    meta: { mandatoryAttributes: [{ attributeTypeName: "색상", exposureStandard: "EXPOSED" }, { attributeTypeName: "수량", basicUnit: "개" }], noticeGroups: ["주방용품"], certifications: [] },
+    meta: { mandatoryAttributes: [{ attributeTypeName: "색상", exposureStandard: "EXPOSED", basicUnit: "없음" }, { attributeTypeName: "수량", dataType: "NUMBER", basicUnit: "개", usableUnits: ["개", "박스"] }], noticeGroups: ["주방용품"], certifications: [] },
     margin: null,
     blockers: ["도매꾹 재고 0"],
   }, DRAFT);
@@ -41,7 +41,12 @@ test("등록 재료 — 원가는 옛 prepare 가 purchaseCost 로 낸 값 그�
   assert.equal(p.sale.minMarginPrice, 10_313, "⌈(4,200 + 3,000) ÷ (1 − 0.1518 − 0.15)⌉");
   assert.equal(p.sale.resaleMinimum, null, "재판매가 0 = 미설정 → null");
   assert.deepEqual(p.spec, { modelNo: "K-3", madeIn: "중국" }, "빈 칸·extra 는 싣지 않는다");
-  assert.deepEqual(p.meta?.mandatoryAttributes, [{ name: "색상", hint: "EXPOSED" }, { name: "수량", hint: "단위 개" }]);
+  assert.deepEqual(p.meta?.mandatoryAttributes, [
+    { name: "색상", hint: "EXPOSED · 단위 없음", dataType: null, basicUnit: null, usableUnits: [], inputValues: [] },
+    { name: "수량", hint: "NUMBER · 단위 개", dataType: "NUMBER", basicUnit: "개", usableUnits: ["개", "박스"], inputValues: [] },
+  ], "단위 규격을 화면에 넘긴다 — 쿠팡 '없음'은 null");
+  assert.equal(p.sale.minMarginRate, 0.15, "사입 최소마진");
+  assert.deepEqual([p.source.priceSupply, p.source.priceDome, p.source.domeMoq], [5000, 4200, null], "원가 내역 — 최소 주문 수량을 모르면 null");
   assert.deepEqual(p.blockers, ["도매꾹 재고 0"]);
 });
 

@@ -58,3 +58,26 @@ test("renderDraft.missing 이 그 게이트의 근거다 — 둘이 어긋나면
   assert.ok(missing.length > 0, "사진도 사양도 없는데 통과시키면 안 된다");
   assert.equal(gate("approved", missing).allow, false);
 });
+
+import { normalizeAttributeValue, unitsPerSale } from "../lib/coupangAttributes.ts";
+
+test("구매옵션 값 규격 — 쿠팡 문서 '단위와 함께'(수량 \"5\" 로 보낸 등록이 '유효하지 않은 구매 옵션 값 혹은 단위'로 거절, 2026-09-25)", () => {
+  // 실측 카테고리 79995 메타
+  const qty = { attributeTypeName: "수량", dataType: "NUMBER", basicUnit: "개", usableUnits: ["개", "박스", "세트"] };
+  const color = { attributeTypeName: "색상", dataType: "STRING", basicUnit: "없음", usableUnits: [] };
+  assert.deepEqual(normalizeAttributeValue("5", qty), { ok: true, value: "5개" });
+  assert.deepEqual(normalizeAttributeValue("2 세트", qty), { ok: true, value: "2세트" });
+  assert.equal(normalizeAttributeValue("5kg", qty).ok, false);
+  assert.equal(normalizeAttributeValue("다섯", qty).ok, false);
+  assert.deepEqual(normalizeAttributeValue("블루", color), { ok: true, value: "블루" }, "단위 '없음'은 붙이지 않는다");
+  const multi = normalizeAttributeValue("블루, 화이트, 핑크", color);
+  assert.equal(multi.ok, false);
+  assert.match(multi.ok ? "" : multi.reason, /값이 여러 개/);
+  assert.equal(normalizeAttributeValue("빨강", { attributeTypeName: "맛", inputValues: ["단맛", "짠맛"] }).ok, false, "고르는 칸은 목록 값만");
+});
+
+test("판매 한 건 개수 — 원가 = 단가 × 이 개수(수량 5개 묶음을 1개 원가로 보면 건당 적자가 가려진다)", () => {
+  assert.equal(unitsPerSale([{ attributeTypeName: "수량", attributeValueName: "5개" }]), 5);
+  assert.equal(unitsPerSale([{ attributeTypeName: "색상", attributeValueName: "블루" }]), 1, "수량 칸이 없으면 1개 구성");
+  assert.equal(unitsPerSale([{ attributeTypeName: "수량", attributeValueName: "1박스" }]), null, "박스는 개수를 모른다");
+});

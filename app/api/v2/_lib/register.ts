@@ -1,5 +1,6 @@
 import type { RegisterPrepare, RegisterReq, SpecKey } from "@/ui/src/lib/api/contract/drafts";
 import { judgeDraftSale, type ProductDraft } from "../../../../lib/productDraft.ts";
+import { isUsableModel } from "../../../../lib/domeggook.ts";
 
 /**
  * #33·#35 어댑터 — 옛 등록 라우트(app/api/products/prepare · create)의 응답을 v2 계약 모양으로 옮긴다. 순수 함수(시험 대상).
@@ -24,6 +25,11 @@ export function certOptions(raw: unknown[]): { value: string; label: string }[] 
   return out;
 }
 
+/** 초안 사양에 모델명이 없고 도매꾹이 쓸 만한 모델명을 주면 그 값으로 채운다(사람이 등록 화면에서 고칠 수 있다) */
+function withApiModel(spec: Partial<Record<SpecKey, string>>, apiModel: string): Partial<Record<SpecKey, string>> {
+  return spec.modelNo || !isUsableModel(apiModel) ? spec : { ...spec, modelNo: apiModel.trim() };
+}
+
 function pickSpec(raw: unknown): Partial<Record<SpecKey, string>> {
   const out: Partial<Record<SpecKey, string>> = {};
   if (!raw || typeof raw !== "object") return out;
@@ -43,10 +49,10 @@ interface LegacyPrepare {
   categoryPredictionError: string | null;
   draft: { id: string; price: { mid: number } } | null;
   /** resaleMinimum = 도매꾹 상세 공급사 최소 재판매가 그대로(0 = 미설정) */
-  source: { costPrice: number; costNote: string | null; priceSupply: number; priceDome: number; resaleMinimum: number; shippingFee: number; shippingBearer: string; inventory: number; apiModel: string; imageReusable: boolean; heroImage: string; categoryPath: string[] };
+  source: { costPrice: number; costNote: string | null; priceSupply: number; priceDome: number; resaleMinimum: number; shippingFee: number; shippingBearer: string; inventory: number; domeMoq?: number; apiModel: string; imageReusable: boolean; heroImage: string; categoryPath: string[] };
   vision: { spec?: unknown } | { error: string };
   meta: {
-    mandatoryAttributes: { attributeTypeName: string; exposureStandard?: string; dataType?: string; basicUnit?: string }[];
+    mandatoryAttributes: { attributeTypeName: string; exposureStandard?: string; dataType?: string; basicUnit?: string; usableUnits?: string[]; inputValues?: string[] }[];
     noticeGroups: string[];
     certifications: unknown[];
   } | null;
@@ -84,15 +90,26 @@ export function reshapePrepare(draftId: string, j: LegacyPrepare, draft: Pick<Pr
       shippingFee: j.source.shippingFee,
       shippingBearer: j.source.shippingBearer,
       inventory: j.source.inventory,
+      // 원가 내역 — 위탁(도매매) 공급가 · 사입(도매꾹) 공급가·최소 주문 수량. 화면이 어느 시장 값으로 원가를 셌는지 보인다
+      priceSupply: j.source.priceSupply,
+      priceDome: j.source.priceDome,
+      domeMoq: j.source.domeMoq ?? null,
       apiModel: j.source.apiModel,
       imageReusable: j.source.imageReusable,
       heroImage: j.source.heroImage,
       categoryPath: j.source.categoryPath ?? [],
     },
-    spec: "spec" in j.vision ? pickSpec(j.vision.spec) : {},
+    spec: withApiModel("spec" in j.vision ? pickSpec(j.vision.spec) : {}, j.source.apiModel),
     meta: j.meta
       ? {
-          mandatoryAttributes: j.meta.mandatoryAttributes.map((a) => ({ name: a.attributeTypeName, hint: hint(a) })),
+          mandatoryAttributes: j.meta.mandatoryAttributes.map((a) => ({
+            name: a.attributeTypeName,
+            hint: hint(a),
+            dataType: a.dataType ?? null,
+            basicUnit: a.basicUnit && a.basicUnit !== "없음" ? a.basicUnit : null,
+            usableUnits: a.usableUnits ?? [],
+            inputValues: a.inputValues ?? [],
+          })),
           noticeGroups: j.meta.noticeGroups,
           certifications: certOptions(j.meta.certifications),
         }
@@ -106,6 +123,7 @@ export function reshapePrepare(draftId: string, j: LegacyPrepare, draft: Pick<Pr
           ? "판매가 미상 — 초안 가격은 판매가 근거가 아닙니다(최소마진가 임시값 또는 옛 키워드 표본가) · 판매가를 직접 정하십시오"
           : decision.basisLabel,
       minMarginPrice: decision.minMarginPrice,
+      minMarginRate: decision.minMarginRate,
       // 공급사 최소 재판매가 — 판매가 하한(이 아래는 등록 거절). 미설정·0 이면 null
       resaleMinimum: decision.resaleMinimum,
       judgement: decision.judgement,
