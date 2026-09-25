@@ -7,8 +7,10 @@ import type {
   DraftsRes,
   PreviewRes,
   RebuildRes,
+  RegisterMarginReq,
   RegisterMarginRes,
   RegisterPrepareRes,
+  RegisterReq,
   RegisterRes,
 } from "../src/lib/api/contract/drafts.ts";
 import type { DraftEditReq, DraftEvidence, DraftSaleView, DraftSectionView, PriceBasis, RegisterPrepare, SpecKey } from "../src/lib/api/contract/drafts.ts";
@@ -221,6 +223,43 @@ function draftSale(d: ProductDraft): DraftSaleView {
 /** 공급사 최소 재판매가 흉내 — 판매가 예측(band) 초안만 권장가의 90%(100원 단위)로 설정돼 있다고 본다. 나머지는 미설정(null) */
 const resaleOf = (d: ProductDraft): number | null => (d.priceBasis === "band" ? Math.round((d.price.mid * 0.9) / 100) * 100 : null);
 
+/**
+ * 매입처 옵션 흉내(lib/domeggook.ts parseSupplyOptions 모양) — 초안 0 = 티셔츠 실측 44642098 모양(컬러 4 × 사이즈 4 · 일부 품절·숨김·이 시장 불가) ·
+ * 초안 1 = 클립보드 실측 49959915 모양(색상 6 · 추가금 0 · 재고 9천대) · 초안 2 = 옵션 원본을 못 읽음(optionsError) · 나머지 = 옵션 없음(null)
+ */
+function prepareOptions(d: ProductDraft): Pick<RegisterPrepare, "options" | "optionsError"> {
+  const n = Number(d.supplyNo) - 5000;
+  if (n === 1) {
+    const colors = ["블루", "화이트", "핑크", "그린", "네이비", "블랙"];
+    return {
+      options: {
+        sets: [{ name: "색상", values: colors }],
+        items: colors.map((c, i) => ({ key: `0${i}`, values: [c], label: c, addPrice: 0, stock: 9120 + i * 37, sellable: true, hidden: false })),
+      },
+      optionsError: null,
+    };
+  }
+  if (n === 0) {
+    const colors = ["블랙", "화이트", "네이비", "그레이"];
+    const sizes = ["90(M)", "95(L)", "100(XL)", "105(2XL)"];
+    const items = colors.flatMap((c, ci) =>
+      sizes.map((s, si) => ({
+        key: `0${ci}_0${si}`,
+        values: [c, s],
+        label: `${c}/${s}`,
+        addPrice: si === 3 ? 1000 : 0,
+        // 그레이 2XL 품절 · 화이트 90 숨김 · 네이비 105 사입 불가
+        stock: c === "그레이" && si === 3 ? 0 : 40 + ci * 10 + si,
+        sellable: !(c === "네이비" && si === 3),
+        hidden: c === "화이트" && si === 0,
+      })),
+    );
+    return { options: { sets: [{ name: "컬러", values: colors }, { name: "사이즈", values: sizes }], items }, optionsError: null };
+  }
+  if (n === 2) return { options: null, optionsError: "도매꾹 상세 selectOpt 를 JSON 으로 읽지 못했습니다(흉내)" };
+  return { options: null, optionsError: null };
+}
+
 /** 등록 준비의 원가·판정 — floor 근거 초안은 도매꾹 원가를 못 읽은 경우(원가 0 + 사유)를 흉내 낸다 */
 function prepareCost(d: ProductDraft): { source: Pick<RegisterPrepare["source"], "costPrice" | "costNote">; sale: RegisterPrepare["sale"]; confirmed: boolean } {
   const confirmed = d.priceBasis !== "floor";
@@ -357,34 +396,54 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
         sellPrice: d.price.mid,
         sale: cost.sale,
         blockers: [],
+        ...prepareOptions(d),
       },
     };
     return { status: 200, body: res };
   }
   if (method === "POST" && p === "/api/v2/register/margin") {
     // 흉내 수수료(mock-skus.ts judgeOf 와 같은 12% + 300원) — 운영은 lib/margin.ts
-    const b = JSON.parse(body || "{}") as { unitCost: number; qty: number; shippingFee: number; shippingBearer: string; minMarginRate: number; sellPrice: number };
-    const goodsCost = b.unitCost * b.qty;
+    const b = JSON.parse(body || "{}") as RegisterMarginReq;
+    if (!Array.isArray(b.lines) || b.lines.length === 0 || b.lines.length > 200) return { status: 400, body: { ok: false, reason: "lines 는 1~200줄이어야 합니다(흉내)" } };
     const shippingBorne = b.shippingBearer === "P" ? b.shippingFee : 0;
-    const margin = Math.round(b.sellPrice * 0.88 - goodsCost - shippingBorne - 300);
     const res: RegisterMarginRes = {
       ok: true,
       asOf: now(),
-      goodsCost,
-      shippingBorne,
-      minMarginPrice: Math.ceil((goodsCost + shippingBorne + 300) / (0.88 - b.minMarginRate)),
-      margin,
-      marginRate: margin / b.sellPrice,
-      breakEvenPrice: Math.ceil((goodsCost + shippingBorne + 300) / 0.88),
+      lines: b.lines.map((l) => {
+        const goodsCost = l.unitCost * b.qty;
+        const margin = Math.round(l.sellPrice * 0.88 - goodsCost - shippingBorne - 300);
+        return {
+          goodsCost,
+          shippingBorne,
+          minMarginPrice: Math.ceil((goodsCost + shippingBorne + 300) / (0.88 - b.minMarginRate)),
+          margin,
+          marginRate: margin / l.sellPrice,
+          breakEvenPrice: Math.ceil((goodsCost + shippingBorne + 300) / 0.88),
+        };
+      }),
     };
     return { status: 200, body: res };
   }
   if (method === "POST" && p === "/api/v2/register") {
-    const b = JSON.parse(body || "{}") as { draftId?: string; sellPrice?: number; requestApproval?: boolean; spec?: { madeIn?: string } };
+    const b = JSON.parse(body || "{}") as Partial<RegisterReq>;
     const d = drafts.find((x) => x.id === b.draftId);
     if (!d) return { status: 404, body: { ok: false, reason: "초안을 찾지 못했습니다" } };
     if (d.status !== "approved") return { status: 409, body: { ok: false, reason: `승인된 초안만 등록합니다 — 지금 '${d.status}'` } };
     const resale = resaleOf(d);
+    const supply = prepareOptions(d);
+    if (b.options) {
+      // 서버 create 흉내 — 옵션 원본을 못 읽었으면 옵션 등록을 막고, 고른 키를 매입처 옵션에서 다시 확인한다
+      const fail = (reason: string, field: string): { status: number; body: RegisterRes } => ({ status: 200, body: { ok: true, asOf: now(), created: false, reason, field, missing: [], payload: null, httpStatus: 400 } });
+      if (supply.optionsError !== null || !supply.options) return fail(`옵션 원본을 읽지 못해 옵션 등록을 막았습니다 — ${supply.optionsError ?? "이 상품은 옵션이 없습니다"}(흉내)`, "options");
+      const known = supply.options.items;
+      const bad = b.options.items.filter((x) => {
+        const it = known.find((k) => k.key === x.key);
+        return !it || !it.sellable || it.hidden || it.stock <= 0;
+      });
+      if (bad.length) return fail(`팔 수 없는 옵션 키: ${bad.map((x) => x.key).join(", ")}(흉내)`, "options");
+      const low = b.options.items.filter((x) => resale !== null && x.sellPrice < resale);
+      if (low.length) return fail(`옵션 판매가가 공급사 최소 재판매가 ${resale?.toLocaleString("ko-KR")}원보다 낮습니다: ${low.map((x) => x.key).join(", ")}(흉내)`, "sellPrice");
+    }
     if (resale !== null && (b.sellPrice ?? 0) < resale) {
       const res: RegisterRes = { ok: true, asOf: now(), created: false, reason: `판매가 ${(b.sellPrice ?? 0).toLocaleString("ko-KR")}원이 공급사 최소 재판매가 ${resale.toLocaleString("ko-KR")}원보다 낮습니다(흉내)`, field: "sellPrice", missing: [], payload: null, httpStatus: 400 };
       return { status: 200, body: res };
@@ -396,7 +455,7 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
     d.status = "listed";
     d.updatedAt = now();
     log(d.id, "쿠팡 등록", `상품ID 15000${d.supplyNo} · ${b.requestApproval ? "승인요청" : "임시저장"}`);
-    const res: RegisterRes = { ok: true, asOf: now(), created: true, sellerProductId: `15000${d.supplyNo}`, requested: Boolean(b.requestApproval), note: "임시저장됐습니다(흉내)", notes: ["고시 3개 항목이 '상세페이지 참조'로 전송됨 — Wing에서 보완 권장"], listingWarning: null, costWarning: null, draftStatus: "listed", logReason: null };
+    const res: RegisterRes = { ok: true, asOf: now(), created: true, sellerProductId: `15000${d.supplyNo}`, itemCount: b.options ? b.options.items.length : 1, requested: Boolean(b.requestApproval), note: "임시저장됐습니다(흉내)", notes: ["고시 3개 항목이 '상세페이지 참조'로 전송됨 — Wing에서 보완 권장"], listingWarning: null, costWarning: null, draftStatus: "listed", logReason: null };
     return { status: 200, body: res };
   }
   const m = /^\/api\/v2\/drafts\/([^/]+)(\/(decision|rebuild))?$/.exec(p);

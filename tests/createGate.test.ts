@@ -59,7 +59,8 @@ test("renderDraft.missing 이 그 게이트의 근거다 — 둘이 어긋나면
   assert.equal(gate("approved", missing).allow, false);
 });
 
-import { normalizeAttributeValue, unitsPerSale } from "../lib/coupangAttributes.ts";
+import { buildOptionItems, commonAttributeValues, normalizeAttributeValue, unitsPerSale } from "../lib/coupangAttributes.ts";
+import type { SupplyOptions } from "../lib/domeggook.ts";
 
 test("구매옵션 값 규격 — 쿠팡 문서 '단위와 함께'(수량 \"5\" 로 보낸 등록이 '유효하지 않은 구매 옵션 값 혹은 단위'로 거절, 2026-09-25)", () => {
   // 실측 카테고리 79995 메타
@@ -80,4 +81,118 @@ test("판매 한 건 개수 — 원가 = 단가 × 이 개수(수량 5개 묶음
   assert.equal(unitsPerSale([{ attributeTypeName: "수량", attributeValueName: "5개" }]), 5);
   assert.equal(unitsPerSale([{ attributeTypeName: "색상", attributeValueName: "블루" }]), 1, "수량 칸이 없으면 1개 구성");
   assert.equal(unitsPerSale([{ attributeTypeName: "수량", attributeValueName: "1박스" }]), null, "박스는 개수를 모른다");
+});
+
+// 옵션 등록 조립(lib/coupangAttributes.ts buildOptionItems) — create 가 쿠팡에 보내기 전에 부르는 순수 함수
+const TEE_OPTIONS: SupplyOptions = {
+  sets: [{ name: "컬러", values: ["네이비", "블랙"] }, { name: "사이즈", values: ["95(115)", "100(120)"] }],
+  items: [
+    { key: "00_00", values: ["네이비", "95(115)"], label: "네이비/95(115)", addPrice: 0, stock: 0, sellable: true, hidden: true },
+    { key: "00_01", values: ["네이비", "100(120)"], label: "네이비/100(120)", addPrice: 0, stock: 30, sellable: true, hidden: false },
+    { key: "01_00", values: ["블랙", "95(115)"], label: "블랙/95(115)", addPrice: 500, stock: 5, sellable: true, hidden: false },
+    { key: "01_01", values: ["블랙", "100(120)"], label: "블랙/100(120)", addPrice: 0, stock: 3000, sellable: false, hidden: false },
+  ],
+};
+/** 고른 옵션 — label 은 고를 때 본 조합 이름(서버가 지금 옵션과 대조한다). 없는 키는 키 그대로 */
+const pk = (key: string, sellPrice: number, opts: SupplyOptions = TEE_OPTIONS) => ({ key, label: opts.items.find((it) => it.key === key)?.label ?? key, sellPrice });
+const META = new Map([
+  ["색상", { attributeTypeName: "색상", dataType: "STRING", basicUnit: "없음" }],
+  ["수량", { attributeTypeName: "수량", dataType: "NUMBER", basicUnit: "개", usableUnits: ["개"] }],
+]);
+const plan = (over: Partial<Parameters<typeof buildOptionItems>[0]> = {}) =>
+  buildOptionItems({
+    options: TEE_OPTIONS,
+    optionsError: null,
+    picks: [pk("00_01", 15_000), pk("01_00", 16_000)],
+    setAttributes: ["색상", "사이즈"],
+    metaByName: META,
+    perSale: 1,
+    resaleMinimum: null,
+    baseCost: 5_000,
+    ...over,
+  });
+
+test("🔴 옵션 등록 — 아이템마다 이름 = 조합 이름, 판매가, 재고로 정한 최대 구매 수, 옵션 단계 → 쿠팡 구매옵션 매핑(메타 규격·자유 이름)", () => {
+  const r = plan();
+  assert.ok(r.ok, r.ok ? "" : r.reason);
+  if (!r.ok) return;
+  assert.deepEqual(r.items, [
+    { key: "00_01", label: "네이비/100(120)", itemName: "네이비/100(120)", salePrice: 15_000, maximumBuyCount: 30, attributes: [{ attributeTypeName: "색상", attributeValueName: "네이비" }, { attributeTypeName: "사이즈", attributeValueName: "100(120)" }], addPrice: 0 },
+    { key: "01_00", label: "블랙/95(115)", itemName: "블랙/95(115)", salePrice: 16_000, maximumBuyCount: 5, attributes: [{ attributeTypeName: "색상", attributeValueName: "블랙" }, { attributeTypeName: "사이즈", attributeValueName: "95(115)" }], addPrice: 500 },
+  ]);
+  const two = plan({ perSale: 2, picks: [pk("00_01", 15_000)] });
+  assert.ok(two.ok && two.items[0].maximumBuyCount === 15, "재고 30 ÷ 한 건 2개");
+  const many = plan({ picks: [pk("01_01", 15_000)], options: { ...TEE_OPTIONS, items: TEE_OPTIONS.items.map((it) => ({ ...it, sellable: true })) } });
+  assert.ok(many.ok && many.items[0].maximumBuyCount === 999, "쿠팡 최대 구매 수 999");
+});
+
+test("🔴 옵션 등록 — 품절·숨김·이 시장에서 안 파는·없는·두 번 고른 키는 그 키와 이유로 거절(한 번에 모아서)", () => {
+  const r = plan({ picks: [pk("00_00", 15_000), pk("01_01", 15_000), pk("09_09", 15_000), pk("00_01", 15_000), pk("00_01", 15_000)] });
+  assert.equal(r.ok, false);
+  const reason = r.ok ? "" : r.reason;
+  assert.match(reason, /'네이비\/95\(115\)'\(00_00\) — 공급사가 숨긴 옵션/);
+  assert.match(reason, /\(00_00\) — 재고 0개 < 한 건에 보내는 수량 1개/);
+  assert.match(reason, /\(01_01\) — 이 시장에서 팔지 않는 옵션/);
+  assert.match(reason, /09_09 — 지금 도매꾹 상세에 없는 옵션/);
+  assert.match(reason, /00_01 를 두 번 골랐습니다/);
+  const low = plan({ perSale: 10, picks: [pk("01_00", 15_000)] });
+  assert.match(low.ok ? "" : low.reason, /재고 5개 < 한 건에 보내는 수량 10개/);
+});
+
+test("🔴 옵션 등록 — 옵션 원본 오류·옵션 없음·200개 초과·이름 수 불일치·수량/중복 이름은 거절", () => {
+  assert.match((plan({ optionsError: "매입처 옵션(selectOpt)을 읽지 못했습니다 — JSON 형식 오류" }) as { reason: string }).reason, /옵션 등록 불가 — .*JSON/);
+  assert.equal(plan({ options: null }).ok, false);
+  const over = plan({ picks: Array.from({ length: 201 }, (_, i) => (pk(`k${i}`, 15_000))) });
+  assert.match(over.ok ? "" : over.reason, /아이템 200개까지/);
+  assert.match((plan({ setAttributes: ["색상"] }) as { reason: string }).reason, /옵션 단계 2개\(컬러 · 사이즈\)/);
+  assert.match((plan({ setAttributes: ["색상", "색상"] }) as { reason: string }).reason, /두 단계에 겹칩니다/);
+  assert.match((plan({ setAttributes: ["색상", "수량"] }) as { reason: string }).reason, /수량은 옵션 이름으로 쓸 수 없습니다/);
+});
+
+test("🔴 옵션 등록 — 옵션 판매가가 공급사 최소 재판매가 미만이면 옵션 이름과 함께 거절", () => {
+  const r = plan({ resaleMinimum: 15_500 });
+  assert.equal(r.ok, false);
+  assert.match(r.ok ? "" : r.reason, /'네이비\/100\(120\)'\(00_01\) — 판매가 15,000원 < 공급사 최소 재판매가 15,500원/);
+  assert.doesNotMatch(r.ok ? "" : r.reason, /블랙\/95/, "16,000원 옵션은 통과");
+});
+
+test("🔴 옵션 등록 — 값 규격: 메타가 있는 이름은 그 규격(쉼표 여러 값 거절), 아이템 이름 150자 초과는 자르지 않고 거절", () => {
+  const comma: SupplyOptions = { sets: [{ name: "색상", values: ["블루,화이트", "핑크"] }], items: [
+    { key: "00", values: ["블루,화이트"], label: "블루,화이트", addPrice: 0, stock: 5, sellable: true, hidden: false },
+    { key: "01", values: ["핑크"], label: "핑크", addPrice: 0, stock: 5, sellable: true, hidden: false },
+  ] };
+  const r = plan({ options: comma, setAttributes: ["색상"], picks: [pk("00", 15_000, comma), pk("01", 15_000, comma)] });
+  assert.match(r.ok ? "" : r.reason, /\(00\) — 색상 "블루,화이트" — 값이 여러 개/);
+  const longName = "가".repeat(151);
+  const long: SupplyOptions = { sets: [{ name: "색상", values: [longName, "핑크"] }], items: [
+    { key: "00", values: [longName], label: longName, addPrice: 0, stock: 5, sellable: true, hidden: false },
+    { key: "01", values: ["핑크"], label: "핑크", addPrice: 0, stock: 5, sellable: true, hidden: false },
+  ] };
+  const l = plan({ options: long, setAttributes: ["색상"], picks: [pk("00", 15_000, long)] });
+  assert.match(l.ok ? "" : l.reason, /151자로 쿠팡 아이템 이름 한도 150자/);
+});
+
+test("🔴 옵션 등록 — 공통 구매옵션에서 옵션 단계에 매긴 이름을 뺀다(아이템마다 옵션 값으로 싣는다)", () => {
+  const given = new Map([["색상", "블루, 화이트"], ["수량", "2"], ["모델명/품번", "K-1"], ["소재", ""]]);
+  const withOptions = commonAttributeValues(given, META, new Set(["색상"]));
+  assert.deepEqual(withOptions, { values: [{ attributeTypeName: "수량", attributeValueName: "2개" }], problems: [] }, "색상은 옵션 값으로 — 공통의 '여러 값' 거절도 안 뜬다");
+  const single = commonAttributeValues(given, META, new Set());
+  assert.equal(single.problems.length, 1, "옵션 없이 올리면 색상 여러 값은 거절(옛 규칙 그대로)");
+});
+
+test("🔴 원가 장부 — 옵션 원가(기본 공급가 + 추가금)가 같으면 그 값, 다르면 가장 비싼 옵션 × 한 건 개수", () => {
+  const same = plan({ picks: [pk("00_01", 15_000)], perSale: 2 });
+  assert.ok(same.ok);
+  if (same.ok) assert.deepEqual([same.ledgerCost, same.costVaries], [10_000, false]);
+  const varies = plan({ perSale: 2 });
+  assert.ok(varies.ok);
+  if (varies.ok) assert.deepEqual([varies.ledgerCost, varies.costVaries], [11_000, true], "(5,000 + 500) × 2");
+  const unknown = plan({ baseCost: null });
+  assert.ok(unknown.ok && unknown.ledgerCost === null, "기본 원가 미확인이면 장부 값 없음(create 가 사유로 남긴다)");
+});
+
+test("🔴 옵션 등록 — 고를 때 본 조합 이름과 지금 도매꾹 이름이 다르면(공급사가 옵션을 바꿔 번호가 다른 옵션을 가리킴) 거절", () => {
+  const r = plan({ picks: [{ key: "00_01", label: "블루/100(120)", sellPrice: 15_000 }] });
+  assert.equal(r.ok, false);
+  assert.match(r.ok ? "" : r.reason, /고를 때는 '블루\/100\(120\)' 이었는데 지금 도매꾹에서는 '네이비\/100\(120\)'/);
 });

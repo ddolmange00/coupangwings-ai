@@ -61,6 +61,43 @@ function currentCost(listing: WatchListing, data: SupplyDetail, market: Market):
     : { ok: false, reason: `원가 미확인 — 도매꾹 상세에 ${market === "dome" ? "사입 단일가(priceDome)" : "위탁 공급가(priceSupply)"}가 없습니다(등록 때 기준가와 같은 옛 기준으로 비교)` };
 }
 
+/**
+ * 옵션 등록 상품(쿠팡 아이템 여러 개)의 옵션별 상태 — 등록 때 고른 옵션(listing.options)을 지금 도매꾹 옵션과 대조한다.
+ * 🔴 상품 전체 재고가 남아도 한 옵션이 품절이면 그 쿠팡 아이템 주문은 발주할 수 없다(위탁 사망 1번 원인과 같은 경로).
+ * - soldout: 재고 0 · 숨김 · 이 시장 판매 중지
+ * - changed: 키가 사라졌거나 같은 키의 이름이 바뀜(공급사가 옵션을 고쳐 번호가 다른 옵션을 가리킨다 — 발주 연결이 깨졌다)
+ * - priceUp: 옵션 추가금이 등록 때보다 오름(등록 때 추가금을 모르는 옛 기록은 비교하지 않는다)
+ * 옵션 원본을 못 읽으면 error — 판정하지 않는다(열린 경보를 닫지도 않는다).
+ */
+export function optionWatch(
+  linked: NonNullable<Listing["options"]>,
+  data: Pick<SupplyDetail, "options" | "optionsError">,
+): { soldout: string[]; changed: string[]; priceUp: string[]; error: string | null } {
+  if (data.optionsError) return { soldout: [], changed: [], priceUp: [], error: data.optionsError };
+  const byKey = new Map((data.options?.items ?? []).map((it) => [it.key, it]));
+  const soldout: string[] = [];
+  const changed: string[] = [];
+  const priceUp: string[] = [];
+  for (const o of linked) {
+    const now = byKey.get(o.key);
+    if (!now) {
+      changed.push(`${o.label}(${o.key}) — 도매꾹에서 사라짐`);
+      continue;
+    }
+    if (now.label !== o.label) {
+      changed.push(`${o.label}(${o.key}) → 지금 '${now.label}'`);
+      continue;
+    }
+    if (now.stock <= 0 || now.hidden || !now.sellable) {
+      soldout.push(`${o.label} — ${now.stock <= 0 ? "재고 0" : now.hidden ? "공급사가 숨김" : "이 시장 판매 중지"}`);
+    }
+    if (typeof o.addPrice === "number" && now.addPrice > o.addPrice) {
+      priceUp.push(`${o.label} 추가금 ${o.addPrice.toLocaleString("ko-KR")}원 → ${now.addPrice.toLocaleString("ko-KR")}원`);
+    }
+  }
+  return { soldout, changed, priceUp, error: null };
+}
+
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 function openWrite(): DatabaseSync {
@@ -116,6 +153,8 @@ export async function runListingWatch(options: WatchOptions = {}): Promise<Watch
     // 원가를 정하지 못해 매입가 인상을 판정하지 못한 상품 — 조회는 됐으므로 skipped 가 아니다
     let priceUnchecked = 0;
     const priceNotes: string[] = [];
+    // 옵션 원본을 못 읽어 옵션별 상태를 판정하지 못한 옵션 등록 상품
+    const optionNotes: string[] = [];
 
     const raise = (listing: WatchListing, kind: string, detail: string) => {
       if (openAlert.get(listing.dome_no, kind)) return;
@@ -185,6 +224,17 @@ export async function runListingWatch(options: WatchOptions = {}): Promise<Watch
             clear(listing, "price_up");
           }
         }
+        if (listing.options?.length) {
+          const o = optionWatch(listing.options, data);
+          if (o.error) {
+            if (optionNotes.length < 5) optionNotes.push(`${listing.dome_no}: ${o.error}`);
+          } else {
+            const judge = (kind: string, found: string[]) => (found.length ? raise(listing, kind, found.join(" · ")) : clear(listing, kind));
+            judge("option_soldout", o.soldout);
+            judge("option_changed", o.changed);
+            judge("option_price_up", o.priceUp);
+          }
+        }
       }
 
       if (throttleMs > 0 && index < listings.length - 1) await delay(throttleMs);
@@ -199,6 +249,7 @@ export async function runListingWatch(options: WatchOptions = {}): Promise<Watch
         [
           skipNotes.length ? `조회하지 못한 상품 ${skipped}건 — ${skipNotes.join(" · ")}` : null,
           priceNotes.length ? `매입가 인상을 판정하지 못한 상품 ${priceUnchecked}건 — ${priceNotes.join(" · ")}` : null,
+          optionNotes.length ? `옵션별 상태를 판정하지 못한 옵션 상품 — ${optionNotes.join(" · ")}` : null,
         ]
           .filter((x): x is string => x != null)
           .join(" / ") || undefined,

@@ -311,5 +311,11 @@ export async function GET(req: NextRequest) {
     selectedImages,
     detailHtml: html,
     blockers,
+    /**
+     * 매입처 옵션(lib/domeggook.ts parseSupplyOptions) — 조합 1개 이하면 null. 옵션 등록(create body.options)의 재료.
+     * 못 읽었으면 optionsError 에 사유 — 등록 차단 사유(blockers)는 아니다(옵션 없이 한 아이템으로는 올릴 수 있다), create 가 옵션 등록만 막는다.
+     */
+    options: detail.data.options,
+    optionsError: detail.data.optionsError,
   });
 }

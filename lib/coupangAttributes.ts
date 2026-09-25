@@ -8,6 +8,8 @@
  *    수량 "5"(단위 없음)로 보낸 등록이 "유효하지 않은 구매 옵션 값 혹은 단위가 존재합니다." 로 거절됐다.
  */
 
+import type { SupplyOptions } from "./domeggook.ts";
+
 export interface AttributeMeta {
   attributeTypeName: string;
   dataType?: string;
@@ -51,7 +53,7 @@ export function normalizeAttributeValue(raw: string, meta: AttributeMeta): { ok:
   if (/[,，]/.test(value)) {
     return {
       ok: false,
-      reason: `${name} "${value}" — 값이 여러 개입니다. 한 상품에는 ${name} 하나만 넣습니다(여러 ${name}은 옵션 상품으로 따로 올려야 하는데 이 앱은 아직 단일 상품만 올립니다)`,
+      reason: `${name} "${value}" — 값이 여러 개입니다. 한 아이템에는 ${name} 하나만 넣습니다(여러 ${name}은 옵션 등록 — 옵션마다 아이템 하나로 올립니다)`,
     };
   }
   return { ok: true, value };
@@ -68,4 +70,172 @@ export function unitsPerSale(attributes: readonly { attributeTypeName: string; a
   if (!m) return null;
   const n = Number(m[1]);
   return n >= 1 ? n : null;
+}
+
+type AttributeValue = { attributeTypeName: string; attributeValueName: string };
+
+/** 모델명은 attributes 입력이 아니라 사양(specIn.modelNo)으로 따로 싣는다 — create 가 맨 앞에 붙인다 */
+const MODEL_ATTRIBUTE = "모델명/품번";
+
+/**
+ * 공통 구매옵션(모든 아이템에 같은 값) — 화면이 보낸 값을 규격대로 맞춘다(create 가 쓰던 반복문을 뺀 것).
+ * 🔴 옵션 등록이면 setAttributes 가 가리키는 이름은 뺀다(아이템마다 옵션 값으로 싣는다). 모델명/품번·빈 값도 뺀다.
+ */
+export function commonAttributeValues(
+  given: ReadonlyMap<string, string>,
+  metaByName: ReadonlyMap<string, Partial<AttributeMeta>>,
+  optionSetNames: ReadonlySet<string>,
+): { values: AttributeValue[]; problems: string[] } {
+  const values: AttributeValue[] = [];
+  const problems: string[] = [];
+  for (const [name, raw] of given) {
+    if (name === MODEL_ATTRIBUTE || !raw || optionSetNames.has(name)) continue;
+    const m = metaByName.get(name);
+    const norm = m ? normalizeAttributeValue(raw, { ...m, attributeTypeName: name }) : { ok: true as const, value: raw };
+    if (norm.ok) values.push({ attributeTypeName: name, attributeValueName: norm.value });
+    else problems.push(norm.reason);
+  }
+  return { values, problems };
+}
+
+/** 쿠팡 상품 생성 API 문서 — items 최대 200개 · itemName 최대 150자(아이템마다 중복 불가) */
+export const MAX_OPTION_ITEMS = 200;
+export const MAX_ITEM_NAME = 150;
+const MAX_BUY_COUNT = 999;
+
+/** 옵션 한 개 = 쿠팡 아이템 한 개. 공통 필드(이미지·상세·고시·인증 …)는 create 가 붙인다 */
+export interface OptionItemPlan {
+  key: string;
+  label: string;
+  /** 쿠팡 itemName = 도매꾹 조합 이름(자르지 않는다 — 150자를 넘으면 거절) */
+  itemName: string;
+  salePrice: number;
+  /** min(⌊옵션 재고 ÷ 한 건 개수⌋, 999) */
+  maximumBuyCount: number;
+  /** 이 아이템에만 붙는 구매옵션 — 옵션 단계 순서대로 { setAttributes[i]: values[i] }(규격 맞춘 값) */
+  attributes: AttributeValue[];
+  /** 등록 시점 옵션 추가금 — 감시(lib/watch.ts)가 옵션 추가금 인상을 잰다 */
+  addPrice: number;
+}
+
+/**
+ * 🔴 옵션 등록(쿠팡 한 상품 = 아이템 여러 개)의 조립·검증 — create 가 쿠팡에 보내기 전에 부른다(순수 함수 · 시험 대상).
+ * 화면이 보낸 것은 "고른 키와 그 판매가"뿐이다 — 키·재고·판매 가능·숨김은 create 가 지금 읽은 도매꾹 상세(options)로 본다.
+ * 거절 사유는 모두 모아 한 번에 돌려준다(옵션 이름·키와 함께).
+ *
+ * 원가 장부(ledgerCost)는 상품 단위 한 값이다: 고른 옵션 원가(기본 공급가 + 추가금)가 모두 같으면 그 값 × 한 건 개수,
+ * 다르면 **가장 비싼 옵션 원가** × 한 건 개수(costVaries = true — 가격 하한 경보가 싼 옵션 기준으로 느슨해지지 않게). 기본 원가 미확인이면 null.
+ */
+export function buildOptionItems(input: {
+  options: SupplyOptions | null;
+  optionsError: string | null;
+  /** label = 화면이 고를 때 본 조합 이름 — 그 사이 공급사가 옵션을 바꿔 키 번호가 다른 옵션을 가리키면 거절한다 */
+  picks: readonly { key: string; label: string; sellPrice: number }[];
+  setAttributes: readonly string[];
+  metaByName: ReadonlyMap<string, Partial<AttributeMeta>>;
+  /** 판매 한 건 개수(공통 구매옵션 수량 — unitsPerSale) */
+  perSale: number;
+  /** 공급사 최소 재판매가(미설정 null) */
+  resaleMinimum: number | null;
+  /** 기본 공급가(lib/margin.ts purchaseCost). 원가 미확인이면 null */
+  baseCost: number | null;
+}):
+  | { ok: true; items: OptionItemPlan[]; ledgerCost: number | null; costVaries: boolean }
+  | { ok: false; reason: string } {
+  const { options, picks, setAttributes, perSale } = input;
+  if (input.optionsError) return { ok: false, reason: `옵션 등록 불가 — ${input.optionsError}` };
+  if (!options) return { ok: false, reason: "매입처 상품에 옵션(조합 2개 이상)이 없습니다 — 옵션 없이 한 아이템으로 등록하십시오" };
+  if (picks.length === 0) return { ok: false, reason: "올릴 옵션을 하나 이상 고르십시오" };
+  if (picks.length > MAX_OPTION_ITEMS) {
+    return { ok: false, reason: `옵션 ${picks.length}개 — 쿠팡은 한 상품에 아이템 ${MAX_OPTION_ITEMS}개까지 받습니다` };
+  }
+  const setNames = options.sets.map((s) => s.name);
+  if (setAttributes.length !== options.sets.length) {
+    return {
+      ok: false,
+      reason: `옵션 단계 ${options.sets.length}개(${setNames.join(" · ")})마다 쿠팡 구매옵션 이름이 하나씩 필요합니다 — 받은 것 ${setAttributes.length}개(${setAttributes.join(" · ")})`,
+    };
+  }
+  const attrNames = setAttributes.map((n) => n.trim());
+  const nameProblems: string[] = [];
+  for (const [i, n] of attrNames.entries()) {
+    if (!n) nameProblems.push(`${setNames[i]} 단계의 쿠팡 구매옵션 이름이 비었습니다`);
+    else if (n === MODEL_ATTRIBUTE) nameProblems.push(`${MODEL_ATTRIBUTE}은 옵션 이름으로 쓸 수 없습니다(모델명은 따로 싣습니다)`);
+    // 수량을 옵션마다 달리하면 한 건 개수(원가 = 단가 × 개수 · unitCount)가 옵션마다 달라진다 — 그 원가는 아직 셀 수 없다
+    else if (n === "수량") nameProblems.push("수량은 옵션 이름으로 쓸 수 없습니다 — 옵션마다 한 건 개수가 달라지면 원가를 셀 수 없습니다(수량은 공통 구매옵션으로 넣으십시오)");
+    else if (attrNames.indexOf(n) !== i) nameProblems.push(`쿠팡 구매옵션 이름 '${n}'이 두 단계에 겹칩니다`);
+  }
+  if (nameProblems.length > 0) return { ok: false, reason: `옵션 이름 오류 — ${nameProblems.join(" / ")}` };
+
+  const byKey = new Map(options.items.map((it) => [it.key, it]));
+  const problems: string[] = [];
+  const items: OptionItemPlan[] = [];
+  const costs: number[] = [];
+  const seenKeys = new Set<string>();
+  const seenNames = new Set<string>();
+  const seenValues = new Set<string>();
+  for (const pick of picks) {
+    if (seenKeys.has(pick.key)) {
+      problems.push(`옵션 키 ${pick.key} 를 두 번 골랐습니다`);
+      continue;
+    }
+    seenKeys.add(pick.key);
+    const opt = byKey.get(pick.key);
+    if (!opt) {
+      problems.push(`옵션 키 ${pick.key} — 지금 도매꾹 상세에 없는 옵션입니다`);
+      continue;
+    }
+    const who = `옵션 '${opt.label}'(${opt.key})`;
+    if (pick.label !== opt.label) {
+      problems.push(`옵션 키 ${pick.key} — 고를 때는 '${pick.label}' 이었는데 지금 도매꾹에서는 '${opt.label}' 입니다(공급사가 옵션을 바꿨습니다 — 등록 정보를 다시 불러오십시오)`);
+      continue;
+    }
+    if (!opt.sellable) problems.push(`${who} — 이 시장에서 팔지 않는 옵션입니다`);
+    if (opt.hidden) problems.push(`${who} — 공급사가 숨긴 옵션입니다`);
+    if (opt.stock < perSale) problems.push(`${who} — 재고 ${opt.stock}개 < 한 건에 보내는 수량 ${perSale}개`);
+    if (!Number.isInteger(pick.sellPrice) || pick.sellPrice < 1 || pick.sellPrice > 100_000_000) {
+      problems.push(`${who} — 판매가 ${pick.sellPrice} 는 1~100,000,000 원 정수여야 합니다`);
+    } else if (input.resaleMinimum != null && pick.sellPrice < input.resaleMinimum) {
+      problems.push(`${who} — 판매가 ${pick.sellPrice.toLocaleString("ko-KR")}원 < 공급사 최소 재판매가 ${input.resaleMinimum.toLocaleString("ko-KR")}원(공급사 규정 위반)`);
+    }
+    if (opt.label.length > MAX_ITEM_NAME) problems.push(`${who} — 이름이 ${opt.label.length}자로 쿠팡 아이템 이름 한도 ${MAX_ITEM_NAME}자를 넘습니다`);
+    if (seenNames.has(opt.label)) problems.push(`${who} — 같은 이름의 옵션이 이미 있습니다(쿠팡 아이템 이름은 겹칠 수 없습니다)`);
+    seenNames.add(opt.label);
+    if (input.baseCost != null) {
+      const cost = input.baseCost + opt.addPrice;
+      if (cost <= 0) problems.push(`${who} — 원가(기본 ${input.baseCost.toLocaleString("ko-KR")}원 + 추가금 ${opt.addPrice.toLocaleString("ko-KR")}원)가 0원 이하입니다`);
+      costs.push(cost);
+    }
+    const attributes: AttributeValue[] = [];
+    for (const [i, name] of attrNames.entries()) {
+      const m = input.metaByName.get(name);
+      // 메타에 있는 이름이면 그 규격(단위·고르는 값), 없으면 자유 옵션 이름이라 값 그대로 — 쉼표(값 여러 개) 규칙만 적용된다
+      const norm = normalizeAttributeValue(opt.values[i], { ...(m ?? {}), attributeTypeName: name });
+      if (norm.ok) attributes.push({ attributeTypeName: name, attributeValueName: norm.value });
+      else problems.push(`${who} — ${norm.reason}`);
+    }
+    // 쿠팡: 노출 구매옵션 값이 모두 겹치는 아이템은 등록 불가 — 규격 맞추기로 두 값이 같아질 수 있다("5" · "5개")
+    if (attributes.length === attrNames.length) {
+      const tuple = JSON.stringify(attributes.map((a) => a.attributeValueName));
+      if (seenValues.has(tuple)) problems.push(`${who} — 옵션 값(${attributes.map((a) => a.attributeValueName).join(" / ")})이 다른 옵션과 모두 같습니다`);
+      seenValues.add(tuple);
+    }
+    items.push({
+      key: opt.key,
+      label: opt.label,
+      itemName: opt.label,
+      salePrice: pick.sellPrice,
+      maximumBuyCount: Math.min(Math.floor(opt.stock / perSale), MAX_BUY_COUNT),
+      attributes,
+      addPrice: opt.addPrice,
+    });
+  }
+  if (problems.length > 0) return { ok: false, reason: `옵션 등록 불가 — ${problems.join(" / ")}` };
+  const unitCost = costs.length > 0 ? Math.max(...costs) : null;
+  return {
+    ok: true,
+    items,
+    ledgerCost: unitCost == null ? null : unitCost * perSale,
+    costVaries: costs.some((c) => c !== costs[0]),
+  };
 }

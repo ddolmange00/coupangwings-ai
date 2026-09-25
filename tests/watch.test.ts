@@ -236,3 +236,27 @@ test("🔴 매입가 인상은 원가 단일 기준(purchaseCost)으로 잰다 �
     fs.rmSync(temporary, { recursive: true, force: true });
   }
 });
+
+test("🔴 옵션 등록 상품 — 옵션별 품절·숨김·판매 중지·사라짐·이름 바뀜·추가금 인상을 가른다(상품 전체 재고가 남아도)", async () => {
+  const { optionWatch } = await import(`../lib/watch.ts?test=${Date.now()}-options`);
+  const linked = [
+    { key: "00", label: "블루", itemName: "블루", addPrice: 0 },
+    { key: "01", label: "화이트", itemName: "화이트", addPrice: 0 },
+    { key: "02", label: "핑크", itemName: "핑크", addPrice: 0 },
+    { key: "03", label: "그린", itemName: "그린" },
+    { key: "04", label: "네이비", itemName: "네이비", addPrice: 0 },
+  ];
+  const item = (key: string, label: string, over: Record<string, unknown> = {}) => ({ key, values: [label], label, addPrice: 0, stock: 100, sellable: true, hidden: false, ...over });
+  const r = optionWatch(linked, {
+    optionsError: null,
+    options: {
+      sets: [{ name: "색상", values: [] }],
+      items: [item("00", "블루", { stock: 0 }), item("01", "화이트", { hidden: true }), item("02", "퍼플"), item("03", "그린", { addPrice: 500 }), item("04", "네이비", { addPrice: 300 })],
+    },
+  });
+  assert.deepEqual(r.soldout, ["블루 — 재고 0", "화이트 — 공급사가 숨김"]);
+  assert.deepEqual(r.changed, ["핑크(02) → 지금 '퍼플'"]);
+  assert.deepEqual(r.priceUp, ["네이비 추가금 0원 → 300원"], "등록 때 추가금을 모르는 옛 기록(그린)은 비교하지 않는다");
+  assert.equal(optionWatch(linked, { optionsError: "JSON 형식 오류", options: null }).error, "JSON 형식 오류", "못 읽으면 판정하지 않는다");
+  assert.deepEqual(optionWatch(linked, { optionsError: null, options: null }).changed.length, 5, "옵션이 통째로 사라지면 전부 변경");
+});

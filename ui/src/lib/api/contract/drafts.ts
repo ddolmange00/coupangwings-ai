@@ -320,6 +320,37 @@ export interface RegisterPrepare {
   sale: { basis: SaleBasisKind; basisLabel: string; minMarginPrice: number | null; minMarginRate: number; resaleMinimum: number | null; judgement: SaleJudgement; reason: string };
   /** 서버가 본 등록 불가 사유(재고·이미지 사용권·모델명·카테고리·초안 부족 …) */
   blockers: string[];
+  /**
+   * 매입처 옵션(도매꾹 selectOpt — lib/domeggook.ts parseSupplyOptions). 옵션이 없는(조합 1개 이하) 상품은 null.
+   * 🔴 옵션 상품은 쿠팡 한 상품에 아이템 여러 개로 올린다(쿠팡 최대 200개) — 구매자가 상품 페이지에서 고른다.
+   */
+  options: SupplyOptions | null;
+  /** 옵션 원본을 읽지 못한 사유 — 이때 옵션 등록은 막고(서버도 막는다) 사유를 보인다. 읽었거나 옵션이 없으면 null */
+  optionsError: string | null;
+}
+
+/** 매입처 옵션 조합 한 줄 — 도매꾹 selectOpt.data 한 칸 */
+export interface SupplyOptionItem {
+  /** 도매꾹 조합 키 — 단계별 두 자리 번호를 "_" 로 잇는다("00" · "00_01"). 발주·재고 감시가 이 키로 옵션을 찾는다 */
+  key: string;
+  /** 단계(sets) 순서대로 값 — ["네이비", "95(115)"] */
+  values: string[];
+  /** 도매꾹 조합 이름 — "네이비/95(115)". 쿠팡 아이템 이름(itemName)으로 쓴다(서로 겹치지 않는다) */
+  label: string;
+  /** 이 시장의 옵션 추가금(위탁 supPrice · 사입 domPrice). 옵션 원가 = 기본 공급가 + 추가금 */
+  addPrice: number;
+  /** 옵션 재고 */
+  stock: number;
+  /** 이 시장(위탁 sup · 사입 dom)에서 파는 옵션인가 */
+  sellable: boolean;
+  /** 공급사가 숨긴 옵션(hid=1) */
+  hidden: boolean;
+}
+
+export interface SupplyOptions {
+  /** 옵션 단계 — [{ name: "컬러", values: [...] }, { name: "사이즈", values: [...] }] */
+  sets: { name: string; values: string[] }[];
+  items: SupplyOptionItem[];
 }
 
 export type RegisterPrepareRes = Res<{ prepare: RegisterPrepare }>;
@@ -329,14 +360,14 @@ export type RegisterPrepareRes = Res<{ prepare: RegisterPrepare }>;
  * 판매 한 건 원가 = 단가(unitCost) × 수량(qty) + 셀러 부담 배송비(선불이면 한 건에 한 번). 식은 lib/margin.ts 하나(minMarginPrice·calcMargin).
  */
 export interface RegisterMarginReq {
-  unitCost: number;
   qty: number;
   shippingFee: number;
   shippingBearer: string;
   minMarginRate: number;
-  sellPrice: number;
+  /** 계산할 줄 — 옵션 없는 상품은 1줄, 옵션 상품은 옵션마다(단가 = 기본 공급가 + 옵션 추가금). 최대 200줄 */
+  lines: { unitCost: number; sellPrice: number }[];
 }
-export type RegisterMarginRes = Res<{
+export interface RegisterMarginLine {
   /** 단가 × 수량(배송비 제외) */
   goodsCost: number;
   /** 셀러가 부담하는 배송비(착불이면 0) */
@@ -346,7 +377,9 @@ export type RegisterMarginRes = Res<{
   margin: number;
   marginRate: number;
   breakEvenPrice: number;
-}>;
+}
+/** lines 는 요청 lines 와 같은 순서 */
+export type RegisterMarginRes = Res<{ lines: RegisterMarginLine[] }>;
 
 /** #35 POST /api/v2/register — 초안 경로만(수동 등록은 옛 화면) */
 export interface RegisterReq {
@@ -355,6 +388,13 @@ export interface RegisterReq {
   sellPrice: number;
   spec: Partial<Record<SpecKey, string>>;
   attributes: { attributeTypeName: string; attributeValueName: string }[];
+  /**
+   * 옵션 등록 — 없으면 아이템 1개(옛 방식). 있으면 고른 옵션마다 쿠팡 아이템 1개.
+   * items: 고른 조합 키·고를 때 본 조합 이름(label — 서버가 지금 옵션과 대조, 공급사가 옵션을 바꿔 키가 다른 옵션을 가리키면 거절)·판매가 · setAttributes: 옵션 단계(sets) 순서대로 쿠팡 구매옵션 이름(예: ["색상", "사이즈"]).
+   * 🔴 서버(create)가 도매꾹 상세를 다시 읽어 키·재고·판매 가능 여부를 확인한다 — 화면 값은 고른 것과 가격만 믿는다.
+   *    setAttributes 가 가리키는 구매옵션은 공통 attributes 에서 빼고 아이템마다 옵션 값으로 싣는다.
+   */
+  options?: { items: { key: string; label: string; sellPrice: number }[]; setAttributes: string[] };
   /** 인증 유형. "NOT_REQUIRED" = 인증대상 아님 */
   certificationType: string;
   noticeGroup: string;
@@ -372,6 +412,8 @@ export type RegisterRes = Res<
   | {
       created: true;
       sellerProductId: string | null;
+      /** 쿠팡에 올린 아이템(옵션) 수 — 옵션 없는 상품은 1 */
+      itemCount: number;
       requested: boolean;
       note: string;
       notes: string[];

@@ -1,4 +1,4 @@
-import type { RegisterPrepare, SpecKey } from "../api/contract/drafts";
+import type { RegisterPrepare, SpecKey, SupplyOptionItem } from "../api/contract/drafts";
 
 /**
  * S8 등록 게이트 — 화면에서 먼저 막는 체크(ui/README.md S8 "등록 게이트 체크"). 순수 함수(시험 대상).
@@ -18,7 +18,22 @@ export interface RegisterForm {
   spec: Partial<Record<SpecKey, string>>;
   attrs: Record<string, string>;
   requestApproval: boolean;
+  /** 옵션 등록 상태 — 매입처 옵션이 없거나(options null) 옵션 원본을 못 읽었으면(optionsError) null = 단일 상품 등록 */
+  options: OptionForm | null;
 }
+
+/** 쿠팡 한 상품에 올릴 옵션(아이템) — 고른 조합과 조합마다 판매가, 단계마다 쿠팡 구매옵션 이름 */
+export interface OptionForm {
+  /** 고른 조합 키(도매꾹 key) */
+  picked: string[];
+  /** 조합 키 → 판매가. 고르지 않은 조합도 값을 지킨다(다시 고르면 그 값 그대로) */
+  prices: Record<string, number>;
+  /** 옵션 단계(sets) 순서대로 쿠팡 구매옵션 이름 — RegisterReq.options.setAttributes */
+  setAttributes: string[];
+}
+
+/** 쿠팡 한 상품의 아이템 상한 */
+export const COUPANG_MAX_ITEMS = 200;
 
 export interface GateItem {
   id: string;
@@ -53,7 +68,7 @@ export function normalizeAttr(raw: string, a: MandatoryAttr): { ok: true; value:
     return { ok: true, value: `${amount}${unit}` };
   }
   if (/[,，]/.test(value)) {
-    return { ok: false, reason: `${a.name} "${value}" — 값이 여러 개입니다. 한 상품에는 ${a.name} 하나만(여러 ${a.name}은 옵션 상품으로 따로 올려야 하는데 이 앱은 아직 단일 상품만 올립니다)` };
+    return { ok: false, reason: `${a.name} "${value}" — 값이 여러 개입니다. 아이템 하나에는 ${a.name} 하나만(여러 ${a.name}은 매입처 옵션으로 아이템마다 올립니다)` };
   }
   return { ok: true, value };
 }
@@ -62,6 +77,7 @@ export function normalizeAttr(raw: string, a: MandatoryAttr): { ok: true; value:
 export function unitsPerSale(p: RegisterPrepare, f: RegisterForm): number | null {
   const a = p.meta?.mandatoryAttributes.find((x) => x.name === "수량");
   if (!a) return 1;
+  // 수량은 옵션 이름으로 못 쓴다(optionAttrNames) — 늘 공통 구매옵션 값이다
   const n = normalizeAttr(f.attrs[a.name] ?? "", a);
   if (!n.ok) return null;
   const m = /^(\d+)개$/.exec(n.value);
@@ -71,9 +87,71 @@ export function unitsPerSale(p: RegisterPrepare, f: RegisterForm): number | null
 /** 등록 재료로 폼 시작값 — 필수옵션은 라벨이 정확히 같은 사양 칸만 미리 채운다(추측하지 않는다) */
 const ATTR_PREFILL: Readonly<Record<string, SpecKey>> = { 모델명: "modelNo", "모델명/품번": "modelNo", 브랜드: "brand", 색상: "color", 재질: "material", 크기: "size", 무게: "weight" };
 
+/** 옵션 단계 이름의 동의어 — 카테고리 필수 구매옵션에 그 이름이 있을 때만 그 이름으로 바꾼다(없으면 단계 이름 그대로 = 자유 옵션) */
+const OPTION_SYNONYMS: Readonly<Record<string, readonly string[]>> = { 색상: ["컬러", "칼라", "색깔", "색", "color"], 사이즈: ["크기", "size"] };
+
+/** 옵션 단계가 맡을 수 있는 필수 구매옵션 이름(모델명/품번은 공통 값이라 뺀다) */
+/** 옵션 이름으로 못 쓰는 구매옵션 — 모델명은 따로 싣고, 수량을 옵션마다 달리하면 한 건 원가를 못 센다(서버 lib/coupangAttributes.ts buildOptionItems 와 같다) */
+const NOT_OPTION_NAMES = new Set(["모델명/품번", "수량"]);
+
+export function optionAttrNames(p: RegisterPrepare): string[] {
+  return (p.meta?.mandatoryAttributes ?? []).map((a) => a.name).filter((n) => !NOT_OPTION_NAMES.has(n));
+}
+
+/** 옵션 단계 이름 → 쿠팡 구매옵션 이름 기본값: 필수 구매옵션과 같으면 그 이름, 동의어면 메타 이름, 아니면 단계 이름 그대로 */
+export function coupangOptionName(step: string, metaNames: readonly string[]): string {
+  const name = step.trim();
+  if (metaNames.includes(name)) return name;
+  const lower = name.toLowerCase();
+  for (const [meta, words] of Object.entries(OPTION_SYNONYMS)) if (metaNames.includes(meta) && words.includes(lower)) return meta;
+  return name;
+}
+
+/** 옵션 단계가 채우는 필수 구매옵션 — 공통 입력 칸에서 빼고 서버가 아이템마다 옵션 값으로 싣는다 */
+export function optionCovered(p: RegisterPrepare, f: RegisterForm): Set<string> {
+  if (!f.options) return new Set();
+  const names = optionAttrNames(p);
+  return new Set(f.options.setAttributes.map((s) => s.trim()).filter((n) => names.includes(n)));
+}
+
+/** 이 조합을 고를 수 없는 이유(숨김·이 시장 불가·품절). 고를 수 있으면 null */
+/** @param perSale 한 건에 보내는 개수 — 옵션 재고가 이보다 적으면 한 건도 못 보낸다(서버 buildOptionItems 와 같다) */
+export function optionBlockReason(p: RegisterPrepare, it: SupplyOptionItem, perSale = 1): string | null {
+  const why: string[] = [];
+  if (it.hidden) why.push("공급사 숨김");
+  if (!it.sellable) why.push(`${p.market === "supply" ? "도매매 위탁" : "도매꾹 사입"}에서 팔지 않음`);
+  if (!(it.stock > 0)) why.push("품절(재고 0)");
+  else if (it.stock < perSale) why.push(`재고 ${it.stock}개 < 한 건 수량 ${perSale}개`);
+  return why.length ? why.join(" · ") : null;
+}
+
+/** 조합 이름 목록 — 길면 앞 5개 + "외 N개" */
+const labelList = (labels: readonly string[]) => (labels.length > 5 ? `${labels.slice(0, 5).join(", ")} 외 ${labels.length - 5}개` : labels.join(", "));
+
+/**
+ * 마진 재계산 줄(POST /api/v2/register/margin lines) — 단가 = 공급가 + 옵션 추가금. keys 는 줄마다 조합 키(단일 상품은 "").
+ * 옵션 상품은 고를 수 있거나 고른 조합 전부(200줄 넘으면 고른 것만). 원가 미확인·수량 미상·판매가 없음이면 null.
+ */
+export function marginLines(p: RegisterPrepare, f: RegisterForm, qty: number | null): { keys: string[]; lines: { unitCost: number; sellPrice: number }[] } | null {
+  const cost = p.source.costPrice;
+  if (!(cost > 0) || qty === null) return null;
+  if (!f.options || !p.options) return f.sellPrice > 0 ? { keys: [""], lines: [{ unitCost: cost, sellPrice: f.sellPrice }] } : null;
+  const o = f.options;
+  let items = p.options.items.filter((it) => optionBlockReason(p, it) === null || o.picked.includes(it.key));
+  if (items.length > COUPANG_MAX_ITEMS) items = items.filter((it) => o.picked.includes(it.key));
+  const priced = items.filter((it) => (o.prices[it.key] ?? 0) > 0);
+  if (priced.length === 0 || priced.length > COUPANG_MAX_ITEMS) return null;
+  return { keys: priced.map((it) => it.key), lines: priced.map((it) => ({ unitCost: cost + it.addPrice, sellPrice: o.prices[it.key]! })) };
+}
+
 export function formFromPrepare(p: RegisterPrepare): RegisterForm {
+  const opts = p.options && p.optionsError === null ? p.options : null;
+  const metaNames = optionAttrNames(p);
+  const setAttributes = opts ? opts.sets.map((s) => coupangOptionName(s.name, metaNames)) : [];
   const attrs: Record<string, string> = {};
   for (const a of p.meta?.mandatoryAttributes ?? []) {
+    // 옵션 단계가 채우는 구매옵션(예: 색상)은 공통 값을 미리 채우지 않는다 — 아이템마다 옵션 값이 들어간다
+    if (a.name !== "모델명/품번" && setAttributes.includes(a.name)) continue;
     const key = ATTR_PREFILL[a.name];
     const v = key ? p.spec[key] : undefined;
     if (v && v.trim()) attrs[a.name] = v.trim();
@@ -88,19 +166,128 @@ export function formFromPrepare(p: RegisterPrepare): RegisterForm {
     spec: { ...p.spec },
     attrs,
     requestApproval: false,
+    // 기본 선택 = 팔 수 있는 조합 전부(이 시장 판매 · 숨김 아님 · 재고 있음) · 판매가 = 초안 권장가 + 옵션 추가금
+    //    (시작 수량은 늘 1개라 추가금 그대로 — 수량을 바꾼 뒤 [판매가 일괄 적용]은 추가금 × 수량을 더한다)
+    options: opts
+      ? {
+          picked: opts.items.filter((it) => optionBlockReason(p, it) === null).map((it) => it.key),
+          prices: Object.fromEntries(opts.items.map((it) => [it.key, p.sellPrice + it.addPrice])),
+          setAttributes,
+        }
+      : null,
   };
+}
+
+/** 옵션 게이트 — 옵션 원본 실패(경고) · 고른 조합 · 쿠팡 이름·값 규격 · 옵션 판매가. 옵션 없는 상품은 빈 목록 */
+function optionGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
+  if (p.optionsError !== null) {
+    return [
+      {
+        id: "options",
+        label: "옵션",
+        ok: true,
+        warn: true,
+        why: `매입처 옵션을 읽지 못했습니다(${p.optionsError}) — 옵션 등록은 못 하고 단일 상품으로만 올라갑니다. 매입처에 색·사이즈 옵션이 여러 개면 그중 하나만 오르니 도매꾹에서 옵션을 확인하십시오`,
+      },
+    ];
+  }
+  const o = p.options;
+  const of = f.options;
+  if (!o || !of) return [];
+  const mandatory = p.meta?.mandatoryAttributes ?? [];
+  const picked = o.items.filter((it) => of.picked.includes(it.key));
+  const unknown = of.picked.filter((k) => !o.items.some((it) => it.key === k));
+  const perSale = unitsPerSale(p, f) ?? 1;
+  const blocked = picked.flatMap((it) => {
+    const r = optionBlockReason(p, it, perSale);
+    return r ? [`${it.label}(${r})`] : [];
+  });
+  const excluded = o.items.filter((it) => optionBlockReason(p, it) !== null).length;
+  const selection: GateItem = {
+    id: "options",
+    label: "옵션 선택",
+    ok: picked.length > 0 && picked.length <= COUPANG_MAX_ITEMS && unknown.length === 0 && blocked.length === 0,
+    why:
+      picked.length === 0
+        ? "고른 옵션이 없습니다 — 쿠팡에 올릴 옵션을 하나 이상 고르십시오"
+        : picked.length > COUPANG_MAX_ITEMS
+          ? `옵션 ${picked.length}개 — 쿠팡은 한 상품에 아이템 ${COUPANG_MAX_ITEMS}개까지입니다`
+          : unknown.length
+            ? `매입처에 없는 옵션 키(${unknown.join(", ")}) — 등록 정보를 다시 불러오십시오`
+            : blocked.length
+              ? `팔 수 없는 옵션을 골랐습니다 — ${labelList(blocked)}`
+              : `옵션 ${picked.length}개를 쿠팡 아이템 ${picked.length}개로 올립니다(매입처 ${o.items.length}개${excluded ? ` · 품절·숨김·이 시장 불가 ${excluded}개 제외` : ""})`,
+  };
+
+  const names = of.setAttributes.map((s) => s.trim());
+  const empty = o.sets.filter((_, i) => !names[i]).map((s) => s.name);
+  const dup = names.find((n, i) => n && names.indexOf(n) !== i) ?? null;
+  const reserved = names.filter((n) => n && NOT_OPTION_NAMES.has(n));
+  const badValues = [
+    ...new Set(
+      names.flatMap((n, i) => {
+        const a = mandatory.find((x) => x.name === n && x.name !== "모델명/품번");
+        if (!a) return [];
+        return picked.flatMap((it) => {
+          const r = normalizeAttr(it.values[i] ?? "", a);
+          return r.ok ? [] : [`${it.label}: ${r.reason}`];
+        });
+      }),
+    ),
+  ];
+  const metaNames = optionAttrNames(p);
+  const naming: GateItem = {
+    id: "optionAttrs",
+    label: "옵션 이름·값",
+    ok: empty.length === 0 && dup === null && reserved.length === 0 && badValues.length === 0,
+    why: empty.length
+      ? `쿠팡 구매옵션 이름이 비었습니다 — 단계 ${empty.join(", ")}`
+      : reserved.length
+        ? `'${reserved.join("', '")}'은 옵션 이름으로 쓸 수 없습니다 — 모델명은 따로 싣고, 수량은 공통 구매옵션으로 넣으십시오(옵션마다 개수가 다르면 원가를 셀 수 없습니다)`
+      : dup !== null
+        ? `같은 쿠팡 이름 '${dup}'을 두 단계에 썼습니다 — 단계마다 다른 이름을 고르십시오`
+        : badValues.length
+          ? `쿠팡 규격에 안 맞는 옵션 값 — ${badValues.slice(0, 3).join(" / ")}${badValues.length > 3 ? ` 외 ${badValues.length - 3}건` : ""}`
+          : o.sets.map((s, i) => `${s.name} → ${names[i]}${metaNames.includes(names[i] ?? "") ? "" : "(자유 옵션)"}`).join(" · "),
+  };
+
+  const resale = p.sale.resaleMinimum;
+  const noPrice = picked.filter((it) => {
+    const v = of.prices[it.key];
+    return !(v !== undefined && Number.isInteger(v) && v > 0);
+  });
+  const underResale = resale === null ? [] : picked.filter((it) => (of.prices[it.key] ?? 0) > 0 && of.prices[it.key]! < resale);
+  const prices = picked.map((it) => of.prices[it.key] ?? 0).filter((v) => v > 0);
+  const pricing: GateItem = {
+    id: "optionPrices",
+    label: "옵션 판매가",
+    ok: picked.length > 0 && noPrice.length === 0 && underResale.length === 0,
+    why: noPrice.length
+      ? `판매가를 정하십시오 — ${labelList(noPrice.map((it) => it.label))}`
+      : underResale.length && resale !== null
+        ? `공급사 최소 재판매가 ${resale.toLocaleString("ko-KR")}원 미만 — 등록이 거절됩니다: ${labelList(underResale.map((it) => it.label))}`
+        : prices.length
+          ? `${Math.min(...prices).toLocaleString("ko-KR")}원 ~ ${Math.max(...prices).toLocaleString("ko-KR")}원`
+          : "고른 옵션이 없습니다",
+  };
+  return [selection, naming, pricing];
 }
 
 export function registerGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
   const mandatory = p.meta?.mandatoryAttributes ?? [];
-  const missingAttrs = mandatory.filter((a) => (a.name === "모델명/품번" ? !filled(f.spec.modelNo) : !filled(f.attrs[a.name]))).map((a) => a.name);
+  // 옵션 단계가 채우는 구매옵션은 공통 값이 없어도 된다(아이템마다 옵션 값 — 값 규격은 옵션 게이트가 본다)
+  const covered = optionCovered(p, f);
+  const missingAttrs = mandatory
+    .filter((a) => !covered.has(a.name) && (a.name === "모델명/품번" ? !filled(f.spec.modelNo) : !filled(f.attrs[a.name])))
+    .map((a) => a.name);
   const badAttrs = mandatory
-    .filter((a) => a.name !== "모델명/품번" && filled(f.attrs[a.name]))
+    .filter((a) => a.name !== "모델명/품번" && !covered.has(a.name) && filled(f.attrs[a.name]))
     .map((a) => normalizeAttr(f.attrs[a.name]!, a))
     .flatMap((n) => (n.ok ? [] : [n.reason]));
   const sentAttrs = mandatory
     .filter((a) => a.name !== "모델명/품번")
     .map((a) => {
+      if (covered.has(a.name)) return `${a.name} = 옵션마다`;
       const n = normalizeAttr(f.attrs[a.name] ?? "", a);
       return n.ok ? `${a.name} ${n.value}` : null;
     })
@@ -121,7 +308,7 @@ export function registerGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
     },
     {
       id: "sellPrice",
-      label: "판매가",
+      label: f.options ? "기본 판매가" : "판매가",
       ok: Number.isInteger(f.sellPrice) && f.sellPrice > 0 && !underResale,
       why: !(f.sellPrice > 0)
         ? "판매가를 정하십시오"
@@ -174,6 +361,7 @@ export function registerGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
     { id: "madeIn", label: "원산지", ok: filled(madeIn) && !PLACEHOLDER.test(madeIn), why: !filled(madeIn) ? "원산지 표기 책임은 판매자에게 있습니다 — 반드시 입력" : PLACEHOLDER.test(madeIn) ? "'상세페이지 참조'류는 안 됩니다" : madeIn },
     { id: "inventory", label: "재고", ok: p.source.inventory > 0, why: `도매 재고 ${p.source.inventory.toLocaleString("ko-KR")}개${p.source.inventory > 0 ? "" : " — 품절 상품은 등록하지 않습니다"}` },
     { id: "images", label: "이미지 사용권", ok: p.source.imageReusable, why: p.source.imageReusable ? "공급사가 외부 마켓 사용 허용" : "공급사가 상세이미지 외부 사용을 허용하지 않았습니다 — 자체 이미지 필요" },
+    ...optionGate(p, f),
   ];
   return items;
 }

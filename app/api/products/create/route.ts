@@ -6,7 +6,7 @@ import { appendApprovalLog } from "@/lib/approvalsLog";
 import { WORKER_COOKIE, workerNameFromCookie } from "@/lib/worker";
 import { cookies } from "next/headers";
 import { writeCost } from "@/lib/costs";
-import { normalizeAttributeValue, unitsPerSale, type AttributeMeta } from "@/lib/coupangAttributes";
+import { buildOptionItems, commonAttributeValues, unitsPerSale, type AttributeMeta } from "@/lib/coupangAttributes";
 import { env } from "@/lib/env";
 import { purchaseCost } from "@/lib/margin";
 import { isBlocked, judge as legalJudge } from "@/lib/legalGate";
@@ -36,6 +36,12 @@ interface Body {
   noticeGroup: string;
   /** 🔴 true 면 승인요청까지 간다 = 실제 판매 노출. 기본 false(임시저장) */
   requestApproval?: boolean;
+  /**
+   * 옵션 등록 — 없으면 아이템 1개(옛 방식). 있으면 고른 옵션마다 쿠팡 아이템 1개(lib/coupangAttributes.ts buildOptionItems).
+   * 🔴 키·재고·판매 가능·숨김은 여기서 다시 읽은 도매꾹 상세로 본다 — 화면 값은 고른 키와 가격만 믿는다.
+   *    setAttributes = 옵션 단계(sets) 순서대로 쿠팡 구매옵션 이름. 그 이름은 공통 attributes 에서 빼고 아이템마다 옵션 값으로 싣는다.
+   */
+  options?: { items: { key: string; label: string; sellPrice: number }[]; setAttributes: string[] };
   /**
    * 검수를 거친 **초안 id**. 주면 상세페이지·사양·사진을 그 초안에서 가져온다.
    *
@@ -330,6 +336,22 @@ export async function POST(req: Request) {
 
   // 🔴 필수 구매옵션 서버 게이트 — 화면 게이트는 우회 가능하므로 여기서 최종 차단한다.
   //    비운 채 등록되면 MOTA_V2(노출제한) 상태가 되는데 셀러는 그 사실을 모른다.
+  // 옵션 등록 본문 모양 — v2 는 parseRegister 가 보지만 이 라우트를 직접 부르는 경로도 있다. 값의 옳고 그름은 아래 buildOptionItems
+  if (
+    b.options !== undefined &&
+    (!b.options ||
+      !Array.isArray(b.options.items) ||
+      !b.options.items.every((it) => it && typeof it.key === "string" && typeof it.label === "string" && typeof it.sellPrice === "number") ||
+      !Array.isArray(b.options.setAttributes) ||
+      !b.options.setAttributes.every((n) => typeof n === "string"))
+  ) {
+    return Response.json(
+      { error: "options 는 { items: { key 글자, sellPrice 숫자 }[], setAttributes: 글자[] } 여야 합니다", field: "options" },
+      { status: 400 },
+    );
+  }
+  // 옵션 단계에 매긴 쿠팡 구매옵션 이름 — 공통 값에서 빼고 아이템마다 옵션 값으로 싣는다
+  const optionSetNames = new Set((b.options?.setAttributes ?? []).map((n) => n.trim()).filter(Boolean));
   const mandatoryNames = (metaBody?.attributes ?? [])
     .filter((a) => a.required === "MANDATORY" && a.attributeTypeName)
     .map((a) => String(a.attributeTypeName));
@@ -338,9 +360,10 @@ export async function POST(req: Request) {
       .filter((a) => a?.attributeTypeName)
       .map((a) => [a.attributeTypeName, String(a.attributeValueName ?? "").trim()]),
   );
+  // 공통 값 또는 옵션 매핑(아이템마다 옵션 값) 중 하나로 채워졌으면 통과
   const missingMandatory = mandatoryNames.filter(
     (name) =>
-      !(name === "모델명/품번" ? specIn.modelNo?.trim() : givenAttrs.get(name)),
+      !(name === "모델명/품번" ? specIn.modelNo?.trim() : givenAttrs.get(name) || optionSetNames.has(name)),
   );
   if (missingMandatory.length > 0) {
     return Response.json(
@@ -358,15 +381,7 @@ export async function POST(req: Request) {
   const metaByName = new Map(
     (metaBody?.attributes ?? []).filter((a) => a.attributeTypeName).map((a) => [String(a.attributeTypeName), a]),
   );
-  const optionValues: { attributeTypeName: string; attributeValueName: string }[] = [];
-  const optionProblems: string[] = [];
-  for (const [name, raw] of givenAttrs) {
-    if (name === "모델명/품번" || !raw) continue;
-    const m = metaByName.get(name);
-    const norm = m ? normalizeAttributeValue(raw, { ...m, attributeTypeName: name }) : { ok: true as const, value: raw };
-    if (norm.ok) optionValues.push({ attributeTypeName: name, attributeValueName: norm.value });
-    else optionProblems.push(norm.reason);
-  }
+  const { values: optionValues, problems: optionProblems } = commonAttributeValues(givenAttrs, metaByName, optionSetNames);
   if (optionProblems.length > 0) {
     return Response.json({ error: `구매옵션 값 오류 — ${optionProblems.join(" / ")}`, field: "attributes" }, { status: 400 });
   }
@@ -383,6 +398,28 @@ export async function POST(req: Request) {
       { error: `도매 재고 ${detail.data.inventory}개 < 한 건에 보내는 수량 ${perSale}개 — 한 건도 보낼 수 없습니다`, field: "attributes" },
       { status: 400 },
     );
+  }
+
+  // 🔴 옵션 등록 — 지금 읽은 도매꾹 옵션으로 고른 키·재고·판매 가능·숨김·재판매가·아이템 이름·값 규격을 본다(lib/coupangAttributes.ts buildOptionItems)
+  let optionPlan: Extract<ReturnType<typeof buildOptionItems>, { ok: true }> | null = null;
+  if (b.options) {
+    const built = buildOptionItems({
+      options: detail.data.options,
+      optionsError: detail.data.optionsError,
+      picks: b.options.items,
+      setAttributes: b.options.setAttributes,
+      metaByName,
+      perSale,
+      resaleMinimum,
+      baseCost: costPrice,
+    });
+    if (!built.ok) return Response.json({ error: built.reason, field: "options" }, { status: 400 });
+    optionPlan = built;
+  } else if (detail.data.options) {
+    // 옛 화면·수동 경로 호환 — 막지 않고 한 아이템으로 올리되, 구매자가 옵션을 못 고른다는 사실을 숨기지 않는다
+    notes.push(`매입처 옵션 ${detail.data.options.items.length}개 중 하나만 올림 — 구매자가 옵션(${detail.data.options.sets.map((s) => s.name).join(" · ")})을 고를 수 없습니다. 옵션 등록은 새 등록 화면에서 옵션을 고르십시오`);
+  } else if (detail.data.optionsError) {
+    notes.push(`${detail.data.optionsError} — 옵션 상품인지 확인하지 못한 채 한 아이템으로 올림`);
   }
 
   // ── 🔴 등록 법무 검증 (SOURCING-REPORT §7 P2-6) ──────────────────────────
@@ -520,7 +557,60 @@ export async function POST(req: Request) {
     });
 
   // 필수 구매옵션 — 화면에서 받은 값을 규격대로 맞춘 것(optionValues)을 전부 싣는다. 비면 MOTA_V2(노출제한)가 된다.
+  //    옵션 등록이면 아이템마다 옵션 값(optionPlan.items[].attributes)을 뒤에 더 붙인다.
   const attributes = [{ attributeTypeName: "모델명/품번", attributeValueName: specIn.modelNo }, ...optionValues];
+
+  // 아이템 공통 필드 — 옵션 등록이어도 아이템마다 같다(대표이미지는 쿠팡 문서상 아이템마다 필수)
+  const sharedItem = {
+    maximumBuyForPerson: 0,
+    maximumBuyForPersonPeriod: 1,
+    outboundShippingTimeDay: 2,
+    // 단위가격(개당 가격) 표시용 구성 개수 — 구매옵션 수량과 같다(쿠팡 문서: 단일 단위면 1)
+    unitCount: perSale,
+    adultOnly: "EVERYONE",
+    taxType: "TAX",
+    parallelImported: "NOT_PARALLEL_IMPORTED",
+    overseasPurchased: "NOT_OVERSEAS_PURCHASED",
+    pccNeeded: false,
+    externalVendorSku: `DOMEGGOOK-${b.no}`,
+    emptyBarcode: true,
+    emptyBarcodeReason: "바코드 없음",
+    modelNo: specIn.modelNo,
+    certifications,
+    // 🔴 반드시 thumb.original — 리스트 썸네일(150px)은 최소요건 미달로 반려된다
+    images: [
+      { imageOrder: 0, imageType: "REPRESENTATION", vendorPath: detail.data.thumbOriginal },
+    ],
+    contents: [
+      { contentsType: "HTML", contentDetails: [{ content: html, detailType: "TEXT" }] },
+    ],
+    notices,
+  };
+  const items = optionPlan
+    ? optionPlan.items.map((o) => ({
+        // 아이템 이름 = 도매꾹 조합 이름(아이템마다 겹치지 않는다 — buildOptionItems 가 확인)
+        itemName: o.itemName,
+        originalPrice: o.salePrice,
+        salePrice: o.salePrice,
+        // 옵션 재고를 한 건 개수로 나눈 만큼만 팔 수 있다
+        maximumBuyCount: o.maximumBuyCount,
+        ...sharedItem,
+        // 아이템마다 다른 판매자 상품코드 — 도매꾹 조합 키를 붙인다(같은 코드를 여러 아이템에 쓰면 쿠팡 동작 미확인 · 주문에서 옵션을 바로 잇는다)
+        externalVendorSku: `DOMEGGOOK-${b.no}-${o.key}`,
+        attributes: [...attributes, ...o.attributes],
+      }))
+    : [
+        {
+          // 아이템 이름 = 보내는 구성 — 구매옵션 색상(값 하나로 맞춘 것), 없으면 개수. 사양의 색상 목록("블루, 화이트, …")은 한 아이템 이름이 아니다
+          itemName: optionValues.find((a) => a.attributeTypeName === "색상")?.attributeValueName ?? `${perSale}개`,
+          originalPrice: b.sellPrice,
+          salePrice: b.sellPrice,
+          // 한 건에 perSale 개를 보낸다 — 도매 재고를 그 개수로 나눈 만큼만 팔 수 있다
+          maximumBuyCount: Math.min(Math.floor(detail.data.inventory / perSale), 999),
+          ...sharedItem,
+          attributes,
+        },
+      ];
 
   // --- 페이로드 --------------------------------------------------------------
   const payload = {
@@ -550,40 +640,7 @@ export async function POST(req: Request) {
     outboundShippingPlaceCode: outbound.outboundShippingPlaceCode,
     vendorUserId,
     requested: Boolean(b.requestApproval),
-    items: [
-      {
-        // 아이템 이름 = 보내는 구성 — 구매옵션 색상(값 하나로 맞춘 것), 없으면 개수. 사양의 색상 목록("블루, 화이트, …")은 한 아이템 이름이 아니다
-        itemName: optionValues.find((a) => a.attributeTypeName === "색상")?.attributeValueName ?? `${perSale}개`,
-        originalPrice: b.sellPrice,
-        salePrice: b.sellPrice,
-        // 한 건에 perSale 개를 보낸다 — 도매 재고를 그 개수로 나눈 만큼만 팔 수 있다
-        maximumBuyCount: Math.min(Math.floor(detail.data.inventory / perSale), 999),
-        maximumBuyForPerson: 0,
-        maximumBuyForPersonPeriod: 1,
-        outboundShippingTimeDay: 2,
-        // 단위가격(개당 가격) 표시용 구성 개수 — 구매옵션 수량과 같다(쿠팡 문서: 단일 단위면 1)
-        unitCount: perSale,
-        adultOnly: "EVERYONE",
-        taxType: "TAX",
-        parallelImported: "NOT_PARALLEL_IMPORTED",
-        overseasPurchased: "NOT_OVERSEAS_PURCHASED",
-        pccNeeded: false,
-        externalVendorSku: `DOMEGGOOK-${b.no}`,
-        emptyBarcode: true,
-        emptyBarcodeReason: "바코드 없음",
-        modelNo: specIn.modelNo,
-        certifications,
-        // 🔴 반드시 thumb.original — 리스트 썸네일(150px)은 최소요건 미달로 반려된다
-        images: [
-          { imageOrder: 0, imageType: "REPRESENTATION", vendorPath: detail.data.thumbOriginal },
-        ],
-        contents: [
-          { contentsType: "HTML", contentDetails: [{ content: html, detailType: "TEXT" }] },
-        ],
-        attributes,
-        notices,
-      },
-    ],
+    items,
   };
 
   // 🔴 되돌리기 어려운 쿠팡 쓰기다 — 누가·무엇을·어떤 근거로 올렸는지 다른 쓰기 호출과 같은 장부에 남긴다.
@@ -593,7 +650,13 @@ export async function POST(req: Request) {
     action: "product-create",
     worker,
     target: String(b.no),
-    before: { market, title, sellPrice: b.sellPrice, costPrice, unitsPerSale: perSale, shippingFee, categoryCode: b.categoryCode, draftId: b.draftId ?? null, requestApproval: Boolean(b.requestApproval) },
+    before: {
+      market, title, sellPrice: b.sellPrice, costPrice, unitsPerSale: perSale, shippingFee, categoryCode: b.categoryCode, draftId: b.draftId ?? null, requestApproval: Boolean(b.requestApproval),
+      itemCount: items.length,
+      // 옵션 등록이면 고른 도매꾹 조합 키(아이템 순서) — 옵션 없이 올리면 null
+      // 옵션마다 실제로 보낸 값(키·이름·판매가) — before.sellPrice(기본 판매가)는 옵션 등록에서 쿠팡에 가지 않는다
+      optionItems: optionPlan ? optionPlan.items.map((o) => ({ key: o.key, label: o.label, salePrice: o.salePrice })) : null,
+    },
   } as const;
   appendApprovalLog({ ...logBase, at: new Date().toISOString(), result: "attempt" });
 
@@ -635,6 +698,8 @@ export async function POST(req: Request) {
         //    기준가를 잰 원가 기준도 함께 — 감시가 같은 기준(purchaseCost)으로 현재 원가를 잰다
         ...(costPrice != null ? { supplyPrice: costPrice, supplyPriceBasis: "purchaseCost" as const } : {}),
         shipFee: shippingFee,
+        // 옵션 등록이면 도매꾹 조합 키 ↔ 쿠팡 아이템 이름 연결(생성 응답에 vendorItemId 가 없어 itemName 으로 잇는다)
+        ...(optionPlan ? { options: optionPlan.items.map((o) => ({ key: o.key, label: o.label, itemName: o.itemName, addPrice: o.addPrice })) } : {}),
       });
     } catch (e) {
       // 등록은 성공했는데 장부만 실패한 경우 — 조용히 넘기지 않는다
@@ -647,8 +712,13 @@ export async function POST(req: Request) {
       try {
         // 마진 계산에 쓴 것과 같은 원가: 판매 한 건 원가 = 단가 × 보내는 개수(구매옵션 수량) + 셀러가 부담하는 배송비만
         // (착불이면 구매자 부담이라 0 — lib/margin.ts:68 과 같은 규칙). 배송은 한 건에 한 번이다.
+        // 🔴 장부는 상품 단위 한 값 — 옵션 등록이면 buildOptionItems 가 낸 값(옵션 원가가 다르면 가장 비싼 옵션 기준)
+        const ledgerCost = optionPlan?.ledgerCost ?? bought.cost * perSale;
+        if (optionPlan?.costVaries) {
+          costSaved = `옵션별 원가가 달라 가장 비싼 옵션 기준(한 건 ${ledgerCost.toLocaleString("ko-KR")}원)으로 원가 장부에 썼습니다 — 싼 옵션 주문의 실마진은 장부보다 큽니다`;
+        }
         writeCost(sellerProductId, {
-          cost: bought.cost * perSale,
+          cost: ledgerCost,
           shipping: detail.data.shippingBearer === "P" ? shippingFee : 0,
           name: title,
         });
@@ -664,6 +734,8 @@ export async function POST(req: Request) {
   return Response.json({
     ok: true,
     sellerProductId,
+    // 쿠팡에 보낸 아이템(옵션) 수 — 옵션 없이 올리면 1
+    itemCount: items.length,
     listingWarning: listingSaved,
     costWarning: costSaved,
     requested: Boolean(b.requestApproval),

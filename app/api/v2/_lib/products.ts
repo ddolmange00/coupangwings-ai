@@ -25,6 +25,10 @@ export const ALERT_LABEL: Readonly<Record<string, string>> = {
   price_down: "가격 인하",
   ship_change: "배송비 변경",
   gone: "상품 사라짐",
+  // 옵션 등록 상품의 옵션별 감시(lib/watch.ts optionWatch)
+  option_soldout: "옵션 품절",
+  option_changed: "옵션 변경",
+  option_price_up: "옵션 추가금 인상",
 };
 export const alertLabel = (kind: string) => ALERT_LABEL[kind] ?? kind;
 

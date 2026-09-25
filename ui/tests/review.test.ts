@@ -53,6 +53,8 @@ const prep: RegisterPrepare = {
   margin: null, sellPrice: 12000,
   sale: { basis: "same", basisLabel: "동일상품", minMarginPrice: 9000, minMarginRate: 0.1, resaleMinimum: null, judgement: "추천", reason: "동일상품가 12,000원 ≥ 최소마진가 9,000원" },
   blockers: [],
+  options: null,
+  optionsError: null,
 };
 
 test("등록 게이트 — 필수옵션은 라벨이 같은 사양만 미리 채우고(수량은 1개 구성), 빈 것은 막는다", () => {
@@ -106,4 +108,72 @@ test("등록 게이트 — 인증·원산지·카테고리 변경·재고", () =
   const resale = { ...prep, sale: { ...prep.sale, resaleMinimum: 11000 } };
   assert.deepEqual(failed({ ...f, sellPrice: 10900 }, resale), ["sellPrice"]);
   assert.deepEqual(failed({ ...f, sellPrice: 11000 }, resale), []);
+});
+
+// ── 옵션 등록 — 매입처 옵션을 쿠팡 한 상품의 아이템 여러 개로 ──
+import type { SupplyOptionItem } from "../src/lib/api/contract/drafts.ts";
+
+const opt = (key: string, values: string[], patch: Partial<SupplyOptionItem> = {}): SupplyOptionItem => ({ key, values, label: values.join("/"), addPrice: 0, stock: 10, sellable: true, hidden: false, ...patch });
+// 실측 44642098 모양 — 컬러 × 사이즈, 일부 품절·숨김·이 시장 불가 · 큰 사이즈 추가금
+const shirt: RegisterPrepare = {
+  ...prep,
+  spec: { ...prep.spec, color: "블랙" },
+  options: {
+    sets: [{ name: "컬러", values: ["블랙", "화이트"] }, { name: "사이즈", values: ["95", "100"] }],
+    items: [
+      opt("00_00", ["블랙", "95"]),
+      opt("00_01", ["블랙", "100"], { addPrice: 1000 }),
+      opt("01_00", ["화이트", "95"], { stock: 0 }),
+      opt("01_01", ["화이트", "100"], { hidden: true }),
+    ],
+  },
+};
+
+test("옵션 폼 — 팔 수 있는 조합만 기본 선택 · 판매가 = 권장가 + 추가금 · 컬러→색상, 메타에 없는 사이즈는 그대로", () => {
+  const f = formFromPrepare(shirt);
+  assert.deepEqual(f.options?.picked, ["00_00", "00_01"]);
+  assert.equal(f.options?.prices["00_01"], 13000);
+  assert.equal(f.options?.prices["01_00"], 12000, "고르지 않은 조합도 판매가를 가진다");
+  assert.deepEqual(f.options?.setAttributes, ["색상", "사이즈"]);
+  // 옵션이 채우는 색상은 공통 칸에서 빠지고 사양(color)으로 미리 채우지도 않는다
+  assert.equal(f.attrs["색상"], undefined);
+  assert.equal(canRegister(registerGate(shirt, f)), true);
+  assert.match(registerGate(shirt, f).find((i) => i.id === "attributes")?.why ?? "", /색상 = 옵션마다/);
+  // 메타에 사이즈가 있으면 크기 → 사이즈
+  const meta = { ...shirt.meta!, mandatoryAttributes: [...shirt.meta!.mandatoryAttributes, { name: "사이즈", hint: null, dataType: "STRING", basicUnit: null, usableUnits: [], inputValues: [] }] };
+  const sized = { ...shirt, meta, options: { ...shirt.options!, sets: [{ name: "컬러", values: [] }, { name: "크기", values: [] }] } };
+  assert.deepEqual(formFromPrepare(sized).options?.setAttributes, ["색상", "사이즈"]);
+  assert.equal(formFromPrepare(prep).options, null, "옵션 없는 상품은 지금 그대로");
+});
+
+test("옵션 게이트 — 품절·숨김 선택 거절 · 0개 · 같은 이름 두 단계 · 재판매가 미달 · 값 규격", () => {
+  const f = formFromPrepare(shirt);
+  const o = f.options!;
+  const gateOf = (id: string, form = f, p = shirt) => registerGate(p, form).find((i) => i.id === id);
+  const soldOut = gateOf("options", { ...f, options: { ...o, picked: ["00_00", "01_00", "01_01"] } });
+  assert.equal(soldOut?.ok, false);
+  assert.match(soldOut?.why ?? "", /화이트\/95\(품절/);
+  assert.match(soldOut?.why ?? "", /화이트\/100\(공급사 숨김/);
+  assert.match(gateOf("options", { ...f, options: { ...o, picked: [] } })?.why ?? "", /고른 옵션이 없습니다/);
+  const dup = gateOf("optionAttrs", { ...f, options: { ...o, setAttributes: ["색상", "색상"] } });
+  assert.equal(dup?.ok, false);
+  assert.match(dup?.why ?? "", /두 단계/);
+  const resale = { ...shirt, sale: { ...shirt.sale, resaleMinimum: 12500 } };
+  const low = gateOf("optionPrices", f, resale);
+  assert.equal(low?.ok, false);
+  assert.match(low?.why ?? "", /재판매가.*블랙\/95/);
+  // 수량은 옵션 이름으로 못 쓴다 — 옵션마다 한 건 개수가 달라지면 원가를 셀 수 없다(서버 buildOptionItems 와 같은 규칙)
+  const bad = gateOf("optionAttrs", { ...f, options: { ...o, setAttributes: ["수량", "사이즈"] } });
+  assert.equal(bad?.ok, false);
+  assert.match(bad?.why ?? "", /옵션 이름으로 쓸 수 없습니다/);
+});
+
+test("옵션 원본을 못 읽음 — 옵션 폼 없이 단일 등록 · 경고로 알린다", () => {
+  const broken = { ...shirt, options: null, optionsError: "selectOpt 파싱 실패" };
+  const f = formFromPrepare(broken);
+  assert.equal(f.options, null);
+  const g = registerGate(broken, f).find((i) => i.id === "options");
+  assert.equal(g?.ok, true);
+  assert.equal(g?.warn, true);
+  assert.match(g?.why ?? "", /하나만/);
 });

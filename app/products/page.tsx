@@ -22,6 +22,9 @@ const ALERT_KIND: Record<string, string> = {
   soldout: "품절",
   price_up: "가격 인상",
   gone: "상품 사라짐",
+  option_soldout: "옵션 품절",
+  option_changed: "옵션 변경",
+  option_price_up: "옵션 추가금 인상",
 };
 
 const STATUS_TONE: Record<string, string> = {

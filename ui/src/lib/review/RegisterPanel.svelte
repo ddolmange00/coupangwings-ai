@@ -1,13 +1,26 @@
 <script lang="ts">
   import type { CallFail } from "../api/client";
-  import type { RegisterMarginRes, RegisterPrepareRes, RegisterRes } from "../api/contract/drafts";
+  import type { RegisterMarginLine, RegisterMarginReq, RegisterMarginRes, RegisterPrepareRes, RegisterRes } from "../api/contract/drafts";
   import { prepareRegister, registerDraft, registerMargin } from "../api/drafts";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import InlineConfirm from "../ui/InlineConfirm.svelte";
   import VerdictBadge from "../ui/VerdictBadge.svelte";
   import { costWarning, saleJudgeView } from "../sourcing/format";
-  import { NOT_REQUIRED, canRegister, formFromPrepare, normalizeAttr, registerGate, unitsPerSale, type RegisterForm } from "./register";
+  import {
+    COUPANG_MAX_ITEMS,
+    NOT_REQUIRED,
+    canRegister,
+    formFromPrepare,
+    marginLines,
+    normalizeAttr,
+    optionAttrNames,
+    optionBlockReason,
+    optionCovered,
+    registerGate,
+    unitsPerSale,
+    type RegisterForm,
+  } from "./register";
   import { pct, won } from "./labels";
 
   /**
@@ -17,6 +30,8 @@
    * 판정(prepare.sale — 지금 도매꾹 원가로 다시 낸 judgeSale)은 판매가 칸 아래에 보인다. 비추천·판단 보류는 막지 않고 경고로(대표님 2026-09-24).
    * 서버 판정은 초안 권장가 기준이다 — 입력한 판매가가 최소마진가·공급사 최소 재판매가 아래면 입력가로 다시 판정한다(format.ts saleJudgeView).
    * 원가 미확인(costPrice 0 + costNote)이면 마진 숫자 대신 "원가 확인 안 됨 — 마진 계산 불가" 를 보인다(0원 원가로 부풀린 마진을 보이지 않는다).
+   * 옵션 상품(prepare.options)은 쿠팡 한 상품에 아이템 여러 개로 올린다 — 옵션 표에서 조합을 고르고 조합마다 판매가를 정한다.
+   * 품절·숨김·이 시장 불가 조합은 숨기지 않고 이유와 함께 보이되 고를 수 없다. 옵션 원본을 못 읽으면(optionsError) 게이트 경고로 보인다.
    */
   let { draftId, onregistered }: { draftId: string; onregistered: (summary: string) => Promise<void> } = $props();
 
@@ -36,20 +51,21 @@
    * 입력 판매가·수량 기준 원가·최소마진가·마진 — 서버 lib/margin.ts 식 하나(POST /api/v2/register/margin, 계산만).
    * 수량이 1이 아니면 서버 판정(1개 원가 기준)의 최소마진가가 틀리므로 이 값으로 다시 판정한다.
    */
-  let live = $state<RegisterMarginRes | CallFail | null>(null);
+  // 옵션 상품은 옵션 줄 전부를 한 번에(lines) — 단일 상품은 1줄. keys = 줄마다 조합 키(단일 상품 "")
+  let live = $state<{ keys: string[]; res: RegisterMarginRes | CallFail } | null>(null);
+  const marginReq = $derived(p && form ? marginLines(p, form, qty) : null);
   $effect(() => {
-    const unitCost = p?.source.costPrice ?? 0;
+    const m = marginReq;
     const n = qty;
-    const price = form?.sellPrice ?? 0;
-    if (!p || !(unitCost > 0) || n === null || !(price > 0)) {
+    if (!p || !m || n === null) {
       live = null;
       return;
     }
     const ctrl = new AbortController();
-    const req = { unitCost, qty: n, shippingFee: p.source.shippingFee, shippingBearer: p.source.shippingBearer, minMarginRate: p.sale.minMarginRate, sellPrice: price };
+    const req: RegisterMarginReq = { qty: n, shippingFee: p.source.shippingFee, shippingBearer: p.source.shippingBearer, minMarginRate: p.sale.minMarginRate, lines: m.lines };
     const timer = setTimeout(() => {
       void registerMargin(req, ctrl.signal).then((res) => {
-        if (!ctrl.signal.aborted) live = res;
+        if (!ctrl.signal.aborted) live = { keys: m.keys, res };
       });
     }, 300);
     return () => {
@@ -57,7 +73,17 @@
       ctrl.abort();
     };
   });
-  const liveOk = $derived(live?.ok ? live : null);
+  /** 응답 줄이 요청 줄과 수가 다르면 줄을 짝지을 수 없다 — 숫자를 버리고 사유를 보인다 */
+  const liveFail = $derived(
+    !live ? null : !live.res.ok ? live.res.reason : live.res.lines.length !== live.keys.length ? `응답 ${live.res.lines.length}줄 ≠ 요청 ${live.keys.length}줄` : null,
+  );
+  const lineOf = $derived.by(() => {
+    const out = new Map<string, RegisterMarginLine>();
+    const cur = live;
+    if (cur?.res.ok && cur.res.lines.length === cur.keys.length) cur.res.lines.forEach((l, i) => out.set(cur.keys[i]!, l));
+    return out;
+  });
+  const liveOk = $derived(lineOf.get("") ?? null);
   // 지금 입력한 판매가·수량으로 다시 본다(문턱 아래면 입력가 기준 비추천) — 판매가·수량을 고치면 배지·사유·경고가 따라 바뀐다
   const sale = $derived(
     p && form
@@ -69,6 +95,76 @@
   const FIELD_WORD: Record<string, string> = { attributes: "구매옵션", sellPrice: "판매가", legal: "법무", modelNo: "모델명", madeIn: "원산지", kcCert: "인증", certificationType: "인증 유형", inventory: "재고", images: "이미지 사용권", draftStatus: "초안 상태" };
   // 원가 미확인이면 판정 사유(sale.reason)가 곧 costNote 라 경고 줄에는 다시 싣지 않는다
   const costWarn = $derived(p ? costWarning(p.source.costPrice > 0) : null);
+  /** 셀러 부담 배송비(선불이면 한 건에 한 번) */
+  const borne = $derived(p ? (p.source.shippingBearer === "P" ? p.source.shippingFee : 0) : 0);
+
+  /** 옵션 단계가 채우는 필수 구매옵션 — 공통 입력 칸에서 뺀다 */
+  const covered = $derived(p && form ? optionCovered(p, form) : new Set<string>());
+  const metaNames = $derived(p ? optionAttrNames(p) : []);
+
+  /** 옵션 표 한 줄 — 원가 = (공급가 + 추가금) × 수량 + 셀러 부담 배송비 · 판정은 마진 줄이 온 뒤 입력 판매가로 */
+  const optRows = $derived.by(() => {
+    if (!p?.options || !form?.options) return [];
+    const o = form.options;
+    const resale = p.sale.resaleMinimum;
+    const cost = p.source.costPrice;
+    return p.options.items.map((it) => {
+      const price = o.prices[it.key] ?? 0;
+      const line = lineOf.get(it.key) ?? null;
+      const underResale = resale !== null && price > 0 && price < resale;
+      const underMin = line !== null && line.minMarginPrice !== null && price > 0 && price < line.minMarginPrice;
+      return {
+        it,
+        block: optionBlockReason(p, it, qty ?? 1),
+        picked: o.picked.includes(it.key),
+        price,
+        line,
+        unitCost: cost + it.addPrice,
+        saleCost: cost > 0 && qty !== null ? (cost + it.addPrice) * qty + borne : null,
+        underResale,
+        underMin,
+        judge: line && price > 0 ? saleJudgeView({ ...p.sale, minMarginPrice: line.minMarginPrice }, false, price) : null,
+      };
+    });
+  });
+  /** 고른 옵션 요약 — 상단 판정 배지("옵션 N개 중 M개 최소마진 미달") */
+  const optSum = $derived.by(() => {
+    const picked = optRows.filter((r) => r.picked);
+    const prices = picked.map((r) => r.price).filter((v) => v > 0);
+    return {
+      n: picked.length,
+      pending: picked.filter((r) => !r.line).length,
+      underMin: picked.filter((r) => r.underMin).length,
+      underResale: picked.filter((r) => r.underResale).length,
+      low: prices.length ? Math.min(...prices) : null,
+      high: prices.length ? Math.max(...prices) : null,
+    };
+  });
+  const optBad = $derived(optSum.underMin + optSum.underResale > 0);
+
+  /** 단계마다 고를 쿠팡 이름 — 카테고리 필수 구매옵션 + 단계 원래 이름(자유 옵션) + 지금 값 */
+  // 수량·모델명/품번은 옵션 이름 선택지에 넣지 않는다(register.ts optionAttrNames) — 단계 원래 이름이 그것이면 게이트가 막고 이유를 보인다
+  const nameChoices = (step: string, current: string) => [...new Set([...metaNames, step.trim(), current])].filter(Boolean);
+
+  function togglePick(key: string) {
+    if (!form?.options || !p?.options) return;
+    const o = form.options;
+    const on = !o.picked.includes(key);
+    // 매입처 옵션 순서를 지킨다(쿠팡 아이템 순서)
+    o.picked = p.options.items.map((it) => it.key).filter((k) => (k === key ? on : o.picked.includes(k)));
+  }
+  function pickAll(on: boolean) {
+    const cur = p;
+    if (!form?.options || !cur?.options) return;
+    form.options.picked = on ? cur.options.items.filter((it) => optionBlockReason(cur, it) === null).map((it) => it.key) : [];
+  }
+  function applyBasePrices() {
+    if (!form?.options || !p?.options) return;
+    const base = form.sellPrice;
+    // 추가금은 1개당 — 한 건에 qty 개를 보내면 원가가 추가금 × qty 만큼 오른다(수량을 못 세면 1개로 본다 — 원가 줄이 이유를 보인다)
+    const n = qty ?? 1;
+    form.options.prices = Object.fromEntries(p.options.items.map((it) => [it.key, base + it.addPrice * n]));
+  }
 
   async function load(category: string | null) {
     loading = true;
@@ -79,23 +175,45 @@
       const keep = form;
       form = formFromPrepare(prep.prepare);
       // 다시 불러와도 사람이 채운 값은 지킨다(카테고리 바꿔 재수집할 때)
-      if (keep) form = { ...form, sellPrice: keep.sellPrice, spec: { ...form.spec, ...keep.spec }, requestApproval: keep.requestApproval };
+      // 옵션은 고른 것·판매가를 지키고 쿠팡 이름은 새 카테고리 메타로 다시 정한다(같은 상품이라 조합 키가 같다)
+      if (keep) {
+        const options = form.options && keep.options ? { ...form.options, picked: keep.options.picked, prices: keep.options.prices } : form.options;
+        form = { ...form, sellPrice: keep.sellPrice, spec: { ...form.spec, ...keep.spec }, requestApproval: keep.requestApproval, options };
+      }
     }
   }
 
   async function register(): Promise<string | null> {
     if (!p || !form) return "등록 정보가 없습니다";
     const f = form;
+    const skip = optionCovered(p, f);
+    const o = f.options;
     result = await registerDraft({
       draftId,
       categoryCode: Number(f.category),
       sellPrice: f.sellPrice,
       spec: f.spec,
       // 규격대로 맞춘 값("5" → "5개")을 보낸다 — 서버(create)도 같은 규칙으로 다시 맞추고 못 맞추면 칸·이유를 돌려준다
-      attributes: (p.meta?.mandatoryAttributes ?? []).map((a) => {
-        const n = normalizeAttr(f.attrs[a.name] ?? "", a);
-        return { attributeTypeName: a.name, attributeValueName: n.ok ? n.value : (f.attrs[a.name] ?? "") };
-      }),
+      // 옵션 단계가 채우는 구매옵션(setAttributes)은 공통 값에서 뺀다 — 서버가 아이템마다 옵션 값으로 싣는다
+      attributes: (p.meta?.mandatoryAttributes ?? [])
+        .filter((a) => !skip.has(a.name))
+        .map((a) => {
+          const n = normalizeAttr(f.attrs[a.name] ?? "", a);
+          return { attributeTypeName: a.name, attributeValueName: n.ok ? n.value : (f.attrs[a.name] ?? "") };
+        }),
+      ...(o && o.picked.length > 0
+        ? {
+            options: {
+              // label = 고를 때 본 조합 이름 — 서버가 지금 도매꾹 옵션과 대조한다(그 사이 공급사가 옵션을 바꾸면 거절)
+              items: o.picked.map((key) => ({
+                key,
+                label: p.options?.items.find((it) => it.key === key)?.label ?? key,
+                sellPrice: o.prices[key]! /* 게이트(optionPrices)가 고른 조합마다 판매가를 확인했다 */,
+              })),
+              setAttributes: o.setAttributes.map((s) => s.trim()),
+            },
+          }
+        : {}),
       certificationType: f.certType,
       noticeGroup: f.noticeGroup,
       requestApproval: f.requestApproval,
@@ -104,7 +222,7 @@
     if (!result.created) return `등록되지 않았습니다 — ${result.reason}`;
     const warns = [result.listingWarning, result.costWarning, ...result.notes, result.logReason && `기록 실패 — ${result.logReason}`].filter(Boolean);
     await onregistered(
-      `쿠팡 등록됨 · 상품ID ${result.sellerProductId ?? "미확인"} · ${result.requested ? "승인요청까지 — 승인되면 판매 노출" : "임시저장"}${warns.length ? ` · ${warns.join(" · ")}` : ""}`,
+      `쿠팡 등록됨${o ? ` · 옵션 ${result.itemCount}개` : ""} · 상품ID ${result.sellerProductId ?? "미확인"} · ${result.requested ? "승인요청까지 — 승인되면 판매 노출" : "임시저장"}${warns.length ? ` · ${warns.join(" · ")}` : ""}`,
     );
     return null;
   }
@@ -130,7 +248,7 @@
         </span>
       </label>
       <label class="f">
-        <span>판매가(원) <span class="opt">초안 권장 {won(p.sellPrice)}</span></span>
+        <span>{f.options ? "기본 판매가(원)" : "판매가(원)"} <span class="opt">초안 권장 {won(p.sellPrice)}{f.options ? " · 옵션 판매가 = 기본 판매가 + 추가금" : ""}</span></span>
         <input type="number" min="1" step="10" bind:value={f.sellPrice} />
       </label>
       <label class="f">
@@ -158,14 +276,40 @@
         <span>KC 인증번호</span>
         <input bind:value={f.spec.kcCert} maxlength="100" />
       </label>
-      {#each p.meta?.mandatoryAttributes.filter((a) => a.name !== "모델명/품번") ?? [] as a (a.name)}
+      {#each p.meta?.mandatoryAttributes.filter((a) => a.name !== "모델명/품번" && !covered.has(a.name)) ?? [] as a (a.name)}
         <label class="f">
           <span>{a.name} <span class="opt">필수 구매옵션{a.hint ? ` · ${a.hint}` : ""}</span></span>
           <input bind:value={f.attrs[a.name]} maxlength="100" />
         </label>
       {/each}
     </div>
-    {#if sale?.badge}
+    {#if covered.size > 0 && p.options && f.options}
+      {@const o = f.options}
+      <p class="fine">
+        옵션이 채우는 필수 구매옵션 · {p.options.sets.map((s, i) => (covered.has(o.setAttributes[i]?.trim() ?? "") ? `${o.setAttributes[i]?.trim()} ← 옵션 '${s.name}' 값` : null)).filter(Boolean).join(" · ")}
+      </p>
+    {/if}
+    {#if p.options && f.options}
+      <!-- 옵션 상품 — 상단 배지는 고른 옵션 줄 판정의 합(줄마다 판정은 옵션 표) -->
+      <div class="judge">
+        <p class="jline {optBad ? 'bad' : p.sale.judgement === '추천' ? 'ok' : p.sale.judgement === '비추천' ? 'bad' : 'warn'}">
+          <VerdictBadge verdict={optBad ? "비추천" : p.sale.judgement} />
+          <span>
+            {#if optSum.n === 0}
+              고른 옵션이 없습니다
+            {:else if optBad}
+              옵션 {optSum.n}개 중 {optSum.underMin}개 최소마진 미달{optSum.underResale ? ` · ${optSum.underResale}개 공급사 최소 재판매가 미달(등록 거절)` : ""}
+            {:else if optSum.pending > 0}
+              옵션 {optSum.n}개 중 {optSum.pending}개 마진 계산 전
+            {:else}
+              옵션 {optSum.n}개 모두 최소마진가 이상
+            {/if}
+          </span>
+        </p>
+        <p class="fine">서버 판정(초안 권장가 {won(p.sellPrice)} · 추가금 없는 기본 원가 기준) {p.sale.judgement} — {p.sale.reason}</p>
+        <p class="fine">{p.sale.basisLabel}{optBad || p.sale.judgement !== "추천" ? " · 최소마진 미달은 등록을 막지 않습니다 — 옵션 판매가를 확인하십시오" : ""}</p>
+      </div>
+    {:else if sale?.badge}
       <div class="judge">
         <p class="jline {sale.tone}"><VerdictBadge verdict={sale.badge} /><span>{sale.text}</span></p>
         {#if sale.repriced}
@@ -181,25 +325,128 @@
       <p class="warnline" role="note"><Icon name="alert" size={16} />{costWarn}</p>
     {:else}
       <!-- 원가 산식 — 어느 시장의 어느 값으로 원가를 셌는지(대표님 2026-09-25: 도매매 위탁인데 도매꾹 사입 1,200원·최소 5개로 알았다) -->
-      <p class="fine cost">
-        원가 산식 · {marketWord} 공급가 {won(p.source.costPrice)} × 수량 {qty ?? "?"}개 + 배송비 {won(p.source.shippingBearer === "P" ? p.source.shippingFee : 0)}({p.source.shippingBearer === "P" ? "판매자 부담 · 한 건에 한 번" : "구매자 부담"})
-        = 판매 1건 원가 {qty !== null ? won(p.source.costPrice * qty + (p.source.shippingBearer === "P" ? p.source.shippingFee : 0)) : "—"}
-      </p>
+      {#if p.options && f.options}
+        <p class="fine cost">
+          원가 산식 · ({marketWord} 공급가 {won(p.source.costPrice)} + 옵션 추가금) × 수량 {qty ?? "?"}개 + 배송비 {won(borne)}({p.source.shippingBearer === "P" ? "판매자 부담 · 한 건에 한 번" : "구매자 부담"})
+          = 판매 1건 원가 — 옵션마다 아래 표
+        </p>
+      {:else}
+        <p class="fine cost">
+          원가 산식 · {marketWord} 공급가 {won(p.source.costPrice)} × 수량 {qty ?? "?"}개 + 배송비 {won(borne)}({p.source.shippingBearer === "P" ? "판매자 부담 · 한 건에 한 번" : "구매자 부담"})
+          = 판매 1건 원가 {qty !== null ? won(p.source.costPrice * qty + borne) : "—"}
+        </p>
+      {/if}
       <p class="fine">
         {p.source.costNote ?? ""}{p.market === "supply" && p.source.priceDome > 0 ? ` · 참고: 도매꾹 사입은 ${won(p.source.priceDome)}${p.source.domeMoq ? ` · 최소 ${p.source.domeMoq}개` : ""} — 이 초안은 위탁(도매매)이라 쓰지 않습니다` : ""}{p.market === "dome" && p.source.priceSupply > 0 ? ` · 참고: 도매매 위탁은 ${won(p.source.priceSupply)}` : ""}
       </p>
       {#if qty === null}
         <p class="warnline" role="note"><Icon name="alert" size={16} />수량을 개수(예: 1개)로 넣어야 원가(공급가 × 수량)를 셀 수 있습니다 — 박스·세트는 몇 개인지 "N개"로</p>
+      {:else if liveFail}
+        <p class="bad" role="alert">마진을 다시 계산하지 못했습니다 — {liveFail}</p>
+      {:else if f.options}
+        <p class="fine">옵션 상품 — 마진·최소마진가는 옵션 표에 줄마다 보입니다</p>
       {:else if liveOk}
         <p class="fine">입력 판매가 {won(form.sellPrice)} · 수량 {qty}개 기준 마진 {won(liveOk.margin)} · {pct(liveOk.marginRate)} · 손익분기 {won(liveOk.breakEvenPrice)}{liveOk.minMarginPrice !== null ? ` · 최소마진가 ${won(liveOk.minMarginPrice)}` : ""}</p>
-      {:else if live && !live.ok}
-        <p class="bad" role="alert">마진을 다시 계산하지 못했습니다 — {live.reason}</p>
       {:else if p.margin}
         <p class="fine">초안 권장가 기준 마진 {won(p.margin.margin)} · {pct(p.margin.marginRate)} · 손익분기 {won(p.margin.breakEvenPrice)}(1개 기준 · 다시 계산 중)</p>
       {/if}
       {#if qty !== null && qty > 1}
         <p class="warnline" role="note"><Icon name="alert" size={16} />수량 {qty}개 묶음 — 한 주문에 {qty}개를 보냅니다. 시장 판매가 근거는 1개 기준이라 묶음 판매가는 직접 확인하십시오</p>
       {/if}
+    {/if}
+
+    {#if p.options && f.options}
+      {@const o = f.options}
+      {@const resale = p.sale.resaleMinimum}
+      <section class="opts" aria-labelledby="opt-title">
+        <h4 id="opt-title">
+          매입처 옵션 {p.options.items.length}개
+          <span class="sub">고른 {o.picked.length}개가 쿠팡 한 상품의 아이템으로 올라갑니다(구매자가 상품 페이지에서 고른다 · 최대 {COUPANG_MAX_ITEMS}개)</span>
+        </h4>
+        <div class="grid">
+          {#each p.options.sets as s, i (i)}
+            <label class="f">
+              <span>옵션 '{s.name}' → 쿠팡 구매옵션 이름 <span class="opt">{s.values.length}가지</span></span>
+              <select bind:value={o.setAttributes[i]}>
+                {#each nameChoices(s.name, o.setAttributes[i] ?? "") as n (n)}
+                  <option value={n}>{n}{metaNames.includes(n) ? " · 카테고리 필수 구매옵션" : " · 자유 옵션"}</option>
+                {/each}
+              </select>
+            </label>
+          {/each}
+        </div>
+        <div class="row">
+          <Button kind="quiet" onclick={() => pickAll(true)}>팔 수 있는 옵션 전부 선택</Button>
+          <Button kind="quiet" onclick={() => pickAll(false)}>전부 해제</Button>
+          <Button kind="quiet" disabled={!(f.sellPrice > 0)} onclick={applyBasePrices}>판매가 일괄 적용 · 기본 판매가 {won(f.sellPrice > 0 ? f.sellPrice : null)} + 추가금</Button>
+        </div>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th class="c">포함</th>
+                <th class="l">옵션</th>
+                <th>추가금</th>
+                <th>재고</th>
+                <th>판매가(원)</th>
+                <th>판매 1건 원가</th>
+                <th>마진 · 마진율</th>
+                <th class="l">판정</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each optRows as r (r.it.key)}
+                <tr class:off={!r.picked}>
+                  <td class="c">
+                    <!-- 팔 수 없는 조합은 새로 고를 수 없다 — 이미 골랐으면(다시 불러와 품절 등) 해제는 된다 -->
+                    <input type="checkbox" checked={r.picked} disabled={r.block !== null && !r.picked} onchange={() => togglePick(r.it.key)} aria-label={`${r.it.label} 포함`} />
+                  </td>
+                  <td class="l">
+                    {r.it.label}
+                    {#if r.block}<br /><span class="sub bad">{r.block}{r.picked ? " — 골랐지만 팔 수 없습니다. 해제하십시오" : " — 고를 수 없음"}</span>{/if}
+                  </td>
+                  <td class="num">{r.it.addPrice === 0 ? "0원" : `${r.it.addPrice > 0 ? "+" : ""}${won(r.it.addPrice)}`}</td>
+                  <td class="num">{r.it.stock.toLocaleString("ko-KR")}개</td>
+                  <td class="num"><input class="price" type="number" min="1" step="10" bind:value={o.prices[r.it.key]} aria-label={`${r.it.label} 판매가`} /></td>
+                  <td class="num">
+                    {#if r.saleCost !== null}
+                      {won(r.saleCost)}<br /><span class="sub">{won(r.unitCost)} × {qty}{borne ? ` + ${won(borne)}` : ""}</span>
+                    {:else}
+                      —
+                    {/if}
+                  </td>
+                  <td class="num">
+                    {#if r.line}
+                      {won(r.line.margin)}<br /><span class="sub">{pct(r.line.marginRate)}</span>
+                    {:else if !(p.source.costPrice > 0)}
+                      <span class="sub">원가 미확인</span>
+                    {:else if !(r.price > 0)}
+                      <span class="sub">판매가 필요</span>
+                    {:else if liveFail}
+                      <span class="sub bad">계산 실패</span>
+                    {:else if r.block !== null && !r.picked}
+                      —
+                    {:else}
+                      <span class="sub">계산 중</span>
+                    {/if}
+                  </td>
+                  <td class="l">
+                    {#if r.underResale && resale !== null}
+                      <span class="st no">재판매가 미달</span><br /><span class="sub bad">공급사 최소 {won(resale)} — 등록 거절</span>
+                    {:else if r.judge?.badge}
+                      <VerdictBadge verdict={r.judge.badge} />
+                      {#if r.underMin && r.line?.minMarginPrice != null}<br /><span class="sub bad">최소마진가 {won(r.line.minMarginPrice)} 미달</span>
+                      {:else if r.line?.minMarginPrice != null}<br /><span class="sub">최소마진가 {won(r.line.minMarginPrice)}</span>{/if}
+                    {:else}
+                      <span class="sub">—</span>
+                    {/if}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      </section>
     {/if}
 
     <ul class="gate" aria-label="등록 게이트">
@@ -241,7 +488,7 @@
       confirmLabel="등록 확정"
       busyLabel="쿠팡에 보내는 중…"
       disabled={!ready}
-      message={`${f.requestApproval ? "승인요청까지 보냅니다 — 승인되면 실제 판매에 노출됩니다" : "임시저장으로 보냅니다"}. 판매가 ${won(f.sellPrice)} · 되돌리려면 쿠팡 Wing 에서 삭제해야 합니다.`}
+      message={`${f.requestApproval ? "승인요청까지 보냅니다 — 승인되면 실제 판매에 노출됩니다" : "임시저장으로 보냅니다"}. ${f.options ? `옵션 ${optSum.n}개 · 판매가 ${won(optSum.low)}~${won(optSum.high)}` : `판매가 ${won(f.sellPrice)}`} · 되돌리려면 쿠팡 Wing 에서 삭제해야 합니다.`}
       onconfirm={register}
     />
     {#if !ready}<p class="fine">막힌 항목({gate.filter((g) => !g.ok).map((g) => g.label).join(", ")})을 고치면 등록할 수 있습니다</p>{/if}
@@ -333,7 +580,7 @@
   .inline input {
     flex: 1 1 120px;
   }
-  input:not([type="radio"]),
+  input:not([type="radio"]):not([type="checkbox"]),
   select {
     min-height: var(--control-h);
     padding: 4px 10px;
@@ -439,6 +686,76 @@
     background: var(--surface);
     color: var(--ink);
     font-size: 11px;
+  }
+  .opts {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+  h4 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  /* 옵션 표 — 좁은 화면에서는 이 상자만 가로로 넘긴다(페이지 전체 가로 스크롤 금지) */
+  .scroll {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  table {
+    width: 100%;
+    min-width: 760px;
+    border-collapse: collapse;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+  th,
+  td {
+    padding: 6px 8px;
+    text-align: right;
+    vertical-align: top;
+  }
+  th {
+    color: var(--ink-3);
+    font-size: var(--fs-aux);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  tbody tr {
+    border-top: var(--line);
+  }
+  tbody tr.off td {
+    color: var(--ink-3);
+  }
+  .l {
+    text-align: left;
+  }
+  .c {
+    text-align: center;
+  }
+  td.c input {
+    width: 18px;
+    height: 18px;
+    margin: 4px 0 0;
+  }
+  input.price {
+    width: 110px;
+    text-align: right;
+  }
+  .sub.bad {
+    font-size: var(--fs-aux);
+  }
+  .st {
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-aux);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .st.no {
+    background: var(--danger-tint);
+    color: var(--danger);
   }
   @media (max-width: 767.98px) {
     .grid {

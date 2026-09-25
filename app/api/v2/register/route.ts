@@ -65,6 +65,7 @@ export async function POST(req: NextRequest) {
           sellPrice: r.sellPrice,
           spec: r.spec,
           attributes: r.attributes,
+          ...(r.options ? { options: r.options } : {}),
           certificationType: r.certificationType,
           noticeGroup: r.noticeGroup,
           requestApproval: r.requestApproval,
@@ -97,14 +98,22 @@ export async function POST(req: NextRequest) {
     } finally {
       db.close();
     }
+    // 쿠팡에 올린 아이템 수 — create 가 보낸 본문의 items 수. create 가 안 주면 요청 수로 보이고 그 사실을 경고로 남긴다
+    let itemCount: number;
+    if (typeof j.itemCount === "number") itemCount = j.itemCount;
+    else {
+      itemCount = r.options ? r.options.items.length : 1;
+      warnings.push(`등록 응답에 아이템 수(itemCount)가 없어 요청한 수 ${itemCount}개로 보입니다 — Wing 에서 확인하십시오`);
+    }
     invalidate("sourcing");
-    const logReason = logWrite(worker, "register", r.draftId, `상품ID ${sellerProductId ?? "미확인"} · ${r.requestApproval ? "승인요청" : "임시저장"}`);
+    const logReason = logWrite(worker, "register", r.draftId, `상품ID ${sellerProductId ?? "미확인"} · 아이템 ${itemCount}개 · ${r.requestApproval ? "승인요청" : "임시저장"}`);
     const notes = [...(Array.isArray(j.notes) ? j.notes.filter((n): n is string => typeof n === "string") : []), ...warnings];
     return Response.json({
       ok: true,
       asOf: new Date().toISOString(),
       created: true,
       sellerProductId,
+      itemCount,
       requested: j.requested === true,
       note: typeof j.note === "string" ? j.note : "",
       notes,

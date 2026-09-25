@@ -31,6 +31,7 @@ test("등록 재료 — 원가는 옛 prepare 가 purchaseCost 로 낸 값 그�
     meta: { mandatoryAttributes: [{ attributeTypeName: "색상", exposureStandard: "EXPOSED", basicUnit: "없음" }, { attributeTypeName: "수량", dataType: "NUMBER", basicUnit: "개", usableUnits: ["개", "박스"] }], noticeGroups: ["주방용품"], certifications: [] },
     margin: null,
     blockers: ["도매꾹 재고 0"],
+    options: null, optionsError: null,
   }, DRAFT);
   assert.equal(p.source.costPrice, 4200);
   assert.match(p.source.costNote ?? "", /최소 주문 1개/);
@@ -56,6 +57,7 @@ test("등록 재료 — 원가 미확인이면 판단 보류, 옛 키워드 표�
     draft: { id: "dome:3@x", price: { mid: 12000 } },
     source: { costPrice: 0, costNote: "원가 미확인 — 사입(도매꾹) 구매 단위가 10개입니다(개당가×단위 여부 미확인)", priceSupply: 0, priceDome: 400, resaleMinimum: 0, shippingFee: 0, shippingBearer: "C", inventory: 40, apiModel: "", imageReusable: true, heroImage: "h.jpg", categoryPath: ["주방"] },
     vision: { error: "없음" }, meta: null, margin: null, blockers: [],
+    options: null, optionsError: null,
   };
   const unknownCost = reshapePrepare("dome:3@x", legacy, DRAFT);
   assert.equal(unknownCost.source.costPrice, 0);
@@ -74,6 +76,7 @@ test("🔴 등록 재료 — 초안 판매가(예측 12,000원)가 지금 공급
     draft: { id: "dome:3@x", price: { mid: 12000 } },
     source: { costPrice: 4200, costNote: null, priceSupply: 5000, priceDome: 4200, resaleMinimum: 15_000, shippingFee: 3000, shippingBearer: "P", inventory: 40, apiModel: "", imageReusable: true, heroImage: "h.jpg", categoryPath: ["주방"] },
     vision: { error: "없음" }, meta: null, margin: null, blockers: [],
+    options: null, optionsError: null,
   };
   const p = reshapePrepare("dome:3@x", legacy, DRAFT);
   assert.equal(p.sale.resaleMinimum, 15_000);
@@ -103,4 +106,52 @@ test("거절 결과 — 사유 원문·막힌 칸·보낸 본문을 그대로", 
   const r = rejection(502, { error: "쿠팡 400", payload: { a: 1 } });
   assert.deepEqual(r.payload, { a: 1 });
   assert.match(rejection(500, {}).reason, /HTTP 500/);
+});
+
+test("등록 재료 — 매입처 옵션·옵션 원본 오류를 그대로 옮긴다(거르지 않는다 — 판매 가능·숨김·재고는 create 가 다시 본다)", () => {
+  const options = {
+    sets: [{ name: "컬러", values: ["네이비", "블랙"] }],
+    items: [
+      { key: "00", values: ["네이비"], label: "네이비", addPrice: 0, stock: 0, sellable: true, hidden: false },
+      { key: "01", values: ["블랙"], label: "블랙", addPrice: 500, stock: 10, sellable: true, hidden: true },
+    ],
+  };
+  const legacy = {
+    no: "3", market: "supply" as const, title: "티셔츠", categoryCode: "7890", predictedCategory: null, categoryPredictionError: null,
+    draft: { id: "supply:3@x", price: { mid: 12000 } },
+    source: { costPrice: 4200, costNote: null, priceSupply: 4200, priceDome: 0, resaleMinimum: 0, shippingFee: 3000, shippingBearer: "P", inventory: 10, apiModel: "", imageReusable: true, heroImage: "h.jpg", categoryPath: [] },
+    vision: { error: "없음" }, meta: null, margin: null, blockers: [],
+    options, optionsError: null,
+  };
+  const p = reshapePrepare("supply:3@x", legacy, DRAFT);
+  assert.deepEqual(p.options, options);
+  assert.equal(p.optionsError, null);
+  const broken = reshapePrepare("supply:3@x", { ...legacy, options: null, optionsError: "매입처 옵션(selectOpt)을 읽지 못했습니다 — JSON 형식 오류" }, DRAFT);
+  assert.equal(broken.options, null);
+  assert.match(broken.optionsError ?? "", /JSON 형식 오류/);
+});
+
+test("🔴 등록 본문 options — 1~200개·키 글자·판매가 정수·키 중복 금지·setAttributes 비지 않은 글자 배열", () => {
+  const good = { draftId: "a", categoryCode: 7890, sellPrice: 12000, noticeGroup: "의류", certificationType: "", requestApproval: false, spec: {}, attributes: [] };
+  const opt = { items: [{ key: "00_00", label: "네이비/95", sellPrice: 12000 }, { key: "00_01", label: "네이비/100", sellPrice: 13000 }], setAttributes: ["색상", " 사이즈 "] };
+  const r = parseRegister({ ...good, options: opt });
+  assert.ok(r.ok);
+  if (r.ok) assert.deepEqual(r.req.options, { items: opt.items, setAttributes: ["색상", "사이즈"] });
+  const none = parseRegister(good);
+  assert.ok(none.ok && none.req.options === undefined, "options 가 없으면 아이템 1개 옛 방식");
+  const bad = (options: unknown) => parseRegister({ ...good, options });
+  assert.equal(bad(null).ok, false);
+  assert.equal(bad({ ...opt, items: [] }).ok, false, "빈 옵션");
+  assert.equal(bad({ ...opt, items: Array.from({ length: 201 }, (_, i) => ({ key: String(i), sellPrice: 1000 })) }).ok, false, "쿠팡 아이템 최대 200개");
+  assert.equal(bad({ ...opt, items: [{ key: "", sellPrice: 1000 }] }).ok, false);
+  assert.equal(bad({ ...opt, items: [{ key: "00", sellPrice: 1000.5 }] }).ok, false);
+  assert.equal(bad({ ...opt, items: [{ key: "00", sellPrice: 0 }] }).ok, false);
+  assert.equal(bad({ ...opt, items: [{ key: "00", sellPrice: 100_000_001 }] }).ok, false);
+  const dup = bad({ ...opt, items: [{ key: "00", label: "a", sellPrice: 1000 }, { key: "00", label: "a", sellPrice: 2000 }] });
+  assert.equal(bad({ ...opt, items: [{ key: "00", sellPrice: 1000 }] }).ok, false, "label(고를 때 본 조합 이름)이 없으면 서버가 대조할 수 없다");
+  assert.equal(dup.ok, false);
+  assert.match(dup.ok ? "" : dup.reason, /두 번/);
+  assert.equal(bad({ ...opt, setAttributes: [] }).ok, false);
+  assert.equal(bad({ ...opt, setAttributes: ["색상", " "] }).ok, false);
+  assert.equal(bad({ ...opt, setAttributes: "색상" }).ok, false);
 });

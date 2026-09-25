@@ -1,4 +1,4 @@
-import type { RegisterPrepare, RegisterReq, SpecKey } from "@/ui/src/lib/api/contract/drafts";
+import type { RegisterPrepare, RegisterReq, SpecKey, SupplyOptions } from "@/ui/src/lib/api/contract/drafts";
 import { judgeDraftSale, type ProductDraft } from "../../../../lib/productDraft.ts";
 import { isUsableModel } from "../../../../lib/domeggook.ts";
 
@@ -58,6 +58,9 @@ interface LegacyPrepare {
   } | null;
   margin: { margin: number; marginRate: number; grade: string; breakEvenPrice: number } | null;
   blockers: string[];
+  /** 매입처 옵션(lib/domeggook.ts parseSupplyOptions 그대로) · 못 읽은 사유 */
+  options: SupplyOptions | null;
+  optionsError: string | null;
 }
 
 /**
@@ -130,6 +133,9 @@ export function reshapePrepare(draftId: string, j: LegacyPrepare, draft: Pick<Pr
       reason: decision.reason,
     },
     blockers: j.blockers ?? [],
+    // 옵션은 옛 prepare 가 도매꾹 상세에서 읽은 것 그대로 — 여기서 거르거나 고치지 않는다(판매 가능·숨김·재고 판정은 create 가 다시 본다)
+    options: j.options,
+    optionsError: j.optionsError,
   };
 }
 
@@ -155,6 +161,8 @@ export function parseRegister(body: unknown): { ok: true; req: RegisterReq } | {
       attributes.push({ attributeTypeName: o.attributeTypeName, attributeValueName: o.attributeValueName });
     }
   }
+  const options = parseOptions(b.options);
+  if (options !== undefined && !options.ok) return { ok: false, reason: options.reason };
   return {
     ok: true,
     req: {
@@ -163,11 +171,52 @@ export function parseRegister(body: unknown): { ok: true; req: RegisterReq } | {
       sellPrice,
       spec: pickSpec(b.spec),
       attributes,
+      ...(options ? { options: options.value } : {}),
       certificationType: b.certificationType.trim() || NOT_REQUIRED,
       noticeGroup: b.noticeGroup.trim(),
       requestApproval: b.requestApproval,
     },
   };
+}
+
+/** 쿠팡 한 상품의 아이템(옵션) 상한 — 쿠팡 상품 생성 API 문서 items 최대 200개 */
+const MAX_ITEMS = 200;
+
+/**
+ * 옵션 등록 본문 — 모양만 본다(없으면 undefined = 아이템 1개 옛 방식). 키가 도매꾹에 있는지·판매 가능·재고는 create 가 상세를 다시 읽어 본다.
+ */
+function parseOptions(raw: unknown): { ok: true; value: NonNullable<RegisterReq["options"]> } | { ok: false; reason: string } | undefined {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, reason: "options 는 { items, setAttributes } 객체여야 합니다" };
+  const o = raw as Record<string, unknown>;
+  if (!Array.isArray(o.items) || o.items.length < 1 || o.items.length > MAX_ITEMS) {
+    return { ok: false, reason: `options.items 는 1~${MAX_ITEMS}개 배열이어야 합니다(쿠팡 한 상품 아이템 최대 ${MAX_ITEMS}개)` };
+  }
+  const items: NonNullable<RegisterReq["options"]>["items"] = [];
+  const seen = new Set<string>();
+  for (const it of o.items) {
+    const x = (it ?? {}) as Record<string, unknown>;
+    const key = typeof x.key === "string" ? x.key.trim() : "";
+    if (!key) return { ok: false, reason: "options.items 항목마다 key(도매꾹 조합 키) 글자가 필요합니다" };
+    if (seen.has(key)) return { ok: false, reason: `options.items 에 같은 옵션 키가 두 번 있습니다 — ${key}` };
+    seen.add(key);
+    const sellPrice = x.sellPrice;
+    if (typeof sellPrice !== "number" || !Number.isInteger(sellPrice) || sellPrice < 1 || sellPrice > 100_000_000) {
+      return { ok: false, reason: `옵션 ${key} 의 sellPrice 는 1~100,000,000 원 정수여야 합니다` };
+    }
+    const label = typeof x.label === "string" ? x.label.trim() : "";
+    if (!label) return { ok: false, reason: `옵션 ${key} 의 label(고를 때 본 조합 이름)이 필요합니다 — 서버가 지금 옵션과 대조합니다` };
+    items.push({ key, label, sellPrice });
+  }
+  if (!Array.isArray(o.setAttributes) || o.setAttributes.length === 0) {
+    return { ok: false, reason: "options.setAttributes(옵션 단계마다 쿠팡 구매옵션 이름)가 비어 있지 않은 배열이어야 합니다" };
+  }
+  const setAttributes: string[] = [];
+  for (const n of o.setAttributes) {
+    if (typeof n !== "string" || !n.trim()) return { ok: false, reason: "options.setAttributes 항목은 비어 있지 않은 글자여야 합니다" };
+    setAttributes.push(n.trim());
+  }
+  return { ok: true, value: { items, setAttributes } };
 }
 
 /** create 라우트의 실패 응답 → 거절 결과 */

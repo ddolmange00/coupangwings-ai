@@ -29,6 +29,11 @@ export interface Listing {
   supplyPriceBasis?: "purchaseCost";
   /** 등록 시점 배송비 — 기준가 맥락 보존용 */
   shipFee?: number;
+  /**
+   * 옵션 등록(쿠팡 아이템 여러 개)일 때 옵션 연결 — 도매꾹 조합 키 ↔ 쿠팡 아이템 이름 · 등록 시점 추가금. 감시(lib/watch.ts)가 옵션별 품절·변경·추가금 인상을 이 연결로 잰다(발주도 쓸 연결).
+   * 🔴 쿠팡 vendorItemId 는 상품 생성 응답에 없다 — itemName(아이템마다 겹치지 않는다)으로 잇는다. 옵션 없이 올린 상품은 없다.
+   */
+  options?: { key: string; label: string; itemName: string; addPrice?: number }[];
   registered_at: string;
 }
 

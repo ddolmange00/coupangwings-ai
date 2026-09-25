@@ -66,8 +66,15 @@ export interface SupplyDetail {
   countryRaw: string;
   /** 원문에서 뽑은 국가명. 분할 실패 시 원본 그대로 */
   countryName: string;
-  /** selectOpt 조합 수. 없으면 1 */
+  /**
+   * 살 수 있는 옵션 조합 수 — 이 시장 판매·숨김 아님·재고 있음(parseSupplyOptions 결과 중). 상세페이지 "N가지 옵션" 문구(lib/draftCopy.ts)에 나간다 —
+   * 숨김·품절까지 세면 올리지 않는 옵션까지 약속하게 된다. 옵션이 없거나 옵션 원본을 못 읽었으면 1(못 읽은 사유는 optionsError)
+   */
   optionCount: number;
+  /** 매입처 옵션(selectOpt 조합) — 조합이 1개 이하면 null. 쿠팡 옵션 등록(아이템 여러 개)의 재료 */
+  options: SupplyOptions | null;
+  /** selectOpt 를 읽지 못한 사유(모르는 type·깨진 JSON·키가 set 과 안 맞음). 읽었거나 옵션이 없으면 null */
+  optionsError: string | null;
   sellerType: string;
   categoryCode: string;
 }
@@ -341,6 +348,7 @@ export async function supplyDetail(
   }
   const fee = shipping.fee;
   const bearer = shipping.bearer;
+  const opts = parseSupplyOptions(g.selectOpt, market);
 
   return {
     ok: true,
@@ -363,7 +371,9 @@ export async function supplyDetail(
       country: String(detail.country ?? ""),
       countryRaw: String(detail.country ?? ""),
       countryName: parseCountry(String(detail.country ?? "")),
-      optionCount: countOptions(g.selectOpt),
+      optionCount: opts.options ? Math.max(1, opts.options.items.filter((it) => it.sellable && !it.hidden && it.stock > 0).length) : 1,
+      options: opts.options,
+      optionsError: opts.error,
       sellerType: String(((g.seller ?? {}) as Record<string, unknown>).type ?? ""),
       categoryCode: String(current.code ?? ""),
       manufacturer: String(detail.manufacturer ?? ""),
@@ -458,25 +468,114 @@ export function parseCountry(raw: string): string {
   return parts.length > 1 ? parts[parts.length - 1] : parts[0] || t;
 }
 
-/** selectOpt 조합 수. 구조가 다양해 방어적으로 센다 — 못 세면 1(옵션 없음)로 본다. */
-export function countOptions(v: unknown): number {
-  if (!v) return 1;
-  try {
-    const o = typeof v === "string" ? JSON.parse(v) : v;
-    if (Array.isArray(o)) return Math.max(1, o.length);
-    if (o && typeof o === "object") {
-      const rec = o as Record<string, unknown>;
-      for (const k of ["list", "items", "opts", "options", "combi"]) {
-        const arr = rec[k];
-        if (Array.isArray(arr)) return Math.max(1, arr.length);
-      }
-      const n = Object.keys(rec).length;
-      return n > 0 ? n : 1;
+/** 매입처 옵션 조합 한 줄 — selectOpt.data 한 칸(화면 계약 ui/src/lib/api/contract/drafts.ts SupplyOptionItem 과 같은 모양) */
+export interface SupplyOptionItem {
+  /** 조합 키 — 단계별 두 자리 번호를 "_" 로 잇는다("00" · "00_01"). 발주·재고 감시가 이 키로 옵션을 찾는다 */
+  key: string;
+  /** 단계(sets) 순서대로 값 */
+  values: string[];
+  /** 도매꾹 조합 이름(data[key].name) — "네이비/95(115)". 쿠팡 아이템 이름으로 쓴다 */
+  label: string;
+  /** 이 시장의 옵션 추가금(위탁 supPrice · 사입 domPrice). 옵션 원가 = 기본 공급가 + 추가금 */
+  addPrice: number;
+  /** 옵션 재고(qty) */
+  stock: number;
+  /** 이 시장에서 파는 옵션인가(위탁 sup · 사입 dom = "1") */
+  sellable: boolean;
+  /** 공급사가 숨긴 옵션(hid = "1") */
+  hidden: boolean;
+}
+
+export interface SupplyOptions {
+  sets: { name: string; values: string[] }[];
+  items: SupplyOptionItem[];
+}
+
+/** "0"·"-500"·"1,000"·숫자 → 정수. 그 밖은 null(0 으로 메우지 않는다) */
+function optInt(v: unknown): number | null {
+  if (typeof v === "number") return Number.isInteger(v) ? v : null;
+  if (typeof v !== "string") return null;
+  const t = v.trim().replace(/,/g, "");
+  return /^-?\d+$/.test(t) ? Number(t) : null;
+}
+
+/** "0"/"1"(또는 0/1) → 불리언. 그 밖은 null */
+function optFlag(v: unknown): boolean | null {
+  const t = typeof v === "number" ? String(v) : typeof v === "string" ? v.trim() : "";
+  return t === "1" ? true : t === "0" ? false : null;
+}
+
+/**
+ * 도매꾹 getItemView 의 selectOpt(JSON 문자열) → 옵션 조합.
+ *
+ * 실측(2026-09-26) 모양:
+ *   단일 단계(49959915) `{"type":"combination","set":[{"name":"색상","opts":["블루",…]}],"data":{"00":{"name":"블루","dom":"1","domPrice":"0","sup":"1","supPrice":"0","qty":"9427","hid":"0"},…}}`
+ *   두 단계(44642098)  set = [컬러 4, 사이즈 4], data 키 "00_00"…"03_03"(단계별 두 자리 인덱스를 "_" 로), qty "0" 품절·hid "1" 숨김이 섞여 있다.
+ * 시장별 칸: 위탁(supply) = sup·supPrice · 사입(dome) = dom·domPrice.
+ *
+ * 🔴 모르는 type·깨진 JSON·키가 set 과 안 맞음·칸 형식 오류는 error 로 돌려준다 — 옵션 없음(1개)으로 삼키면
+ *    옵션 상품이 한 색만 올라가고 구매자는 고를 수 없다. 없음(빈 값)만 옵션 없음이다. 조합 1개 이하면 options null.
+ */
+export function parseSupplyOptions(selectOpt: unknown, market: Market): { options: SupplyOptions | null; error: string | null } {
+  if (selectOpt == null || (typeof selectOpt === "string" && !selectOpt.trim())) return { options: null, error: null };
+  const fail = (why: string) => ({ options: null, error: `매입처 옵션(selectOpt)을 읽지 못했습니다 — ${why}` });
+  let o: unknown;
+  if (typeof selectOpt === "string") {
+    try {
+      o = JSON.parse(selectOpt);
+    } catch (e) {
+      return fail(`JSON 형식 오류(${e instanceof Error ? e.message : String(e)})`);
     }
-  } catch {
-    /* 파싱 실패 — 옵션 없음으로 본다 */
+  } else {
+    o = selectOpt;
   }
-  return 1;
+  if (!o || typeof o !== "object" || Array.isArray(o)) return fail("객체가 아닙니다");
+  const rec = o as Record<string, unknown>;
+  if (rec.type !== "combination") return fail(`모르는 옵션 형식 type=${JSON.stringify(rec.type ?? null)}(combination 만 읽습니다)`);
+  if (!Array.isArray(rec.set) || rec.set.length === 0) return fail("set(옵션 단계)이 없습니다");
+  const sets: SupplyOptions["sets"] = [];
+  for (const [i, raw] of rec.set.entries()) {
+    const s = (raw ?? {}) as Record<string, unknown>;
+    const name = typeof s.name === "string" ? s.name.trim() : "";
+    if (!name) return fail(`set[${i}] 에 이름(name)이 없습니다`);
+    if (!Array.isArray(s.opts) || s.opts.length === 0 || !s.opts.every((v) => typeof v === "string")) {
+      return fail(`set[${i}](${name}) 의 opts 가 글자 목록이 아닙니다`);
+    }
+    sets.push({ name, values: s.opts as string[] });
+  }
+  if (!rec.data || typeof rec.data !== "object" || Array.isArray(rec.data)) return fail("data(조합 목록)가 없습니다");
+  const data = rec.data as Record<string, unknown>;
+  const priceKey = market === "dome" ? "domPrice" : "supPrice";
+  const flagKey = market === "dome" ? "dom" : "sup";
+  const items: SupplyOptionItem[] = [];
+  for (const key of Object.keys(data).sort()) {
+    const parts = key.split("_");
+    if (parts.length !== sets.length || !parts.every((p) => /^\d{2}$/.test(p))) {
+      return fail(`조합 키 "${key}" 가 옵션 단계 ${sets.length}개와 맞지 않습니다`);
+    }
+    const values: string[] = [];
+    for (const [i, p] of parts.entries()) {
+      const v = sets[i].values[Number(p)];
+      if (v === undefined) return fail(`조합 키 "${key}" 의 ${i + 1}단계 번호 ${p} 가 ${sets[i].name} 값 ${sets[i].values.length}개 밖입니다`);
+      values.push(v);
+    }
+    const cell = (data[key] ?? {}) as Record<string, unknown>;
+    const label = typeof cell.name === "string" ? cell.name.trim() : "";
+    const addPrice = optInt(cell[priceKey]);
+    const stock = optInt(cell.qty);
+    const sellable = optFlag(cell[flagKey]);
+    const hidden = optFlag(cell.hid);
+    if (!label) return fail(`조합 "${key}" 에 이름(name)이 없습니다`);
+    // 🔴 키 번호 → set 값으로 푼 값과 도매꾹 조합 이름이 같아야 한다(1단계 "블루", 2단계 "네이비/95(115)").
+    //    다르면 키 번호가 다른 순서(orgSet·정렬 변경) 기준일 수 있다 — 쿠팡 옵션 값과 발주 옵션이 어긋나 오배송이 나므로 옵션 등록을 막는다.
+    if (label !== values.join("/")) return fail(`조합 "${key}" 이름 "${label}" 이 번호로 푼 값 "${values.join("/")}" 과 다릅니다(옵션 순서 기준 불일치)`);
+    if (addPrice === null) return fail(`조합 "${key}" 의 ${priceKey}=${JSON.stringify(cell[priceKey] ?? null)} 가 정수가 아닙니다`);
+    if (stock === null || stock < 0) return fail(`조합 "${key}" 의 재고 qty=${JSON.stringify(cell.qty ?? null)} 가 0 이상 정수가 아닙니다`);
+    if (sellable === null) return fail(`조합 "${key}" 의 ${flagKey}=${JSON.stringify(cell[flagKey] ?? null)} 가 0/1 이 아닙니다`);
+    if (hidden === null) return fail(`조합 "${key}" 의 hid=${JSON.stringify(cell.hid ?? null)} 가 0/1 이 아닙니다`);
+    items.push({ key, values, label, addPrice, stock, sellable, hidden });
+  }
+  return { options: items.length > 1 ? { sets, items } : null, error: null };
 }
 
 /** 모델명이 실제 식별자인지 placeholder 인지 판정 (쿠팡 GTIN 의무화 대응 판정용) */
