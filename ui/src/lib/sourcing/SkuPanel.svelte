@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { CallFail } from "../api/client";
-  import type { LookupDepth, LookupRes, MatchRes, SkuRow, SkusRes } from "../api/contract/keywordDetail";
+  import type { LookupDepth, SkuRow, SkusRes } from "../api/contract/keywordDetail";
   import { lookupKeyword, matchKeyword } from "../api/sourcing";
   import { getStatusStream } from "../shell/statusStream.svelte";
   import { formatAsOf } from "../shell/time";
@@ -11,10 +11,13 @@
   import Icon from "../ui/Icon.svelte";
   import Skeleton from "../ui/Skeleton.svelte";
   import VerdictBadge from "../ui/VerdictBadge.svelte";
+  import { slide } from "svelte/transition";
+  import { DUR, easeOut, ms } from "../ui/motion";
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
   import { BUY_VIA_HINT, DRAFT_STATUS_LABEL, SALE_BASIS_LABEL, draftSpaPath, marginText, percent, skuSpaPath, stepText, vsMinText, won } from "./format";
-  import { keywordJobs, runningKinds, settleJobs, type Waiting } from "./jobs";
+  import { getExplorer } from "./explorer.svelte";
+  import { keywordJobs, runningKinds, settleJobs } from "./jobs";
 
   /**
    * S3 SKU 후보 — 조회 깊이 3단(빠른 · 전체 소스 · 상세 확인) + 상품단위 대조 + 소스별 상태 + 후보 표(A-3 5~8단계).
@@ -39,47 +42,48 @@
   const ok = $derived(skus?.ok ? skus : null);
   const lookedUp = $derived(ok?.state === "looked-up");
 
-  let waiting = $state<Waiting[]>([]);
-  let quick = $state<LookupRes | CallFail | null>(null);
-  let quickBusy = $state(false);
-  let started = $state<{ depth: LookupDepth | "match"; res: LookupRes | MatchRes | CallFail } | null>(null);
-  let finishedNotes = $state<string[]>([]);
+  // 진행 상태는 키워드별로 레이아웃 수명에 둔다(explorer.svelte.ts SkuPanelState) — 다른 키워드에 다녀와도 기다리던 작업·알림이 남는다
+  const explorer = getExplorer();
+  const st = $derived(explorer.skuPanel(keyword));
 
   // 기다리던 작업이 끝나면 저장분을 다시 읽는다. 실패는 사유를 남긴다.
   $effect(() => {
-    if (waiting.length === 0) return;
-    const settled = settleJobs(jobs, waiting);
+    const s = st;
+    if (s.waiting.length === 0) return;
+    const settled = settleJobs(jobs, s.waiting);
     if (settled.finished.length === 0) {
-      if (settled.waiting.some((w, i) => w.seen !== waiting[i]?.seen)) waiting = settled.waiting;
+      if (settled.waiting.some((w, i) => w.seen !== s.waiting[i]?.seen)) s.waiting = settled.waiting;
       return;
     }
-    waiting = settled.waiting;
-    const notes = settled.finished.map(({ job }) =>
+    s.waiting = settled.waiting;
+    s.finishedNotes = settled.finished.map(({ job }) =>
       job === null ? "작업이 끝났습니다 — 결과를 다시 읽었습니다" : job.lastError ? `${job.label} 실패 — ${job.lastError}` : `${job.label} 끝 — 결과를 다시 읽었습니다`,
     );
-    finishedNotes = notes;
     onreload();
   });
 
   async function lookup(depth: LookupDepth) {
-    finishedNotes = [];
+    // 누른 때의 키워드 상태에 결과를 적는다(기다리는 사이 다른 키워드로 가도 그 키워드 것으로 남는다)
+    const s = st;
+    s.finishedNotes = [];
     if (depth === "quick") {
-      quickBusy = true;
-      quick = await lookupKeyword(keyword, "quick", lookedUp);
-      quickBusy = false;
+      s.quickBusy = true;
+      s.quick = await lookupKeyword(keyword, "quick", lookedUp);
+      s.quickBusy = false;
       onreload();
       return;
     }
     const res = await lookupKeyword(keyword, depth, lookedUp);
-    started = { depth, res };
-    if (res.ok && res.jobId) waiting = [...waiting, { id: res.jobId, seen: false }];
+    s.started = { depth, res };
+    if (res.ok && res.jobId) s.waiting = [...s.waiting, { id: res.jobId, seen: false }];
   }
 
   async function match() {
-    finishedNotes = [];
+    const s = st;
+    s.finishedNotes = [];
     const res = await matchKeyword(keyword);
-    started = { depth: "match", res };
-    if (res.ok) waiting = [...waiting, { id: res.jobId, seen: false }];
+    s.started = { depth: "match", res };
+    if (res.ok) s.waiting = [...s.waiting, { id: res.jobId, seen: false }];
   }
 
   const DEPTH_LABEL: Record<LookupDepth | "match", string> = { quick: "빠른 조회", full: "전체 소스 조회", detail: "상세 확인", match: "상품단위 대조" };
@@ -158,8 +162,8 @@
 
   <div class="actions">
     <div class="seg" role="group" aria-label="조회 깊이">
-      <button type="button" disabled={quickBusy || running.lookup} onclick={() => void lookup("quick")} title="네이버 + 도매꾹 · 수 초">
-        {quickBusy ? "조회 중…" : "빠른 조회"}<span class="hint">수 초</span>
+      <button type="button" disabled={st.quickBusy || running.lookup} onclick={() => void lookup("quick")} title="네이버 + 도매꾹 · 수 초">
+        {st.quickBusy ? "조회 중…" : "빠른 조회"}<span class="hint">수 초</span>
       </button>
       <button type="button" disabled={running.lookup} onclick={() => void lookup("full")} title="네이버·쿠팡·1688·Temu·AliExpress·도매꾹">
         전체 소스<span class="hint">1~3분</span>
@@ -173,28 +177,28 @@
   {#if lookedUp}<p class="fine">저장분이 있어 버튼을 누르면 새로 조회합니다(외부 호출)</p>{/if}
 
   {#each jobs.filter((j) => j.running) as j (j.jobId)}
-    <div class="progress" role="status">
+    <div class="progress" role="status" transition:slide={{ duration: ms(DUR), easing: easeOut }}>
       <span>{j.label} 진행 중{j.phase ? ` · ${j.phase}` : ""}{j.done !== null && j.total !== null ? ` · ${j.done}/${j.total}` : ""}{j.current ? ` · ${j.current}` : ""}</span>
       {#if j.done !== null && j.total}
-        <span class="meter" aria-hidden="true"><span style:width="{Math.min(100, (j.done / j.total) * 100)}%"></span></span>
+        <span class="meter" aria-hidden="true"><span style:transform="scaleX({Math.min(1, Math.max(0, j.done / j.total))})"></span></span>
       {/if}
     </div>
   {/each}
-  {#if quick}
-    {#if !quick.ok}
-      <p class="bad" role="alert">빠른 조회 실패 — {quick.reason}</p>
+  {#if st.quick}
+    {#if !st.quick.ok}
+      <p class="bad" role="alert">빠른 조회 실패 — {st.quick.reason}</p>
     {:else}
       <ul class="steps" aria-label="빠른 조회 결과">
-        {#each quick.steps as s (s.step)}<li class:bad={s.ok === false}>{stepText(s)}</li>{/each}
+        {#each st.quick.steps as s (s.step)}<li class:bad={s.ok === false}>{stepText(s)}</li>{/each}
       </ul>
     {/if}
   {/if}
-  {#if started && !started.res.ok}
-    <p class="bad" role="alert">{DEPTH_LABEL[started.depth]}을(를) 시작하지 못했습니다 — {started.res.reason}</p>
-  {:else if started && started.res.ok && !started.res.started}
-    <p class="fine">같은 키워드로 이미 돌고 있는 {DEPTH_LABEL[started.depth]}에 합류했습니다</p>
+  {#if st.started && !st.started.res.ok}
+    <p class="bad" role="alert">{DEPTH_LABEL[st.started.depth]}을(를) 시작하지 못했습니다 — {st.started.res.reason}</p>
+  {:else if st.started && st.started.res.ok && !st.started.res.started}
+    <p class="fine">같은 키워드로 이미 돌고 있는 {DEPTH_LABEL[st.started.depth]}에 합류했습니다</p>
   {/if}
-  {#each finishedNotes as n (n)}<p class="fine" role="status">{n}</p>{/each}
+  {#each st.finishedNotes as n (n)}<p class="fine" role="status">{n}</p>{/each}
 
   {#if skus === null}
     <div class="skel" aria-hidden="true">{#each [0, 1, 2] as i (i)}<Skeleton height="40px" />{/each}</div>
@@ -219,10 +223,10 @@
       <EmptyState kind="first-use" title="조회했지만 후보 0건" body="위 소스별 사유를 보십시오. 한쪽이 실패했으면 전체 소스로 다시 시도합니다." />
     {:else}
       <DataTable rows={skus.rows} {columns} key={(r) => r.id} label="{keyword} SKU 후보" onopen={openSku} {loading} maxHeight="560px" foldBelow={760} minWidth="820px" />
-      <p class="fine">행을 누르면 SKU 상세로 갑니다(해외는 이전 화면) · 최소마진 위탁 10% · 사입 15% · 해외 15%</p>
+      <p class="fine">행을 누르면 SKU 상세로 갑니다(해외 1688·Temu·AliExpress 포함) · 최소마진 위탁 10% · 사입 15% · 해외 15%</p>
     {/if}
     {#if skus.otherProducts.length > 0}
-      <details class="fold">
+      <details class="fold disclosure">
         <summary><Icon name="chevron-right" size={16} />다른 상품으로 판정&nbsp;<span class="num">{skus.otherProducts.length}건</span></summary>
         <ul class="others">
           {#each skus.otherProducts as o, i (i)}
@@ -342,11 +346,13 @@
     background: var(--accent-line);
     overflow: hidden;
   }
+  /* 막대 길이는 transform 으로(오늘 화면 .meter 와 같은 방식) — 레이아웃을 다시 계산하지 않는다 */
   .meter span {
     display: block;
     height: 100%;
     background: var(--accent);
-    transition: width var(--dur) var(--ease-out-quart);
+    transform-origin: left center;
+    transition: transform var(--dur) var(--ease-out-quart);
   }
   .steps,
   .sources,

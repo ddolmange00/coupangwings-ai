@@ -6,8 +6,8 @@ import { draftFrom, readDraft, recordReview, saveDraft, saveSections, type Produ
 import { reviewDraft, reviewNote, type DraftReview, type ReviewDeps } from "./draftReview.ts";
 import { env } from "./env.ts";
 import { gradeKeyword, keywordShape } from "./grade.ts";
-import { judge as legalJudge } from "./legalGate.ts";
-import { calcMargin } from "./margin.ts";
+import { isBlocked, judge as legalJudge, type GateInput, type GateVerdict } from "./legalGate.ts";
+import { calcMargin, purchaseCost } from "./margin.ts";
 import { KEYWORD_POLICY, PRODUCT_MARGIN_POLICY, minMarginRateFor } from "./sourcingPolicy.ts";
 import { readMarketStats } from "./marketStats.ts";
 import { keywordLegalBlock, type CuratedJudge } from "./sourcingSeeds.ts";
@@ -60,6 +60,11 @@ export interface RunResult {
   steps: RunStep[];
   /** 도중에 못 한 것들 — 조용히 넘기지 않는다 */
   failures: string[];
+  /**
+   * 판정이 "추천"이 아니라 자동 초안을 만들지 않은 것(비추천·판단 보류·법무 차단·공급사 최소 재판매가 위반) — **실패가 아니다.**
+   * 사람이 SKU 화면 [등록 준비]로 만들 수 있다. failures 에 섞으면 매일 소싱 보고의 실패 수가 부풀려진다.
+   */
+  held: string[];
 }
 
 /**
@@ -263,10 +268,13 @@ async function completeDraft(ctx: CompleteContext): Promise<void> {
         const m = source === "도매매" ? "supply" : "dome";
         const r = await deps.supplyDetail(supplyNo, m);
         if (!r.ok) throw new Error(r.reason);
-        const p = m === "supply" ? r.data.priceSupply : r.data.priceDome;
+        // 🔴 원가 단일 기준(lib/margin.ts purchaseCost) — 초안 원가(supply.price)와 같은 함수라야 "원가가 변했다"를 제대로 잰다.
+        //    못 정하면 비교를 못 한 것이다 — 조용히 넘기지 않고 실행 요약에 올린다.
+        const bought = purchaseCost(r.data, m);
+        if (!bought.ok) failures.push(`${short} — 검수: 원가 비교 불가 — ${bought.reason}`);
         return {
           alive: r.data.inventory > 0,
-          price: p > 0 ? p : null,
+          price: bought.ok ? bought.cost : null,
           shipFee: r.data.shippingFee ?? null,
           shipBearer: r.data.shippingBearer ?? null,
         };
@@ -303,16 +311,56 @@ async function completeDraft(ctx: CompleteContext): Promise<void> {
   step.note = `${imageNote}${visionNote} · 조각 ${built.sections.length}개 · 근거 ${draft.priceBasis} · ${verdictWord}${rendered.missing.length ? ` · 부족 ${rendered.missing.length}건` : ""}`;
 }
 
+/**
+ * 법무 판정 — SKU 상세(app/api/v2/sourcing/skus/[origin]/[no])·쿠팡 등록(app/api/products/create)과 같은 함수·같은 입력
+ * (lib/legalGate.ts judge: 상품명·분류 경로·원산지·키워드). 막아야 하면 사유, 아니면 null.
+ * 🔴 규칙표를 못 읽으면 판정을 못 한 것이라 막는다(법무는 모르면 통과가 아니다).
+ */
+function legalStop(
+  detail: ProductDetail,
+  keyword: string,
+  judgeFn: (input: GateInput) => GateVerdict,
+): { unreadable: boolean; note: string } | null {
+  const legal = judgeFn({
+    name: detail.title,
+    categoryPath: detail.listing?.categoryPath ?? [],
+    origin: detail.listing?.country ?? null,
+    keyword,
+  });
+  if (legal.reason) return { unreadable: true, note: `초안 안 만듦 — 법무 판정 불가: ${legal.reason}` };
+  if (!isBlocked(legal)) return null;
+  const why = legal.hits.filter((h) => h.level === "BLOCK").map((h) => `${h.label}(${h.matchedOn}) — ${h.action}`).join(" / ");
+  return { unreadable: false, note: `초안 안 만듦 — 법무 차단: ${why}` };
+}
+
+/**
+ * 공급사 최소 재판매가 위반 — 판매가 근거(동일상품가, 없으면 예측 중앙가 = saleDecision.price)가 그보다 낮으면 사유.
+ * 판정(lib/margin.ts judgeSale)도 같은 규칙으로 비추천을 내지만 사람이 고른 초안(draftOne)은 비추천을 막지 않는다 —
+ * 재판매가는 규정이라 풀 수 없어 여기서 따로 막는다. 판매가 미상이면 초안가가 최소마진가·재판매가 하한(suggestedPrice floor)이라 위반이 없다.
+ */
+function resaleViolation(detail: ProductDetail): string | null {
+  const resale = detail.operations?.resaleMinimum ?? null;
+  const price = detail.saleDecision.price;
+  if (resale == null || price == null || price >= resale) return null;
+  const word = detail.saleDecision.basis === "same" ? "동일상품가" : "예측가";
+  return `초안 안 만듦 — 공급사 최소 재판매가 ${resale.toLocaleString("ko-KR")}원 > ${word} ${price.toLocaleString("ko-KR")}원`;
+}
+
+/**
+ * @param judgeFn 법무 판정 — 시험에서 규칙표 파일(사용자 데이터 경로) 없이 주입한다(draftOne 과 같다)
+ */
 export async function runSourcing(
   db: DatabaseSync,
   input: RunInput,
   deps: RunDeps,
+  judgeFn: (input: GateInput) => GateVerdict = legalJudge,
 ): Promise<RunResult> {
   const keyword = input.keyword;
   const take = input.take ?? 3;
   const seen = [...(input.seenImages ?? [])];
   const steps: RunStep[] = [];
   const failures: string[] = [];
+  const held: string[] = [];
 
   const { write: guardedWrite, doubtBand: guardedDoubt } = llmGuards(deps);
 
@@ -322,7 +370,7 @@ export async function runSourcing(
     deps,
   );
   if (!list.ok) {
-    return { keyword, scanned: 0, opened: 0, drafted: 0, ready: 0, dropped: 0, steps, failures: [list.reason] };
+    return { keyword, scanned: 0, opened: 0, drafted: 0, ready: 0, dropped: 0, steps, failures: [list.reason], held };
   }
 
   let opened = 0;
@@ -367,11 +415,26 @@ export async function runSourcing(
     }
     opened += 1;
 
-    // 🔴 공급사 최소 재판매가 — 동일상품이 시장에서 그보다 싸게 팔리면 초안가(=시장 실판매가)로는
-    //    공급사 규정 위반이다. 신규등록 추천가는 productResolve 가 이미 이 값을 하한으로 올려 둔다.
-    const resaleMinimum = detail.data.operations?.resaleMinimum ?? null;
-    if (resaleMinimum != null && detail.data.sale && detail.data.sale.price < resaleMinimum) {
-      step.note = `초안 안 만듦 — 공급사 최소 재판매가 ${resaleMinimum.toLocaleString("ko-KR")}원 > 시장 실판매가 ${detail.data.sale.price.toLocaleString("ko-KR")}원`;
+    // 🔴 법무 — 키워드 단위(recommendKeywords)만 보면 상품명·분류 경로·원산지로 걸리는 상품이 초안까지 간다.
+    //    draftOne·SKU 상세와 같은 판정으로 저장 전에 막는다. 차단은 판정이라 held, 규칙표를 못 읽은 것은 실패라 failures 에 싣고
+    //    이 실행을 멈춘다 — 남은 후보도 판정할 수 없는데 상세·시세 비용만 쓴다.
+    const legal = legalStop(detail.data, keyword, judgeFn);
+    if (legal) {
+      step.note = legal.note;
+      if (legal.unreadable) {
+        failures.push(`${row.title.slice(0, 20)} — ${step.note} · 남은 후보를 멈춤`);
+        break;
+      }
+      held.push(`${row.title.slice(0, 20)} — ${step.note}`);
+      continue;
+    }
+
+    // 🔴 공급사 최소 재판매가 — 판매가 근거(동일상품가·예측가)가 그보다 낮으면 그 값으로는 공급사 규정 위반이다.
+    //    판정이지 실패가 아니다 — held 로 센다.
+    const resale = resaleViolation(detail.data);
+    if (resale) {
+      step.note = resale;
+      held.push(`${row.title.slice(0, 20)} — ${step.note}`);
       continue;
     }
 
@@ -379,6 +442,15 @@ export async function runSourcing(
     const draft = draftFrom(detail.data, keyword, deps.now ?? (() => new Date()));
     if (!draft) {
       step.note = "초안 불가 — 살 곳이나 팔 값이 없습니다";
+      continue;
+    }
+
+    // 🔴 자동은 "추천"만 초안으로 올린다(대표님 2026-09-24). 비추천(판매가 < 최소마진가)·판단 보류(판매가 미상·원가 미확인)는
+    //    사람이 SKU 화면의 [등록 준비]로 직접 만든다 — 판정은 lib/margin.ts judgeSale 한 곳(productResolve saleDecision).
+    //    실패가 아니라 판정이다 — failures 가 아니라 held 로 센다(매일 소싱 보고의 실패 수를 부풀리지 않는다).
+    if (detail.data.saleDecision.judgement !== "추천") {
+      step.note = `초안 안 만듦 — ${detail.data.saleDecision.judgement}: ${detail.data.saleDecision.reason}`;
+      held.push(`${row.title.slice(0, 20)} — ${step.note}`);
       continue;
     }
 
@@ -428,6 +500,7 @@ export async function runSourcing(
     dropped: steps.filter((s) => s.review?.verdict === "drop").length,
     steps,
     failures,
+    held,
   };
 }
 
@@ -454,10 +527,10 @@ export async function runSourcing(
  *
  * 🔴 **키워드 분류 경로(keyword_category.cat_path)는 믿지 않는다.** 같은 실측에서 세탁세제→"김치통",
  *    리모와캐리어→"반려동물 이동용품", 루메나무선선풍기→"바인더" 로 나왔다.
- *    상위·중위는 LLM 분류가 아니라 **발굴 시드의 큐레이션 계보**(seed_universe.cat1·cat2)에서 읽는다.
- *    다만 시드 계보도 네이버 연관어 특성상 어긋난다(층간소음매트 → 자동차용품) — 채점 저장 뒤
- *    lib/sourcingCollector.ts applyPredictedCategories 가 쿠팡 카테고리 추천 경로(depth1·2)로 갈아 끼우고,
- *    그 경로가 켜진 큐레이션 밖·제외 하위면 scope_blocked 로 추천에서 뺀다(법무 차단과 같은 방식).
+ *    상위·중위는 LLM 분류가 아니라 lib/db.ts keywordLineageSql 한 식으로 읽는다 —
+ *    쿠팡 판정(카테고리 추천 경로 depth1·2) → 키워드 자신인 시드의 계보 → 없으면 분류 대기(NULL).
+ *    쿠팡 판정 경로가 켜진 큐레이션 밖·제외 하위면 scope_blocked 로 추천에서 뺀다(법무 차단과 같은 방식).
+ *    쿼터: 분류 대기(top NULL)는 키워드마다 따로 센다 — 한 묶음 3개 상한으로 숨기지 않는다(Rust keywords.rs recommend 와 같은 식).
  */
 export type RecommendLane = "auto" | "screen";
 export type RecommendVerdict = "통과" | "확인 대기";
@@ -948,7 +1021,7 @@ export function recommendKeywords(db: DatabaseSync, input: RecommendInput): Reco
      ),
      ranked AS (
        SELECT *, ROW_NUMBER() OVER (
-                   PARTITION BY COALESCE(top_category, ''), COALESCE(mid_category, '사용자 추가')
+                   PARTITION BY CASE WHEN top_category IS NULL THEN keyword END, top_category, mid_category
                    ORDER BY score DESC, monthly_qc DESC, keyword ASC) AS rn
          FROM pool
      )
@@ -1061,29 +1134,33 @@ export interface DraftOneResult {
  * 러너(runSourcing)와 같은 머리(resolveProductDetail → draftFrom)와 같은 꼬리(completeDraft)를 쓴다 — 두 경로가 다른 초안을 만들면 검수의 의미가 없다.
  *
  * 🔴 같은 상품의 살아 있는 초안(draft·ai_reviewed·approved)이 있으면 새로 만들지 않고 그것을 돌려준다(같은 것을 두 번 검토하지 않게).
- * 🔴 사람이 고른 것이라 마진·이익 하한으로 막지 않는다(검수 화면이 근거와 함께 보여 준다). 공급사 최소 재판매가 위반만 막는다 — 규정이라 풀 수 없다.
+ *    단 법무 판정이 먼저다 — 차단 상품은 살아 있는 초안이 있어도 열어 주지 않는다(그 초안이 승인·등록으로 이어지지 않게).
+ * 🔴 사람이 고른 것이라 마진·이익 하한으로 막지 않는다(검수 화면이 근거와 함께 보여 준다). 공급사 최소 재판매가 위반만 막는다 — 규정이라 풀 수 없다
+ *    (판매가 근거 = 동일상품가, 없으면 예측 중앙가).
+ * 🔴 법무 차단(BLOCK)도 막는다 — SKU 상세(app/api/v2/sourcing/skus/[origin]/[no])가 보인 판정과 같은 함수·같은 입력(legalStop).
+ *    규칙표를 못 읽으면 판정을 못 한 것이라 막는다(법무는 모르면 통과가 아니다). 최종 관문은 쿠팡 등록(app/api/products/create)이 같은 판정으로 다시 막는다.
+ * @param judgeFn 법무 판정 — 시험에서 규칙표 파일(사용자 데이터 경로) 없이 주입한다
  */
 export async function draftOne(
   db: DatabaseSync,
   input: { keyword: string; origin: "supply" | "dome"; no: string },
   deps: RunDeps,
+  judgeFn: (input: GateInput) => GateVerdict = legalJudge,
 ): Promise<DraftOneResult> {
   const source = input.origin === "dome" ? "도매꾹" : "도매매";
+  const detail = await resolveProductDetail(db, { keyword: input.keyword, origin: input.origin, no: input.no, minMarginRate: 0 }, deps);
+  if (!detail.ok) return { ok: false, draftId: null, existing: false, note: `상세 조회 실패 — ${detail.reason}`, missing: [], failures: [] };
+
+  const legal = legalStop(detail.data, input.keyword, judgeFn);
+  if (legal) return { ok: false, draftId: null, existing: false, missing: [], failures: [], note: legal.note };
+
   const live = db
     .prepare("SELECT id FROM product_draft WHERE supply_no=? AND supply_source=? AND status IN ('draft','ai_reviewed','approved') ORDER BY created_at DESC LIMIT 1")
     .get(input.no, source) as { id: string } | undefined;
   if (live) return { ok: true, draftId: live.id, existing: true, note: "이미 검수 중인 초안이 있습니다 — 그 초안을 엽니다", missing: [], failures: [] };
 
-  const detail = await resolveProductDetail(db, { keyword: input.keyword, origin: input.origin, no: input.no, minMarginRate: 0 }, deps);
-  if (!detail.ok) return { ok: false, draftId: null, existing: false, note: `상세 조회 실패 — ${detail.reason}`, missing: [], failures: [] };
-
-  const resaleMinimum = detail.data.operations?.resaleMinimum ?? null;
-  if (resaleMinimum != null && detail.data.sale && detail.data.sale.price < resaleMinimum) {
-    return {
-      ok: false, draftId: null, existing: false, missing: [], failures: [],
-      note: `초안 안 만듦 — 공급사 최소 재판매가 ${resaleMinimum.toLocaleString("ko-KR")}원 > 시장 실판매가 ${detail.data.sale.price.toLocaleString("ko-KR")}원`,
-    };
-  }
+  const resale = resaleViolation(detail.data);
+  if (resale) return { ok: false, draftId: null, existing: false, missing: [], failures: [], note: resale };
   const draft = draftFrom(detail.data, input.keyword, deps.now ?? (() => new Date()));
   if (!draft) return { ok: false, draftId: null, existing: false, note: "초안 불가 — 살 곳이나 팔 값이 없습니다", missing: [], failures: [] };
   const saved = saveDraft(db, draft);

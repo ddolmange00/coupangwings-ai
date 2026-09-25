@@ -200,6 +200,51 @@ test("키워드 유입은 넓게 잡되 상업 신호가 없는 것은 뺀다", 
   db.close();
 });
 
+test("🔴 상품 대조의 원가 — 상세로 확정한 것만 detail, 상세 실패·미주입은 list(원가 미확인)라 마진을 만들지 않는다", async () => {
+  const run = async (supplyDetail: SourcingPipelineDeps["supplyDetail"]) => {
+    const db = database();
+    seedKeyword(db, "good");
+    refreshWatchlist(db, DATE);
+    const deps = { ...fakeDeps(), supplyDetail };
+    await collectSupplyStage(db, DATE, deps);
+    await collectMarketStage(db, DATE, deps);
+    await collectMatchStage(db, DATE, deps);
+    const rows = db
+      .prepare("SELECT dome_no, dome_price, cost_source, verdict, margin, margin_rate, verdict_note FROM product_match ORDER BY dome_no")
+      .all() as { dome_no: string; dome_price: number; cost_source: string; verdict: string; margin: number | null; margin_rate: number | null; verdict_note: string }[];
+    db.close();
+    return rows;
+  };
+  const detailOf = (price: number) => ({
+    ok: true as const,
+    data: { priceSupply: price, priceDome: price, priceSupplyTiers: [], priceDomeTiers: [], domeMoq: 1, supplyUnit: 1, domeUnit: 1, shippingFee: 3_000, shippingBearer: "P" } as never,
+  });
+
+  // 성공 경계 — 상세 공급가(9,000원)가 목록가(10,000원)를 대신하고 마진이 난다
+  const confirmed = await run(async (no) => (no === "good-1" ? detailOf(9_000) : { ok: false, status: 500, reason: "상세 500" }));
+  const one = confirmed.find((r) => r.dome_no === "good-1")!;
+  assert.equal(one.verdict, "matched", JSON.stringify(confirmed));
+  assert.equal(one.cost_source, "detail");
+  assert.equal(one.dome_price, 9_000, "원가는 상세 공급가");
+  assert.ok(one.margin != null && one.margin_rate != null, "원가가 확정된 동일상품은 마진이 있다");
+  assert.match(one.verdict_note, /비추천 — 동일상품가 10,000원 < 최소마진가/, "판정은 화면과 같은 judgeSale");
+  // 바로 다음 실패 경계 — 상세 조회 실패면 목록가를 원가로 쓰지 않는다(판단 보류 · 마진 없음 · 사유)
+  const failed = confirmed.find((r) => r.dome_no === "good-2")!;
+  assert.equal(failed.verdict, "matched", "같은 동일상품 짝이어도");
+  assert.equal(failed.cost_source, "list");
+  assert.equal(failed.dome_price, 12_000, "목록가는 기록만 한다");
+  assert.equal(failed.margin, null);
+  assert.match(failed.verdict_note, /판단 보류 — 원가 미확인 — 도매꾹 상세 조회 실패: 상세 500/);
+
+  // 상세를 주입하지 않으면 전부 원가 미확인(list) — 마진·판정을 만들지 않는다
+  const none = await run(undefined);
+  assert.ok(none.length >= 1);
+  for (const r of none) {
+    assert.equal(r.cost_source, "list");
+    assert.equal(r.margin, null);
+  }
+});
+
 test("이전 스냅샷에서만 통과한 미판정 후보는 다음 공급 수집에서 제외한다", async () => {
   const db = database();
   seedKeyword(db, "stale", { date: "2026-08-08" });
@@ -314,6 +359,11 @@ test("단건 상품 대조 결과를 저장하고 그대로 되읽는다", () =>
     breakeven: 12_000,
     margin: 2_500,
     marginRate: 0.16,
+    // 2026-09-24 가산 — 원가 출처(detail = 도매꾹 상세 확정)·판매가 예측(같은 종류 상품군 중앙값·표본)
+    costSource: "detail",
+    predictedPrice: 14_000,
+    predictedN: 5,
+    predictedSamples: JSON.stringify([{ title: "비슷한 수저통", price: 14_000 }]),
   };
   persistProductMatchRow(db, full);
 
@@ -334,6 +384,10 @@ test("단건 상품 대조 결과를 저장하고 그대로 되읽는다", () =>
     breakeven: number;
     margin: number;
     margin_rate: number;
+    cost_source: string;
+    predicted_price: number;
+    predicted_n: number;
+    predicted_samples: string;
   };
   assert.equal(saved.matched_date, DATE);
   assert.equal(saved.keyword, "good");
@@ -351,6 +405,10 @@ test("단건 상품 대조 결과를 저장하고 그대로 되읽는다", () =>
   assert.equal(saved.breakeven, 12_000);
   assert.equal(saved.margin, 2_500);
   assert.equal(saved.margin_rate, 0.16);
+  assert.equal(saved.cost_source, "detail");
+  assert.equal(saved.predicted_price, 14_000);
+  assert.equal(saved.predicted_n, 5);
+  assert.deepEqual(JSON.parse(saved.predicted_samples), [{ title: "비슷한 수저통", price: 14_000 }]);
 
   // 같은 날 다시 대조하면 행이 늘지 않고 덮어써진다(UNIQUE 계약)
   persistProductMatchRow(db, { ...full, marketPrice: 16_000 });
@@ -363,6 +421,111 @@ test("단건 상품 대조 결과를 저장하고 그대로 되읽는다", () =>
     16_000,
   );
   db.close();
+});
+
+test("🔴 같은 날 재대조 — 예측은 새 값이 없으면 보존, 목록가 행은 확정 원가 행을 강등하지 않고, 목록가 행엔 마진이 없다", () => {
+  const db = database();
+  const base: ProductMatchRow = {
+    matchedDate: DATE,
+    keyword: "good",
+    domeNo: "good-1",
+    domeMarket: "supply",
+    domeName: "good 프리미엄 스텐 수저통",
+    domePrice: 10_000,
+    deliFee: 3_000,
+    deliWho: "P",
+    marketSource: "serpapi_naver",
+    marketName: "good 1",
+    marketPrice: 15_000,
+    similarity: 0.8,
+    verdict: "matched",
+    verdictNote: "오전 배치",
+    breakeven: 12_000,
+    margin: 2_500,
+    marginRate: 0.16,
+    costSource: "detail",
+    predictedPrice: 14_000,
+    predictedN: 5,
+    predictedSamples: JSON.stringify([{ title: "비슷한 수저통", price: 14_000 }]),
+  };
+  type Saved = { dome_price: number; cost_source: string; market_price: number | null; verdict_note: string; margin: number | null; margin_rate: number | null; breakeven: number | null; predicted_price: number | null; predicted_n: number | null; predicted_samples: string | null };
+  const read = (no = "good-1") => ({ ...(db.prepare("SELECT * FROM product_match WHERE dome_no=?").get(no) as unknown as Saved) });
+  assert.deepEqual(persistProductMatchRow(db, base), { keptConfirmedCost: false });
+
+  // ① 단건 대조(예측 없음 · 확정 원가) — 시장·판정은 새 값, 배치가 남긴 예측은 그대로
+  assert.deepEqual(
+    persistProductMatchRow(db, { ...base, marketPrice: 16_000, verdictNote: "단건", margin: 3_000, predictedPrice: null, predictedN: null, predictedSamples: null }),
+    { keptConfirmedCost: false },
+  );
+  let row = read();
+  assert.equal(row.market_price, 16_000);
+  assert.equal(row.margin, 3_000);
+  assert.equal(row.predicted_price, 14_000, "새 값이 NULL 인 예측은 지우지 않는다");
+  assert.equal(row.predicted_n, 5);
+  assert.deepEqual(JSON.parse(String(row.predicted_samples)), [{ title: "비슷한 수저통", price: 14_000 }]);
+
+  // ② 오후 대조가 도매꾹 한도로 목록가밖에 못 얻음 — 확정 원가·판정·마진 묶음을 유지한다(예측은 새 값이 있으면 갱신)
+  assert.deepEqual(
+    persistProductMatchRow(db, { ...base, domePrice: 12_000, costSource: "list", marketPrice: 9_000, verdictNote: "오후 목록가", margin: 999, marginRate: 0.5, breakeven: 1, predictedPrice: 13_000, predictedN: 4, predictedSamples: "[]" }),
+    { keptConfirmedCost: true },
+  );
+  row = read();
+  assert.equal(row.cost_source, "detail");
+  assert.equal(row.dome_price, 10_000);
+  assert.equal(row.market_price, 16_000, "원가와 함께 낸 시장 짝·마진 묶음이 어긋나지 않게 통째로 둔다");
+  assert.equal(row.verdict_note, "단건");
+  assert.equal(row.margin, 3_000);
+  assert.equal(row.predicted_price, 13_000);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM product_match").get() as { n: number }).n, 1);
+
+  // ③ 확정 원가 행은 언제든 목록가 행을 대신한다
+  persistProductMatchRow(db, { ...base, domeNo: "good-2", costSource: "list", margin: 999, marginRate: 0.5, breakeven: 1 });
+  const listed = read("good-2");
+  assert.equal(listed.cost_source, "list");
+  assert.equal(listed.margin, null, "목록가 행은 호출자가 마진을 넘겨도 싣지 않는다");
+  assert.equal(listed.margin_rate, null);
+  assert.equal(listed.breakeven, null);
+  persistProductMatchRow(db, { ...base, domeNo: "good-2", domePrice: 9_500 });
+  assert.equal(read("good-2").cost_source, "detail");
+  assert.equal(read("good-2").dome_price, 9_500);
+  assert.equal(read("good-2").margin, 2_500);
+  db.close();
+});
+
+test("🔴 도매꾹 상세 조회 실패는 실패·오류로 남고, 인증·한도(429) 오류면 남은 상품 대조를 멈춘다", async () => {
+  const run = async (failure: { status: number | null; reason: string }) => {
+    const db = database();
+    seedKeyword(db, "good");
+    refreshWatchlist(db, DATE);
+    const deps: SourcingPipelineDeps = { ...fakeDeps(), supplyDetail: async () => ({ ok: false, ...failure }) };
+    await collectSupplyStage(db, DATE, deps);
+    await collectMarketStage(db, DATE, deps);
+    const stage = await collectMatchStage(db, DATE, deps);
+    const errors = (db.prepare("SELECT target, reason FROM collect_error ORDER BY rowid").all() as { target: string; reason: string }[]).map((e) => ({ ...e }));
+    const rows = (db.prepare("SELECT dome_no, cost_source FROM product_match ORDER BY dome_no").all() as { dome_no: string; cost_source: string }[]).map((r) => ({ ...r }));
+    db.close();
+    return { stage, errors, rows };
+  };
+
+  // 일시 오류(500) — 두 후보 모두 목록가로 남기되 실패로 센다(성공처럼 보이지 않게)
+  const transient = await run({ status: 500, reason: "상세 500" });
+  assert.equal(transient.stage.failed, 1, "키워드 1건 실패");
+  assert.equal(transient.stage.rowsWritten, 2);
+  assert.deepEqual(transient.errors.map((e) => e.target), ["good/good-1", "good/good-2"]);
+  assert.match(transient.errors[0].reason, /도매꾹 상세 조회 실패: 상세 500/);
+  assert.ok(transient.rows.every((r) => r.cost_source === "list"));
+
+  // 한도(429) — 첫 후보까지 목록가로 남기고 멈춘다
+  const limited = await run({ status: 429, reason: "도매꾹 호출 한도 초과(429)" });
+  assert.equal(limited.stage.failed, 1);
+  assert.equal(limited.stage.rowsWritten, 1, "429 뒤 후보는 부르지 않는다");
+  assert.deepEqual(limited.rows.map((r) => r.dome_no), ["good-1"]);
+  assert.ok(limited.stage.notes.some((n) => /인증·호출 한도 오류로 막혀/.test(n)), limited.stage.notes.join(" | "));
+
+  // 인증(401) — 같은 방식으로 멈춘다
+  const unauthorized = await run({ status: 401, reason: "인증 실패" });
+  assert.equal(unauthorized.stage.rowsWritten, 1);
+  assert.equal(unauthorized.stage.failed, 1);
 });
 
 test("키워드 단건 시장가 수집이 배치와 같은 행을 남긴다", async () => {

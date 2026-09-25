@@ -38,10 +38,12 @@ import { canRegister, formFromPrepare, registerGate } from "../src/lib/review/re
 
 const prep: RegisterPrepare = {
   draftId: "d", no: "1", market: "supply", title: "t", categoryCode: "100", predictedCategory: { id: "100", name: "의자" }, categoryPredictionError: null,
-  source: { costPrice: 5000, shippingFee: 3000, shippingBearer: "P", inventory: 5, apiModel: "", imageReusable: true, heroImage: "h", categoryPath: [] },
+  source: { costPrice: 5000, costNote: null, shippingFee: 3000, shippingBearer: "P", inventory: 5, apiModel: "", imageReusable: true, heroImage: "h", categoryPath: [] },
   spec: { modelNo: "K-1", madeIn: "중국", color: "검정" },
   meta: { mandatoryAttributes: [{ name: "모델명/품번", hint: null }, { name: "색상", hint: null }, { name: "수량", hint: null }], noticeGroups: ["기타"], certifications: [{ value: "KC", label: "KC" }] },
-  margin: null, sellPrice: 12000, blockers: [],
+  margin: null, sellPrice: 12000,
+  sale: { basis: "same", basisLabel: "동일상품", minMarginPrice: 9000, resaleMinimum: null, judgement: "추천", reason: "동일상품가 12,000원 ≥ 최소마진가 9,000원" },
+  blockers: [],
 };
 
 test("등록 게이트 — 필수옵션은 라벨이 같은 사양만 미리 채우고, 빈 것은 막는다", () => {
@@ -63,4 +65,8 @@ test("등록 게이트 — 인증·원산지·카테고리 변경·재고", () =
   assert.deepEqual(failed({ ...f, category: "200" }), ["category"], "카테고리를 바꾸면 다시 불러와야 한다");
   assert.deepEqual(failed(f, { ...prep, source: { ...prep.source, inventory: 0 } }), ["inventory"]);
   assert.equal(registerGate(prep, f).find((i) => i.id === "cert")?.warn, true, "인증 항목이 있는 카테고리는 확인 표시");
+  // 공급사 최소 재판매가 미만은 create 가 400 으로 거절한다 — 화면에서 먼저 막는다
+  const resale = { ...prep, sale: { ...prep.sale, resaleMinimum: 11000 } };
+  assert.deepEqual(failed({ ...f, sellPrice: 10900 }, resale), ["sellPrice"]);
+  assert.deepEqual(failed({ ...f, sellPrice: 11000 }, resale), []);
 });

@@ -5,6 +5,7 @@ import { dataPath } from "./paths.ts";
 import { ensureSourcingSchema } from "./sourcingSchema.ts";
 import { readListings, listingsFileIssue, type Listing } from "./listings.ts";
 import { supplyDetail, type Market, type Result, type SupplyDetail } from "./domeggook.ts";
+import { purchaseCost } from "./margin.ts";
 
 /**
  * 등록 상품 감시 워처 — `watch_alert` 의 **생산자**.
@@ -40,8 +41,25 @@ export interface WatchRunResult {
   reason?: string;
 }
 
-/** 기준가가 붙기 전 등록분도 있으므로 옵셔널로 다룬다(lib/listings.ts 확장 예정 필드). */
-type WatchListing = Listing & { supplyPrice?: number; shipFee?: number };
+/**
+ * 기준가가 붙기 전 등록분도 있으므로 옵셔널로 다룬다(lib/listings.ts 확장 예정 필드).
+ * supplyPriceBasis = 기준가를 잰 원가 기준. "purchaseCost" = lib/margin.ts purchaseCost(해당 시장·최소 주문 수량 구간가, 2026-09-24~).
+ * 없으면 그 전 등록분 = 옛 기준(위탁 priceSupply · 사입 1구간가 priceDome).
+ */
+type WatchListing = Listing & { supplyPrice?: number; shipFee?: number; supplyPriceBasis?: "purchaseCost" };
+
+/**
+ * 기준가와 **같은 기준**의 현재 원가.
+ * 🔴 사입 원가 기준이 1구간가(priceDome) → 최소 주문 수량 구간가로 바뀌었다. 옛 등록분(priceDome 기준가)을 새 기준으로 재면
+ *    구간 할인만큼 인상이 가려지고, 열린 인상 경보가 "원복"으로 잘못 닫힌다 — 기준 없는 옛 등록분은 옛 기준으로 잰다.
+ */
+function currentCost(listing: WatchListing, data: SupplyDetail, market: Market): { ok: true; cost: number } | { ok: false; reason: string } {
+  if (listing.supplyPriceBasis === "purchaseCost") return purchaseCost(data, market);
+  const legacy = market === "dome" ? data.priceDome : data.priceSupply;
+  return legacy > 0
+    ? { ok: true, cost: legacy }
+    : { ok: false, reason: `원가 미확인 — 도매꾹 상세에 ${market === "dome" ? "사입 단일가(priceDome)" : "위탁 공급가(priceSupply)"}가 없습니다(등록 때 기준가와 같은 옛 기준으로 비교)` };
+}
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -56,11 +74,6 @@ function openWrite(): DatabaseSync {
 
 function toMarket(value: string): Market {
   return value === "dome" ? "dome" : "supply";
-}
-
-/** 상세의 현재 매입가 — 위탁(supply)과 사입(dome)은 가격 필드가 다르다. */
-function currentPrice(detail: SupplyDetail, market: Market): number {
-  return market === "dome" ? detail.priceDome : detail.priceSupply;
 }
 
 export async function runListingWatch(options: WatchOptions = {}): Promise<WatchRunResult> {
@@ -100,6 +113,9 @@ export async function runListingWatch(options: WatchOptions = {}): Promise<Watch
     let resolved = 0;
     let skipped = 0;
     const skipNotes: string[] = [];
+    // 원가를 정하지 못해 매입가 인상을 판정하지 못한 상품 — 조회는 됐으므로 skipped 가 아니다
+    let priceUnchecked = 0;
+    const priceNotes: string[] = [];
 
     const raise = (listing: WatchListing, kind: string, detail: string) => {
       if (openAlert.get(listing.dome_no, kind)) return;
@@ -150,8 +166,14 @@ export async function runListingWatch(options: WatchOptions = {}): Promise<Watch
           clear(listing, "soldout");
         }
         const base = listing.supplyPrice;
-        const now = currentPrice(data, market);
-        if (typeof base === "number" && base > 0) {
+        // 🔴 현재 원가는 등록 때 기준가(app/api/products/create)와 같은 기준으로 잰다(currentCost) — 기준이 다르면 인상을 제대로 못 잰다.
+        //    못 정하면 비교하지 않고(인상도 원복도 판정 안 함) 사유를 요약에 올린다.
+        const bought = typeof base === "number" && base > 0 ? currentCost(listing, data, market) : null;
+        if (bought && !bought.ok) {
+          priceUnchecked += 1;
+          if (priceNotes.length < 5) priceNotes.push(`${listing.dome_no}: ${bought.reason}`);
+        } else if (bought?.ok && typeof base === "number") {
+          const now = bought.cost;
           if (now > base) {
             raise(
               listing,
@@ -173,9 +195,13 @@ export async function runListingWatch(options: WatchOptions = {}): Promise<Watch
       alerts,
       resolved,
       skipped,
-      reason: skipNotes.length
-        ? `조회하지 못한 상품 ${skipped}건 — ${skipNotes.join(" · ")}`
-        : undefined,
+      reason:
+        [
+          skipNotes.length ? `조회하지 못한 상품 ${skipped}건 — ${skipNotes.join(" · ")}` : null,
+          priceNotes.length ? `매입가 인상을 판정하지 못한 상품 ${priceUnchecked}건 — ${priceNotes.join(" · ")}` : null,
+        ]
+          .filter((x): x is string => x != null)
+          .join(" / ") || undefined,
     };
   } finally {
     db.close();

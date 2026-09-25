@@ -4,6 +4,7 @@ import type {
   DraftEditState,
   DraftListRow,
   DraftPreview,
+  DraftSaleView,
   DraftStatus,
   Handled,
   HistoryRow,
@@ -12,7 +13,7 @@ import type {
 } from "@/ui/src/lib/api/contract/drafts";
 import { applyDraftEdit, draftImagePool, draftSpecValues, type DraftEdit } from "../../../../lib/draftEdit.ts";
 import { renderDraft, searchTags } from "../../../../lib/draftRender.ts";
-import { draftCounts, draftNeighbors, readDraft, searchDrafts, type ProductDraft } from "../../../../lib/productDraft.ts";
+import { draftCounts, draftNeighbors, judgeDraftSale, readDraft, searchDrafts, type ProductDraft } from "../../../../lib/productDraft.ts";
 import { lastAccessByTarget } from "../../../../lib/worker.ts";
 
 /**
@@ -148,6 +149,29 @@ export function withEdit(draft: ProductDraft, edit: DraftEdit): { ok: true; draf
   return { ok: true, draft: { ...draft, sections: r.sections }, changed: r.changed };
 }
 
+/**
+ * 초안의 원가·판매가·판정 — 초안의 실질원가(supplyCost = 원가 + 셀러 부담 배송비)로 judgeSale(lib/productDraft.ts judgeDraftSale).
+ * 원가 분해는 2026-09-24 이후 초안에만 있다(evidence.cost) — 옛 초안은 실질원가만 보인다.
+ */
+export function draftSaleOf(d: ProductDraft): DraftSaleView {
+  const decision = judgeDraftSale(d, { cost: d.supplyCost, costNote: null, shippingFee: 0, shippingBearer: "C" });
+  const unknownWhy =
+    d.priceBasis === "pool"
+      ? "판매가 미상 — 이 초안 가격은 옛 규칙의 키워드 전체 표본가입니다(같은 종류 판매가 예측 아님)"
+      : "판매가 미상 — 이 초안 가격은 최소마진가를 임시로 적은 값입니다(판매가 근거 아님)";
+  return {
+    costUnit: d.evidence.cost?.unit ?? null,
+    shipBorne: d.evidence.cost?.shipBorne ?? null,
+    realCost: d.supplyCost,
+    basis: decision.basis,
+    basisLabel: decision.basis === "unknown" ? unknownWhy : decision.basisLabel,
+    price: d.price.mid,
+    minMarginPrice: decision.minMarginPrice,
+    judgement: decision.judgement,
+    reason: decision.reason,
+  };
+}
+
 export function detailOf(d: ProductDraft): DraftDetail {
   return {
     id: d.id,
@@ -168,6 +192,7 @@ export function detailOf(d: ProductDraft): DraftDetail {
     review: reviewLines(d.reviewNotes),
     sections: (d.sections ?? []).map((s) => ({ kind: s.kind, heading: s.heading, body: s.body, from: s.from })),
     searchTags: searchTags(d),
+    sale: draftSaleOf(d),
   };
 }
 

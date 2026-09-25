@@ -1,5 +1,5 @@
 import type { KeywordsRes, Lane, TreeMarket } from "../api/contract/keywords";
-import type { ExploreQuery } from "./query";
+import { withScope, type ExploreQuery } from "./query.ts";
 import { count } from "./format.ts";
 
 /**
@@ -73,4 +73,44 @@ export function enabledMarkets(markets: readonly TreeMarket[]): { on: TreeMarket
 /** "통과/전체" — 모르면 "—" */
 export function ratioText(passed: number | null, total: number | null): string {
   return `${passed === null ? "—" : count(passed)}/${total === null ? "—" : count(total)}`;
+}
+
+/**
+ * 사람이 접은 상위(화면 안 상태). armed = 접은 상위 주소(중위 없음)에 닿았나 —
+ * 중위를 보다가 상위를 눌러 접으면 주소가 아직 중위인 채로 접힘이 먼저 생긴다(이동 중). 그때는 false.
+ */
+export interface TopFold {
+  top: string;
+  armed: boolean;
+}
+
+/**
+ * 좌측 범위 목록의 상위 한 줄 — 펼침은 주소(scope=cat&top)와 화면 안 접힘(fold) 둘로 정한다.
+ * 지금 보는 상위라도 사람이 접었으면 중위를 숨긴다. 단 주소에 중위가 있으면 편다(선택된 중위가 숨은 채 aria-current 로 남지 않게).
+ */
+export function topExpanded(query: ExploreQuery, top: string, fold: TopFold | null): boolean {
+  return query.scope === "cat" && query.top === top && !(fold?.top === top && query.mid === null);
+}
+
+/**
+ * 상위 한 줄을 눌렀을 때 — go = 갈 주소 상태(null 이면 이동하지 않는다) · fold = 누른 뒤의 접힘.
+ *   다른 상위 → 그 상위로 가서 펼친다.
+ *   펼쳐진 상위 → 접는다. 그 아래 중위를 보던 중이면 상위로 올라간다(숨긴 중위가 선택된 채 남지 않게).
+ *   접어 둔 지금 상위(중위 없는 주소) → 이동 없이 다시 편다.
+ */
+export function topToggle(query: ExploreQuery, top: string, fold: TopFold | null): { go: ExploreQuery | null; fold: TopFold | null } {
+  if (!(query.scope === "cat" && query.top === top)) return { go: withScope(query, "cat", { top }), fold: null };
+  if (fold?.top === top && query.mid === null) return { go: null, fold: null };
+  return query.mid === null ? { go: null, fold: { top, armed: true } } : { go: withScope(query, "cat", { top }), fold: { top, armed: false } };
+}
+
+/**
+ * 주소가 바뀐 뒤의 접힘 — 다른 상위로 가면 푼다. 접은 상위 주소에 닿으면 armed.
+ * armed 뒤에 주소에 다시 중위가 오면(뒤로가기로 top=X&mid=Y · 중위 누름) 푼다. 바뀔 것이 없으면 같은 값을 돌려준다.
+ */
+export function foldAfter(query: ExploreQuery, fold: TopFold | null): TopFold | null {
+  if (fold === null) return null;
+  if (!(query.scope === "cat" && query.top === fold.top)) return null;
+  if (query.mid === null) return fold.armed ? fold : { top: fold.top, armed: true };
+  return fold.armed ? null : fold;
 }

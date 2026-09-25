@@ -154,30 +154,43 @@ export { LINEAGE_SOURCE_LABEL } from "./lineageLabel.ts";
  *    "자동차용품 › 매트/시트/쿠션" 구역에, 같은 줄의 상위 칸에는 "생활용품"으로 나왔다.
  *
  *   ① 쿠팡 카테고리 추천(keyword_category_predict status=ok — 상위·중위가 있는 2단계 이상만 ok 로 적힌다)
- *   ② 키워드를 발견한 수집 시드의 큐레이션 계보(seed_universe.cat1·cat2·path). 사용자 추가 시드는 계보가 없다(null).
+ *   ② 키워드 **자신이** 큐레이션 시드일 때 그 시드의 계보(seed_universe.cat1·cat2·path — 키워드 = 시드 이름). 사용자 추가 시드는 계보가 없다.
+ *   ③ 둘 다 없으면 소속 없음(null) = **분류 대기** — 카테고리 카드·목록에 넣지 않는다. 쿠팡 판정 배치가 채운다
+ *      (lib/sourcingCollector.ts predictKeywordCategories 가 켜진 시장의 분류 대기 키워드부터 묻는다).
+ *
+ * 🔴 **발굴 시드의 계보는 물려주지 않는다**(2026-09-24). 연관어 확장이 준 키워드는 "시드의 하위 상품"이 아니라
+ *    "함께 검색되는 말"이라 시드 계보를 물려받으면 오염된다 — 실측(2026-09-23 스냅샷): 시드 '필러'(주방 필러) →
+ *    보톡스·스킨부스터가 칼/가위/도마에, 수납/정리 표 416개 중 406개가 물려받은 계보였다. 발굴 시드(ls)는 조인에 남아
+ *    풀 판정(발굴 시드 켜짐·법무 경로 — rust/server/src/keywords.rs load_rows)이 읽지만 소속에는 쓰지 않는다.
+ * 네이버 분야 사전(keyword_field, lib/categoryDiscovery.ts buildFieldDictionary)은 네이버 분야 이름이라 쿠팡 상위·중위로
+ *    바로 쓸 수 없다 — 분야 ↔ 쿠팡 카테고리 연결이 생기면 ②와 ③ 사이에 들어간다.
  *
  * LLM 분류(keyword_category.cat1·cat2·cat_path)는 소속에 쓰지 않는다 — 세탁세제→"김치통" 처럼 틀렸다(lib/sourcingRun.ts).
- * 추천의 keyword_score.top/mid_category 는 이 규칙을 수집 끝에 굳힌 값이다(lib/sourcingCollector.ts applyPredictedCategories).
+ * 추천의 keyword_score.top/mid_category 도 이 식으로 적힌다(lib/sourcingCollector.ts storeKeywordScores — 채점 때 확정된
+ *    쿠팡 판정·자기 시드 계보, 그 뒤 확정된 판정은 applyPredictedCategories 가 입힌다). 분류 대기는 추천에 소속 없이(NULL)
+ *    나오고, 중위 상한(lib/sourcingRun.ts recommendKeywords · rust/server/src/keywords.rs)은 분류 대기를 키워드마다 따로 센다.
  * 예측 표가 아직 없으면(수집 전 DB) 예측이 한 건도 없는 것이라 ②만 쓴다.
  *
  * @param kd keyword_daily 별칭(keyword·seed 열을 가진 행)
- * @returns joins(FROM … 뒤에 붙일 LEFT JOIN, 별칭 lp·ls) · top · mid · path · source(SQL 식)
+ * @returns joins(FROM … 뒤에 붙일 LEFT JOIN, 별칭 lp·ls(발굴 시드)·lself(키워드 자신인 시드)) · top · mid · path · source(SQL 식)
  */
 export function keywordLineageSql(
   db: DatabaseSync,
   kd: string,
 ): { joins: string; top: string; mid: string; path: string; source: string } {
-  const seedJoin = `LEFT JOIN seed_universe ls ON ls.seed = ${kd}.seed`;
-  const seedPath = "CASE WHEN ls.cat1 IS NOT NULL THEN ls.path END";
-  const seedSource = "CASE WHEN ls.cat1 IS NOT NULL THEN 'seed' END";
+  const seedJoins =
+    `LEFT JOIN seed_universe ls ON ls.seed = ${kd}.seed ` +
+    `LEFT JOIN seed_universe lself ON lself.seed = ${kd}.keyword AND lself.cat1 IS NOT NULL`;
+  const seedPath = "lself.path";
+  const seedSource = "CASE WHEN lself.seed IS NOT NULL THEN 'seed' END";
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='keyword_category_predict'").get()) {
-    return { joins: seedJoin, top: "ls.cat1", mid: "ls.cat2", path: seedPath, source: seedSource };
+    return { joins: seedJoins, top: "lself.cat1", mid: "lself.cat2", path: seedPath, source: seedSource };
   }
   const predicted = "lp.keyword IS NOT NULL";
   return {
-    joins: `LEFT JOIN keyword_category_predict lp ON lp.keyword = ${kd}.keyword AND lp.status = 'ok' ${seedJoin}`,
-    top: `CASE WHEN ${predicted} THEN lp.top_category ELSE ls.cat1 END`,
-    mid: `CASE WHEN ${predicted} THEN lp.mid_category ELSE ls.cat2 END`,
+    joins: `LEFT JOIN keyword_category_predict lp ON lp.keyword = ${kd}.keyword AND lp.status = 'ok' ${seedJoins}`,
+    top: `CASE WHEN ${predicted} THEN lp.top_category ELSE lself.cat1 END`,
+    mid: `CASE WHEN ${predicted} THEN lp.mid_category ELSE lself.cat2 END`,
     path: `CASE WHEN ${predicted} THEN lp.category_path ELSE ${seedPath} END`,
     source: `CASE WHEN ${predicted} THEN 'coupang-predict' ELSE ${seedSource} END`,
   };
@@ -1209,6 +1222,21 @@ export interface ProductMatch {
   breakeven: number | null;
   margin: number | null;
   margin_rate: number | null;
+  /** 원가 출처 — 'detail'(도매꾹 상세 확정)만 판정에 쓴다. NULL·'list' = 원가 미확인(2026-09-24 이전 행 포함) */
+  cost_source?: string | null;
+  /** 판매가 예측(같은 종류 상품군 중앙값)·표본 수·대표 표본 JSON. 없으면 NULL */
+  predicted_price?: number | null;
+  predicted_n?: number | null;
+  predicted_samples?: string | null;
+}
+
+/**
+ * 원가 출처·판매가 예측 열(2026-09-24 가산). 읽기 전용으로 연 옛 DB 에는 아직 없을 수 있다 —
+ * 없으면 NULL 로 읽는다 = 원가 미확인·예측 없음(판정을 내지 않는 쪽이라 거짓 흑자가 나지 않는다).
+ */
+function matchJudgeCols(db: DB): string {
+  const col = (name: string) => (columnExists(db, "product_match", name) ? name : `NULL AS ${name}`);
+  return ["cost_source", "predicted_price", "predicted_n", "predicted_samples"].map(col).join(", ");
 }
 
 /** 키워드 1개의 최신 매칭 회차 전량 — verdict 가 matched 가 아닌 것도 사유와 함께 보여준다. */
@@ -1236,22 +1264,32 @@ export function productMatches(
  * 메인 소싱 화면용 최신 **상품(SKU)** 목록.
  * 같은 SKU가 여러 키워드에서 발견돼도 한 상품으로 합치고, 키워드는 발견 문맥으로만 남긴다.
  * 마진·가격 정렬은 이 SKU 목록 안에서만 허용한다 — 키워드 점수/키워드 카드에는 올리지 않는다.
+ *
+ * 포함 기준 = 판매가 근거가 있는 행 — 동일상품 짝(verdict='matched') 또는 판매가 예측(predicted_price)이 있는 행.
+ * 키워드 상세 SKU 표(app/api/v2/_lib/skus.ts applyMatch)가 판정("검토" = 판매가 예측 추천)을 내는 행과 같은 기준이다.
+ * matched 만 고르던 때는 예측을 가진 ambiguous 행이 목록에 오지 않아, 키워드 상세에선 "검토"인 SKU 가 목록엔 없었다.
+ * 🔴 market_price(동일상품가)는 matched 행만 싣는다 — 짝 미확정 행의 market_price 는 단건 대조가 남긴 "가장 닮은 후보" 값이라
+ *    판매가가 아니다(skus.ts applyMatch 와 같은 규칙). 예측 열이 없는 옛 DB 는 matched 만 고른다.
  */
 export function latestMatchedProducts(limit = 160): DbResult<ProductMatch[]> {
   return withDb((db) => {
     if (!tableExists(db, "product_match")) return [];
+    const priced = columnExists(db, "product_match", "predicted_price")
+      ? "(pm.verdict='matched' OR COALESCE(pm.predicted_price,0) > 0)"
+      : "pm.verdict='matched'";
     return db
       .prepare(
         `SELECT id, matched_date, keyword, dome_no, dome_market, dome_name, dome_price,
-                deli_fee, deli_who, market_source, market_name, market_price, similarity,
-                verdict, verdict_note, breakeven, margin, margin_rate
+                deli_fee, deli_who, market_source, market_name,
+                CASE WHEN verdict='matched' THEN market_price END AS market_price, similarity,
+                verdict, verdict_note, breakeven, margin, margin_rate, ${matchJudgeCols(db)}
          FROM (
            SELECT pm.*, ROW_NUMBER() OVER (
                     PARTITION BY COALESCE(pm.dome_market,''), pm.dome_no
                     ORDER BY pm.matched_date DESC, pm.id DESC
                   ) AS rn
            FROM product_match pm
-           WHERE pm.verdict='matched' AND pm.dome_no IS NOT NULL
+           WHERE ${priced} AND pm.dome_no IS NOT NULL
          )
          WHERE rn=1
          ORDER BY matched_date DESC, id DESC
@@ -1666,35 +1704,10 @@ export interface KeywordProduct {
   margin: number | null;
   margin_rate: number | null;
   matched_date: string | null;
-}
-
-/**
- * 키워드 → **그 키워드의 상품들**. 가지치기 드릴다운의 마지막 가지.
- *
- * 🔴 대표님 방향(2026-08-03): "핵심은 그 제품이야. 그 제품의 원가·판매가·마진이 핵심."
- *    카테고리·키워드는 상품에 닿기 위한 경로일 뿐이고, 판단은 상품 단위에서 난다.
- *
- * 저장분(product_match)만 읽는다 — 도매꾹 실시간 조회는 화면의 버튼(/api/supply)이 한다.
- */
-export function keywordProducts(keyword: string): DbResult<KeywordProduct[]> {
-  return withDb((db) => {
-    if (!tableExists(db, "product_match")) return [];
-    return db
-      .prepare(
-        `SELECT dome_no, dome_market AS market, dome_name AS name, dome_price AS cost,
-                deli_fee, deli_who, market_source, market_name, market_price, similarity,
-                verdict, verdict_note, margin, margin_rate, matched_date
-         FROM (
-           SELECT *, ROW_NUMBER() OVER (
-                    PARTITION BY dome_no ORDER BY matched_date DESC
-                  ) AS rn
-           FROM product_match WHERE keyword = ?
-         ) WHERE rn = 1
-         ORDER BY CASE verdict WHEN 'matched' THEN 0 WHEN 'ambiguous' THEN 1 ELSE 2 END,
-                  COALESCE(margin, -999999999) DESC`,
-      )
-      .all(keyword) as unknown as KeywordProduct[];
-  });
+  cost_source?: string | null;
+  predicted_price?: number | null;
+  predicted_n?: number | null;
+  predicted_samples?: string | null;
 }
 
 /** 상품 상세용 — 상품번호로 저장된 매칭 이력 전량(최신순). */
@@ -1705,7 +1718,7 @@ export function productByNo(no: string): DbResult<KeywordProduct[]> {
       .prepare(
         `SELECT dome_no, dome_market AS market, dome_name AS name, dome_price AS cost,
                 deli_fee, deli_who, market_source, market_name, market_price, similarity,
-                verdict, verdict_note, margin, margin_rate, matched_date, keyword
+                verdict, verdict_note, margin, margin_rate, matched_date, keyword, ${matchJudgeCols(db)}
          FROM product_match WHERE dome_no = ?
          ORDER BY matched_date DESC`,
       )

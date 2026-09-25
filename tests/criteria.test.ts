@@ -73,7 +73,7 @@ test("🔴 모르는 것을 탈락으로 세지 않는다 — 목록 단계는 �
   const listRow = candidate({
     sale: null,
     margin: null,
-    suggested: { price: 13_200, low: 13_200, high: 13_200, floor: 13_200, basis: "시장 하위 25%", withinMarket: true, margin: 5_000, marginRate: 0.38 },
+    suggested: { price: 13_200, low: 13_200, high: 13_200, floor: 13_200, basis: "시장 하위 25%", withinMarket: true, saleBasis: "predicted", margin: 5_000, marginRate: 0.38 },
     missing: [{ field: "sale", reason: "아직 정밀 조회하지 않았습니다 — 한 번에 조회하는 건수가 정해져 있어 상위부터 봅니다" }],
   });
   const v = judge(listRow, AUTO_CRITERIA);
@@ -85,7 +85,7 @@ test("조회했는데 못 찾은 것은 탈락이다 — 안 본 것과 다르�
   const searched = candidate({
     sale: null,
     margin: null,
-    suggested: { price: 13_200, low: 13_200, high: 13_200, floor: 13_200, basis: "x", withinMarket: true, margin: 5_000, marginRate: 0.38 },
+    suggested: { price: 13_200, low: 13_200, high: 13_200, floor: 13_200, basis: "x", withinMarket: true, saleBasis: "predicted", margin: 5_000, marginRate: 0.38 },
     missing: [{ field: "sale", reason: "이 상품 제목으로 시장을 검색했지만 같은 상품이 없습니다" }],
   });
   const v = judge(searched, AUTO_CRITERIA);
@@ -222,7 +222,7 @@ test("3 lane — 동일상품 S급은 자동, 신규등록 strong·viable 은 �
     candidate({
       id, title, quadrant: "band", sale: null, margin: null, grade: "C", score: 55,
       suggested: {
-        price: 15_000, low: 14_500, high: 15_500, floor: 12_000, basis: "x", withinMarket: true,
+        price: 15_000, low: 14_500, high: 15_500, floor: 12_000, basis: "x", withinMarket: true, saleBasis: "predicted",
         marketEvidence: { source: "band", sampleN: 8, soldSamples: 3, low: 11_000, p25: 13_000, median: 15_000, p75: 17_000, high: 20_000 },
         viability, margin: 5_250, marginRate: 0.35,
       },
@@ -302,7 +302,7 @@ test("열어보고 떨어지는 것도 있다 — 사진이 다르면 S급이 �
         ...c,
         sale: null,
         margin: null,
-        suggested: { price: 15_000, low: 15_000, high: 15_000, floor: 15_000, basis: "x", withinMarket: true, margin: 5_000, marginRate: 0.35 },
+        suggested: { price: 15_000, low: 15_000, high: 15_000, floor: 15_000, basis: "x", withinMarket: true, saleBasis: "predicted", margin: 5_000, marginRate: 0.35 },
         missing: [{ field: "sale", reason: "제목은 닮았지만 대표이미지가 다릅니다(거리 25) — 같은 상품이 아닙니다" }],
         listing: { image: "i", imageReusable: true, optionCount: 1, categoryPath: [], country: "", manufacturer: "", model: null, blockers: [] },
         supplyComparison: null,
@@ -328,7 +328,7 @@ test("동일상품이 없어도 유사시장 안에서 최소마진이 성립하
     suggested: {
       price: 15_000, low: 14_500, high: 15_500, floor: 12_000,
       basis: "비슷한 상품 8건 중앙값 15,000원",
-      withinMarket: true,
+      withinMarket: true, saleBasis: "predicted",
       marketEvidence: { source: "band", sampleN: 8, soldSamples: 3, low: 11_000, p25: 13_000, median: 15_000, p75: 17_000, high: 20_000 },
       viability: "strong",
       margin: 5_250, marginRate: 0.35,
@@ -364,7 +364,7 @@ test("신규등록 watch는 기회 수에 섞지 않고 관찰 lane으로 분리
     suggested: {
       price: 15_000, low: 14_500, high: 15_500, floor: 12_000,
       basis: "비슷한 상품 5건 중앙값 15,000원",
-      withinMarket: true,
+      withinMarket: true, saleBasis: "predicted",
       marketEvidence: { source: "band", sampleN: 5, soldSamples: 1, low: 11_000, p25: 13_000, median: 15_000, p75: 17_000, high: 20_000 },
       viability: "watch",
       margin: 5_250, marginRate: 0.35,

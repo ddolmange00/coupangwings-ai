@@ -54,6 +54,8 @@ export interface KeywordRunSummary {
   dropped: number;
   seconds: number;
   failures: string[];
+  /** 판정이 "추천"이 아니라 자동 초안을 안 만든 상품(비추천·판단 보류) — 실패가 아니다(lib/sourcingRun.ts RunResult.held) */
+  held: string[];
   /** 상품별 한 줄(사진 장수·판독 항목·검수 결과) — 초안이 왜 그렇게 나왔는지 여기서 본다. 조용히 사라지지 않게. */
   notes: string[];
 }
@@ -212,6 +214,7 @@ export async function runDailySourcing(
       dropped: r.dropped,
       seconds,
       failures: r.failures,
+      held: r.held,
       notes: r.steps.map((s) => `${s.title.slice(0, 24)} — ${s.note}`),
     });
   }
@@ -288,7 +291,7 @@ export function ranToday(db: DatabaseSync, date: string): boolean {
 export function summarizeResult(r: DailySourcingResult): string {
   return [
     `키워드-퍼스트 ${r.keywordFirst.length}개 · 공급-퍼스트 ${r.supplyFirst.length}개 · 건너뜀 ${r.skipped.length}개`,
-    `초안 ${r.drafted}건 · 등록준비 ${r.ready}건 · 접음 ${r.dropped}건 · 승인대기 출력 ${r.exported.length}건`,
+    `초안 ${r.drafted}건 · 등록준비 ${r.ready}건 · 접음 ${r.dropped}건 · 자동 보류(비추천·판단 보류) ${r.runs.reduce((n, run) => n + run.held.length, 0)}건 · 승인대기 출력 ${r.exported.length}건`,
     `폴더 동기화 승인 ${r.synced.approved.length} · 반려 ${r.synced.rejected.length}`,
     `${Math.round(r.tookMs / 60_000)}분`,
     ...(r.failures.length ? [`실패 ${r.failures.length}건: ${r.failures.slice(0, 3).join(" | ")}`] : []),
@@ -302,7 +305,7 @@ export function summarizeResult(r: DailySourcingResult): string {
 export function runDetails(r: DailySourcingResult): string[] {
   const lines: string[] = [];
   for (const run of r.runs) {
-    lines.push(`[${run.keyword}${run.seed ? ` ← ${run.seed}` : ""}] 스캔 ${run.scanned} · 열람 ${run.opened} · 초안 ${run.drafted} · 등록준비 ${run.ready} · 접음 ${run.dropped} · ${run.seconds}초`);
+    lines.push(`[${run.keyword}${run.seed ? ` ← ${run.seed}` : ""}] 스캔 ${run.scanned} · 열람 ${run.opened} · 초안 ${run.drafted} · 등록준비 ${run.ready} · 접음 ${run.dropped} · 자동 보류 ${run.held.length} · ${run.seconds}초`);
     for (const n of run.notes) lines.push(`  · ${n}`);
     // 실패 줄은 상품 note 와 같은 사유를 다시 말하는 경우가 많다(제목 앞머리만 다르게 잘림) — 사유 부분이 같으면 한 번만 싣는다.
     const reasonOf = (line: string) => line.slice(line.indexOf(" — ") + 3);

@@ -60,6 +60,8 @@ function startCollection() {
           if (r.failures.length > 0) console.log(`[ops-snapshot] ${r.failures.join(" | ")}`);
         })
         .catch((e) => console.error(`[ops-snapshot] ${e instanceof Error ? e.message : String(e)}`));
+      // 분야 사전(lib/categoryDiscovery.ts startFieldDictionaryBatch — 회당 데이터랩 ~1,000 호출)은 여기서 자동으로 부르지 않는다:
+      //    keyword_field 를 읽는 소비자가 아직 없다(2026-09-25). 소비자 연결 시 배선(대표님 승인 후).
       // 🔴 수집이 끝나면 **초안까지 이어 간다** — 18:00 수집이 키워드에서 끝나던 것을 여기서 잇는다.
       //    promise 를 비운 **뒤**에 불러야 한다: startDailySourcing 은 수집 중이면 시작하지 않는다.
       //    같은 날 이미 돌았으면 스스로 건너뛴다(collect_run tier='sourcing' 기준).

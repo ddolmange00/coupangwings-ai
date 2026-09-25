@@ -23,6 +23,7 @@ const { poolExclusion } = await import("../lib/sourcingRun.ts");
 const { startRun, finishRun, readRun } = await import("../lib/extractionRun.ts");
 const { buildKeywordDetail, noExternalResolveDeps, NO_EXTERNAL_REASON } = await import("../app/api/v2/_lib/keywordDetail.ts");
 const { buildSkus, skuVerdict } = await import("../app/api/v2/_lib/skus.ts");
+const { calcMargin, judgeSale } = await import("../lib/margin.ts");
 const { collectJob, dailyJob, opsJob, lastFinishedRun } = await import("../app/api/v2/_lib/status.ts");
 const { keywordJobStates, keywordJobs, startJob, finishJob } = await import("../app/api/v2/_lib/jobs.ts");
 const { runLookup, startMatch } = await import("../app/api/v2/_lib/lookup.ts");
@@ -147,9 +148,11 @@ test("#12 키워드 상세 — 저장분만(외부 호출 0), 추이는 검색 �
     const { asOf, body } = await buildKeywordDetail(db, keyword, NOW);
     assert.equal(body.collected, true);
     assert.equal(body.head.snapshotDate, DAY);
-    assert.equal(body.head.lineageSource, "seed");
-    assert.equal(body.head.lineageLabel, "수집 계보");
-    assert.equal(body.head.top, "주방용품");
+    // 🔴 규칙 변경(lib/db.ts keywordLineageSql, 2026-09-24): 발굴 시드('주방')의 계보는 물려주지 않는다 —
+    //    키워드 자신이 시드가 아니고 쿠팡 판정도 없으면 분류 대기(소속 없음)다.
+    assert.equal(body.head.lineageSource, null);
+    assert.equal(body.head.lineageLabel, null);
+    assert.equal(body.head.top, null, "분류 대기 — 상위 카테고리도 없다");
     const stored = db.prepare("SELECT verdict_screen, score FROM keyword_score WHERE keyword = ?").get(keyword) as {
       verdict_screen: string;
       score: number;
@@ -281,15 +284,18 @@ test("#12 — 조회 이력 없는 키워드는 추이 null + 사유, 수집 안
 const SKU_KEYWORD = "스텐수저통";
 {
   const db = new DatabaseSync(DB_PATH);
+  // 원가는 도매꾹 상세로 확정한 값(cost_source='detail')만 판정에 쓴다. 1003 은 같은 종류 상품군 중앙값(판매가 예측)만 있다.
   const match = db.prepare(
     `INSERT INTO product_match(matched_date, keyword, dome_no, dome_market, dome_name, dome_price, deli_fee, deli_who,
-       market_source, market_name, market_price, similarity, verdict, verdict_note, breakeven, margin, margin_rate)
-     VALUES(?, ?, ?, 'supply', ?, ?, 0, 'C', 'serpapi_naver', ?, ?, ?, ?, ?, NULL, ?, ?)`,
+       market_source, market_name, market_price, similarity, verdict, verdict_note, breakeven, margin, margin_rate,
+       cost_source, predicted_price, predicted_n, predicted_samples)
+     VALUES(?, ?, ?, 'supply', ?, ?, 0, 'C', 'serpapi_naver', ?, ?, ?, ?, ?, NULL, ?, ?, 'detail', ?, ?, ?)`,
   );
-  match.run(DAY, SKU_KEYWORD, "1001", "스텐 수저통 원형", 5_000, "스텐 수저통 원형", 12_000, 0.92, "matched", "확정 짝", 3_000, 0.25);
-  match.run(DAY, SKU_KEYWORD, "1002", "스텐 수저통 사각", 9_000, "스텐 수저통 사각", 11_000, 0.9, "matched", "확정 짝", 500, 0.05);
-  match.run(DAY, SKU_KEYWORD, "1003", "수저통 걸이형", 4_000, null, null, 0.5, "ambiguous", "비슷한 5건", null, null);
-  match.run(DAY, SKU_KEYWORD, "1004", "사시미칼 꽂이 수저통", 4_500, null, null, 0, "no_match", "못 찾음", null, null);
+  const five = JSON.stringify([{ title: "수저통 걸이 A", price: 9_000 }, { title: "수저통 걸이 B", price: 9_900 }]);
+  match.run(DAY, SKU_KEYWORD, "1001", "스텐 수저통 원형", 5_000, "스텐 수저통 원형", 12_000, 0.92, "matched", "확정 짝", 3_000, 0.25, null, null, null);
+  match.run(DAY, SKU_KEYWORD, "1002", "스텐 수저통 사각", 9_000, "스텐 수저통 사각", 11_000, 0.9, "matched", "확정 짝", 500, 0.05, null, null, null);
+  match.run(DAY, SKU_KEYWORD, "1003", "수저통 걸이형", 4_000, null, null, 0.5, "ambiguous", "비슷한 5건", null, null, 9_900, 5, five);
+  match.run(DAY, SKU_KEYWORD, "1004", "사시미칼 꽂이 수저통", 4_500, null, null, 0, "no_match", "못 찾음", null, null, null, null, null);
   const item = db.prepare(
     `INSERT INTO market_item(snapshot_date, keyword, source, name, price, review_count) VALUES(?, ?, 'serpapi_naver', ?, ?, ?)`,
   );
@@ -343,13 +349,20 @@ test("#14 SKU 후보 — 저장분만으로 경로·매입처·판정·초안·�
     assert.equal(exact.minMarginRate, 0.1);
     assert.equal(exact.margin.basis, "confirmed");
     assert.equal(exact.verdict, "S급");
-    assert.ok(Math.abs((exact.vsMin ?? 0) - 0.15) < 1e-9);
+    // 마진은 저장값(margin_rate 0.25)이 아니라 같은 계산기(lib/margin.ts judgeSale → calcMargin)로 다시 낸다
+    const m1001 = calcMargin({ sellPrice: 12_000, costPrice: 5_000, shippingFee: 0, shippingBearer: "C" });
+    assert.equal(exact.margin.rate, m1001.marginRate);
+    assert.ok(Math.abs((exact.vsMin ?? 0) - (m1001.marginRate - 0.1)) < 1e-9);
     assert.deepEqual(exact.draft, { id: "supply:1001@2026-09-23", status: "ai_reviewed", updatedAt: "2026-09-23T10:00:00.000Z" });
 
     assert.equal(byId.get("supply:1002")!.verdict, "탈락", "최소마진 미달");
+    assert.match(byId.get("supply:1002")!.verdictReason, /^비추천 — 동일상품가 11,000원 < 최소마진가 12,029원/);
     const band = byId.get("supply:1003")!;
     assert.equal(band.route, "신규등록");
-    assert.equal(band.margin.basis, "suggested", "비슷한 상품만 있으면 신규등록 추천가 기준 마진");
+    assert.equal(band.sale.basis, "band");
+    assert.equal(band.sale.price, 9_900, "판매가 예측 = 같은 종류 상품군 중앙값");
+    assert.equal(band.margin.basis, "suggested", "비슷한 상품만 있으면 판매가 예측 기준 마진");
+    assert.equal(band.verdict, "검토");
     assert.equal(byId.get("supply:1004")!.verdict, "탈락", "상품명이 법무 BLOCK(사시미칼)");
     assert.equal(byId.get("supply:1004")!.legal.blocked, true);
 
@@ -419,7 +432,7 @@ test("#14 — 조회 전 키워드는 not-looked-up + 사유, 상세 확인 결�
     };
     const withDetail = await buildSkus(db, SKU_KEYWORD, progress, NOW);
     const row = withDetail.body.rows.find((r) => r.id === "supply:1003")!;
-    assert.equal(row.verdict, "검토", "신규등록 + 최소마진 이상 + 표본 충분");
+    assert.equal(row.verdict, "검토", "신규등록 + 최소마진 이상");
     assert.equal(row.margin.basis, "detail");
     assert.ok(row.from.includes("detail"));
     assert.ok(withDetail.body.missing.some((m) => m.field === "detail"), "상세 확인 결과가 저장되지 않는다는 사실을 알린다");
@@ -428,25 +441,45 @@ test("#14 — 조회 전 키워드는 not-looked-up + 사유, 상세 확인 결�
   }
 });
 
-test("skuVerdict — 가정 문단(ui/README.md:223)의 네 판정", () => {
+test("skuVerdict — 판정 단일 규칙(추천·비추천·판단 보류)을 네 등급으로 옮긴다", () => {
   const legalOk = { hits: [], worst: null, reason: null, blocked: false, needsAck: false, summary: "규칙표 해당 없음" };
   const base = {
     id: "supply:1", origin: "supply" as const, no: "1", title: "t", image: null, quadrant: "confirmed" as const, route: "EXACT" as const,
     buyVia: "위탁" as const,
-    cost: { amount: 1, original: 1, currency: "KRW", moq: null, shipFee: null, shipBearer: null, url: null, costNote: null },
-    sale: { basis: "same" as const, price: 1, label: "l", matchTitle: null, matchUrl: null, similarity: null, market: null, viability: null },
+    // 원가 5,000·착불·위탁 10% → 최소마진가 6,683원
+    cost: { amount: 5_000, original: 5_000, currency: "KRW", moq: null, shipFee: 0, shipBearer: "C", url: null, costNote: null },
+    sale: { basis: "same" as const, price: 12_000, label: "l", matchTitle: null, matchUrl: null, similarity: null, market: null, viability: null },
     margin: { unit: 1, rate: 0.2, basis: "confirmed" as const },
     minMarginRate: 0.1, vsMin: 0.1, legal: legalOk, draft: null, from: [], checkedAt: DAY, missing: [],
   };
   assert.equal(skuVerdict(base).verdict, "S급");
-  assert.equal(skuVerdict({ ...base, margin: { ...base.margin, rate: 0.08 } }).verdict, "탈락");
+  assert.equal(skuVerdict({ ...base, sale: { ...base.sale, price: 6_000 } }).verdict, "탈락");
   assert.equal(skuVerdict({ ...base, legal: { ...legalOk, blocked: true } }).verdict, "탈락");
-  assert.equal(skuVerdict({ ...base, margin: { unit: null, rate: null, basis: null } }).verdict, "관찰");
-  const newListing = { ...base, route: "신규등록" as const, quadrant: "band" as const };
-  assert.equal(skuVerdict({ ...newListing, sale: { ...base.sale, viability: "strong" } }).verdict, "검토");
-  assert.equal(skuVerdict({ ...newListing, sale: { ...base.sale, viability: "watch" } }).verdict, "관찰", "표본 부족");
-  assert.equal(skuVerdict({ ...newListing, sale: { ...base.sale, viability: "uncompetitive" } }).verdict, "탈락");
-  assert.equal(skuVerdict({ ...base, route: null, quadrant: "unknown" }).verdict, "관찰", "대조 전 경로 미정");
+  // 판정은 판매가 vs 최소마진가 한 식 — 마진율 칸이 비어도(상세 확인 결과 등) 판매가·원가를 알면 판정한다
+  assert.equal(skuVerdict({ ...base, margin: { unit: null, rate: null, basis: null } }).verdict, "S급");
+  assert.equal(skuVerdict({ ...base, cost: { ...base.cost, amount: null } }).verdict, "관찰", "원가 없으면 판단 보류");
+  const newListing = { ...base, route: "신규등록" as const, quadrant: "band" as const, sale: { ...base.sale, basis: "band" as const } };
+  assert.equal(skuVerdict({ ...newListing, sale: { ...newListing.sale, viability: "strong" } }).verdict, "검토");
+  // 🔴 규칙 변경(대표님 2026-09-24): 판정은 판매가(예측) vs 최소마진가 하나다 — 표본 사업성(watch·uncompetitive)으로 등급을 바꾸지 않는다
+  assert.equal(skuVerdict({ ...newListing, sale: { ...newListing.sale, viability: "watch" } }).verdict, "검토");
+  assert.equal(skuVerdict({ ...newListing, sale: { ...newListing.sale, viability: "uncompetitive" } }).verdict, "검토");
+  // 판단 보류 — 원가 미확인이거나 판매가가 없으면 관찰
+  assert.match(skuVerdict({ ...base, missing: [{ field: "cost", reason: "원가 미확인 — 목록가뿐" }] }).reason, /^판단 보류 — 원가 미확인/);
+  assert.equal(skuVerdict({ ...base, missing: [{ field: "cost", reason: "원가 미확인" }] }).verdict, "관찰");
+  assert.equal(skuVerdict({ ...base, sale: { ...base.sale, price: null } }).verdict, "관찰");
+  // 경계 — 최소마진가와 같으면 추천, 1원 아래면 비추천
+  assert.equal(skuVerdict({ ...base, sale: { ...base.sale, price: 6_683 } }).verdict, "S급");
+  assert.equal(skuVerdict({ ...base, sale: { ...base.sale, price: 6_682 } }).verdict, "탈락");
+  // 🔴 반례(원가 1,000·착불·10%) — 판정 문구와 등급이 같은 숫자를 말한다. 역산가 1,337 은 calcMargin 마진율 9.948% 라 비추천
+  const small = { ...base, cost: { ...base.cost, amount: 1_000 } };
+  const at1337 = skuVerdict({ ...small, sale: { ...small.sale, price: 1_337 } });
+  assert.equal(at1337.verdict, "탈락");
+  assert.equal(at1337.reason, "비추천 — 동일상품가 1,337원 < 최소마진가 1,338원(위탁 10.0%)");
+  const at1338 = skuVerdict({ ...small, sale: { ...small.sale, price: 1_338 } });
+  assert.equal(at1338.verdict, "S급");
+  assert.equal(at1338.reason, "추천(동일상품) — 동일상품가 1,338원 ≥ 최소마진가 1,338원(위탁 10.0%)");
+  // 같은 입력의 judgeSale 과 같은 결론
+  assert.equal(judgeSale({ cost: 1_000, shippingFee: 0, shippingBearer: "C", minMarginRate: 0.1, same: { price: 1_337, label: "x" }, predicted: null }).judgement, "비추천");
 });
 
 // ── #4 상태 ────────────────────────────────────────────────────────────────

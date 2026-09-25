@@ -3,7 +3,7 @@ import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 
 import { draftOne, pickKeywords, rebuildDraft, recommendKeywords, runSourcing, type RunDeps } from "../lib/sourcingRun.ts";
-import { storeKeywordScores } from "../lib/sourcingCollector.ts";
+import { ensureCategoryPredictTable, storeKeywordScores } from "../lib/sourcingCollector.ts";
 import { ensureSourcingSchema } from "../lib/sourcingSchema.ts";
 
 function db(): DatabaseSync {
@@ -44,6 +44,15 @@ function addKeyword(
     )
     .run(keyword, over.qc ?? 12_000, over.bid === undefined ? 1_500 : over.bid, over.seed ?? "주방", clicks);
   database.prepare("INSERT OR IGNORE INTO keyword_category(keyword, is_product, sourcing_fit) VALUES(?, 1, 1)").run(keyword);
+  // 소속(상위·중위)은 lib/db.ts keywordLineageSql — 쿠팡 판정 → 키워드 자신인 시드 계보 → 분류 대기(NULL).
+  //    수집된 키워드의 보통 모습 = 쿠팡 판정이 발굴 시드와 같은 경로로 난 것. 시드가 표에 없으면 판정도 없다(분류 대기).
+  ensureCategoryPredictTable(database);
+  database
+    .prepare(
+      `INSERT OR IGNORE INTO keyword_category_predict(keyword, category_id, category_path, top_category, mid_category, predicted_at, status)
+       SELECT ?, NULL, path, cat1, cat2, '2026-09-01T00:00:00.000Z', 'ok' FROM seed_universe WHERE seed = ?`,
+    )
+    .run(keyword, over.seed ?? "주방");
   const supply = over.supply === undefined ? 30 : over.supply;
   if (supply != null) {
     database
@@ -88,7 +97,7 @@ const deps = (over: Partial<RunDeps> = {}): RunDeps => ({
     ok: true,
     data: {
       no: "1", title: SUPPLY.title, shippingFee: 0, shippingBearer: "S",
-      priceDome: 5_000, priceSupply: 5_000, priceDomeTiers: [], priceSupplyTiers: [],
+      priceDome: 5_000, priceSupply: 5_000, priceDomeTiers: [], priceSupplyTiers: [], supplyUnit: 1, domeUnit: 1,
       resaleMinimum: 0, returnShippingFee: 3_000, inventory: 50, domeMoq: 1,
       // 🔴 필드명은 countryName 이다(country 가 아니다) — 실제 SupplyDetail 계약 그대로 쓴다.
       countryName: "중국", manufacturer: "데몬하우스", model: "K-3",
@@ -528,8 +537,11 @@ test("🔴 막힌 후보를 지나 다음 후보를 연다 — take 건의 초�
   }));
   assert.equal(r.drafted, 1, JSON.stringify(r.steps.map((s) => s.note)));
   assert.equal(r.opened, 3, "막힌 두 건을 지나 세 번째를 열어야 한다");
-  // 1·2 는 판매 방식별 최소마진(위탁 10%)에서 막힌다 — 역마진이라 절대 이익 하한까지 가지도 않는다.
-  assert.equal(r.steps.filter((s) => /최소 10%|개당 이익/.test(s.note)).length, 2, JSON.stringify(r.steps.map((s) => s.note)));
+  // 1·2 는 판정(lib/margin.ts judgeSale)에서 비추천으로 막힌다 — 동일상품가 12,000원 < 위탁 10% 최소마진가.
+  //    판정이 최소마진율 게이트보다 먼저다(2026-09-24). 비추천은 실패가 아니라 held 로 센다.
+  assert.equal(r.steps.filter((s) => /비추천: 동일상품가 12,000원 < 최소마진가 [\d,]+원\(최소마진 10%\)/.test(s.note)).length, 2, JSON.stringify(r.steps.map((s) => s.note)));
+  assert.equal(r.held.length, 2);
+  assert.ok(!r.failures.some((f) => /비추천/.test(f)), "비추천을 실패로 세지 않는다");
   assert.equal(r.steps[2].draft?.supplyCost, 5_000);
   database.close();
 });
@@ -598,11 +610,12 @@ test("🔴 같은 제목의 상품이 번호만 다르게 두 번 오면 초안�
   // 이 테스트의 목적은 중복 제목 방지다. 절대이익 게이트는 별도 테스트가 검증하므로 여기서는 끈다.
   const r = await runSourcing(database, { keyword: "수저통", take: 2, minProfitKrw: 0 }, deps({
     searchSupply: async (_kw, market) => ({ ok: true, data: { totalCount: market === "supply" ? 2 : 0, items: market === "supply" ? (items as never[]) : [] } }),
-    searchMarket: async (_kw, title) => ({
+    // 상품 제목(첫 인자)으로 찾은 같은 상품 — 동일상품 12,000원이라 판정이 추천이다(판단 보류면 자동 초안을 만들지 않는다)
+    searchMarket: async (title) => ({
       ok: true,
       data: {
         source: "brightdata_naver",
-        items: [{ title: title ?? items[0].title, price: 12_000, link: null, reviewCount: 300, rating: 4.7 }],
+        items: [{ title, price: 12_000, link: null, reviewCount: 300, rating: 4.7 }],
       },
     }),
     supplyDetail: async (no) => {
@@ -657,6 +670,29 @@ test("🔴 SKU 하나 → 초안 하나(draftOne) — 러너와 같은 꼬리, �
   database.close();
 });
 
+test("🔴 draftOne — 법무 차단(BLOCK)은 초안을 만들지 않는다. GATE(인허가 확인)는 막지 않는다. 규칙표를 못 읽으면 막는다", async () => {
+  const hit = (level: "BLOCK" | "GATE") => ({ id: "x", level, label: level === "BLOCK" ? "판매 금지 품목" : "인허가 확인", detail: "", action: level === "BLOCK" ? "등록 불가" : "허가 확인", matchedOn: '"수저통"' });
+  const seen: { name?: string | null; categoryPath?: string[] | null; origin?: string | null; keyword?: string | null }[] = [];
+  const blocked = await draftOne(db(), { keyword: "수저통", origin: "supply", no: "1" }, deps(), (input) => {
+    seen.push(input);
+    return { hits: [hit("BLOCK")], worst: "BLOCK", reason: null };
+  });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.draftId, null);
+  assert.equal(blocked.note, '초안 안 만듦 — 법무 차단: 판매 금지 품목("수저통") — 등록 불가');
+  // SKU 상세 화면(legalJudgement)과 같은 입력 — 상품명·분류 경로·원산지·키워드
+  assert.deepEqual(seen[0], { name: "스텐 수저통 3구 물빠짐", categoryPath: ["생활용품", "주방용품"], origin: "중국", keyword: "수저통" });
+
+  // 바로 아래 단계(GATE)는 사람이 확인할 일이지 초안 차단이 아니다
+  const gated = await draftOne(db(), { keyword: "수저통", origin: "supply", no: "1" }, deps(), () => ({ hits: [hit("GATE")], worst: "GATE", reason: null }));
+  assert.equal(gated.ok, true, gated.note);
+  assert.ok(gated.draftId);
+
+  const unread = await draftOne(db(), { keyword: "수저통", origin: "supply", no: "1" }, deps(), () => ({ hits: [], worst: null, reason: "합법성 기본 규칙표를 읽지 못했습니다" }));
+  assert.equal(unread.ok, false);
+  assert.match(unread.note, /법무 판정 불가: 합법성 기본 규칙표를 읽지 못했습니다/);
+});
+
 test("draftOne — 공급사 최소 재판매가 위반은 초안을 만들지 않는다(마진 하한으로는 막지 않는다)", async () => {
   const database = db();
   const r = await draftOne(database, { keyword: "수저통", origin: "supply", no: "1" }, deps({
@@ -675,4 +711,92 @@ test("draftOne — 공급사 최소 재판매가 위반은 초안을 만들지 �
   }));
   assert.equal(low.ok, true, `얇은 마진도 사람이 고른 것이면 초안 — ${low.note}`);
   database.close();
+});
+
+const PASS = () => ({ hits: [], worst: null, reason: null });
+const BLOCK_HIT = { id: "x", level: "BLOCK" as const, label: "판매 금지 품목", detail: "", action: "등록 불가", matchedOn: '"수저통"' };
+const BLOCKER = () => ({ hits: [BLOCK_HIT], worst: "BLOCK" as const, reason: null });
+const UNREAD = () => ({ hits: [], worst: null, reason: "합법성 기본 규칙표를 읽지 못했습니다" });
+
+test("🔴 draftOne — 법무 판정이 '살아 있는 초안 돌려주기'보다 먼저다. 차단·규칙표 못 읽음이면 기존 초안이 있어도 열어 주지 않는다", async () => {
+  const database = db();
+  const input = { keyword: "수저통", origin: "supply" as const, no: "1" };
+  const first = await draftOne(database, input, deps(), PASS);
+  assert.equal(first.ok, true, first.note);
+  // 초안을 만든 뒤 규칙표가 바뀌어 BLOCK 이 됐다 — 살아 있는 초안을 그대로 열어 주면 승인·등록으로 이어진다
+  const blocked = await draftOne(database, input, deps(), BLOCKER);
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.existing, false);
+  assert.equal(blocked.draftId, null);
+  assert.equal(blocked.note, '초안 안 만듦 — 법무 차단: 판매 금지 품목("수저통") — 등록 불가');
+  const unread = await draftOne(database, input, deps(), UNREAD);
+  assert.equal(unread.ok, false);
+  assert.equal(unread.draftId, null);
+  assert.match(unread.note, /법무 판정 불가: 합법성 기본 규칙표를 읽지 못했습니다/);
+  const again = await draftOne(database, input, deps(), PASS);
+  assert.equal(again.existing, true, "법무를 통과하면 살아 있는 초안을 연다");
+  assert.equal(again.draftId, first.draftId);
+  database.close();
+});
+
+test("🔴 runSourcing — 상품명·분류·원산지 법무 차단은 저장 전에 막고 held 에 사유, 규칙표를 못 읽으면 failures 에 싣고 멈춘다", async () => {
+  const database = db();
+  const r = await runSourcing(database, { keyword: "수저통", take: 1 }, deps(), BLOCKER);
+  assert.equal(r.drafted, 0);
+  assert.ok(r.opened >= 1);
+  assert.equal(r.held.length, r.opened, JSON.stringify(r.held));
+  assert.ok(r.held.every((h) => /초안 안 만듦 — 법무 차단: 판매 금지 품목\("수저통"\) — 등록 불가/.test(h)));
+  assert.ok(!r.failures.some((f) => /법무/.test(f)), "차단은 판정이지 실패가 아니다");
+  assert.equal((database.prepare("SELECT COUNT(*) AS n FROM product_draft").get() as { n: number }).n, 0, "저장하지 않았다");
+
+  const unread = await runSourcing(db(), { keyword: "수저통", take: 1 }, deps(), UNREAD);
+  assert.equal(unread.drafted, 0);
+  assert.equal(unread.opened, 1, "규칙표를 못 읽으면 남은 후보를 열지 않는다");
+  assert.equal(unread.failures.filter((f) => /법무 판정 불가: 합법성 기본 규칙표를 읽지 못했습니다 · 남은 후보를 멈춤/.test(f)).length, 1, JSON.stringify(unread.failures));
+  database.close();
+});
+
+/** 동일상품이 없고 같은 종류 상품군(밴드)만 있는 상품 — 예측 중앙가 9,900원(tests/productResolve.test.ts 재판매가 시험과 같은 표본) */
+const bandDeps = (resaleMinimum: number) =>
+  deps({
+    searchMarket: async () => ({
+      ok: true,
+      data: {
+        source: "danawa_live",
+        items: [
+          { title: "웰굿즈 싱크대 칼 꽂이 칼 블럭 부착식", price: 8_400, link: null },
+          { title: "키밍 싱크대 칼 꽂이 칼 블럭 걸이형", price: 9_900, link: null },
+          { title: "우일 씽크대 위생 칼집 칼 꽂이", price: 11_200, link: null },
+        ],
+      },
+    }),
+    supplyDetail: async () => {
+      const base = await deps().supplyDetail("1", "supply");
+      return base.ok
+        ? { ok: true, data: { ...base.data, title: "로에드 스테인레스 칼블럭 칼꽂이 칼집", priceSupply: 3_000, priceDome: 3_000, shippingFee: 0, shippingBearer: "C", resaleMinimum } }
+        : base;
+    },
+  });
+
+test("🔴 재판매가 차단은 판매가 예측에도 선다 — 재현: 위탁 원가 3,000 · 재판매가 12,000 · 예측 중앙 9,900 → 초안 안 만듦(draftOne·runSourcing)", async () => {
+  const input = { keyword: "칼꽂이", origin: "supply" as const, no: "1" };
+  const low = await draftOne(db(), input, bandDeps(12_000), PASS);
+  assert.equal(low.ok, false, low.note);
+  assert.equal(low.note, "초안 안 만듦 — 공급사 최소 재판매가 12,000원 > 예측가 9,900원");
+
+  // 재판매가가 없으면 같은 예측가로 초안이 되고, 초안이 그 사실(재판매가 없음)을 기록한다
+  const database = db();
+  const free = await draftOne(database, input, bandDeps(0), PASS);
+  assert.equal(free.ok, true, free.note);
+  const { readDraft } = await import("../lib/productDraft.ts");
+  const d = readDraft(database, free.draftId!)!;
+  assert.equal(d.priceBasis, "band");
+  assert.equal(d.price.mid, 9_900);
+  assert.equal(d.evidence.resaleMinimum, null);
+  database.close();
+
+  const run = await runSourcing(db(), { keyword: "칼꽂이", take: 1 }, bandDeps(12_000), PASS);
+  assert.equal(run.drafted, 0);
+  assert.ok(run.held.length >= 1 && run.held.every((h) => /초안 안 만듦 — 공급사 최소 재판매가 12,000원 > 예측가 9,900원/.test(h)), JSON.stringify(run.held));
+  assert.ok(!run.failures.some((f) => /재판매가/.test(f)), "판정이지 실패가 아니다");
 });

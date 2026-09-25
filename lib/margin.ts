@@ -1,4 +1,5 @@
 import { PRODUCT_MARGIN_POLICY } from "./sourcingPolicy.ts";
+import type { Market as DomeMarket, PriceTier as DomePriceTier, SupplyDetail as DomeSupplyDetail } from "./domeggook.ts";
 
 /**
  * 쿠팡 마진 계산.
@@ -107,6 +108,208 @@ export function minPriceForTargetMargin(
   const denom = 1 - feeMultiplier - targetMarginRate;
   if (denom <= 0) return Number.POSITIVE_INFINITY;
   return Math.ceil((costPrice + shippingBorne) / denom);
+}
+
+/**
+ * **원가 단일 기준** — "도매꾹·도매매가 제시하는 원가"(대표님 2026-09-24).
+ *
+ *   = 그 상품을 **해당 시장**(위탁=도매매 supply · 사입=도매꾹 dome)에서 **최소 주문 수량**으로 살 때
+ *     상세 API(getItemView)가 제시하는 **개당 가격**(수량 구간가 중 그 수량에 걸리는 구간).
+ *     위탁은 1개, 사입은 qty.domeMoq 개.
+ *
+ * 🔴 목록 API(getItemList)의 price 는 원가가 아니다 — 상세로 확인하지 않은 값이라 판정에 쓰지 않는다(호출부가 "원가 미확인").
+ * 🔴 다른 시장 가격으로 메우지 않는다(옛 app/api/item: `priceDome || priceSupply`). 없으면 없다고 돌려준다.
+ * 🔴 이 파일(순수 계산)에 두는 이유: lib/domeggook.ts 는 env(node:fs)를 읽어 클라이언트 번들에 못 들어간다 —
+ *    productResolve·overseasOpportunity 가 화면에서도 import 된다.
+ * 배송비는 원가에 넣지 않는다 — 셀러 부담 배송비는 마진 계산(calcMargin)이 따로 뺀다.
+ * 실측 근거(2026-09-24, 실DB product_match 최근 20건 상세 재조회): 위탁 목록가 = 상세 supply 가 19/19 일치.
+ *   초안 원가 7,050원 vs 목록 4,050원(63411861)은 초안이 셀러 부담 배송비 3,000원을 원가에 합친 표기 차이였다.
+ */
+export type PurchaseCost =
+  | { ok: true; cost: number; qty: number; market: DomeMarket; basis: string }
+  | { ok: false; market: DomeMarket; reason: string };
+
+/** 수량 qty 에 걸리는 구간가 — qty 이하 구간 중 가장 큰 수량의 가격. 구간이 없으면 단일가 */
+export function priceAtQty(tiers: readonly DomePriceTier[], single: number, qty: number): number {
+  if (!tiers.length) return single;
+  const sorted = [...tiers].sort((a, b) => a.qty - b.qty);
+  let hit = sorted[0];
+  for (const t of sorted) if (t.qty <= qty) hit = t;
+  return hit.price;
+}
+
+export function purchaseCost(
+  d: Pick<DomeSupplyDetail, "priceSupply" | "priceDome" | "priceSupplyTiers" | "priceDomeTiers" | "domeMoq" | "supplyUnit" | "domeUnit">,
+  market: DomeMarket,
+): PurchaseCost {
+  const via = market === "dome" ? "사입(도매꾹)" : "위탁(도매매)";
+  const unit = market === "dome" ? d.domeUnit : d.supplyUnit;
+  // null = 도매꾹 상세에 구매 단위가 없거나 0·형식 오류(lib/domeggook.ts parseUnit) — 1 로 메우지 않는다
+  if (unit == null) {
+    return { ok: false, market, reason: `원가 미확인 — ${via} 구매 단위 미상(도매꾹 상세에 값이 없거나 0·형식 오류)` };
+  }
+  if (unit !== 1) {
+    return { ok: false, market, reason: `원가 미확인 — ${via} 구매 단위가 ${unit}개입니다(개당가×단위 여부 미확인)` };
+  }
+  const qty = market === "dome" ? Math.max(1, d.domeMoq) : 1;
+  const cost = market === "dome" ? priceAtQty(d.priceDomeTiers, d.priceDome, qty) : priceAtQty(d.priceSupplyTiers, d.priceSupply, qty);
+  if (!(cost > 0)) return { ok: false, market, reason: `원가 미확인 — 도매꾹 상세에 ${via} 공급가가 없습니다` };
+  return { ok: true, cost, qty, market, basis: `${via} 상세 공급가 · 최소 주문 ${qty}개 기준 개당 ${cost.toLocaleString("ko-KR")}원` };
+}
+
+/**
+ * 최소마진가 — 원가·셀러 부담 배송비·수수료로 **최소마진율을 맞추는 판매가**(1원 단위 올림).
+ * 🔴 판매가가 아니다. 판매가(동일상품·예측)가 이보다 낮으면 "비추천"이라는 **판정의 문턱**으로만 쓴다(대표님 2026-09-24).
+ * 🔴 문턱이라 100원으로 올리지 않는다 — 올리면 문턱 아래 최대 99원 구간의 정상 마진 상품이 비추천이 된다
+ *    (tests/sourcingRun.test.ts: 원가 100원·동일상품 160원 = 마진 22.5% 인데 100원 올림 문턱 200원에 걸려 비추천).
+ *    등록가 하한(100원 단위)은 lib/productResolve.ts suggestedPrice 가 이 값을 올려 쓴다.
+ * 수수료+최소마진이 100% 이상이라 어떤 값으로도 못 맞추면 null.
+ * 🔴 역산식(⌈C ÷ 분모⌉)은 수수료를 연속값으로 보지만 calcMargin 은 항목별로 반올림한다 — 문턱에서 마진율이 목표 아래로
+ *    떨어질 수 있다(원가 1,000·착불·10%: 역산 1,337원 → calcMargin 마진율 9.948%). 그래서 calcMargin 으로 확인하며
+ *    목표에 닿을 때까지 1원씩 올려 확정한다 — 문턱에서 "추천"이면 calcMargin 마진율도 최소마진 이상이다.
+ */
+export function minMarginPrice(
+  cost: number,
+  shippingFee: number,
+  shippingBearer: string,
+  minMarginRate: number,
+  categoryFeeRate = DEFAULT_CATEGORY_FEE,
+): number | null {
+  const borne = shippingBearer === "P" ? shippingFee : 0;
+  let p = minPriceForTargetMargin(cost, borne, minMarginRate, categoryFeeRate);
+  if (!Number.isFinite(p)) return null;
+  // 반올림 차이는 몇 원이다 — 상한 안에 못 닿으면 산식이 어긋난 것이라 던진다(틀린 문턱을 내지 않는다)
+  const MAX_STEP = 100;
+  for (let step = 0; step <= MAX_STEP; step += 1, p += 1) {
+    if (calcMargin({ sellPrice: p, costPrice: cost, shippingFee, shippingBearer, categoryFeeRate }).marginRate >= minMarginRate) return p;
+  }
+  throw new Error(`최소마진가를 확정하지 못했습니다 — 역산가에서 ${MAX_STEP}원을 올려도 calcMargin 마진율이 ${minMarginRate} 미만(원가 ${cost}·배송 ${shippingFee}/${shippingBearer})`);
+}
+
+/** 판매가 근거 — 동일상품(국내 시장에 정확히 같은 상품) · 판매가 예측(같은 종류·용도 상품군 대표값) · 판매가 미상 */
+export type SaleBasisKind = "same" | "predicted" | "unknown";
+export type SaleJudgement = "추천" | "비추천" | "판단 보류";
+
+export const SALE_BASIS_WORD: Readonly<Record<SaleBasisKind, string>> = {
+  same: "동일상품",
+  predicted: "판매가 예측",
+  unknown: "판매가 미상",
+};
+
+export interface SaleSample {
+  title: string;
+  price: number;
+}
+
+export interface SaleInput {
+  /** 확정 원가(purchaseCost · 해외는 수입원가). null = 원가 미확인 */
+  cost: number | null;
+  /** 원가가 null 인 이유(판정 사유에 그대로 싣는다) */
+  costNote?: string | null;
+  shippingFee: number;
+  shippingBearer: string;
+  minMarginRate: number;
+  /** 국내 시장의 **정확히 같은 상품** 가격(확정 짝) */
+  same: { price: number; label: string } | null;
+  /** 같은 종류·용도 상품군(시세 밴드)의 대표값(중앙값)과 표본 */
+  predicted: { price: number; sampleN: number; samples: SaleSample[]; label: string } | null;
+  /**
+   * 공급사 최소 재판매가(도매꾹 상세 price.resale.minimum). null·0·생략 = 공급사가 정하지 않았거나 이 단계에서 모른다
+   * (목록·상품단위 대조 행은 상세를 안 봐서 모른다 — SKU 상세·초안·등록 준비가 다시 판다).
+   */
+  resaleMinimum?: number | null;
+}
+
+export interface SaleDecision {
+  basis: SaleBasisKind;
+  /** 판매가 — 동일상품가 또는 예측가. 미상이면 null. 🔴 최소마진가로 대체하지 않는다 */
+  price: number | null;
+  basisLabel: string;
+  sampleN: number | null;
+  samples: SaleSample[];
+  minMarginRate: number;
+  /** 판정 문턱. 원가 미확인이면 null */
+  minMarginPrice: number | null;
+  /** 판매가·원가를 다 알 때만 */
+  margin: MarginResult | null;
+  /** 판정에 넣은 공급사 최소 재판매가. 없거나 모르면 null */
+  resaleMinimum: number | null;
+  judgement: SaleJudgement;
+  reason: string;
+}
+
+const krw = (n: number) => `${Math.round(n).toLocaleString("ko-KR")}원`;
+
+/**
+ * **판매가·판정 단일 규칙**(국내·해외 공통, 대표님 2026-09-24).
+ *   판매가 ① 동일상품가 ② 없으면 같은 종류·용도 상품군 대표값(판매가 예측) ③ 둘 다 없으면 미상.
+ *   판정  판매가 < 공급사 최소 재판매가 → 비추천(규정 위반 — 원가를 몰라도) ·
+ *         판매가 ≥ 최소마진가 → 추천 · 판매가 < 최소마진가 → 비추천 · 판매가 미상·원가 미확인 → 판단 보류.
+ * 🔴 최소마진가로 판매가를 채우지 않는다. 판정과 근거는 따로 보인다 — 비추천이어도 등록은 사람이 할 수 있다
+ *    (단 재판매가 미만 판매가는 쿠팡 등록(app/api/products/create)이 거절한다 — 공급사 규정이라 사람이 풀 수 없다).
+ */
+export function judgeSale(input: SaleInput): SaleDecision {
+  const basis: SaleBasisKind = input.same ? "same" : input.predicted ? "predicted" : "unknown";
+  const price = input.same?.price ?? input.predicted?.price ?? null;
+  const basisLabel = input.same
+    ? `${SALE_BASIS_WORD.same} · ${input.same.label}`
+    : input.predicted
+      ? `${SALE_BASIS_WORD.predicted} · ${input.predicted.label}`
+      : `${SALE_BASIS_WORD.unknown} — 국내에 같은 상품도 같은 종류 상품군도 확인하지 못했습니다`;
+  const resaleMinimum = input.resaleMinimum != null && input.resaleMinimum > 0 ? input.resaleMinimum : null;
+  const base = {
+    basis,
+    price,
+    basisLabel,
+    sampleN: input.predicted && !input.same ? input.predicted.sampleN : null,
+    samples: input.predicted && !input.same ? input.predicted.samples.slice(0, 3) : [],
+    minMarginRate: input.minMarginRate,
+    resaleMinimum,
+  };
+  const cost = input.cost != null && input.cost > 0 ? input.cost : null;
+  const floor = cost != null ? minMarginPrice(cost, input.shippingFee, input.shippingBearer, input.minMarginRate) : null;
+  const margin = cost != null && price != null ? calcMargin({ sellPrice: price, costPrice: cost, shippingFee: input.shippingFee, shippingBearer: input.shippingBearer }) : null;
+  const word = basis === "same" ? "동일상품가" : "예측가";
+  // 공급사 최소 재판매가 — 최소마진 문턱과 같은 자리의 판매가 하한. 그 아래 판매가는 규정 위반이라 원가와 무관하게 비추천이다.
+  if (price != null && resaleMinimum != null && price < resaleMinimum) {
+    return { ...base, minMarginPrice: floor, margin, judgement: "비추천", reason: `${word} ${krw(price)} < 공급사 최소 재판매가 ${krw(resaleMinimum)} — 그 값으로는 공급사 규정 위반입니다` };
+  }
+  if (cost == null) {
+    return { ...base, minMarginPrice: null, margin: null, judgement: "판단 보류", reason: input.costNote || "원가 미확인 — 도매꾹 상세로 확인한 원가가 없습니다" };
+  }
+  if (price == null || margin == null) {
+    return { ...base, minMarginPrice: floor, margin: null, judgement: "판단 보류", reason: `${SALE_BASIS_WORD.unknown} — 판단 보류${floor != null ? `(최소마진가 ${krw(floor)})` : ""}` };
+  }
+  const rate = `${Math.round(input.minMarginRate * 100)}%`;
+  if (floor == null) {
+    return { ...base, minMarginPrice: null, margin, judgement: "비추천", reason: `수수료와 최소마진 ${rate}를 합치면 100%를 넘어 어떤 판매가로도 맞출 수 없습니다` };
+  }
+  return price >= floor
+    ? { ...base, minMarginPrice: floor, margin, judgement: "추천", reason: `${word} ${krw(price)} ≥ 최소마진가 ${krw(floor)}(최소마진 ${rate})` }
+    : { ...base, minMarginPrice: floor, margin, judgement: "비추천", reason: `${word} ${krw(price)} < 최소마진가 ${krw(floor)}(최소마진 ${rate})` };
+}
+
+/** 화면·계약용 판정 요약(ui/src/lib/api/contract/skus.ts SaleJudgementView 와 같은 모양) */
+export function saleView(d: SaleDecision): {
+  basis: SaleBasisKind;
+  basisLabel: string;
+  price: number | null;
+  sampleN: number | null;
+  samples: SaleSample[];
+  minMarginPrice: number | null;
+  judgement: SaleJudgement;
+  reason: string;
+} {
+  return {
+    basis: d.basis,
+    basisLabel: d.basisLabel,
+    price: d.price,
+    sampleN: d.sampleN,
+    samples: d.samples,
+    minMarginPrice: d.minMarginPrice,
+    judgement: d.judgement,
+    reason: d.reason,
+  };
 }
 
 export function grade(marginRate: number): "good" | "thin" | "loss" {

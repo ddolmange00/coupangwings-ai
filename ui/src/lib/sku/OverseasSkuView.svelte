@@ -4,18 +4,23 @@
   import { fetchOverseasMarket } from "$lib/api/skus";
   import { imgSrc } from "$lib/api/drafts";
   import { formatAsOf } from "$lib/shell/time";
-  import { GATE_LEVEL_LABEL, percent, won } from "$lib/sourcing/format";
+  import { GATE_LEVEL_LABEL, SALE_BASIS_WORD, saleJudgeView, won } from "$lib/sourcing/format";
   import Button from "$lib/ui/Button.svelte";
+  import VerdictBadge from "$lib/ui/VerdictBadge.svelte";
 
   /**
    * S5 해외 SKU 상세 — 이 해외 상품 자체를 국내에 신규등록하면 남는가(동일 SKU 매칭이 아니다).
-   * 결론 줄(추천 판매가 · 수입원가 · 해외 최소마진가 · 예상 마진율) → 국내 시장 분포 · 수입원가 내역 · 등록 가능 점검.
-   * 🔴 진입은 읽기만 — 국내 시세는 [국내 시세 조회](네이버·쿠팡, 6시간 캐시). 가격 격차가 크면 오역·다른 상품군 경고, 자동 등록 보류.
+   * 결론 줄(판매가 근거 · 수입원가 · 해외 최소마진가 · 판정) → 국내 시장 분포 · 수입원가 내역 · 등록 가능 점검.
+   * 🔴 진입은 읽기만 — 국내 시세는 [국내 시세 조회](네이버·쿠팡, 6시간 캐시). 가격 격차가 크면 오역·다른 상품군 경고.
+   * 국내 시세는 키워드로 모은 표본이라 판매가 근거가 아니다 — 서버는 판매가·마진을 싣지 않고 판정은 판매가 미상·판단 보류(lib/overseasOpportunity.ts).
+   * 판정(opportunity.judge)은 국내와 같은 규칙(lib/margin.ts judgeSale, 원가 = 수입원가) — 법무 차단이면 참고로만 흐리게(format.ts saleJudgeView).
+   * [등록 준비]는 서버가 주소를 줄 때만 누를 수 있고, 없으면 서버가 적은 비활성 사유를 그대로 보인다.
    */
   let { initial }: { initial: OverseasSku } = $props();
   let fresh = $state<OverseasSku | null>(null);
   const s = $derived(fresh ?? initial);
   const o = $derived(s.opportunity);
+  const jv = $derived(o ? saleJudgeView(o.judge, s.legal.blocked) : null);
 
   let busy = $state(false);
   let err = $state<string | null>(null);
@@ -27,7 +32,6 @@
     if (r.ok) fresh = r.sku;
     else err = r.reason;
   }
-  const VIABILITY: Record<string, string> = { strong: "강함", viable: "가능", watch: "관찰 — 표본·판매흔적 부족", uncompetitive: "경쟁력 없음", floor_only: "하한가만" };
   const local = (v: number | null) => (v === null ? "미표기" : `${s.currency} ${v.toLocaleString("ko-KR")}`);
 </script>
 
@@ -60,19 +64,20 @@
   {:else}
     <section class="conclusion" aria-label="결론">
       <div class="big">
-        <span class="lbl">추천 판매가</span>
-        <span class="key num">{won(o.suggestedPrice)}</span>
-        <span class="rate num">마진 {percent(o.marginRate, 1)} · {won(o.marginKrw)}</span>
+        <span class="lbl">판매 근거</span>
+        <span class="key">{SALE_BASIS_WORD[o.judge.basis]}</span>
+        <span class="rate">{o.judge.basisLabel}</span>
       </div>
       <dl class="facts">
         <div><dt>수입원가</dt><dd class="num">{won(o.landedCostKrw)}{o.shippingMissing ? " (하한)" : ""}</dd></div>
         <div><dt>해외 {Math.round(o.minMarginRate * 100)}% 최소마진가</dt><dd class="num">{won(o.floorPrice)}</dd></div>
-        <div><dt>시장 판단</dt><dd>{VIABILITY[o.viability] ?? o.viability}</dd></div>
-        <div><dt>자동 등록 준비</dt><dd><span class="st" class:ok={o.autoReady} class:no={!o.autoReady}>{o.autoReady ? "가능" : "보류"}</span></dd></div>
       </dl>
+      {#if jv}
+        <p class="judge {jv.tone}">{#if jv.badge}<VerdictBadge verdict={jv.badge} />{/if}<span>{jv.text}</span></p>
+      {/if}
       <p class="fine">{o.note}</p>
       {#if o.priceGapWarning}
-        <p class="warnbox" role="alert">국내 시장 중앙값이 수입원가의 {o.priceGapRatio?.toFixed(1)}배입니다 — 번역·상품군 불일치 가능. 사람이 확인하기 전에는 자동 등록 준비에서 뺍니다.</p>
+        <p class="warnbox" role="alert">국내 시장 중앙값이 수입원가의 {o.priceGapRatio?.toFixed(1)}배입니다 — 번역·상품군 불일치 가능. 사람이 확인하십시오.</p>
       {/if}
     </section>
 
@@ -113,8 +118,16 @@
     <ul class="checks">
       <li class:no={s.legal.blocked}><span class="mk">{s.legal.blocked ? "막힘" : s.legal.hits.length ? "확인" : "통과"}</span><b>법무</b><span>{s.legal.hits.length ? s.legal.hits.map((h) => `${GATE_LEVEL_LABEL[h.level]} · ${h.label}`).join(" / ") : s.legal.summary}</span></li>
       <li class="warn"><span class="mk">확인</span><b>KC·전파 인증</b><span>해외 직수입은 수입자가 인증 책임을 집니다 — 전기·무선·어린이 제품이면 등록 전에 인증번호가 있어야 합니다</span></li>
-      <li class="warn"><span class="mk">확인</span><b>등록 경로</b><span>해외 상품은 도매 초안이 없어 이 화면에서 바로 등록하지 않습니다 — 국내 공급처를 찾으면 그 SKU 에서 등록 준비</span></li>
     </ul>
+    <div class="row">
+      {#if s.registerHref}
+        <Button kind="primary" href={`${resolve("/")}${s.registerHref.slice(1)}`}>등록 준비</Button>
+        <span class="fine">이 상품으로 초안을 만들어 검수로 보냅니다 — 승인 전에는 올라가지 않습니다</span>
+      {:else}
+        <Button kind="primary" disabled>등록 준비</Button>
+        <span class="fine">{s.registerDisabledReason ?? "서버가 등록 준비 주소도 사유도 주지 않았습니다"}</span>
+      {/if}
+    </div>
   </section>
 </div>
 
@@ -239,19 +252,23 @@
   dd {
     margin: 0;
   }
-  .st {
-    padding: 1px 6px;
-    border-radius: var(--radius-sm);
-    font-size: var(--fs-aux);
-    font-weight: 700;
+  /* 판정 줄 — 배지 + 사유. 법무 차단이면 흐리게(참고) */
+  .judge {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--ink-2);
   }
-  .st.ok {
-    background: var(--ok-tint);
-    color: var(--ok);
+  .judge.bad {
+    color: var(--danger);
   }
-  .st.no {
-    background: var(--warn-tint);
+  .judge.warn {
     color: var(--warn);
+  }
+  .judge.muted {
+    color: var(--ink-3);
   }
   .warnbox {
     padding: 8px 12px;

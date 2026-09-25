@@ -167,6 +167,34 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
       PRIMARY KEY (snapshot_date, cid, rank)
     );
 
+    -- 분야 사전 배치(lib/categoryDiscovery.ts runFieldDictionaryBatch)가 분야별 인기검색어 500위를 받은 기록.
+    -- 7일 안에 받은 분야는 다시 부르지 않는다. status = ok | failed(사유 reason — 빈 랭킹·미제공·차단 의심).
+    CREATE TABLE IF NOT EXISTS category_rank_crawl (
+      cid TEXT PRIMARY KEY,
+      crawled_at TEXT NOT NULL,
+      status TEXT NOT NULL,
+      keywords INTEGER NOT NULL DEFAULT 0,
+      reason TEXT
+    );
+
+    -- 🔴 분야 사전 — 키워드 → 네이버 분야 하나. category_rank_crawl status=ok 로 배치가 받은 분야별 스냅샷에서 만든다
+    --    (lib/categoryDiscovery.ts buildFieldDictionary — 화면의 1쪽 조회 스냅샷은 쓰지 않는다).
+    --    여러 분야에 나오면 가장 깊은 분야, 같은 깊이면 순위가 높은 분야. ambiguous=1 과 경쟁 분야(alternatives JSON [{cid,path,rank}]):
+    --    ① 같은 깊이의 다른 분야 순위가 FIELD_AMBIGUOUS_RANK_RATIO 배 안 ② 고른 분야의 조상이 아닌 더 얕은 분야에도 나옴(순위 무관).
+    --    네이버 분야 이름이라 쿠팡 카테고리(상위·중위) 표에는 아직 직접 쓰지 않는다 — 분야 ↔ 쿠팡 연결이 따로 필요하다.
+    CREATE TABLE IF NOT EXISTS keyword_field (
+      keyword TEXT PRIMARY KEY,
+      cid TEXT NOT NULL,
+      full_path TEXT NOT NULL,
+      level INTEGER NOT NULL,
+      rank INTEGER NOT NULL,
+      snapshot_date TEXT NOT NULL,
+      ambiguous INTEGER NOT NULL DEFAULT 0,
+      alternatives TEXT,
+      built_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_keyword_field_cid ON keyword_field(cid, rank);
+
     CREATE TABLE IF NOT EXISTS source_product_seen (
       keyword TEXT NOT NULL,
       platform TEXT NOT NULL,
@@ -310,20 +338,27 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
   addColumn(db, "watch_alert", "kind", "TEXT");
   addColumn(db, "watch_alert", "detail", "TEXT");
   addColumn(db, "watch_alert", "resolved", "INTEGER DEFAULT 0");
+  // 원가 단일화·판매가 예측(2026-09-24) — 원가 출처(detail=도매꾹 상세 확정 · list=목록가, 원가 미확인)와
+  // 같은 종류 상품군의 판매가 예측(중앙값·표본 수·대표 표본 JSON). 옛 행은 NULL = 원가 미확인·예측 없음.
+  addColumn(db, "product_match", "cost_source", "TEXT");
+  addColumn(db, "product_match", "predicted_price", "INTEGER");
+  addColumn(db, "product_match", "predicted_n", "INTEGER");
+  addColumn(db, "product_match", "predicted_samples", "TEXT");
   db.exec("CREATE INDEX IF NOT EXISTS idx_watch_status ON watchlist(status, base_qc DESC)");
 
   // 🔴 구 DB 의 product_match 는 CREATE TABLE IF NOT EXISTS 를 그냥 지나쳐
   //    UNIQUE(matched_date,keyword,dome_no,market_source) 제약이 없을 수 있다.
-  //    제약이 없으면 INSERT OR REPLACE 가 REPLACE 로 동작하지 않아 재대조마다 행이 쌓인다.
-  //    유니크 인덱스는 제약과 같은 충돌 판정을 만든다. 기존 중복 행 때문에 실패하면
-  //    조용히 넘기지 않고 다음 기동에서 다시 시도한다(읽기 경로는 영향 없음).
+  //    저장(lib/sourcingPipeline.ts persistProductMatchRow)은 ON CONFLICT(matched_date,keyword,dome_no,market_source) upsert 라
+  //    유니크 인덱스(또는 제약)가 없으면 **저장이 오류로 실패한다**(조용히 행이 쌓이지 않는다).
+  //    유니크 인덱스는 제약과 같은 충돌 판정을 만든다. 기존 중복 행 때문에 생성이 실패하면
+  //    다음 기동에서 다시 시도한다(읽기 경로는 영향 없음 — 그 사이 대조 저장은 오류 사유로 드러난다).
   try {
     db.exec(
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_product_match_unique " +
         "ON product_match(matched_date, keyword, dome_no, market_source)",
     );
   } catch {
-    // 기존 중복 행이 있는 구 DB — 인덱스 생성 실패는 치명이 아니며(REPLACE 만 무력),
+    // 기존 중복 행이 있는 구 DB — 기동은 막지 않는다(대조 저장만 upsert 오류로 실패해 사유가 남는다).
     // 조회 계층에 ROW_NUMBER 파티션으로 1건만 고르는 경로가 있어 화면이 곧장 깨지지는 않는다.
   }
 }

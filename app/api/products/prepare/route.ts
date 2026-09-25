@@ -4,7 +4,7 @@ import { extractSpec } from "@/lib/vision";
 import { buildDetailHtml, pickDetailImages, type ProductSpec } from "@/lib/detailPage";
 import { coupangGet } from "@/lib/coupang";
 import { predictCategory } from "@/lib/coupangOps";
-import { calcMargin, grade } from "@/lib/margin";
+import { calcMargin, grade, purchaseCost } from "@/lib/margin";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -197,12 +197,15 @@ export async function GET(req: NextRequest) {
         highlights: vision.ok ? vision.data.highlights : undefined,
       });
 
-  // 7. 마진 — 매입가는 시장 구분에 따라 다르다(위탁=priceSupply, 사입=priceDome)
-  const costPrice = market === "dome" ? detail.data.priceDome : detail.data.priceSupply;
+  // 7. 마진 — 원가는 단일 기준(lib/margin.ts purchaseCost: 해당 시장·최소 주문 수량의 상세 공급가).
+  //    SKU 목록·SKU 상세·초안과 같은 함수라 "올리려고 누르면 원가가 다르다"가 생기지 않는다(대표님 2026-09-24).
+  const bought = purchaseCost(detail.data, market);
+  const costPrice = bought.ok ? bought.cost : 0;
   // 판매가는 초안(시세 근거)이 있으면 그 권장가, 없으면 도매꾹 최소재판매가(10% 상품만 있음)다.
+  const resaleMinimum = detail.data.resaleMinimum > 0 ? detail.data.resaleMinimum : null;
   const sell = draftInfo ? draftInfo.priceMid : detail.data.resaleMinimum;
   const margin =
-    sell
+    sell && bought.ok
       ? (() => {
           const m = calcMargin({
             sellPrice: sell,
@@ -224,6 +227,11 @@ export async function GET(req: NextRequest) {
   if (!detail.data.imageReusable)
     blockers.push("공급사가 상세이미지의 외부 마켓 사용을 허용하지 않았습니다 — 자체 촬영 이미지가 필요합니다");
   if (!sell) blockers.push("최소 재판매가 없음 — 판매가를 직접 정해야 합니다");
+  // 🔴 초안 권장가가 공급사 최소 재판매가 아래면 그대로 보내면 등록(create)이 400 으로 거절한다 — 판매가는 이 화면에서 바꿀 수 있어
+  //    재료 모으기(여기)는 거절하지 않고 차단 사유로 알린다. 최종 거절은 create 가 보낸 판매가로 한다.
+  if (sell && resaleMinimum != null && sell < resaleMinimum) {
+    blockers.push(`초안 권장 판매가 ${sell.toLocaleString("ko-KR")}원 < 공급사 최소 재판매가 ${resaleMinimum.toLocaleString("ko-KR")}원 — 판매가를 ${resaleMinimum.toLocaleString("ko-KR")}원 이상으로 정해야 등록됩니다`);
+  }
   if (draftInfo && draftInfo.status !== "approved") {
     blockers.push(`초안 상태가 '${draftInfo.status}' — 승인 대기 화면에서 승인해야 등록됩니다`);
   }
@@ -259,9 +267,13 @@ export async function GET(req: NextRequest) {
     predictedCategory,
     categoryPredictionError,
     source: {
+      /** 원가(purchaseCost). 원가 미확인이면 0 + costNote */
+      costPrice,
+      costNote: bought.ok ? bought.basis : bought.reason,
       priceSupply: detail.data.priceSupply,
       priceDome: detail.data.priceDome,
-      resaleMinimum: sell,
+      /** 공급사 최소 재판매가(도매꾹 상세 그대로, 0 = 미설정). 🔴 판매가(sell)가 아니다 — 예전엔 초안 권장가를 이 이름으로 실어 "최소판매"가 틀리게 보였다 */
+      resaleMinimum: detail.data.resaleMinimum,
       shippingFee: detail.data.shippingFee,
       shippingBearer: detail.data.shippingBearer,
       inventory: detail.data.inventory,

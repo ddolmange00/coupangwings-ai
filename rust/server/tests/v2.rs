@@ -409,21 +409,18 @@ async fn t_tree_markets_and_counts() {
         .iter()
         .map(|m| (m["name"].as_str().expect("n").into(), m["keywords"].as_i64().expect("k"), m["passed"].as_i64().expect("p"), m["partial"].as_bool().expect("pt")))
         .collect();
-    // keywords = 카테고리 리포트(요약), passed = 채점 통과(굳힌 top/mid)
-    let conn = env.conn();
-    let passed = |top: &str, mid: &str| -> i64 {
-        conn.query_row(
-            "SELECT COUNT(*) FROM keyword_score WHERE top_category=?1 AND mid_category=?2 AND verdict_screen='통과' AND legal_blocked=0 AND scope_blocked=0",
-            [top, mid],
-            |r| r.get(0),
-        )
-        .expect("count")
-    };
-    for (name, _, p, partial) in &mids {
-        assert_eq!(*p, passed("주방용품", name), "{name}");
-        assert!(!partial);
-    }
+    // keywords = 카테고리 리포트(요약), passed = 채점 통과를 카드와 같은 소속(쿠팡 판정 → 키워드 자신인 시드)으로 센 수.
+    // 기대값은 픽스처 행에서 손으로 센 상수다(제품 식을 테스트에 다시 쓰지 않는다 — 독립 오라클):
+    //   취사도구 통과 3 = 냄비1(자기 시드 계보) · 냄비3 · 냄비8(쿠팡 판정). 냄비2(판정 실패 → 분류 대기)·냄비4(확인 대기)·냄비5(법무) 제외.
+    //   보관/밀폐용기 통과 2 = 밀폐용기1 · 밀폐용기5. 밀폐용기2(확인 대기) 제외. keywords(7·4)는 screen_summary categoryReport 그대로.
+    let mut sorted = mids.clone();
+    sorted.sort();
+    assert_eq!(
+        sorted,
+        vec![("보관/밀폐용기".to_string(), 4, 2, false), ("취사도구".to_string(), 7, 3, false)]
+    );
     assert_eq!(kitchen["keywords"], mids.iter().map(|m| m.1).sum::<i64>());
+    let conn = env.conn();
 
     // 앵커가 중위보다 깊다 → partial
     let deco = market("인테리어소품");
@@ -482,10 +479,19 @@ async fn k_recommend_and_category_rows() {
     assert_eq!(pot["lane"], "통과");
     assert!(pot["grade"].is_string());
     assert_eq!(row(&r, "수납함1")["categorySource"], "쿠팡 판정");
+    // 🔴 분류 대기(쿠팡 판정·자기 시드 계보 없음)도 추천에 소속 없이 나온다 — 발굴 시드 '수납함'의 생활용품으로 묶지 않는다
+    let waiting = row(&r, "수납함7");
+    assert_eq!((waiting["top"].clone(), waiting["mid"].clone(), waiting["categorySource"].clone()), (Value::Null, Value::Null, Value::Null));
 
     // cat — 행 규칙
     let (st, c) = get_json(&url(&format!("scope=cat&top={}", enc("주방용품"))), None).await;
     assert_eq!(st, StatusCode::OK, "{c}");
+    // 🔴 발굴 시드 계보는 물려주지 않는다 — 냄비2(쿠팡 판정 실패)는 시드 '냄비'의 주방용품에 들어가지 않는다(분류 대기)
+    assert!(!keywords_of(&c).contains(&"냄비2".to_string()));
+    assert_eq!(row(&c, "냄비1")["categorySource"], "수집 계보", "키워드 자신이 큐레이션 시드");
+    assert_eq!(row(&c, "냄비3")["categorySource"], "쿠팡 판정");
+    let (_, living) = get_json(&url(&format!("scope=cat&top={}", enc("생활용품"))), None).await;
+    assert!(!keywords_of(&living).contains(&"수납함2".to_string()), "판정 없는 연관어는 시드 '수납함'의 생활용품에 들어가지 않는다");
     let legal = row(&c, "냄비5");
     assert_eq!((legal["lane"].clone(), legal["excludedKind"].clone(), legal["score"].clone()), (json!("제외"), json!("legal"), Value::Null));
     let gate = row(&c, "냄비6");
@@ -540,6 +546,13 @@ async fn k_pool_exclusion_on_stored_rows() {
             rusqlite::params![kw, adult],
         )
         .expect("cat");
+        // 소속은 쿠팡 판정이 정한다(발굴 시드 계보는 물려주지 않는다)
+        conn.execute(
+            "INSERT INTO keyword_category_predict(keyword, category_id, category_path, top_category, mid_category, predicted_at, status)
+             VALUES(?1, '304', '스포츠/레져 > 캠핑 > 캠핑의자', '스포츠/레져', '캠핑', '2026-09-23', 'ok')",
+            [kw],
+        )
+        .expect("predict");
     }
     conn.execute("INSERT INTO supply_daily(snapshot_date, keyword, market, supply_count) VALUES('2026-09-23','캠핑매물없음','supply',0)", [])
         .expect("supply");

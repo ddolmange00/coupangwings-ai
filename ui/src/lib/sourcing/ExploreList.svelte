@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { fade } from "svelte/transition";
   import type { KeywordRow } from "../api/contract/keywords";
   import EmptyState from "../ui/EmptyState.svelte";
   import FilterChip from "../ui/FilterChip.svelte";
@@ -9,6 +10,7 @@
   import { countLine, numChipLabel, recommendLine, scopeTitle, toggleNum, toggleVerdict, VERDICT_CHIPS, type NumFilter } from "./filters";
   import { excludedParts } from "./format";
   import KeywordTable from "./KeywordTable.svelte";
+  import { DUR_FAST, easeOut, ms } from "../ui/motion";
   import { clearFilters, filtersActive, groupRows, type ExploreQuery } from "./query";
 
   /**
@@ -48,7 +50,7 @@
 
 {#snippet fold(title: string, rows: readonly KeywordRow[], note: string | null)}
   {#if rows.length > 0}
-    <details class="fold" open={openFolds || rows.some((r) => r.keyword === selectedKeyword)}>
+    <details class="fold disclosure" open={openFolds || rows.some((r) => r.keyword === selectedKeyword)}>
       <summary><Icon name="chevron-right" size={16} /><span>{title} <span class="num">{rows.length.toLocaleString("ko-KR")}</span>건</span></summary>
       {#if note}<p class="note">{note}</p>{/if}
       <KeywordTable {rows} label={title} selectedKey={selectedKeyword} {onopen} maxHeight="480px" />
@@ -109,6 +111,8 @@
     <EmptyState kind="fetch-failed" title="키워드 표를 읽지 못했습니다" reason={res.reason} onretry={() => explorer.invalidate()} />
   {/if}
 {:else if ok && groups}
+  <!-- 스켈레톤 → 목록: 받은 표가 150ms 에 걸쳐 들어온다(B-7a). 같은 성공 응답끼리 바뀔 때는 다시 돌지 않는다 -->
+  <div class="rows" in:fade={{ duration: ms(DUR_FAST), easing: easeOut }}>
   {#if ok.rows.length === 0}
     {#if filtersActive(query)}
       <EmptyState kind="filter-zero" title="조건에 맞는 키워드 0" body="이 범위에는 키워드가 있지만 지금 조건을 넘는 것이 없습니다." onclear={() => go(clearFilters(query))} clearLabel="조건 지우기" />
@@ -132,7 +136,7 @@
   {/if}
 
   {#if excluded && (excluded.total > 0 || groups.excluded.length > 0 || excluded.unknown.length > 0)}
-    <details class="fold" open={groups.excluded.some((r) => r.keyword === selectedKeyword)}>
+    <details class="fold disclosure" open={groups.excluded.some((r) => r.keyword === selectedKeyword)}>
       <summary>
         <Icon name="chevron-right" size={16} />
         <span>제외 <span class="num">{excluded.total.toLocaleString("ko-KR")}</span>건{#each excluded.parts as p (p.kind)}<span class="part">&nbsp;· {p.label} {p.n.toLocaleString("ko-KR")}</span>{/each}</span>
@@ -150,6 +154,7 @@
       {/if}
     </details>
   {/if}
+  </div>
 {/if}
 
 <style>
@@ -224,6 +229,9 @@
     color: var(--accent-strong);
     font-size: 13px;
     font-weight: 600;
+  }
+  .rows {
+    min-width: 0;
   }
   .none {
     margin: var(--sp-2) 0;

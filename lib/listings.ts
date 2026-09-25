@@ -22,6 +22,11 @@ export interface Listing {
   name: string;
   /** 등록 시점 도매꾹 단가 — 감시의 가격 인상(price_up) 판정 기준가 */
   supplyPrice?: number;
+  /**
+   * supplyPrice 를 잰 원가 기준. "purchaseCost" = lib/margin.ts purchaseCost(해당 시장·최소 주문 수량 구간가, 2026-09-24~).
+   * 없으면 그 전 등록분(옛 기준) — 감시(lib/watch.ts currentCost)가 기준가와 같은 기준으로 현재 원가를 잰다.
+   */
+  supplyPriceBasis?: "purchaseCost";
   /** 등록 시점 배송비 — 기준가 맥락 보존용 */
   shipFee?: number;
   registered_at: string;

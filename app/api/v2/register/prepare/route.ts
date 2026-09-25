@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import type { RegisterPrepareRes } from "@/ui/src/lib/api/contract/drafts";
 import { GET as legacyPrepare } from "@/app/api/products/prepare/route";
-import { readDraft } from "@/lib/productDraft";
+import { readDraft, type ProductDraft } from "@/lib/productDraft";
 import { NO_DB_REASON, fail, message, openReadOnly } from "../../_lib/http";
 import { reshapePrepare } from "../../_lib/register";
 
@@ -21,9 +21,11 @@ export async function GET(req: NextRequest) {
   if (!db) return fail(NO_DB_REASON, 409);
   let no: string;
   let market: "supply" | "dome";
+  let draftRow: ProductDraft;
   try {
     const draft = readDraft(db, draftId);
     if (!draft) return fail(`초안을 찾지 못했습니다 — ${draftId}`, 404);
+    draftRow = draft;
     no = draft.supplyNo;
     market = draft.supplySource === "도매꾹" ? "dome" : "supply";
   } finally {
@@ -39,7 +41,7 @@ export async function GET(req: NextRequest) {
     return Response.json({
       ok: true,
       asOf: new Date().toISOString(),
-      prepare: reshapePrepare(draftId, j as unknown as Parameters<typeof reshapePrepare>[1]),
+      prepare: reshapePrepare(draftId, j as unknown as Parameters<typeof reshapePrepare>[1], draftRow),
     } satisfies RegisterPrepareRes);
   } catch (error) {
     return fail(`등록 재료를 모으지 못했습니다 — ${message(error)}`, 500);

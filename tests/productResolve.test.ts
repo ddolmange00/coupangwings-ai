@@ -104,6 +104,8 @@ function detailDeps(over: Partial<ProductDetailDeps> = {}): ProductDetailDeps {
         priceDome: 5_500,
         priceSupplyTiers: [],
         priceDomeTiers: [{ qty: 1, price: 5_500 }, { qty: 50, price: 5_100 }],
+        supplyUnit: 1,
+        domeUnit: 1,
         shippingFee: 3_000,
         shippingBearer: "P",
       },
@@ -167,7 +169,9 @@ test("직접검색이 실패하면 표본으로 몰래 대체하지 않고 사�
   database.close();
 });
 
-test("짝이 없으면 비우지 않고 추천 판매가를 낸다", async () => {
+test("짝도 같은 종류 상품군도 없으면 판매가 미상 — 최소마진가를 임시로 적되 판매가로 쓰지 않는다(판단 보류)", async () => {
+  // 🔴 규칙 변경(대표님 2026-09-24): 키워드 전체 표본(DB market_item)은 다른 물건이 섞여 판매가 예측이 아니다.
+  //    예전에는 그 중앙값을 추천 판매가로 냈다 — 지금은 판매가 미상이고 판정은 판단 보류다.
   const database = db();
   seedMarket(database, "칼꽂이", [
     ["칼블럭 A", 8_000],
@@ -186,18 +190,24 @@ test("짝이 없으면 비우지 않고 추천 판매가를 낸다", async () =>
 
   const [row] = result.data;
   assert.equal(row.sale, null);
-  assert.ok(row.suggested, "짝이 없어도 얼마에 걸면 되는지는 낸다");
-  assert.ok(row.suggested!.marginRate >= 0.15, "추천가는 최소 마진을 넘긴다");
-  assert.match(row.suggested!.basis, /비슷한 상품|최소 마진|시장 표본/, "근거 문장이 붙는다");
+  assert.ok(row.suggested, "최소마진가는 임시로 적는다");
+  assert.equal(row.suggested!.saleBasis, "unknown", "키워드 표본은 판매가 예측이 아니다");
+  assert.equal(row.suggested!.price, row.suggested!.floor, "임시값 = 최소마진가");
+  assert.equal(row.suggested!.marketEvidence!.source, "none");
+  assert.match(row.suggested!.basis, /판매가 미상 — .*임시로 적었습니다\(판매가 근거 아님 · 판단 보류\)/);
   assert.ok(row.suggested!.low <= row.suggested!.price && row.suggested!.price <= row.suggested!.high, "권장 폭 안에 권장가가 있어야 한다");
-  // 🔴 추천가는 제안이지 확정 마진이 아니다 — margin 칸은 비어 있어야 한다.
+  // 판정 — 판매가를 최소마진가로 채우지 않는다. 목록 단계라 원가도 미확인이다.
+  assert.equal(row.saleDecision.basis, "unknown");
+  assert.equal(row.saleDecision.price, null);
+  assert.equal(row.saleDecision.judgement, "판단 보류");
+  assert.match(row.saleDecision.reason, /원가 미확인 — 도매꾹 목록가뿐입니다/);
   assert.equal(row.margin, null, "추천가로 마진을 확정하지 않는다");
   database.close();
 });
 
-test("목록은 추천가 기준으로 등급을 매긴다 — 정밀 조회 전에도 고를 수 있어야 한다", async () => {
-  // 목록에서는 시장을 조회하지 않는다(10초 간격 × 60건 = 10분). 그래도 등급이 없으면
-  // 아무것도 못 고르므로 "시세대로 걸면 얼마 남나"로 매긴다. 상세가 실제 짝으로 덮어쓴다.
+test("목록 단계는 판매가 미상·원가 미확인이다 — 키워드 시세를 가격 근거로 쓰지 않는다", async () => {
+  // 목록에서는 시장을 조회하지 않는다(10초 간격 × 60건 = 10분). 🔴 규칙 변경(2026-09-24): 예전에는 키워드 시세 중앙값으로
+  // 추천가·등급을 매겼다 — 키워드 표본은 다른 물건이 섞여 판매가 예측이 아니므로 이제 판매가 미상(최소마진가 임시값)이다.
   const database = db();
   seedMarket(database, "칼꽂이", [
     ["칼블럭 A", 8_000],
@@ -235,14 +245,14 @@ test("목록은 추천가 기준으로 등급을 매긴다 — 정밀 조회 전
   //    확인할 것은 "싼 쪽이 더 남는다"이지 "싼 쪽이 위에 온다"가 아니다.
   const cheap = result.data.find((r) => r.supply?.price === 3_000)!;
   const pricey = result.data.find((r) => r.supply?.price === 5_900)!;
-  assert.ok(cheap.suggested!.marginRate > pricey.suggested!.marginRate, "같은 자리에 걸면 싸게 산 쪽이 더 남는다");
-  assert.equal(cheap.suggested!.marketEvidence!.source, "keyword", "동일상품이 없어도 키워드 시세를 가격 근거로 남긴다");
-  assert.equal(cheap.suggested!.marketEvidence!.sampleN, 4);
-  assert.equal(cheap.suggested!.marketEvidence!.median, 16_000, "짝수 표본도 진짜 중앙값을 쓴다");
-  assert.equal(cheap.suggested!.marketEvidence!.p75, 20_000);
-  assert.equal(cheap.suggested!.viability, "watch", "판매흔적이 없으면 확정 기회가 아니라 관찰 후보로 둔다");
-  assert.equal(cheap.suggested!.low, 15_200, "시장 중앙값 ±5% 규칙을 지킨다");
-  assert.equal(cheap.suggested!.high, 16_800, "sellPricePercentile을 ±폭으로 잘못 쓰지 않는다");
+  for (const r of [cheap, pricey]) {
+    assert.equal(r.suggested!.saleBasis, "unknown");
+    assert.equal(r.suggested!.marketEvidence!.source, "none", "키워드 시세(16,000원 중앙값)를 가격 근거로 남기지 않는다");
+    assert.equal(r.suggested!.marketEvidence!.sampleN, 0);
+    assert.equal(r.saleDecision.judgement, "판단 보류");
+    assert.equal(r.saleDecision.price, null);
+  }
+  assert.ok(cheap.suggested!.floor < pricey.suggested!.floor, "최소마진가는 원가를 따른다");
   database.close();
 });
 
@@ -326,7 +336,8 @@ test("권장가는 비슷한 상품들이 팔리는 자리(중앙값)에 맞추�
   assert.equal(r!.price, 2_000, "중앙값 자리에 건다");
   assert.equal(r!.low, 1_900, "중앙값 −5%");
   assert.equal(r!.high, 2_100, "중앙값 +5%");
-  assert.match(r!.basis, /중앙값 2,000원 자리에 겁니다/);
+  assert.equal(r!.saleBasis, "predicted");
+  assert.match(r!.basis, /판매가 예측 — 같은 종류 상품 5건\(1,800~2,200원\) 중앙값 2,000원$/);
 });
 
 test("신규등록 가격은 유사상품의 사분위 가격대를 함께 남긴다", () => {
@@ -342,34 +353,57 @@ test("신규등록 가격은 유사상품의 사분위 가격대를 함께 남�
   assert.equal(e.high, 30_000);
 });
 
-test("최소 마진 하한이 폭보다 높으면 가격 경쟁이 어렵다고 말한다", () => {
+test("최소마진가가 폭보다 높아도 판매가를 끌어올리지 않는다 — 예측가 그대로, 문구가 비추천을 말한다", () => {
+  // 🔴 규칙 변경(대표님 2026-09-24): 예전에는 판매가를 최소마진가로 끌어올렸다(= 시장에 없는 값을 판매가로 적음).
+  //    이제 판매가는 예측가(중앙값) 그대로이고, 최소마진가보다 낮으면 판정이 비추천이다(lib/margin.ts judgeSale).
   const market: MarketRow[] = [1_800, 1_900, 2_000, 2_100, 2_200].map((price) => ({
     name: "x", price, source: "danawa_live", link: null,
   }));
-  // 매입 1,800 이면 마진 15% 를 내려면 2,100 보다 높게 걸어야 한다.
+  // 매입 1,800 이면 마진 15% 를 내려면 2,100 보다 높게 걸어야 한다(최소마진가 = ⌈1,800 ÷ (1 − 0.1518 − 0.15)⌉ = 2,579원).
   const r = suggestedPrice(1_800, 0, "C", market, 0.15);
   assert.ok(r);
-  assert.ok(r!.floor > 2_100);
-  assert.equal(r!.price, r!.floor, "하한이 우선한다 — 그 아래로 팔면 적자다");
-  assert.match(r!.basis, /가격 경쟁이 어렵습니다/);
+  assert.equal(r!.floor, 2_579);
+  assert.equal(r!.price, 2_000, "판매가는 예측가 — 최소마진가로 대체하지 않는다");
+  assert.equal(r!.low, 2_000, "폭 하단은 중앙값을 넘지 않는다");
+  assert.match(r!.basis, /최소마진가 2,579원\(최소마진 15%\)보다 낮아 비추천/);
   assert.equal(r!.withinMarket, false);
 });
 
-test("하한이 폭 안에 있으면 low 를 하한으로 올린다 — 적자 구간을 권하지 않는다", () => {
+test("최소마진가가 폭 하단과 중앙값 사이면 low 를 그 값으로 올린다 — 바로 위(중앙값 초과)는 비추천", () => {
   const market: MarketRow[] = [1_800, 1_900, 2_000, 2_100, 2_200].map((price) => ({
     name: "x", price, source: "danawa_live", link: null,
   }));
-  const r = suggestedPrice(1_400, 0, "C", market, 0.15);
-  assert.ok(r);
-  assert.ok(r!.low >= r!.floor, `권장 하단(${r!.low})이 손익 하한(${r!.floor}) 아래면 안 된다`);
+  // 경계 — 매입 1,396 → 최소마진가 ⌈1,396 ÷ 0.6982⌉ = 2,000원 = 중앙값: 추천 쪽. low 를 2,000 으로 올린다.
+  const at = suggestedPrice(1_396, 0, "C", market, 0.15);
+  assert.ok(at);
+  assert.equal(at!.floor, 2_000);
+  assert.equal(at!.price, 2_000);
+  assert.equal(at!.low, 2_000, `권장 하단(${at!.low})이 최소마진가(${at!.floor}) 아래면 안 된다`);
+  assert.doesNotMatch(at!.basis, /비추천/);
+  // 바로 다음 — 매입 1,397 → 역산 2,001원이지만 calcMargin 반올림으로 마진율 14.99% 라 최소마진가는 2,002원(lib/margin.ts minMarginPrice)
+  //    > 중앙값: 판매가는 그대로 2,000, low 도 중앙값에서 멈추고 문구가 비추천
+  const over = suggestedPrice(1_397, 0, "C", market, 0.15);
+  assert.ok(over);
+  assert.equal(over!.floor, 2_002);
+  assert.equal(over!.price, 2_000);
+  assert.equal(over!.low, 2_000);
+  assert.match(over!.basis, /최소마진가 2,002원\(최소마진 15%\)보다 낮아 비추천/);
 });
 
-test("비교할 시장 표본이 없으면 하한만 내고 그렇게 말한다", () => {
+test("같은 종류 상품군 표본이 없으면 판매가 미상 — 최소마진가를 임시로 적고 그렇게 말한다", () => {
   const r = suggestedPrice(1_000, 0, "C", [], 0.2);
   assert.ok(r);
   assert.equal(r!.withinMarket, false);
-  assert.match(r!.basis, /비교할 시장 표본이 없어/);
+  assert.equal(r!.saleBasis, "unknown");
+  assert.match(r!.basis, /판매가 미상 — 같은 종류 상품군 시세가 없어 최소마진가 [\d,]+원\(최소마진 20%\)을 임시로 적었습니다\(판매가 근거 아님 · 판단 보류\)/);
   assert.equal(r!.price, r!.floor);
+  // 표본이 밴드 최소치(3건)에 못 미치면 같은 결과 — 2건은 분포가 아니다
+  const row = (price: number): MarketRow => ({ name: "x", price, source: "danawa_live", link: null });
+  const two = suggestedPrice(1_000, 0, "C", [row(5_000), row(6_000)], 0.2);
+  assert.equal(two!.saleBasis, "unknown");
+  const three = suggestedPrice(1_000, 0, "C", [row(5_000), row(6_000), row(7_000)], 0.2);
+  assert.equal(three!.saleBasis, "predicted", "3건부터 판매가 예측");
+  assert.equal(three!.price, 6_000);
 });
 
 test("후보가 하나도 안 닮았으면 1등을 고르지 않고 짝 없음으로 둔다", () => {
@@ -395,7 +429,7 @@ test("판매가는 검색 대표가가 아니라 쿠팡 실판매가를 쓴다",
           thumbOriginal: "https://cdn/y.jpg", imageReusable: true, optionCount: 1,
           categoryPath: ["주방"], countryName: "중국", manufacturer: "모벵스턴", model: "",
           inventory: 300, domeMoq: 1, returnShippingFee: 3_000, resaleMinimum: 0,
-          priceSupply: 6_000, priceDome: 6_000, priceSupplyTiers: [], priceDomeTiers: [],
+          priceSupply: 6_000, priceDome: 6_000, priceSupplyTiers: [], priceDomeTiers: [], supplyUnit: 1, domeUnit: 1,
           shippingFee: 0, shippingBearer: "C",
         },
       }),
@@ -451,7 +485,7 @@ test("쿠팡에 안 걸린 상품은 전 판매처 최저가로 내리고 출처
           thumbOriginal: "https://cdn/y.jpg", imageReusable: true, optionCount: 1,
           categoryPath: ["주방"], countryName: "중국", manufacturer: "모벵스턴", model: "",
           inventory: 300, domeMoq: 1, returnShippingFee: 3_000, resaleMinimum: 0,
-          priceSupply: 6_000, priceDome: 6_000, priceSupplyTiers: [], priceDomeTiers: [],
+          priceSupply: 6_000, priceDome: 6_000, priceSupplyTiers: [], priceDomeTiers: [], supplyUnit: 1, domeUnit: 1,
           shippingFee: 0, shippingBearer: "C",
         },
       }),
@@ -530,7 +564,7 @@ test("이미지 사용 불가·재고 0 은 경고가 아니라 등록 게이트
           title: "로에드 스테인레스 칼블럭", thumbOriginal: "", imageReusable: false,
           optionCount: 1, categoryPath: [], countryName: "중국", manufacturer: "", model: "",
           inventory: 0, domeMoq: 1, returnShippingFee: 0, resaleMinimum: 0,
-          priceSupply: 5_900, priceDome: 5_900, priceSupplyTiers: [], priceDomeTiers: [],
+          priceSupply: 5_900, priceDome: 5_900, priceSupplyTiers: [], priceDomeTiers: [], supplyUnit: 1, domeUnit: 1,
           shippingFee: 3_000, shippingBearer: "P",
         },
       }),
@@ -565,7 +599,7 @@ test("공급사 최소 재판매가는 신규등록 하한을 올리고 그 하�
           title: "로에드 스테인레스 칼블럭 칼꽂이 칼집", thumbOriginal: "https://cdn/x.jpg", imageReusable: true,
           optionCount: 1, categoryPath: [], countryName: "중국", manufacturer: "로에드", model: "",
           inventory: 500, domeMoq: 1, returnShippingFee: 3_000, resaleMinimum,
-          priceSupply: 3_000, priceDome: 3_000, priceSupplyTiers: [], priceDomeTiers: [],
+          priceSupply: 3_000, priceDome: 3_000, priceSupplyTiers: [], priceDomeTiers: [], supplyUnit: 1, domeUnit: 1,
           shippingFee: 0, shippingBearer: "C",
         },
       }),
@@ -581,10 +615,17 @@ test("공급사 최소 재판매가는 신규등록 하한을 올리고 그 하�
   assert.ok(bound.ok && bound.data.suggested);
   if (!bound.ok || !bound.data.suggested) return;
   assert.equal(bound.data.operations?.resaleMinimum, 12_000);
-  assert.equal(bound.data.suggested.floor, 12_000, "하한 = max(최소마진 하한, 최소 재판매가)");
-  assert.ok(bound.data.suggested.price >= 12_000 && bound.data.suggested.low >= 12_000, "공급사 규정 아래로 권하지 않는다");
-  assert.match(bound.data.suggested.basis, /공급사 최소 재판매가 12,000원/);
+  assert.equal(bound.data.suggested.floor, 12_000, "하한 = max(최소마진가, 최소 재판매가)");
+  // 🔴 규칙 변경(2026-09-24): 판매가를 하한으로 끌어올리지 않는다 — 예측가(밴드 중앙값) 그대로이고 판정이 비추천이다.
+  assert.equal(bound.data.suggested.price, 9_900, "판매가는 같은 종류 상품군 중앙값");
+  assert.match(bound.data.suggested.basis, /공급사 최소 재판매가 12,000원보다 낮아 비추천/);
   assert.equal(bound.data.suggested.viability, "uncompetitive", "하한이 유사상품 상위 25%(9,900원)보다 비싸다");
+  assert.equal(bound.data.saleDecision.judgement, "비추천", "최소마진은 넘어도 공급사 규정 아래 판매가는 비추천");
+  // 재판매가는 판정 단일 규칙(lib/margin.ts judgeSale) 안에서 본다 — 판정이 받은 재판매가를 그대로 싣는다
+  assert.match(bound.data.saleDecision.reason, /^예측가 9,900원 < 공급사 최소 재판매가 12,000원/);
+  assert.equal(bound.data.saleDecision.resaleMinimum, 12_000);
+  assert.equal(free.data.saleDecision.resaleMinimum, null, "0 = 미설정");
+  assert.equal(free.data.saleDecision.judgement, "추천", "규정이 없으면 같은 판매가가 추천");
   database.close();
 });
 
@@ -604,7 +645,7 @@ test("동일상품 실판매가가 공급사 최소 재판매가보다 낮으면
         title: "로에드 스테인레스 칼블럭 칼꽂이 칼집", thumbOriginal: "https://cdn/x.jpg", imageReusable: true,
         optionCount: 1, categoryPath: [], countryName: "중국", manufacturer: "로에드", model: "",
         inventory: 500, domeMoq: 1, returnShippingFee: 3_000, resaleMinimum: 9_000,
-        priceSupply: 3_000, priceDome: 3_000, priceSupplyTiers: [], priceDomeTiers: [],
+        priceSupply: 3_000, priceDome: 3_000, priceSupplyTiers: [], priceDomeTiers: [], supplyUnit: 1, domeUnit: 1,
         shippingFee: 0, shippingBearer: "C",
       },
     }),
@@ -1089,7 +1130,7 @@ test("🔴 일반명사 세 마디짜리 제목은 유사도가 1.0 이어도 �
 test("네이버 nvMid를 다나와 pcode로 사용하지 않는다", async()=>{
   const database=db();let offersCalled=false;
   const result=await resolveProductDetail(database,{keyword:"수저통",origin:"supply",no:"9",supplyPreference:{maxMoq:null,maxInitialCapital:null,allow:{consign:true,purchase:true,overseas:false}}},detailDeps({
-    supplyDetail:async()=>({ok:true,data:{title:"모벵스턴 스텐레스 수저통 조리도구 홀더",thumbOriginal:"",imageReusable:true,optionCount:1,categoryPath:["주방"],countryName:"중국",manufacturer:"",model:"",inventory:10,domeMoq:1,returnShippingFee:3000,resaleMinimum:0,priceSupply:6000,priceDome:6000,priceSupplyTiers:[],priceDomeTiers:[],shippingFee:0,shippingBearer:"C"}}),
+    supplyDetail:async()=>({ok:true,data:{title:"모벵스턴 스텐레스 수저통 조리도구 홀더",thumbOriginal:"",imageReusable:true,optionCount:1,categoryPath:["주방"],countryName:"중국",manufacturer:"",model:"",inventory:10,domeMoq:1,returnShippingFee:3000,resaleMinimum:0,priceSupply:6000,priceDome:6000,priceSupplyTiers:[],priceDomeTiers:[],supplyUnit:1,domeUnit:1,shippingFee:0,shippingBearer:"C"}}),
     searchMarket:async()=>({ok:true,data:{source:"brightdata_naver",items:[{title:"모벵스턴 스텐 수저통 조리도구 홀더",price:9900,link:null,productId:"8899001122",reviewCount:10,rating:4.8}]}}),
     fetchOffers:async()=>{offersCalled=true;throw new Error("Naver id must not reach Danawa offers");}
   }));
@@ -1098,14 +1139,14 @@ test("네이버 nvMid를 다나와 pcode로 사용하지 않는다", async()=>{
 
 test("리뷰 0 동일상품 등록가는 랭킹 마진이 아니라 팔린 동종 밴드로 채점한다",async()=>{
   const database=db();const result=await resolveProductDetail(database,{keyword:"칼꽂이",origin:"supply",no:"9",supplyPreference:{maxMoq:null,maxInitialCapital:null,allow:{consign:true,purchase:true,overseas:false}}},detailDeps({
-    supplyDetail:async()=>({ok:true,data:{title:"브랜드X 스텐 칼꽂이",thumbOriginal:"",imageReusable:true,optionCount:1,categoryPath:["주방"],countryName:"중국",manufacturer:"브랜드X",model:"",inventory:100,domeMoq:1,returnShippingFee:3000,resaleMinimum:0,priceSupply:5900,priceDome:5500,priceSupplyTiers:[],priceDomeTiers:[],shippingFee:3000,shippingBearer:"P"}}),
+    supplyDetail:async()=>({ok:true,data:{title:"브랜드X 스텐 칼꽂이",thumbOriginal:"",imageReusable:true,optionCount:1,categoryPath:["주방"],countryName:"중국",manufacturer:"브랜드X",model:"",inventory:100,domeMoq:1,returnShippingFee:3000,resaleMinimum:0,priceSupply:5900,priceDome:5500,priceSupplyTiers:[],priceDomeTiers:[],supplyUnit:1,domeUnit:1,shippingFee:3000,shippingBearer:"P"}}),
     searchMarket:async()=>({ok:true,data:{source:"brightdata_naver",items:[{title:"브랜드X 스텐 칼꽂이",price:20000,link:null,productId:"n1",reviewCount:0},{title:"푸코 스텐 칼꽂이",price:9000,link:null,reviewCount:100},{title:"대건 스텐 칼꽂이",price:9500,link:null,reviewCount:80},{title:"모던 스텐 칼꽂이",price:10000,link:null,reviewCount:60}]}})
   }));assert.equal(result.ok,true);if(!result.ok)return;assert.equal(result.data.sale?.priceEvidence,"listed");assert.ok((result.data.margin?.rate??-1)>0,"등록가 자체 마진은 표시한다");const raw=result.data.scored.components.find(x=>x.key==="margin")?.raw??"";assert.match(raw,/-/);assert.equal(result.data.grade,"D");database.close();
 });
 
 test("리뷰 0 동일상품이고 팔린 동종 밴드도 없으면 등급은 모름(null)이다",async()=>{
   const database=db();const result=await resolveProductDetail(database,{keyword:"칼꽂이",origin:"supply",no:"9",supplyPreference:{maxMoq:null,maxInitialCapital:null,allow:{consign:true,purchase:true,overseas:false}}},detailDeps({
-    supplyDetail:async()=>({ok:true,data:{title:"브랜드X 스텐 칼꽂이",thumbOriginal:"",imageReusable:true,optionCount:1,categoryPath:["주방"],countryName:"중국",manufacturer:"브랜드X",model:"",inventory:100,domeMoq:1,returnShippingFee:3000,resaleMinimum:0,priceSupply:3000,priceDome:2800,priceSupplyTiers:[],priceDomeTiers:[],shippingFee:0,shippingBearer:"C"}}),
+    supplyDetail:async()=>({ok:true,data:{title:"브랜드X 스텐 칼꽂이",thumbOriginal:"",imageReusable:true,optionCount:1,categoryPath:["주방"],countryName:"중국",manufacturer:"브랜드X",model:"",inventory:100,domeMoq:1,returnShippingFee:3000,resaleMinimum:0,priceSupply:3000,priceDome:2800,priceSupplyTiers:[],priceDomeTiers:[],supplyUnit:1,domeUnit:1,shippingFee:0,shippingBearer:"C"}}),
     searchMarket:async()=>({ok:true,data:{source:"brightdata_naver",items:[{title:"브랜드X 스텐 칼꽂이",price:20000,link:null,productId:"n1",reviewCount:0}]}}),searchMarketByKeyword:undefined
   }));assert.equal(result.ok,true);if(!result.ok)return;assert.equal(result.data.sale?.priceEvidence,"listed");assert.ok(result.data.margin!=null);assert.equal(result.data.band,null);assert.equal(result.data.grade,null);database.close();
 });

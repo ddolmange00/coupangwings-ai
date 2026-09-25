@@ -1,6 +1,6 @@
 //! TS 동등성 — TS 함수(정본)를 같은 픽스처 DB 에 돌린 기대값(fixtures/expected.json)과 Rust 결과를 대조한다.
 //!
-//! 픽스처: fixtures/sourcing.sql = TS 스키마(lib/sourcingCollector.ts ensureSourcingDb)로 만든 임시 DB 를 그대로 옮긴 것,
+//! 픽스처: fixtures/sourcing.sql = TS 스키마(lib/sourcingCollector.ts ensureSourcingDb)로 만든 임시 DB 를 옮긴 것(그 뒤 손으로 맞춘 곳은 파일 머리말),
 //!         fixtures/expected.json = 그 DB 에 recommendKeywords·categoryKeywords·keywordScores·starredPortfolio·portfolioVerdict·
 //!         recentWorkers·normalizeWorkerName·workerNameFromCookie(Next RequestCookies)·Next ResponseCookies·gradeByPercentile·
 //!         gradeByReference·readSettings·resolveFocusMarkets·CURATED_MARKETS·setWatchStatus 를 돌린 결과.

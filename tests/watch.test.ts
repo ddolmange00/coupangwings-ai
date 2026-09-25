@@ -34,6 +34,8 @@ function detailOf(overrides: Partial<SupplyDetail>): Result<SupplyDetail> {
       priceSupply: 6_000,
       priceDomeTiers: [],
       priceSupplyTiers: [],
+      supplyUnit: 1,
+      domeUnit: 1,
       resaleMinimum: 9_000,
       returnShippingFee: 3_000,
       inventory: 10,
@@ -184,6 +186,50 @@ test("통신 실패는 '상품 사라짐'이 아니라 건너뜀으로 센다", 
     assert.equal(result.skipped, 2);
     assert.match(String(result.reason), /DOMEGGOOK_API_KEY/);
     assert.match(String(result.reason), /ERR-QUOTA/);
+  } finally {
+    if (previous === undefined) delete process.env.KAIBRA_DATA_DIR;
+    else process.env.KAIBRA_DATA_DIR = previous;
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
+test("🔴 매입가 인상은 원가 단일 기준(purchaseCost)으로 잰다 — 사입은 MOQ 구간가, 원가를 못 정하면 판정하지 않고 사유를 남긴다", async () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "kaibra-watch-cost-"));
+  const previous = process.env.KAIBRA_DATA_DIR;
+  process.env.KAIBRA_DATA_DIR = temporary;
+  try {
+    const watch = await import(`../lib/watch.ts?test=${Date.now()}-cost`);
+    const listing = (dome_no: string, market: string, supplyPrice: number) => ({
+      coupang_product_id: `P-${dome_no}`, dome_no, market, name: dome_no, registered_at: "2026-09-24T00:00:00.000Z", supplyPrice,
+      supplyPriceBasis: "purchaseCost" as const,
+    });
+    // 기준 표시 없는 옛 등록분 — 기준가가 사입 1구간가(priceDome)로 잰 값이다
+    const legacy = (dome_no: string, supplyPrice: number) => ({
+      coupang_product_id: `P-${dome_no}`, dome_no, market: "dome", name: dome_no, registered_at: "2026-09-01T00:00:00.000Z", supplyPrice,
+    });
+    const result = await watch.runListingWatch({
+      throttleMs: 0,
+      listings: [
+        // 사입 기준가 5,100(MOQ 50 구간가) — 단일가 5,500 이 아니라 구간가로 비교해야 인상이 아니다
+        listing("5001", "dome", 5_100),
+        // 사입 기준가 5,099 — 지금 원가 5,100 은 1원 인상
+        listing("5002", "dome", 5_099),
+        // 위탁 구매 단위 2 — 원가 미확인이라 인상도 원복도 판정하지 않는다
+        listing("5003", "supply", 1_000),
+        // 옛 등록분 기준가 5,500(당시 priceDome) → 지금 priceDome 5,800 = 인상. 새 기준(MOQ 구간가 5,400)으로 재면 인상이 가려진다
+        legacy("5004", 5_500),
+      ],
+      fetchDetail: async (no: string) =>
+        no === "5003"
+          ? detailOf({ no, supplyUnit: 2, priceSupply: 9_000 })
+          : no === "5004"
+            ? detailOf({ no, priceDome: 5_800, domeMoq: 50, priceDomeTiers: [{ qty: 1, price: 5_800 }, { qty: 50, price: 5_400 }] })
+            : detailOf({ no, priceDome: 5_500, domeMoq: 50, priceDomeTiers: [{ qty: 1, price: 5_500 }, { qty: 50, price: 5_100 }] }),
+    });
+    assert.equal(result.checked, 4);
+    assert.equal(result.skipped, 0, "조회는 됐다 — 건너뜀이 아니다");
+    assert.equal(result.alerts, 2, "5002(새 기준 1원 인상)·5004(옛 기준 priceDome 인상)");
+    assert.match(String(result.reason), /매입가 인상을 판정하지 못한 상품 1건 — 5003: 원가 미확인 — 위탁\(도매매\) 구매 단위가 2개입니다/);
   } finally {
     if (previous === undefined) delete process.env.KAIBRA_DATA_DIR;
     else process.env.KAIBRA_DATA_DIR = previous;

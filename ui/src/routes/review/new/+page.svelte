@@ -53,6 +53,11 @@
           <dd><input id="kw" bind:value={keyword} maxlength="100" placeholder="시장 표본을 다시 찾는 기준" disabled={busy} /></dd>
         </div>
       </dl>
+      {#if data.judgement && data.judgement !== "추천"}
+        <p class="warn" role="note">SKU 판정 <b>{data.judgement}</b>{data.judgementReason ? ` — ${data.judgementReason}` : ""}. 그래도 초안을 만들 수 있습니다 — 판정은 초안 검수·등록 화면에 다시 보입니다.</p>
+      {:else if data.judgement === "추천"}
+        <p class="fine">SKU 판정 추천{data.judgementReason ? ` — ${data.judgementReason}` : ""}</p>
+      {/if}
       <ol class="steps" aria-label="만드는 순서">
         {#each STEPS as s, i (s)}<li class:on={busy}><span class="n">{i + 1}</span>{s}</li>{/each}
       </ol>
@@ -146,6 +151,14 @@
     margin: 0;
     color: var(--ink-3);
     font-size: var(--fs-aux);
+  }
+  .warn {
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--warn-tint);
+    color: var(--warn);
+    font-size: 13px;
   }
   .bad {
     margin: 0;

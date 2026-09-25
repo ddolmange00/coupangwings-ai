@@ -60,9 +60,21 @@ export function registerGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
   const madeIn = f.spec.madeIn?.trim() ?? "";
   const categoryChanged = Boolean(p.categoryCode && f.category.trim() && f.category.trim() !== p.categoryCode);
   const certCount = p.meta?.certifications.length ?? 0;
+  // 공급사 최소 재판매가보다 낮으면 create 라우트가 400 으로 거절한다 — 누르기 전에 막는다
+  const resale = p.sale.resaleMinimum;
+  const underResale = resale !== null && f.sellPrice > 0 && f.sellPrice < resale;
   const items: GateItem[] = [
     { id: "modelNo", label: "모델명", ok: filled(f.spec.modelNo), why: filled(f.spec.modelNo) ? f.spec.modelNo!.trim() : "쿠팡 필수 항목입니다" },
-    { id: "sellPrice", label: "판매가", ok: Number.isInteger(f.sellPrice) && f.sellPrice > 0, why: f.sellPrice > 0 ? `${f.sellPrice.toLocaleString("ko-KR")}원` : "판매가를 정하십시오" },
+    {
+      id: "sellPrice",
+      label: "판매가",
+      ok: Number.isInteger(f.sellPrice) && f.sellPrice > 0 && !underResale,
+      why: !(f.sellPrice > 0)
+        ? "판매가를 정하십시오"
+        : underResale
+          ? `공급사 최소 재판매가 ${resale.toLocaleString("ko-KR")}원 미만 — 등록이 거절됩니다`
+          : `${f.sellPrice.toLocaleString("ko-KR")}원`,
+    },
     {
       id: "category",
       label: "카테고리",

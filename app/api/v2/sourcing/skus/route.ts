@@ -5,7 +5,8 @@ import { activeSeedTree, latestCompetition, latestMatchedProducts } from "@/lib/
 import { judge as legalJudge } from "@/lib/legalGate";
 import { keywordLegalBlock } from "@/lib/sourcingSeeds";
 import { NO_DB_REASON, fail, message, openReadOnly } from "../../_lib/http";
-import { buildSkuList, laneCounts, sortSkus } from "../../_lib/skuList";
+import { legalJudgement } from "../../_lib/keywordDetail";
+import { buildSkuList, laneCounts, sortSkus, type SkuLegal } from "../../_lib/skuList";
 
 export const dynamic = "force-dynamic";
 
@@ -13,8 +14,10 @@ const LANES: readonly SkuLane[] = ["pass", "below", "unpriced"];
 const SORTS: readonly SkuSort[] = ["unit", "rate"];
 
 /**
- * #17 후보 SKU — 상품단위 대조(product_match verdict=matched)의 최신 SKU 를 한 표로. 저장분만(외부 호출 0 · 쓰기 0).
+ * #17 후보 SKU — 상품단위 대조(product_match)의 최신 SKU 를 한 표로 — 같은 상품으로 확인된 것(verdict=matched) +
+ *   같은 상품은 없지만 판매가 예측(predicted_price>0)이 있는 것(ambiguous 등, lib/db.ts latestMatchedProducts). 저장분만(외부 호출 0 · 쓰기 0).
  * 레인 = 최소마진 이상 · 미달 · 판매가 미확인. 정렬 = 개당 순이익(기본) · 마진율.
+ * 법무 = 키워드 단위(제외 요약) + 상품명 단위(행에 사유 · [등록 준비] 끔 — SKU 상세와 같은 legalJudgement).
  */
 export async function GET(req: NextRequest) {
   const lane = LANES.find((l) => l === (req.nextUrl.searchParams.get("lane") ?? "pass"));
@@ -46,6 +49,7 @@ export async function GET(req: NextRequest) {
     }
     const comp = latestCompetition();
     const legalCache = new Map<string, boolean>();
+    const itemLegalCache = new Map<string, SkuLegal>();
     const { rows, excluded } = buildSkuList({
       matches: matches.data,
       seedOf: (k) => seeds.get(k) ?? null,
@@ -54,6 +58,15 @@ export async function GET(req: NextRequest) {
         const key = `${k}\u0000${seed ?? ""}`;
         if (!legalCache.has(key)) legalCache.set(key, keywordLegalBlock(k, seed ? (seedPath.get(seed) ?? null) : null, legalJudge) !== null);
         return legalCache.get(key) ?? false;
+      },
+      legalOf: (name, k) => {
+        const key = `${name}\u0000${k}`;
+        let v = itemLegalCache.get(key);
+        if (!v) {
+          v = legalJudgement({ name, keyword: k });
+          itemLegalCache.set(key, v);
+        }
+        return v;
       },
       competition: comp.ok ? comp.data : {},
       starred,

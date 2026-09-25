@@ -15,7 +15,9 @@ export interface LegacyItem {
   ok: boolean;
   reason?: string;
   name: string;
+  /** lib/margin.ts purchaseCost 원가. 0 이면 costReason(원가 미확인) */
   cost: number;
+  costReason?: string | null;
   tiers: { qty: number; price: number }[];
   shippingFee: number;
   shippingBearer: string;
@@ -40,7 +42,7 @@ export function compareRowOf(origin: "supply" | "dome", current: boolean, got: L
   const via = origin === "dome" ? "사입" : "위탁";
   const minMarginRate = minMarginRateFor(origin);
   if ("error" in got || !got.ok || !(got.cost > 0)) {
-    const reason = "error" in got ? got.error : (got.reason ?? "이 시장에 없는 상품입니다");
+    const reason = "error" in got ? got.error : (got.reason ?? got.costReason ?? "이 시장에 없는 상품입니다");
     return { via, origin, available: false, reason, cost: null, moq: null, initialCapital: null, tiers: [], shippingFee: null, shippingBearer: null, inventory: null, breakEven: null, marginUnit: null, marginRate: null, minMarginRate, pass: null, current };
   }
   const m =
@@ -173,5 +175,8 @@ export function overseasSkuOf(
       : null,
     opportunity: market ? assessOverseasOpportunity(it, market.items) : null,
     legal: legalJudgement({ name: it.title, categoryPath: it.category ? [it.category] : [], keyword }),
+    // 해외 SKU 초안·등록은 2단계 — 버튼 자리만 두고 사유를 보인다(도매 초안 경로 /api/v2/drafts/from-sku 는 supply·dome 만 받는다)
+    registerHref: null,
+    registerDisabledReason: "해외 상품 등록은 2단계 작업입니다 — 지금은 국내 도매(위탁·사입) 상품만 초안을 만들 수 있습니다",
   };
 }

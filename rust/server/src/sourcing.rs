@@ -239,17 +239,26 @@ fn read_tree_counts(conn: &Connection) -> Result<TreeCounts, String> {
     out.scored = keywords::latest_scored(conn)?;
     if let Some(snap) = &out.scored {
         let scope = if column_exists(conn, "keyword_score", "scope_blocked")? {
-            " AND scope_blocked = 0"
+            " AND s.scope_blocked = 0"
         } else {
             ""
         };
+        // 통과 수도 카드 수(categoryReport)와 같은 소속 식(keywords::lineage — 쿠팡 판정 → 키워드 자신인 시드)으로 센다.
+        // keyword_score.top/mid_category 도 같은 식으로 적히지만 채점·계보 교체 시점의 값이다 — 그 뒤 확정된 쿠팡 판정(직접 검색)까지
+        // 카드와 같게 반영하려고 지금의 소속 식으로 다시 읽는다.
+        let lin = keywords::lineage(conn, "k")?;
         let mut stmt = conn
             .prepare(&format!(
-                "SELECT top_category, COALESCE(NULLIF(TRIM(mid_category),''), ?2) AS mid, COUNT(*)
-                   FROM keyword_score
-                  WHERE snapshot_date = ?1 AND legal_blocked = 0{scope} AND verdict_screen = '통과'
-                    AND top_category IS NOT NULL
-                  GROUP BY 1, 2"
+                "SELECT {top} AS top, COALESCE(NULLIF(TRIM({mid}),''), ?2) AS mid, COUNT(*)
+                   FROM keyword_score s
+                   JOIN keyword_daily k ON k.snapshot_date = s.snapshot_date AND k.keyword = s.keyword
+                   {joins}
+                  WHERE s.snapshot_date = ?1 AND s.legal_blocked = 0{scope} AND s.verdict_screen = '통과'
+                    AND {top} IS NOT NULL
+                  GROUP BY 1, 2",
+                top = lin.top,
+                mid = lin.mid,
+                joins = lin.joins,
             ))
             .map_err(|e| e.to_string())?;
         let rows = stmt

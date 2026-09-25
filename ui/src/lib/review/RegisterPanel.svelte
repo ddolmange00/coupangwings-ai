@@ -5,6 +5,8 @@
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import InlineConfirm from "../ui/InlineConfirm.svelte";
+  import VerdictBadge from "../ui/VerdictBadge.svelte";
+  import { costWarning, saleJudgeView } from "../sourcing/format";
   import { NOT_REQUIRED, canRegister, formFromPrepare, registerGate, type RegisterForm } from "./register";
   import { pct, won } from "./labels";
 
@@ -12,6 +14,9 @@
    * S8 등록 단계(승인된 초안만) — [등록 정보 불러오기](#33, 외부 조회) → 카테고리·필수옵션·고시·인증·원산지·판매가 → 게이트 → [쿠팡에 등록](#35).
    * 🔴 쿠팡 쓰기는 인라인 2단 확인. 서버(옛 create 라우트)가 게이트를 다시 본다 — 여기 통과는 보장이 아니다.
    * 등록되면 onregistered 로 화면이 초안을 다시 읽는다(등록됨).
+   * 판정(prepare.sale — 지금 도매꾹 원가로 다시 낸 judgeSale)은 판매가 칸 아래에 보인다. 비추천·판단 보류는 막지 않고 경고로(대표님 2026-09-24).
+   * 서버 판정은 초안 권장가 기준이다 — 입력한 판매가가 최소마진가·공급사 최소 재판매가 아래면 입력가로 다시 판정한다(format.ts saleJudgeView).
+   * 원가 미확인(costPrice 0 + costNote)이면 마진 숫자 대신 "원가 확인 안 됨 — 마진 계산 불가" 를 보인다(0원 원가로 부풀린 마진을 보이지 않는다).
    */
   let { draftId, onregistered }: { draftId: string; onregistered: (summary: string) => Promise<void> } = $props();
 
@@ -24,6 +29,10 @@
   const p = $derived(prep?.ok ? prep.prepare : null);
   const gate = $derived(p && form ? registerGate(p, form) : []);
   const ready = $derived(gate.length > 0 && canRegister(gate));
+  // 지금 입력한 판매가로 다시 본다(문턱 아래면 입력가 기준 비추천) — 판매가를 고치면 배지·사유·경고가 따라 바뀐다
+  const sale = $derived(p && form ? saleJudgeView(p.sale, false, form.sellPrice > 0 ? form.sellPrice : null) : null);
+  // 원가 미확인이면 판정 사유(sale.reason)가 곧 costNote 라 경고 줄에는 다시 싣지 않는다
+  const costWarn = $derived(p ? costWarning(p.source.costPrice > 0) : null);
 
   async function load(category: string | null) {
     loading = true;
@@ -116,7 +125,21 @@
         </label>
       {/each}
     </div>
-    {#if p.margin}
+    {#if sale?.badge}
+      <div class="judge">
+        <p class="jline {sale.tone}"><VerdictBadge verdict={sale.badge} /><span>{sale.text}</span></p>
+        {#if sale.repriced}
+          <p class="fine">입력 판매가 기준으로 다시 판정했습니다 · 서버 판정(초안 권장가 {won(p.sellPrice)} 기준) {p.sale.judgement} — {p.sale.reason}</p>
+        {:else}
+          <p class="fine">서버 판정 — 초안 권장가 {won(p.sellPrice)} 기준{f.sellPrice > 0 && f.sellPrice !== p.sellPrice ? ` · 입력 판매가 ${won(f.sellPrice)}는 최소마진가·최소 재판매가 아래가 아니라 판정을 그대로 둡니다` : ""}</p>
+        {/if}
+        <!-- 최소 재판매가 미만은 게이트가 막는다(아래 판매가 줄) — 그때는 "막지 않습니다" 를 붙이지 않는다 -->
+        <p class="fine">{p.sale.basisLabel}{sale.badge !== "추천" && gate.find((g) => g.id === "sellPrice")?.ok !== false ? " · 등록은 막지 않습니다 — 판매가를 확인하십시오" : ""}</p>
+      </div>
+    {/if}
+    {#if costWarn}
+      <p class="warnline" role="note"><Icon name="alert" size={16} />{costWarn}</p>
+    {:else if p.margin}
       <p class="fine">초안 권장가 기준 마진 {won(p.margin.margin)} · {pct(p.margin.marginRate)} · 손익분기 {won(p.margin.breakEvenPrice)}</p>
     {/if}
 
@@ -191,6 +214,37 @@
   .bad {
     margin: 0;
     color: var(--danger);
+    font-size: 13px;
+  }
+  .judge {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .jline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-1);
+    margin: 0;
+    color: var(--ink-2);
+    font-size: 13px;
+  }
+  .jline.bad {
+    color: var(--danger);
+  }
+  .jline.warn {
+    color: var(--warn);
+  }
+  .warnline {
+    display: flex;
+    gap: var(--sp-icon);
+    align-items: flex-start;
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--warn-tint);
+    color: var(--warn);
     font-size: 13px;
   }
   .row,

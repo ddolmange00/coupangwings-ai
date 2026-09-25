@@ -66,7 +66,7 @@ function deps(over: Partial<DailySourcingDeps> = {}): DailySourcingDeps {
       ok: true,
       data: {
         no: "1", title: SUPPLY.title, shippingFee: 0, shippingBearer: "S",
-        priceDome: 5_000, priceSupply: 5_000, priceDomeTiers: [], priceSupplyTiers: [],
+        priceDome: 5_000, priceSupply: 5_000, priceDomeTiers: [], priceSupplyTiers: [], supplyUnit: 1, domeUnit: 1,
         resaleMinimum: 0, returnShippingFee: 3_000, inventory: 50, domeMoq: 1,
         countryName: "중국", manufacturer: "데몬하우스", model: "K-3",
         thumbOriginal: "https://cdn1.domeggook.com/main.jpg", imageReusable: true,
@@ -134,20 +134,25 @@ test("ranToday — 끝난 sourcing 실행이 있어야 참, 중단된 것은 거
   assert.equal(ranToday(database, "2026-09-05"), true);
 });
 
-test("runDetails — 키워드 한 줄 + 상품 note, 같은 사유의 실패 줄은 한 번만 싣는다", () => {
+test("runDetails — 키워드 한 줄 + 상품 note, 같은 사유의 실패 줄은 한 번만 싣는다 · 비추천·판단 보류는 실패가 아니라 자동 보류 수로", () => {
   const lines = runDetails({
     date: "2026-09-05", synced: { scanned: 0, approved: [], rejected: [], unchanged: 0, errors: [] },
     keywordFirst: ["행거"], supplyFirst: [], skipped: [{ keyword: "성인용품", why: "법령 차단" }],
     runs: [{
       keyword: "행거", via: "keyword", scanned: 120, opened: 2, drafted: 0, ready: 0, dropped: 0, seconds: 12,
-      notes: ["하단 개방형 PEVA 옷커버 의류커버 행거커 — 초안 안 만듦 — 개당 이익 -2,374원 < 하한 1,000원"],
+      notes: [
+        "하단 개방형 PEVA 옷커버 의류커버 행거커 — 초안 안 만듦 — 개당 이익 -2,374원 < 하한 1,000원",
+        "스탠드 행거 — 초안 안 만듦 — 판단 보류: 판매가 미상 — 판단 보류(최소마진가 12,345원)",
+      ],
       failures: ["하단 개방형 PEVA 옷커버 의류커버 — 초안 안 만듦 — 개당 이익 -2,374원 < 하한 1,000원", "다른 상품 — 사진 조회 실패 — 502"],
+      held: ["스탠드 행거 — 초안 안 만듦 — 판단 보류: 판매가 미상 — 판단 보류(최소마진가 12,345원)"],
     }],
     drafted: 0, ready: 0, dropped: 0, exported: [], exportDir: "x", failures: ["공급-퍼스트: 시드 없음"], tookMs: 12_000,
   });
   assert.deepEqual(lines, [
-    "[행거] 스캔 120 · 열람 2 · 초안 0 · 등록준비 0 · 접음 0 · 12초",
+    "[행거] 스캔 120 · 열람 2 · 초안 0 · 등록준비 0 · 접음 0 · 자동 보류 1 · 12초",
     "  · 하단 개방형 PEVA 옷커버 의류커버 행거커 — 초안 안 만듦 — 개당 이익 -2,374원 < 하한 1,000원",
+    "  · 스탠드 행거 — 초안 안 만듦 — 판단 보류: 판매가 미상 — 판단 보류(최소마진가 12,345원)",
     "  ! 다른 상품 — 사진 조회 실패 — 502",
     "[건너뜀] 성인용품 — 법령 차단",
     "! 공급-퍼스트: 시드 없음",

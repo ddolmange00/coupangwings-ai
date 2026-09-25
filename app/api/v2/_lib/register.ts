@@ -1,4 +1,5 @@
 import type { RegisterPrepare, RegisterReq, SpecKey } from "@/ui/src/lib/api/contract/drafts";
+import { judgeDraftSale, type ProductDraft } from "../../../../lib/productDraft.ts";
 
 /**
  * #33·#35 어댑터 — 옛 등록 라우트(app/api/products/prepare · create)의 응답을 v2 계약 모양으로 옮긴다. 순수 함수(시험 대상).
@@ -41,7 +42,8 @@ interface LegacyPrepare {
   predictedCategory: { id: string; name: string } | null;
   categoryPredictionError: string | null;
   draft: { id: string; price: { mid: number } } | null;
-  source: { priceSupply: number; priceDome: number; shippingFee: number; shippingBearer: string; inventory: number; apiModel: string; imageReusable: boolean; heroImage: string; categoryPath: string[] };
+  /** resaleMinimum = 도매꾹 상세 공급사 최소 재판매가 그대로(0 = 미설정) */
+  source: { costPrice: number; costNote: string | null; priceSupply: number; priceDome: number; resaleMinimum: number; shippingFee: number; shippingBearer: string; inventory: number; apiModel: string; imageReusable: boolean; heroImage: string; categoryPath: string[] };
   vision: { spec?: unknown } | { error: string };
   meta: {
     mandatoryAttributes: { attributeTypeName: string; exposureStandard?: string; dataType?: string; basicUnit?: string }[];
@@ -52,7 +54,19 @@ interface LegacyPrepare {
   blockers: string[];
 }
 
-export function reshapePrepare(draftId: string, j: LegacyPrepare): RegisterPrepare {
+/**
+ * @param draft 등록할 초안(v2 라우트가 읽은 것) — 판매가 근거·판정을 지금 도매꾹 원가로 다시 낸다(lib/productDraft.ts judgeDraftSale).
+ */
+export function reshapePrepare(draftId: string, j: LegacyPrepare, draft: Pick<ProductDraft, "supplySource" | "priceBasis" | "price" | "evidence">): RegisterPrepare {
+  // 공급사 최소 재판매가는 지금 도매꾹 값으로 판정에 넣는다(0 = 미설정 → null). 등록(create)이 같은 값으로 판매가를 거절한다.
+  const resaleMinimum = j.source.resaleMinimum > 0 ? j.source.resaleMinimum : null;
+  const decision = judgeDraftSale(draft, {
+    cost: j.source.costPrice > 0 ? j.source.costPrice : null,
+    costNote: j.source.costNote,
+    shippingFee: j.source.shippingFee,
+    shippingBearer: j.source.shippingBearer,
+    resaleMinimum,
+  });
   const hint = (a: NonNullable<LegacyPrepare["meta"]>["mandatoryAttributes"][number]) =>
     [a.exposureStandard, a.dataType, a.basicUnit && `단위 ${a.basicUnit}`].filter(Boolean).join(" · ") || null;
   return {
@@ -64,7 +78,9 @@ export function reshapePrepare(draftId: string, j: LegacyPrepare): RegisterPrepa
     predictedCategory: j.predictedCategory,
     categoryPredictionError: j.categoryPredictionError,
     source: {
-      costPrice: j.market === "dome" ? j.source.priceDome : j.source.priceSupply,
+      // 🔴 원가는 옛 prepare 가 lib/margin.ts purchaseCost 로 낸 값 그대로 — 여기서 시장별로 다시 고르지 않는다
+      costPrice: j.source.costPrice,
+      costNote: j.source.costNote,
       shippingFee: j.source.shippingFee,
       shippingBearer: j.source.shippingBearer,
       inventory: j.source.inventory,
@@ -83,6 +99,18 @@ export function reshapePrepare(draftId: string, j: LegacyPrepare): RegisterPrepa
       : null,
     margin: j.margin,
     sellPrice: j.draft?.price.mid ?? 0,
+    sale: {
+      basis: decision.basis,
+      basisLabel:
+        decision.basis === "unknown"
+          ? "판매가 미상 — 초안 가격은 판매가 근거가 아닙니다(최소마진가 임시값 또는 옛 키워드 표본가) · 판매가를 직접 정하십시오"
+          : decision.basisLabel,
+      minMarginPrice: decision.minMarginPrice,
+      // 공급사 최소 재판매가 — 판매가 하한(이 아래는 등록 거절). 미설정·0 이면 null
+      resaleMinimum: decision.resaleMinimum,
+      judgement: decision.judgement,
+      reason: decision.reason,
+    },
     blockers: j.blockers ?? [],
   };
 }

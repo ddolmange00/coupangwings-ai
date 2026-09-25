@@ -18,7 +18,9 @@ import {
   type ResolveProductsDeps,
   type SupplyRaw,
 } from "../../../../lib/productResolve.ts";
+import { judgeSale, minMarginPrice } from "../../../../lib/margin.ts";
 import { minMarginRateFor } from "../../../../lib/sourcingPolicy.ts";
+import { parseSamples } from "./skuList.ts";
 import { legalJudgement, NO_EXTERNAL_REASON } from "./keywordDetail.ts";
 
 /**
@@ -47,29 +49,31 @@ const platformLabel = (platform: string) => (isSourcePlatform(platform) ? SOURCE
 // 판정 — 명세 S4 아래 가정 문단(ui/README.md:223, C-2 확정)
 // ─────────────────────────────────────────────────────────────────────────
 
+/**
+ * 판정 — 판매가 판정 단일 규칙(lib/margin.ts judgeSale, 대표님 2026-09-24)을 SkuRow 등급으로 옮긴다.
+ *   법무 차단 → 탈락 · 원가 미확인·판매가 미상 → 관찰(판단 보류) · 판매가 < 최소마진가 → 탈락(비추천) ·
+ *   추천 + 동일상품(EXACT) → S급 · 추천 + 판매가 예측 → 검토.
+ * 🔴 판정은 등록을 막지 않는다 — [등록 준비]는 모든 매입처 상품에 있다(SkuPanel 이 SKU 상세·/review/new 로 보낸다).
+ * 🔴 판정 식은 judgeSale 과 같은 하나 — 판매가 ≥ 최소마진가(minMarginPrice). 마진율(margin.rate)로 따로 비교하지 않는다 —
+ *    둘을 섞으면 반올림 차이로 "추천" 문구와 "탈락" 등급이 같은 행에 나온다(원가 1,000·착불·10%: 1,337원).
+ */
 export function skuVerdict(row: Omit<SkuRow, "verdict" | "verdictReason">): { verdict: SkuVerdict; reason: string } {
   if (row.legal.blocked) return { verdict: "탈락", reason: `법무 차단 — ${row.legal.summary}` };
-  const rate = row.margin.rate;
-  if (rate != null && rate < row.minMarginRate) {
-    return { verdict: "탈락", reason: `마진율 ${pct(rate)} < 최소마진 ${pct(row.minMarginRate)}(${row.buyVia})` };
+  // 규칙표를 못 읽으면 판정을 못 한 것 — SKU 목록(skuList.ts)·초안 만들기(draftOne)·등록(create)과 같이 막는다
+  if (row.legal.reason) return { verdict: "탈락", reason: `법무 규칙표를 읽지 못함 — ${row.legal.reason} · 판정 전이라 초안 만들기·등록이 막힙니다` };
+  const costMissing = row.missing.find((m) => m.field === "cost");
+  if (costMissing) return { verdict: "관찰", reason: `판단 보류 — ${costMissing.reason}` };
+  const price = row.sale.price;
+  if (price == null) return { verdict: "관찰", reason: `판단 보류 — ${row.sale.label}` };
+  if (row.cost.amount == null) return { verdict: "관찰", reason: `판단 보류 — 원가 미확인(${row.cost.costNote ?? "원가 없음"})` };
+  const floor = minMarginPrice(row.cost.amount, row.cost.shipFee ?? 0, row.cost.shipBearer ?? "C", row.minMarginRate);
+  if (floor == null) {
+    return { verdict: "탈락", reason: `비추천 — 수수료와 최소마진 ${pct(row.minMarginRate)}를 합치면 100%를 넘어 어떤 판매가로도 맞출 수 없습니다` };
   }
-  if (row.sale.viability === "uncompetitive") {
-    return {
-      verdict: "탈락",
-      reason: `최소마진을 지키는 하한이 시장 75% 가격보다 높습니다${row.sale.market?.p75 != null ? `(75% ${won(row.sale.market.p75)})` : ""}`,
-    };
-  }
-  if (rate == null) return { verdict: "관찰", reason: `판매가 미확인 — ${row.sale.label}` };
-  if (row.route === "EXACT") {
-    return { verdict: "S급", reason: `같은 상품 확인 · 마진율 ${pct(rate)} ≥ 최소마진 ${pct(row.minMarginRate)}` };
-  }
-  if (row.route === "신규등록" && (row.sale.viability === "strong" || row.sale.viability === "viable")) {
-    return { verdict: "검토", reason: `신규등록 · 마진율 ${pct(rate)} ≥ 최소마진 ${pct(row.minMarginRate)} · 시장 표본 충분(${row.sale.viability})` };
-  }
-  if (row.route === null) {
-    return { verdict: "관찰", reason: `경로 미정 — 같은 상품·비슷한 상품 대조 전(참고 마진율 ${pct(rate)})` };
-  }
-  return { verdict: "관찰", reason: `표본 부족(${row.sale.viability ?? "판매 흔적 미확인"}) — 참고 마진율 ${pct(rate)}` };
+  const word = row.sale.basis === "same" ? "동일상품가" : "예측가";
+  const vs = `${word} ${won(price)} ${price >= floor ? "≥" : "<"} 최소마진가 ${won(floor)}(${row.buyVia} ${pct(row.minMarginRate)})`;
+  if (price < floor) return { verdict: "탈락", reason: `비추천 — ${vs}` };
+  return row.route === "EXACT" ? { verdict: "S급", reason: `추천(동일상품) — ${vs}` } : { verdict: "검토", reason: `추천(판매가 예측) — ${vs}` };
 }
 
 const routeOf = (quadrant: Quadrant): SkuRow["route"] =>
@@ -97,15 +101,23 @@ interface MatchRow {
   margin: number | null;
   margin_rate: number | null;
   matched_date: string;
+  /** 'detail' = 도매꾹 상세로 확정한 원가(lib/margin.ts purchaseCost). NULL·'list' = 원가 미확인 */
+  cost_source: string | null;
+  predicted_price: number | null;
+  predicted_n: number | null;
+  predicted_samples: string | null;
 }
 
 /** 이 키워드의 최신 대조 회차 전량 — productMatches(lib/db.ts:1215)와 같은 회차 규칙(읽기 핸들 하나로 읽으려고 같은 SQL) */
 function readMatches(db: DatabaseSync, keyword: string): MatchRow[] {
   if (!tableExists(db, "product_match")) return [];
+  // 2026-09-24 가산 열 — 아직 없는 옛 DB(읽기 전용)는 NULL = 원가 미확인·예측 없음으로 읽는다
+  const cols = new Set((db.prepare("PRAGMA table_info(product_match)").all() as { name: string }[]).map((c) => c.name));
+  const extra = ["cost_source", "predicted_price", "predicted_n", "predicted_samples"].map((c) => (cols.has(c) ? c : `NULL AS ${c}`)).join(", ");
   return db
     .prepare(
       `SELECT dome_no, dome_market, dome_name, dome_price, deli_fee, deli_who, market_source, market_name, market_price,
-              similarity, verdict, verdict_note, margin, margin_rate, matched_date
+              similarity, verdict, verdict_note, margin, margin_rate, matched_date, ${extra}
          FROM product_match
         WHERE keyword = ? AND matched_date = (SELECT MAX(matched_date) FROM product_match WHERE keyword = ?)`,
     )
@@ -203,10 +215,15 @@ export function storedSupplyDeps(lists: { supply: SupplyRaw[]; dome: SupplyRaw[]
 
 type Draftless = Omit<SkuRow, "verdict" | "verdictReason" | "draft" | "legal">;
 
+const LIST_COST_NOTE = "원가 미확인 — 도매꾹 목록가뿐입니다(상세 미확인 · 상품단위 대조·상세 확인 때 확정)";
+
+/**
+ * 저장된 도매 목록 → 행. 🔴 목록가는 원가가 아니다 — 원가 미확인(missing cost)으로 두고 마진·판정을 만들지 않는다.
+ * 판매가 근거는 후보의 판정 단일 규칙 결과(c.saleDecision) — 목록 단계에는 같은 종류 밴드가 없어 대개 판매가 미상이다.
+ */
 function fromCandidate(c: ProductCandidate, image: string | null, checkedAt: string, from: SkuRow["from"]): Draftless {
   const origin = c.origin as SkuOrigin;
-  const s = c.suggested;
-  const saleMissing = c.missing.find((m) => m.field === "sale")?.reason ?? "판매 근거 없음";
+  const d = c.saleDecision;
   return {
     id: c.id,
     origin,
@@ -224,74 +241,100 @@ function fromCandidate(c: ProductCandidate, image: string | null, checkedAt: str
       shipFee: c.supply?.shipFee ?? null,
       shipBearer: c.supply?.shipBearer ?? null,
       url: c.supply?.url ?? null,
-      costNote: null,
+      costNote: LIST_COST_NOTE,
     },
-    sale: s
-      ? {
-          basis: s.marketEvidence?.source === "band" ? "band" : s.marketEvidence?.source === "keyword" ? "pool" : "none",
-          price: s.price,
-          label: s.basis,
-          matchTitle: null,
-          matchUrl: null,
-          similarity: null,
-          market: s.marketEvidence ?? null,
-          viability: s.viability ?? null,
-        }
-      : { basis: "none", price: null, label: saleMissing, matchTitle: null, matchUrl: null, similarity: null, market: null, viability: null },
-    margin: s ? { unit: s.margin, rate: s.marginRate, basis: "suggested" } : { unit: null, rate: null, basis: null },
+    sale: {
+      basis: d.basis === "same" ? "same" : d.basis === "predicted" ? "band" : "none",
+      price: d.price,
+      label: d.basisLabel,
+      matchTitle: null,
+      matchUrl: null,
+      similarity: null,
+      market: c.suggested?.marketEvidence ?? null,
+      viability: c.suggested?.viability ?? null,
+    },
+    margin: { unit: null, rate: null, basis: null },
     minMarginRate: minFor(origin),
     vsMin: null,
     from,
     checkedAt,
-    missing: [...c.missing],
+    missing: [...c.missing.filter((m) => m.field !== "sale"), { field: "cost", reason: LIST_COST_NOTE }],
   };
 }
 
-/** 상품단위 대조 결과를 겹친다 — matched 면 같은 상품(EXACT)·확정 마진 */
+/**
+ * 상품단위 대조 결과를 겹친다 — 원가(cost_source)·동일상품가·판매가 예측을 판정 단일 규칙(judgeSale)에 넣는다.
+ * 목록(#17)·SKU 상세(#18)와 같은 입력·같은 함수다.
+ */
 function applyMatch(row: Draftless, m: MatchRow): Draftless {
   const note = m.verdict_note ?? "";
-  if (m.verdict === "matched" && m.market_price != null) {
-    return {
-      ...row,
-      quadrant: "confirmed",
-      route: "EXACT",
-      sale: {
-        basis: "same",
-        price: m.market_price,
-        label: `같은 상품 · ${m.market_source ?? "시장"} ${won(m.market_price)}${m.similarity != null ? ` · 유사도 ${m.similarity.toFixed(2)}` : ""}${note ? ` — ${note}` : ""}`,
-        matchTitle: m.market_name,
-        matchUrl: null,
-        similarity: m.similarity,
-        market: null,
-        viability: null,
-      },
-      margin: { unit: m.margin, rate: m.margin_rate, basis: "confirmed" },
-      from: [...new Set([...row.from, "match" as const])],
-      checkedAt: m.matched_date,
-      missing: row.missing.filter((x) => x.field !== "sale"),
-    };
-  }
+  const costConfirmed = m.cost_source === "detail";
+  const samples = parseSamples(m.predicted_samples);
+  const decision = judgeSale({
+    cost: costConfirmed ? m.dome_price : null,
+    costNote: LIST_COST_NOTE,
+    shippingFee: m.deli_fee ?? 0,
+    shippingBearer: m.deli_who ?? "C",
+    minMarginRate: row.minMarginRate,
+    same:
+      m.verdict === "matched" && m.market_price != null
+        ? { price: m.market_price, label: `${m.market_source ?? "시장"} ${m.market_name ?? ""}${m.similarity != null ? ` · 유사도 ${m.similarity.toFixed(2)}` : ""}`.trim() }
+        : null,
+    predicted:
+      m.predicted_price != null && m.predicted_price > 0
+        ? { price: m.predicted_price, sampleN: m.predicted_n ?? samples.length, samples, label: `같은 종류 상품 ${m.predicted_n ?? samples.length}건 중앙값(${samples.map((x) => `${x.title.slice(0, 16)} ${won(x.price)}`).join(" · ")})` }
+        : null,
+  });
+  const exact = decision.basis === "same";
+  const quadrant: Quadrant = exact ? "confirmed" : m.verdict === "ambiguous" ? "band" : "unknown";
   return {
     ...row,
-    // ambiguous = 같은 상품은 없고 비슷한 것들이 팔린다(시세 밴드) · no_match = 비슷한 것조차 못 찾음
-    quadrant: m.verdict === "ambiguous" ? "band" : "unknown",
-    route: m.verdict === "ambiguous" ? "신규등록" : null,
-    sale: { ...row.sale, label: note ? `${note} · ${row.sale.label}` : row.sale.label },
+    quadrant,
+    route: routeOf(quadrant),
+    cost: {
+      ...row.cost,
+      amount: m.dome_price,
+      original: m.dome_price,
+      shipFee: m.deli_fee,
+      shipBearer: m.deli_who,
+      costNote: costConfirmed ? "도매꾹 상세 공급가(최소 주문 수량) — 상품단위 대조 때 확정" : LIST_COST_NOTE,
+    },
+    sale: {
+      basis: exact ? "same" : decision.basis === "predicted" ? "band" : "none",
+      price: decision.price,
+      label: `${decision.basisLabel}${note ? ` — ${note}` : ""}`,
+      matchTitle: exact ? m.market_name : null,
+      matchUrl: null,
+      similarity: exact ? m.similarity : null,
+      market: null,
+      viability: null,
+    },
+    margin: decision.margin
+      ? { unit: decision.margin.margin, rate: decision.margin.marginRate, basis: exact ? "confirmed" : "suggested" }
+      : { unit: null, rate: null, basis: null },
     from: [...new Set([...row.from, "match" as const])],
     checkedAt: m.matched_date,
+    missing: [
+      ...row.missing.filter((x) => x.field !== "sale" && x.field !== "cost"),
+      ...(costConfirmed ? [] : [{ field: "cost", reason: LIST_COST_NOTE }]),
+    ],
   };
 }
 
 /** 상세 확인(products/extract) 결과를 겹친다 — 시장 짝·밴드를 실제로 조회한 값이라 목록 추정보다 앞선다 */
 function applyDetail(row: Draftless, item: ExtractionItem, finishedAt: string): Draftless {
   const exact = item.pricingMode === "exact";
+  // 판매가 미상(pricingMode null) — 상세 확인도 같은 종류 상품군을 못 찾았다. 판매가를 싣지 않는다(판단 보류)
+  const unknown = item.pricingMode == null;
   return {
     ...row,
     image: item.image ?? row.image,
-    quadrant: exact ? "confirmed" : "band",
-    route: exact ? "EXACT" : "신규등록",
+    quadrant: exact ? "confirmed" : unknown ? "unknown" : "band",
+    route: exact ? "EXACT" : unknown ? null : "신규등록",
+    // 상세 확인은 도매꾹 상세로 원가를 확정한다(lib/productResolve.ts resolveProductDetail → purchaseCost)
+    cost: item.cost != null ? { ...row.cost, amount: item.cost, original: item.cost, costNote: "도매꾹 상세 공급가(최소 주문 수량) — 상세 확인 때 확정" } : row.cost,
     sale: {
-      basis: exact ? "same" : "band",
+      basis: exact ? "same" : unknown ? "none" : "band",
       price: item.sellPrice,
       label: item.basis ?? (exact ? "상세 확인 — 같은 상품" : "상세 확인 — 비슷한 상품 시세"),
       matchTitle: null,
@@ -315,7 +358,7 @@ function applyDetail(row: Draftless, item: ExtractionItem, finishedAt: string): 
     from: [...new Set([...row.from, "detail" as const])],
     checkedAt: finishedAt,
     missing: [
-      ...row.missing.filter((x) => x.field !== "sale"),
+      ...row.missing.filter((x) => x.field !== "sale" && (item.cost == null || x.field !== "cost")),
       { field: "margin.unit", reason: "상세 확인 결과는 마진율만 남깁니다(lib/extractionRun.ts ExtractionItem) — 개당 마진은 SKU 상세에서" },
     ],
   };

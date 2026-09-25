@@ -18,7 +18,8 @@ const inFlight = new Set<string>();
 
 /**
  * #35 쿠팡 등록 — 🔴 되돌리기 어려운 쿠팡 쓰기. 옛 create 라우트를 **그대로** 부른다:
- *   승인 안 된 초안 거부(fail-closed) · 모델명·원산지·인증·필수옵션·품절·이미지 사용권 게이트 · approvals.log · 감시·원가 장부.
+ *   승인 안 된 초안 거부(fail-closed) · 모델명·원산지·인증·필수옵션·품절·이미지 사용권 게이트 ·
+ *   공급사 최소 재판매가 미만 판매가 거절 · 법무 차단(BLOCK)·규칙표 못 읽음 거절 · approvals.log · 감시·원가 장부.
  * 등록되면 초안을 등록됨(listed)으로 바꾼다 — 옛 경로는 이것을 안 해서 등록한 초안이 승인됨에 남았다.
  */
 export async function POST(req: NextRequest) {

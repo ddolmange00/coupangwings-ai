@@ -10,11 +10,14 @@ import type {
   RegisterPrepareRes,
   RegisterRes,
 } from "../src/lib/api/contract/drafts.ts";
-import type { DraftEditReq, DraftEvidence, DraftSectionView, PriceBasis, SpecKey } from "../src/lib/api/contract/drafts.ts";
+import type { DraftEditReq, DraftEvidence, DraftSaleView, DraftSectionView, PriceBasis, RegisterPrepare, SpecKey } from "../src/lib/api/contract/drafts.ts";
+import { judgeOf } from "./mock-skus.ts";
 
 /**
  * 가짜 S7·S8 응답(dev:mock 전용) — 초안 6건. 판정·편집은 메모리에만 남는다. 사진은 /api/img 가짜(색 네모 SVG).
  * 🔴 미리보기 HTML 은 흉내다 — 운영은 lib/draftRender.ts renderDraft(쿠팡 전송과 같은 함수). ui 는 루트 lib 를 import 하지 않는다.
+ * 판정(sale) 세 경우: 추천 = 0(동일상품) · 1(판매가 예측) / 판단 보류 = 2·3(판매가 미상) / 비추천 = 4.
+ * 등록 준비(#33): 근거가 floor 인 초안(3, 승인됨)은 도매꾹 원가를 못 읽은 경우(원가 0 + costNote)를 흉내 낸다.
  */
 
 interface ProductDraft {
@@ -150,6 +153,7 @@ function make(n: number, title: string, status: DraftStatus, patch: Partial<Prod
       quality: null,
       marketQuality: n % 4 === 0 ? { rating: 4.6, reviewCount: 312 } : null,
       collectedAt: ago(20 + n),
+      ...(n <= 1 ? { cost: { unit: 5200 + n * 700, shipBorne: 0, shipFee: 3000, shipBearer: "C" } } : {}),
     },
     sections: sections(title, n, { model: n !== 2 }),
     status,
@@ -166,7 +170,7 @@ const drafts: ProductDraft[] = [
   make(1, "TPE 요가매트 8mm 양면 논슬립", "ai_reviewed", { reviewNotes: "⚠️ [사진] 공급사 배너가 섞였을 수 있습니다 (3장 → 2장)\n→ 판매가 제안 11,900원~12,900원 · 시세 중앙이 올랐습니다" }),
   make(2, "메모리폼 경추베개 커버 분리형", "ai_reviewed", { reviewNotes: "🔴 [모델] 모델명이 없습니다 — 쿠팡 필수 항목\n⚠️ [가격] 표본 3건이라 가격 근거가 약합니다\n? 확인 못 함 — 쿠팡 최저가 조회 시간 초과" }),
   make(3, "로우 캠핑체어 폴딩 경량", "approved", { reviewNotes: "✅ 화면 승인 (2026-09-24 09:10 · 대표)" }),
-  make(4, "라텍스 요가매트 6mm", "dropped", { reviewNotes: "🔴 [마진] 최소마진 미달 6.1%\n⛔ 화면 반려 (2026-09-23 18:02 · 민수) — 마진 미달" }),
+  make(4, "라텍스 요가매트 6mm", "dropped", { supplyCost: 12900, reviewNotes: "🔴 [마진] 최소마진 미달 6.1%\n⛔ 화면 반려 (2026-09-23 18:02 · 민수) — 마진 미달" }),
   make(5, "대나무 수저통 원형", "draft"),
 ];
 
@@ -183,6 +187,59 @@ function lines(notes: string | null) {
     out.push({ level, text: l.slice(mark.length).trim().replace(/^확인 못 함\s*—\s*/, "") });
   }
   return out;
+}
+
+/**
+ * 초안 판정 흉내(서버 app/api/v2/_lib/drafts.ts draftSaleOf → lib/productDraft.ts judgeDraftSale).
+ * 근거 confirmed = 동일상품 · band = 판매가 예측 · pool·floor = 판매가 미상. 최소마진 도매꾹(사입) 15% · 도매매(위탁) 10%.
+ */
+function judgeDraft(d: ProductDraft, cost: number | null, costNote: string | null) {
+  const known = d.priceBasis === "confirmed" || d.priceBasis === "band";
+  return judgeOf(cost, known ? d.price.mid : null, d.supplySource === "도매꾹" ? 0.15 : 0.1, d.priceBasis === "band", costNote);
+}
+
+function draftSale(d: ProductDraft): DraftSaleView {
+  const j = judgeDraft(d, d.supplyCost, null);
+  const unknownWhy =
+    d.priceBasis === "pool"
+      ? "판매가 미상 — 이 초안 가격은 옛 규칙의 키워드 전체 표본가입니다(같은 종류 판매가 예측 아님)"
+      : "판매가 미상 — 이 초안 가격은 최소마진가를 임시로 적은 값입니다(판매가 근거 아님)";
+  return {
+    costUnit: d.evidence.cost?.unit ?? null,
+    shipBorne: d.evidence.cost?.shipBorne ?? null,
+    realCost: d.supplyCost,
+    basis: j.basis,
+    basisLabel: j.basis === "unknown" ? unknownWhy : j.basisLabel,
+    price: d.price.mid,
+    minMarginPrice: j.minMarginPrice,
+    judgement: j.judgement,
+    reason: j.reason,
+  };
+}
+
+/** 공급사 최소 재판매가 흉내 — 판매가 예측(band) 초안만 권장가의 90%(100원 단위)로 설정돼 있다고 본다. 나머지는 미설정(null) */
+const resaleOf = (d: ProductDraft): number | null => (d.priceBasis === "band" ? Math.round((d.price.mid * 0.9) / 100) * 100 : null);
+
+/** 등록 준비의 원가·판정 — floor 근거 초안은 도매꾹 원가를 못 읽은 경우(원가 0 + 사유)를 흉내 낸다 */
+function prepareCost(d: ProductDraft): { source: Pick<RegisterPrepare["source"], "costPrice" | "costNote">; sale: RegisterPrepare["sale"]; confirmed: boolean } {
+  const confirmed = d.priceBasis !== "floor";
+  const costNote = confirmed ? `${d.supplySource === "도매꾹" ? "사입(도매꾹)" : "위탁(도매매)"} 상세 공급가 · 최소 주문 1개 기준` : "원가 미확인 — 도매꾹 상세에 공급가가 없습니다(옵션가만 있음)";
+  const j = judgeDraft(d, confirmed ? d.supplyCost : null, confirmed ? null : costNote);
+  return {
+    source: { costPrice: confirmed ? d.supplyCost : 0, costNote },
+    sale: {
+      basis: j.basis,
+      basisLabel:
+        j.basis === "unknown"
+          ? "판매가 미상 — 초안 가격은 판매가 근거가 아닙니다(최소마진가 임시값 또는 옛 키워드 표본가) · 판매가를 직접 정하십시오"
+          : j.basisLabel,
+      minMarginPrice: j.minMarginPrice,
+      resaleMinimum: resaleOf(d),
+      judgement: j.judgement,
+      reason: j.reason,
+    },
+    confirmed,
+  };
 }
 
 function row(d: ProductDraft): DraftListRow {
@@ -218,6 +275,7 @@ function detail(d: ProductDraft): DraftRes {
       evidence: d.evidence, review: lines(d.reviewNotes),
       sections: (d.sections ?? []).map((s) => ({ kind: s.kind, heading: s.heading, body: s.body, from: s.from })),
       searchTags: searchTags(d),
+      sale: draftSale(d),
     },
     preview: preview(d),
     edit: {
@@ -273,21 +331,23 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
     if (!d) return { status: 404, body: { ok: false, reason: "초안을 찾지 못했습니다" } };
     const category = url.searchParams.get("category") || "78797";
     const pool = draftImagePool(d);
+    const cost = prepareCost(d);
     const res: RegisterPrepareRes = {
       ok: true,
       asOf: now(),
       prepare: {
         draftId: d.id, no: d.supplyNo, market: d.supplySource === "도매꾹" ? "dome" : "supply", title: d.title,
         categoryCode: category, predictedCategory: { id: "78797", name: "캠핑의자" }, categoryPredictionError: null,
-        source: { costPrice: d.supplyCost, shippingFee: 3000, shippingBearer: "P", inventory: 42, apiModel: "", imageReusable: true, heroImage: pool.hero ?? "", categoryPath: ["스포츠/레저", "캠핑"] },
+        source: { ...cost.source, shippingFee: 3000, shippingBearer: "P", inventory: 42, apiModel: "", imageReusable: true, heroImage: pool.hero ?? "", categoryPath: ["스포츠/레저", "캠핑"] },
         spec: draftSpecValues(d),
         meta: {
           mandatoryAttributes: [{ name: "모델명/품번", hint: null }, { name: "색상", hint: "EXPOSED" }, { name: "수량", hint: "단위 개" }],
           noticeGroups: ["스포츠용품", "기타 재화"],
           certifications: [{ value: "KC_SAFE", label: "안전확인 · OPTIONAL" }],
         },
-        margin: { margin: 2100, marginRate: d.marginRate ?? 0, grade: "B", breakEvenPrice: d.price.floor },
+        margin: cost.confirmed ? { margin: 2100, marginRate: d.marginRate ?? 0, grade: "B", breakEvenPrice: d.price.floor } : null,
         sellPrice: d.price.mid,
+        sale: cost.sale,
         blockers: [],
       },
     };
@@ -298,6 +358,11 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
     const d = drafts.find((x) => x.id === b.draftId);
     if (!d) return { status: 404, body: { ok: false, reason: "초안을 찾지 못했습니다" } };
     if (d.status !== "approved") return { status: 409, body: { ok: false, reason: `승인된 초안만 등록합니다 — 지금 '${d.status}'` } };
+    const resale = resaleOf(d);
+    if (resale !== null && (b.sellPrice ?? 0) < resale) {
+      const res: RegisterRes = { ok: true, asOf: now(), created: false, reason: `판매가 ${(b.sellPrice ?? 0).toLocaleString("ko-KR")}원이 공급사 최소 재판매가 ${resale.toLocaleString("ko-KR")}원보다 낮습니다(흉내)`, field: "sellPrice", missing: [], payload: null, httpStatus: 400 };
+      return { status: 200, body: res };
+    }
     if ((b.sellPrice ?? 0) < 1000) {
       const res: RegisterRes = { ok: true, asOf: now(), created: false, reason: "쿠팡 400 — 판매가가 너무 낮습니다(흉내)", field: "sellPrice", missing: [], payload: { sellPrice: b.sellPrice }, httpStatus: 502 };
       return { status: 200, body: res };

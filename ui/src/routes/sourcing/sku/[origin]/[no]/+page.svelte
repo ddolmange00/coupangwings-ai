@@ -7,7 +7,7 @@
   import { matchSku } from "$lib/api/skus";
   import { setPage } from "$lib/shell/pageMeta.svelte";
   import { formatAsOf } from "$lib/shell/time";
-  import { GATE_LEVEL_LABEL, SALE_BASIS_LABEL, percent, vsMinText, won } from "$lib/sourcing/format";
+  import { GATE_LEVEL_LABEL, SALE_BASIS_WORD, costWarning, percent, saleJudgeView, vsMinText, won } from "$lib/sourcing/format";
   import Button from "$lib/ui/Button.svelte";
   import EmptyState from "$lib/ui/EmptyState.svelte";
   import Icon from "$lib/ui/Icon.svelte";
@@ -39,6 +39,10 @@
     if (matchRes.ok) await invalidate("app:sku");
   }
   const VERDICT_TEXT = { matched: "같은 상품 찾음", ambiguous: "애매함 — 사람이 확인", no_match: "같은 상품 없음" } as const;
+  // 법무 차단이면 판매 판정은 참고로만(format.ts saleJudgeView) · 원가 미확인은 경고 줄로(숨기지 않는다)
+  const jv = $derived(s ? saleJudgeView(s.judge, s.legal.blocked) : null);
+  // 미확인 사유(costNote)는 매입 칸 "원가 근거" 에 있으므로 경고 줄에는 싣지 않는다(같은 문장 반복 방지)
+  const costWarn = $derived(s ? costWarning(s.costConfirmed) : null);
 </script>
 
 {#if data.overseas && !data.overseas.ok}
@@ -59,7 +63,11 @@
           {s.buyVia} · {s.origin === "dome" ? "도매꾹" : "도매매"} {s.no} · <a href={s.sourceUrl} target="_blank" rel="noopener noreferrer">원문</a>
         </p>
         <h2 class="title">{s.title}</h2>
-        <p class="verdict"><VerdictBadge verdict={s.verdict} /> <span>{s.verdictReason}</span></p>
+        <p class="verdict">
+          <VerdictBadge verdict={s.verdict} />
+          {#if jv?.badge}<VerdictBadge verdict={jv.badge} />{/if}
+          <span>{s.legal.blocked ? `법무 차단 — ${s.legal.summary}` : s.verdictReason}</span>
+        </p>
       </div>
     </header>
 
@@ -70,12 +78,16 @@
         <span class="rate num">{percent(s.marginRate, 1)}</span>
       </div>
       <dl class="facts">
-        <div><dt>판매 근거</dt><dd><b>{SALE_BASIS_LABEL[s.sale.basis]}</b> · {s.sale.price === null ? "—" : won(s.sale.price)}</dd></div>
-        <div><dt>매입가</dt><dd class="num">{won(s.cost)}</dd></div>
+        <div><dt>판매 근거</dt><dd><b>{SALE_BASIS_WORD[s.judge.basis]}</b> · {s.judge.price === null ? "—" : won(s.judge.price)}{s.judge.sampleN !== null ? ` · 표본 ${s.judge.sampleN}건` : ""}</dd></div>
+        <div><dt>원가</dt><dd class="num">{s.costConfirmed ? won(s.cost) : "원가 미확인"}</dd></div>
+        <div><dt>최소마진가</dt><dd class="num">{won(s.judge.minMarginPrice)}</dd></div>
         <div><dt>손익분기</dt><dd class="num">{won(s.breakEven)}</dd></div>
         <div><dt>최소마진</dt><dd>{Math.round(s.minMarginRate * 100)}%({s.buyVia}) {#if vsMinText(s.vsMin)}{@const v = vsMinText(s.vsMin)}<span class:below={v?.below}>{v?.text}</span>{/if}</dd></div>
       </dl>
-      <p class="fine">{s.sale.label}</p>
+      <p class="fine">{s.judge.basisLabel}</p>
+      {#if s.judge.samples.length}<p class="fine">같은 종류 대표 상품: {s.judge.samples.map((x) => `${x.title} ${won(x.price)}`).join(" · ")}</p>{/if}
+      {#if jv}<p class="judge {jv.tone}">{jv.badge ? `판정 ${jv.badge} — ` : ""}{jv.text}</p>{/if}
+      {#if costWarn}<p class="warnline" role="note"><Icon name="alert" size={16} />{costWarn}</p>{/if}
     </section>
 
     <div class="grid">
@@ -83,7 +95,8 @@
         <h3 id="buy-title">매입</h3>
         <dl class="facts col">
           <div><dt>방식</dt><dd>{s.buyVia}{s.origin === "dome" ? " — 미리 사서 재고로" : " — 주문마다 발주, 재고 부담 없음"}</dd></div>
-          <div><dt>매입가</dt><dd class="num">{won(s.cost)}</dd></div>
+          <div><dt>원가</dt><dd class="num">{s.costConfirmed ? won(s.cost) : "원가 미확인"}</dd></div>
+          {#if s.costNote}<div><dt>원가 근거</dt><dd>{s.costNote}</dd></div>{/if}
           {#if s.moq !== null}<div><dt>MOQ · 초기금</dt><dd class="num">{s.moq}개 · {won(s.initialCapital)}</dd></div>{/if}
           <div><dt>배송비</dt><dd class="num">{won(s.shippingFee)} · {s.shippingBearer === "P" ? "선불(셀러 부담)" : "착불"}</dd></div>
           <div><dt>재고 · 옵션</dt><dd class="num">{s.inventory.toLocaleString("ko-KR")}개 · {s.optionCount}가지</dd></div>
@@ -130,15 +143,20 @@
           <li class:no={s.inventory <= 0}><span class="mk">{s.inventory > 0 ? "통과" : "막힘"}</span><b>재고</b><span>{s.inventory.toLocaleString("ko-KR")}개</span></li>
           {#if s.difficulty}<li><span class="mk">참고</span><b>난이도</b><span>{s.difficulty.level}{s.difficulty.reasons.length ? ` — ${s.difficulty.reasons.join(" · ")}` : ""}</span></li>{/if}
         </ul>
+        <!-- 🔴 [등록 준비]는 판매 판정·재고·이미지 점검으로는 막지 않는다(대표님 2026-09-24) — 경고로 보이고 쿠팡 등록 게이트가 다시 본다.
+             법무 차단만 서버가 주소를 비운다(registerHref null + registerDisabledReason). -->
         <div class="row">
           {#if s.registerHref}
             <Button kind="primary" href={`${resolve("/")}${s.registerHref.slice(1)}`}>등록 준비</Button>
             <span class="fine">이 상품으로 초안을 만들어 검수로 보냅니다 — 승인 전에는 올라가지 않습니다</span>
           {:else}
             <Button kind="primary" disabled>등록 준비</Button>
-            <span class="bad">{s.blockReason}</span>
+            <span class="fine">{s.registerDisabledReason ?? "서버가 등록 준비 주소도 사유도 주지 않았습니다"}</span>
           {/if}
         </div>
+        {#if jv?.badge && jv.badge !== "추천"}<p class="judge {jv.tone}">판정 {jv.badge} — {jv.text}</p>{/if}
+        <!-- 법무 차단이면 서버가 같은 문장을 비활성 사유와 blockReason 둘 다에 싣는다 — 버튼 옆에 한 번만(해결 가능한 "등록 전 확인" 으로 읽히지 않게) -->
+        {#if s.blockReason && s.blockReason !== s.registerDisabledReason}<p class="bad">등록 전 확인: {s.blockReason}</p>{/if}
       </section>
     </div>
     <BuyCompare origin={s.origin} no={s.no} title={s.title} salePrice={s.sale.price} />
@@ -291,12 +309,42 @@
     font-weight: 600;
   }
   .bad {
+    margin: 0;
     font-size: 13px;
   }
   .msg {
     margin: 0;
     font-size: 13px;
     color: var(--ink-2);
+  }
+  /* 판정 줄 — 결론 칸의 판정어 + 사유. 법무 차단이면 흐리게(참고) */
+  .judge {
+    flex-basis: 100%;
+    margin: 0;
+    font-size: 13px;
+    color: var(--ink-2);
+  }
+  .judge.bad {
+    color: var(--danger);
+    font-weight: 600;
+  }
+  .judge.warn {
+    color: var(--warn);
+  }
+  .judge.muted {
+    color: var(--ink-3);
+  }
+  .warnline {
+    display: flex;
+    flex-basis: 100%;
+    align-items: flex-start;
+    gap: var(--sp-icon);
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--warn-tint);
+    color: var(--warn);
+    font-size: 13px;
   }
   .msg.bad {
     color: var(--danger);

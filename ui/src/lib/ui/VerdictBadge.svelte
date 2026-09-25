@@ -1,8 +1,13 @@
 <script lang="ts" module>
-  /** 판정어는 이 7개뿐이다(A-4 규칙 4). 다른 말을 화면에 쓰지 않는다. */
+  /**
+   * 판정어 = A-4 규칙 4 의 7개(키워드 3 · SKU 4) + 판매 판정 3개(lib/margin.ts judgeSale — 판매가 ≥ 최소마진가 추천 · 미만 비추천 ·
+   * 원가 미확인·판매가 미상 판단 보류, 대표님 2026-09-24). 다른 말을 화면에 쓰지 않는다.
+   */
   export type KeywordVerdict = "통과" | "확인 대기" | "제외";
   export type SkuVerdict = "S급" | "검토" | "관찰" | "탈락";
-  export type Verdict = KeywordVerdict | SkuVerdict;
+  /** contract/skus.ts SaleJudgement 와 같은 말 */
+  export type SaleVerdict = "추천" | "비추천" | "판단 보류";
+  export type Verdict = KeywordVerdict | SkuVerdict | SaleVerdict;
 
   /**
    * 판정마다 상태어 + 모양(글리프) + 테두리/채움 — 색을 빼도 구분된다(B-10).
@@ -16,6 +21,9 @@
     검토: { glyph: "half", tone: "pend" },
     관찰: { glyph: "ring", tone: "neutral" },
     탈락: { glyph: "cross", tone: "neg" },
+    추천: { glyph: "dot", tone: "pos" },
+    비추천: { glyph: "cross", tone: "neg" },
+    "판단 보류": { glyph: "half", tone: "pend" },
   };
 </script>
 

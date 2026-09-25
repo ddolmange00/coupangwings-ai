@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import {
   draftFrom,
+  judgeDraftSale,
   listDrafts,
   listRegistrationDrafts,
   readDraft,
@@ -14,6 +15,7 @@ import {
 } from "../lib/productDraft.ts";
 import { ensureSourcingSchema } from "../lib/sourcingSchema.ts";
 import type { ProductDetail } from "../lib/productResolve.ts";
+import { judgeSale, type SaleDecision } from "../lib/margin.ts";
 
 function db(): DatabaseSync {
   const database = new DatabaseSync(":memory:");
@@ -22,6 +24,12 @@ function db(): DatabaseSync {
 }
 
 const AT = () => new Date("2026-09-03T00:00:00.000Z");
+
+/** 상세의 판정(lib/margin.ts judgeSale) — 초안이 evidence.judgement 로 그대로 옮겨 적는다 */
+const PREDICTED: SaleDecision = judgeSale({
+  cost: 1_000, shippingFee: 0, shippingBearer: "C", minMarginRate: 0.1, same: null,
+  predicted: { price: 2_000, sampleN: 5, samples: [], label: "같은 종류 상품 5건 중앙값 2,000원" },
+});
 
 function detail(over: Partial<ProductDetail> = {}): ProductDetail {
   return {
@@ -33,7 +41,8 @@ function detail(over: Partial<ProductDetail> = {}): ProductDetail {
     sale: null,
     band: { samples: [], low: 1_800, median: 2_000, high: 2_200, ratioMedian: 2 },
     competition: null,
-    suggested: { price: 2_000, low: 1_900, high: 2_100, floor: 1_400, basis: "x", withinMarket: true, margin: 400, marginRate: 0.2 },
+    suggested: { price: 2_000, low: 1_900, high: 2_100, floor: 1_400, basis: "x", withinMarket: true, saleBasis: "predicted", margin: 400, marginRate: 0.2 },
+    saleDecision: PREDICTED,
     overseas: [],
     margin: null,
     score: 70,
@@ -73,10 +82,38 @@ test("동일 상품이 없으면 비슷한 상품군 자리에 ±5% 로 건다",
 test("시세를 못 봤으면 근거를 floor 로 적는다 — 약한 근거임을 숨기지 않는다", () => {
   const d = draftFrom(detail({
     band: null,
-    suggested: { price: 1_400, low: 1_400, high: 1_500, floor: 1_400, basis: "하한만", withinMarket: false, margin: 200, marginRate: 0.14 },
+    suggested: { price: 1_400, low: 1_400, high: 1_500, floor: 1_400, basis: "하한만", withinMarket: false, saleBasis: "unknown", margin: 200, marginRate: 0.14 },
   }), "수저통", AT)!;
   assert.equal(d.priceBasis, "floor");
   assert.equal(d.evidence.band, null);
+});
+
+test("초안은 원가 분해와 만들 때의 판정을 함께 남긴다 — 검수·등록 화면이 같은 숫자를 다시 판다", () => {
+  // 원가 분해 — 실질원가(supplyCost)는 원가 + 셀러 부담 배송비라 SKU 화면의 원가와 달라 보였다(실측 2026-09-24: 4,050 vs 7,050)
+  const d = draftFrom(detail({ supply: { no: "1", price: 1_000, moq: 1, shipFee: 3_000, shipBearer: "P", url: "u" } }), "수저통", AT)!;
+  assert.deepEqual(d.evidence.cost, { unit: 1_000, shipBorne: 3_000, shipFee: 3_000, shipBearer: "P" });
+  assert.equal(d.supplyCost, 4_000);
+  assert.deepEqual(d.evidence.judgement, {
+    basis: "predicted",
+    judgement: "추천",
+    reason: PREDICTED.reason,
+    minMarginPrice: PREDICTED.minMarginPrice,
+  });
+});
+
+test("🔴 초안은 만들 때의 공급사 최소 재판매가를 남기고, 초안 판정(judgeDraftSale)이 그 값으로 재판매가 규칙을 다시 본다", () => {
+  const ops = { model: "위탁" as const, moq: null, initialCapital: 0, inventory: 50, tiers: [], returnShippingFee: 0, stockRisk: "보통" as const };
+  const bound = draftFrom(detail({ operations: { ...ops, resaleMinimum: 3_000 } }), "수저통", AT)!;
+  assert.equal(bound.evidence.resaleMinimum, 3_000);
+  assert.equal(draftFrom(detail({ operations: { ...ops, resaleMinimum: null } }), "수저통", AT)!.evidence.resaleMinimum, null);
+  // 초안 판매가(예측 2,000원) < 재판매가 3,000원 → 최소마진은 넘어도 비추천
+  const cost = { cost: 1_000, costNote: null, shippingFee: 0, shippingBearer: "C" };
+  const recorded = judgeDraftSale(bound, cost);
+  assert.equal(recorded.judgement, "비추천");
+  assert.equal(recorded.reason, "예측가 2,000원 < 공급사 최소 재판매가 3,000원 — 그 값으로는 공급사 규정 위반입니다");
+  // 호출자가 지금 도매꾹 값을 주면 그것이 앞선다(등록 준비) — null 은 "지금은 미설정"
+  assert.equal(judgeDraftSale(bound, { ...cost, resaleMinimum: null }).judgement, "추천");
+  assert.equal(judgeDraftSale(bound, { ...cost, resaleMinimum: 1_500 }).judgement, "추천");
 });
 
 test("살 곳이 없거나 원가가 0이면 초안을 만들지 않는다 — 팔 수 없는 것을 초안으로 남기지 않는다", () => {
@@ -230,17 +267,19 @@ test("🔴 키워드 표본에 걸친 값을 'band' 라 부르지 않는다 — 
   // 실측(2026-09-03): "[홈앤비전]걸이형 타공 스텐 사각 수저통" 초안이 근거를 band 로 적었는데
   // evidence.band 는 null 이었다. 상품별 밴드가 아니라 키워드 표본에서 나온 값이었고,
   // 이름이 그 사실을 가리고 있어 검수도 사람도 값의 무게를 구별할 수 없었다.
+  // 🔴 규칙 변경(2026-09-24): 키워드 전체 표본은 판매가 근거가 아니다 — productResolve 가 판매가 미상(saleBasis unknown)으로 낸다.
+  //    새 초안은 pool 을 만들지 않고 floor(판매가 미상 · 최소마진가 임시값)로 적는다. pool 은 옛 초안 표기로만 남는다.
   const pool = draftFrom(detail({
     sale: null,
     band: null,
-    suggested: { price: 16_000, low: 12_000, high: 20_000, floor: 9_000, basis: "시장 하위 25%", withinMarket: true, margin: 5_000, marginRate: 0.31 },
+    suggested: { price: 9_000, low: 9_000, high: 9_900, floor: 9_000, basis: "판매가 미상", withinMarket: false, saleBasis: "unknown", margin: 900, marginRate: 0.1 },
   }), "수저통", AT)!;
-  assert.equal(pool.priceBasis, "pool", "상품별 밴드가 없으면 band 가 아니다");
+  assert.equal(pool.priceBasis, "floor", "상품별 밴드가 없으면 band 가 아니다 — 판매가 미상");
 
   const band = draftFrom(detail({
     sale: null,
     band: { samples: [{ title: "비슷한 수저통", price: 11_000, similarity: 0.5, link: null }], low: 9_000, median: 11_000, high: 13_000, ratioMedian: 2, soldSamples: 0 },
-    suggested: { price: 11_000, low: 10_450, high: 11_550, floor: 9_000, basis: "밴드 중앙값", withinMarket: true, margin: 4_000, marginRate: 0.36 },
+    suggested: { price: 11_000, low: 10_450, high: 11_550, floor: 9_000, basis: "밴드 중앙값", withinMarket: true, saleBasis: "predicted", margin: 4_000, marginRate: 0.36 },
   }), "수저통", AT)!;
   assert.equal(band.priceBasis, "band");
   assert.equal(band.evidence.band?.median, 11_000, "band 면 근거가 함께 저장돼야 검수가 대조할 수 있다");
@@ -249,7 +288,7 @@ test("🔴 키워드 표본에 걸친 값을 'band' 라 부르지 않는다 — 
   const floor = draftFrom(detail({
     sale: null,
     band: null,
-    suggested: { price: 1_400, low: 1_400, high: 1_400, floor: 1_400, basis: "최소 마진 하한", withinMarket: false, margin: 400, marginRate: 0.28 },
+    suggested: { price: 1_400, low: 1_400, high: 1_400, floor: 1_400, basis: "최소 마진 하한", withinMarket: false, saleBasis: "unknown", margin: 400, marginRate: 0.28 },
   }), "수저통", AT)!;
   assert.equal(floor.priceBasis, "floor");
 

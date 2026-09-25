@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { calcMargin, DEFAULT_CATEGORY_FEE } from "./margin.ts";
+import { calcMargin, DEFAULT_CATEGORY_FEE, judgeSale, minMarginPrice, purchaseCost, type SaleDecision } from "./margin.ts";
 import { NEW_LISTING_POLICY, PRODUCT_MARGIN_POLICY, newListingViability } from "./sourcingPolicy.ts";
 import { isBundle, matchSignal, quantityVerdict } from "./productMatch.ts";
 import {
@@ -216,6 +216,11 @@ export interface ProductCandidate {
     };
     /** 신규등록 가격의 사업성. 확정마진이 아니라 유사시장 기준 예상이다. */
     viability?: "strong" | "viable" | "watch" | "uncompetitive" | "floor_only";
+    /**
+     * predicted = 같은 종류·용도 상품군(시세 밴드) 중앙값이 price 다.
+     * unknown   = 판매가 미상 — price 는 최소마진가를 **임시로 적은 값**이지 판매가 근거가 아니다(판정 = 판단 보류).
+     */
+    saleBasis: "predicted" | "unknown";
     margin: number;
     marginRate: number;
   } | null;
@@ -261,6 +266,11 @@ export interface ProductCandidate {
     breakEven: number;
     effectiveFeeRate: number;
   } | null;
+  /**
+   * 판매가 근거와 판정 — lib/margin.ts judgeSale(국내·해외 공통 단일 규칙).
+   * 🔴 원가가 상세로 확인되지 않은 목록 단계는 판단 보류다(목록가는 원가가 아니다).
+   */
+  saleDecision: SaleDecision;
   score: number;
   /** 마진을 모르면 등급도 없다 — null 은 "나쁨"이 아니라 "모름"이다. */
   grade: Grade | null;
@@ -630,12 +640,14 @@ export const PRICE_SPREAD = 0.05;
  *    노브랜드 상품은 "그 상품"이 아니라 "그 자리"에서 팔리므로, 남들이 파는 값에
  *    맞춰 거는 것이 맞고 굳이 깎을 이유가 없다. 깎을지는 사람이 폭 안에서 정한다.
  *
- * 최소 마진 하한(floor)은 폭보다 우선한다 — 그 아래로 팔면 적자이기 때문이다.
+ * 최소마진가(floor)는 판매가를 끌어올리지 않는다(2026-09-24) — 예측가가 그보다 낮으면 판정이 비추천이다(lib/margin.ts judgeSale).
+ * 폭의 하단(low)만 floor 까지 올린다(중앙값을 넘지 않게).
  */
 export function suggestedPrice(
   cost: number,
   shipFee: number,
   shipBearer: string,
+  /** 같은 종류·용도 상품군(시세 밴드) 표본. 🔴 키워드 전체 표본을 넣지 않는다 — 다른 물건의 평균은 판매가 예측이 아니다 */
   market: MarketRow[],
   minMarginRate: number,
   spread: number = PRICE_SPREAD,
@@ -644,64 +656,50 @@ export function suggestedPrice(
    * 🔴 이 아래로 등록하면 공급사 규정 위반이다 — 시세가 아니라 **하한**으로만 쓴다(판매가로 쓰지 않는 이유는 파일 머리 주석).
    */
   resaleMinimum: number | null = null,
-): { price: number; low: number; high: number; floor: number; basis: string; withinMarket: boolean } | null {
+): { price: number; low: number; high: number; floor: number; basis: string; withinMarket: boolean; saleBasis: "predicted" | "unknown" } | null {
   if (cost <= 0) return null;
-  // 최소 마진을 만족하는 하한: sell·(1−수수료) − 원가 ≥ sell·최소마진
-  const borne = shipBearer === "C" ? 0 : shipFee;
-  const feeRate = calcMargin({
-    sellPrice: 10_000,
-    costPrice: 0,
-    shippingFee: 0,
-    shippingBearer: "C",
-    categoryFeeRate: DEFAULT_CATEGORY_FEE,
-  }).effectiveFeeRate;
   const round = (n: number) => Math.ceil(n / 100) * 100;
-  const marginFloor = round((cost + borne) / Math.max(1 - feeRate - minMarginRate, 0.05));
-  // 하한 = max(최소마진 하한, 공급사 최소 재판매가). 어느 쪽이 묶었는지 근거 문장에 남긴다.
-  const resaleFloor = resaleMinimum != null && resaleMinimum > 0 ? round(resaleMinimum) : null;
+  // 최소마진가 = lib/margin.ts minMarginPrice(판정 문턱 단일 산식). 못 맞추는 수수료 구조면 옛 분모 하한(0.05)으로 둔다.
+  // 🔴 하한을 100원으로 올리지 않는다 — judgeSale 과 같은 문턱이어야 "비추천" 문구와 판정이 같은 숫자를 말한다.
+  const borne = shipBearer === "P" ? shipFee : 0;
+  const marginFloor = minMarginPrice(cost, shipFee, shipBearer, minMarginRate) ?? round((cost + borne) / 0.05);
+  // 하한 = max(최소마진가, 공급사 최소 재판매가). 어느 쪽이 묶었는지 근거 문장에 남긴다.
+  const resaleFloor = resaleMinimum != null && resaleMinimum > 0 ? resaleMinimum : null;
   const resaleBinds = resaleFloor != null && resaleFloor > marginFloor;
   const floor = resaleBinds ? resaleFloor : marginFloor;
-  const resaleNote = resaleBinds ? `공급사 최소 재판매가 ${resaleMinimum!.toLocaleString()}원` : null;
+  const floorWord = resaleBinds
+    ? `공급사 최소 재판매가 ${resaleMinimum!.toLocaleString()}원`
+    : `최소마진가 ${floor.toLocaleString()}원(최소마진 ${(minMarginRate * 100).toFixed(0)}%)`;
 
-  if (market.length < 4) {
+  // 🔴 판매가 미상 — 같은 종류 상품군이 없다. 최소마진가를 **임시로** 적되 판매가 근거가 아님을 밝힌다(판정 = 판단 보류).
+  if (market.length < MIN_BAND_SAMPLES) {
     return {
       price: floor,
       low: floor,
       high: round(floor * (1 + spread * 2)),
       floor,
-      basis: `${resaleNote ?? `최소 마진 ${(minMarginRate * 100).toFixed(0)}%`} 하한 — 비교할 시장 표본이 없어 시세를 못 봤습니다`,
+      basis: `판매가 미상 — 같은 종류 상품군 시세가 없어 ${floorWord}을 임시로 적었습니다(판매가 근거 아님 · 판단 보류)`,
       withinMarket: false,
+      saleBasis: "unknown",
     };
   }
 
+  // 🔴 판매가 예측 = 같은 종류·용도 상품군의 **중앙값**(대표님 2026-09-24). 최소마진가로 끌어올리지 않는다 —
+  //    예측가가 최소마진가보다 낮으면 판매가는 그대로 두고 판정이 "비추천"이 된다(lib/margin.ts judgeSale).
   const sorted = [...market].map((m) => m.price).sort((a, b) => a - b);
   const center = median(sorted);
-  const low = round(center * (1 - spread));
   const high = round(center * (1 + spread));
-
-  // 하한이 폭보다 높으면 가격 경쟁이 안 된다 — 숨기지 않고 그렇게 말한다.
-  if (floor > high) {
-    return {
-      price: floor,
-      low: floor,
-      high: round(floor * (1 + spread)),
-      floor,
-      basis: resaleNote
-        ? `${resaleNote}이 시장 중앙값 ${center.toLocaleString()}원보다 높습니다 — 공급사 규정상 그 아래로 못 올려 가격 경쟁이 어렵습니다`
-        : `최소 마진 하한 ${floor.toLocaleString()}원이 시장 중앙값 ${center.toLocaleString()}원보다 높습니다 — 이 매입가로는 가격 경쟁이 어렵습니다`,
-      withinMarket: false,
-    };
-  }
-
+  const low = Math.min(center, Math.max(round(center * (1 - spread)), floor));
   return {
-    price: Math.max(center, floor),
-    low: Math.max(low, floor),
+    price: center,
+    low,
     high,
     floor,
     basis:
-      `비슷한 상품 ${market.length}건이 ${sorted[0].toLocaleString()}~${sorted[sorted.length - 1].toLocaleString()}원에 팔립니다 — 중앙값 ${center.toLocaleString()}원 자리에 겁니다` +
-      (resaleNote ? ` · ${resaleNote} 아래로는 걸지 않습니다` : ""),
-    withinMarket: center <= sorted[sorted.length - 1],
+      `판매가 예측 — 같은 종류 상품 ${market.length}건(${sorted[0].toLocaleString()}~${sorted[sorted.length - 1].toLocaleString()}원) 중앙값 ${center.toLocaleString()}원` +
+      (floor > center ? ` · ${floorWord}보다 낮아 비추천` : ""),
+    withinMarket: floor <= high,
+    saleBasis: "predicted",
   };
 }
 
@@ -941,9 +939,10 @@ function buildCandidate(
   //    추천가의 중앙값이 다른 표본에서 나오면 화면의 두 숫자가 서로를 부정한다.
   const bandPrices: MarketRow[] =
     ctx.band?.prices?.map((price) => ({ name: "밴드 표본", price, source: "band", link: null })) ?? bandRows;
-  const pricingRows = bandPrices.length >= MIN_BAND_SAMPLES ? bandPrices : market;
-  const pricingSource: "band" | "keyword" | "none" =
-    bandPrices.length >= MIN_BAND_SAMPLES ? "band" : market.length >= 4 ? "keyword" : "none";
+  // 🔴 판매가 예측은 **같은 종류·용도 상품군(밴드)**에서만 낸다(대표님 2026-09-24: "관련 모델·브랜드·사용목적이 똑같은
+  //    제품들의 평균가라면 판매가격 예측"). 키워드 전체 표본은 다른 물건이 섞여 예측이 아니다 — 없으면 판매가 미상.
+  const pricingRows = bandPrices.length >= MIN_BAND_SAMPLES ? bandPrices : [];
+  const pricingSource: "band" | "keyword" | "none" = bandPrices.length >= MIN_BAND_SAMPLES ? "band" : "none";
   // 🔴 신규등록 하한 = max(최소마진 하한, 공급사 최소 재판매가). 그 하한으로 아래 viability 를 다시 판다.
   const hint = paired
     ? null
@@ -1028,6 +1027,27 @@ function buildCandidate(
     minMarginRate,
   });
 
+  // 판매가·판정 단일 규칙. 원가는 상세로 확인한 값만(supplyFacts 가 있는 상세 경로) — 목록가는 원가 미확인이다.
+  // 공급사 최소 재판매가도 같은 규칙 안에서 본다 — 판매가(동일상품·예측)가 그보다 낮으면 비추천(lib/margin.ts judgeSale).
+  const saleDecision: SaleDecision = judgeSale({
+    cost: ctx.supplyFacts ? price : null,
+    costNote: "원가 미확인 — 도매꾹 목록가뿐입니다(상세 미확인)",
+    shippingFee: shipFee,
+    shippingBearer: shipBearer,
+    minMarginRate,
+    same: paired ? { price: sellPrice, label: `${paired.row.source} ${paired.row.name} ${sellPrice.toLocaleString("ko-KR")}원` } : null,
+    predicted:
+      hint?.saleBasis === "predicted"
+        ? {
+            price: hint.price,
+            sampleN: pricingEvidence.sampleN,
+            samples: (ctx.band?.samples ?? []).slice(0, 3).map((x) => ({ title: x.title, price: x.price })),
+            label: `같은 종류 상품 ${pricingEvidence.sampleN}건 중앙값 ${hint.price.toLocaleString("ko-KR")}원`,
+          }
+        : null,
+    resaleMinimum: ctx.supplyFacts?.resaleMinimum ?? null,
+  });
+
   return {
     id: `${origin}:${raw.no}`,
     title: raw.title,
@@ -1086,10 +1106,12 @@ function buildCandidate(
               high: pricingEvidence.high,
             },
             viability: pricingViability,
+            saleBasis: hint.saleBasis,
             margin: hintMargin.margin,
             marginRate: hintMargin.marginRate,
           }
         : null,
+    saleDecision,
     overseas: ctx.overseas.map((o) => ({
       ...o,
       rating: o.rating ?? null,
@@ -1193,6 +1215,9 @@ export interface ProductDetailDeps extends ResolveProductsDeps {
       priceDome: number;
       priceSupplyTiers: { qty: number; price: number }[];
       priceDomeTiers: { qty: number; price: number }[];
+      /** 구매 단위 — lib/domeggook.ts SupplyDetail 과 같다(1 이 아니거나 null(미상)이면 원가 미확인) */
+      supplyUnit: number | null;
+      domeUnit: number | null;
       shippingFee: number;
       shippingBearer: string;
     }>
@@ -1237,7 +1262,10 @@ export async function resolveProductDetail(
   const detail = await deps.supplyDetail(input.no, input.origin);
   if (!detail.ok) return { ok: false, reason: detail.reason };
   const d = detail.data;
-  const price = input.origin === "supply" ? d.priceSupply : d.priceDome;
+  // 🔴 원가 단일 기준 — lib/margin.ts purchaseCost(해당 시장 · 최소 주문 수량의 상세 공급가). 목록·SKU 상세·초안·등록 준비가 같은 함수다.
+  const bought = purchaseCost(d, input.origin);
+  if (!bought.ok) return { ok: false, reason: bought.reason };
+  const price = bought.cost;
   const tiers = input.origin === "supply" ? d.priceSupplyTiers : d.priceDomeTiers;
 
   // 🔴 해외(Exa)는 여기서 기다리지 않는다 — 실측(2026-09-02) 57.6초로 상세 전체를 붙잡는다.

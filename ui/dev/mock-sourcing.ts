@@ -5,6 +5,7 @@ import type {
   KeywordDetailRes,
   LookupRes,
   MatchRes,
+  SearchCategory,
   SearchRes,
   SkuRow,
   SkusRes,
@@ -253,7 +254,10 @@ export function handleSourcing(method: string, url: URL, body: string, jar: Map<
     if (q.includes("실패")) return { status: 502, body: { ok: false, reason: "네이버 검색광고 429 — 요청 한도를 넘었습니다" } };
     const r: KeywordRow = { keyword: q, top: "생활용품", mid: "수납/정리", categorySource: "쿠팡 판정", monthlyQc: 12400, bid3: 410, supplyCount: 16, coverage: 0.66, score: 57, grade: "C", lane: "확인 대기", excludedKind: null, reason: "직접 검색 — 채점 스냅샷 밖이라 확인이 필요합니다", watch: null };
     searched.set(q, r);
-    const res: SearchRes = ok({ query: q, candidate: candidate(r), stored: true, storedReason: null, logReason: null });
+    const category: SearchCategory = q.includes("미분류")
+      ? { status: "failed", categoryId: null, path: null, top: null, mid: null, reason: "쿠팡 응답 FAILURE — 추천 결과 없음", predictedAt: now(), retryAfter: null, cached: false }
+      : { status: "ok", categoryId: "63927", path: "생활용품 > 수납/정리 > 정리함", top: "생활용품", mid: "수납/정리", reason: null, predictedAt: now(), retryAfter: null, cached: false };
+    const res: SearchRes = ok({ query: q, candidate: candidate(r), category, row: r, stored: true, storedReason: null, logReason: null });
     return { status: 200, body: res };
   }
   const m = /^\/api\/v2\/sourcing\/keywords\/([^/]+)(\/(watch|skus|lookup|match))?$/.exec(p);

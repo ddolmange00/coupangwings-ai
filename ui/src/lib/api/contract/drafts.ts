@@ -14,6 +14,7 @@
  * 원본 타입: lib/productDraft.ts(ProductDraft·DraftEvidence) · lib/detailPage.ts(ProductSpec) — 바뀌면 여기와 app/api/v2/_lib/drafts.ts 를 같이 고친다.
  */
 import type { Res } from "./common";
+import type { SaleBasisKind, SaleJudgement } from "./skus";
 
 /** lib/productDraft.ts DraftStatus — 화면 말: 검수 전 · 사람이 볼 차례 · 승인됨 · 등록됨 · 접음 */
 export type DraftStatus = "draft" | "ai_reviewed" | "approved" | "listed" | "dropped";
@@ -104,6 +105,29 @@ export interface DraftEvidence {
   quality: { rating: number | null; reviewCount: number | null } | null;
   marketQuality: { rating: number | null; reviewCount: number | null } | null;
   collectedAt: string;
+  /** 원가 분해(2026-09-24 이후 초안) — unit = 도매꾹 상세 공급가(최소 주문 수량) · shipBorne = 셀러 부담 배송비 */
+  cost?: { unit: number; shipBorne: number; shipFee: number; shipBearer: string };
+  /** 초안을 만들 때의 판정(2026-09-24 이후 초안) */
+  judgement?: { basis: SaleBasisKind; judgement: SaleJudgement; reason: string; minMarginPrice: number | null };
+}
+
+/**
+ * 초안의 원가·판매가·판정 — 서버가 초안 값(supplyCost·price.mid·priceBasis)으로 lib/margin.ts judgeSale 을 다시 돌린 결과.
+ * SKU 목록·SKU 상세·등록 준비와 같은 함수라 숫자와 판정이 같다. 옛 초안(원가 분해 없음)은 costUnit null.
+ */
+export interface DraftSaleView {
+  /** 원가(도매 제시가) — 옛 초안이면 null(실질원가 supplyCost 만 안다) */
+  costUnit: number | null;
+  /** 셀러 부담 배송비 — 옛 초안이면 null */
+  shipBorne: number | null;
+  /** 실질원가 = 원가 + 셀러 부담 배송비(= supplyCost) */
+  realCost: number;
+  basis: SaleBasisKind;
+  basisLabel: string;
+  price: number;
+  minMarginPrice: number | null;
+  judgement: SaleJudgement;
+  reason: string;
 }
 
 export interface DraftSectionView {
@@ -147,6 +171,7 @@ export interface DraftDetail {
   sections: DraftSectionView[];
   /** 검색태그(seo 조각) — 상세페이지 본문에는 싣지 않는다 */
   searchTags: string[];
+  sale: DraftSaleView;
 }
 
 /** 편집 칸의 지금 값 — 사진은 고를 수 있는 전체(pool)와 지금 고른 것 */
@@ -256,7 +281,9 @@ export interface RegisterPrepare {
   predictedCategory: { id: string; name: string } | null;
   categoryPredictionError: string | null;
   source: {
+    /** 원가(lib/margin.ts purchaseCost). 원가 미확인이면 0 + costNote */
     costPrice: number;
+    costNote: string | null;
     shippingFee: number;
     shippingBearer: string;
     inventory: number;
@@ -277,6 +304,12 @@ export interface RegisterPrepare {
   margin: { margin: number; marginRate: number; grade: string; breakEvenPrice: number } | null;
   /** 초안 권장가 */
   sellPrice: number;
+  /**
+   * 초안 판매가의 근거·판정(lib/margin.ts judgeSale — 등록 준비 시점의 도매꾹 원가로 다시 판정). 비추천·보류는 막지 않고 경고로 보인다.
+   * 🔴 판정은 초안 권장가(sellPrice) 기준 — 화면이 판매가를 고치면 minMarginPrice·resaleMinimum 으로 입력가를 다시 본다(format.ts saleJudgeView).
+   * resaleMinimum = 공급사 최소 재판매가(미설정이면 null). 이보다 낮은 판매가는 등록(create)이 400 으로 거절한다.
+   */
+  sale: { basis: SaleBasisKind; basisLabel: string; minMarginPrice: number | null; resaleMinimum: number | null; judgement: SaleJudgement; reason: string };
   /** 서버가 본 등록 불가 사유(재고·이미지 사용권·모델명·카테고리·초안 부족 …) */
   blockers: string[];
 }

@@ -2,8 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { KeywordRow, KeywordsRes, TreeMarket } from "../src/lib/api/contract/keywords.ts";
 import type { JobState } from "../src/lib/api/contract/status.ts";
-import { countLine, enabledMarkets, numChipLabel, ratioText, recommendLine, scopeTitle, toggleNum, toggleVerdict } from "../src/lib/sourcing/filters.ts";
-import { excludedParts, linePoints, periodLabel, trendView, vsMinText } from "../src/lib/sourcing/format.ts";
+import { countLine, enabledMarkets, foldAfter, numChipLabel, ratioText, recommendLine, scopeTitle, toggleNum, toggleVerdict, topExpanded, topToggle } from "../src/lib/sourcing/filters.ts";
+import { costWarning, excludedParts, linePoints, periodLabel, saleJudgeView, searchCategoryView, skuSpaPath, trendView, vsMinText } from "../src/lib/sourcing/format.ts";
+import type { SearchCategory } from "../src/lib/api/contract/keywordDetail.ts";
 import { keywordJobs, runningKinds, settleJobs } from "../src/lib/sourcing/jobs.ts";
 import { DEFAULT_QUERY, apiParams, clearFilters, filtersActive, groupRows, parseExplore, toSearchParams, withScope } from "../src/lib/sourcing/query.ts";
 
@@ -106,4 +107,87 @@ test("긴 작업 — 이 키워드 것만 고르고, 끝나거나 사라지면 �
   assert.deepEqual(settleJobs([], [{ id: "x", seen: true }]).finished, [{ id: "x", job: null }]);
   const done = settleJobs([j({ running: false, lastError: "시간 초과" })], [{ id: "j1", seen: true }]);
   assert.equal(done.finished[0]?.job?.lastError, "시간 초과");
+});
+
+test("범위 목록 상위 — 펼쳐진 상위를 다시 누르면 접히고, 접힌 지금 상위를 누르면 이동 없이 편다", () => {
+  const atTop = withScope(DEFAULT_QUERY, "cat", { top: "생활용품" });
+  assert.equal(topExpanded(atTop, "생활용품", null), true);
+  // 펼쳐진 지금 상위 → 접기(이동 없음)
+  const folded = topToggle(atTop, "생활용품", null);
+  assert.deepEqual(folded, { go: null, fold: { top: "생활용품", armed: true } });
+  assert.equal(topExpanded(atTop, "생활용품", folded.fold), false);
+  // 접힌 지금 상위 → 이동 없이 다시 펴기
+  assert.deepEqual(topToggle(atTop, "생활용품", { top: "생활용품", armed: true }), { go: null, fold: null });
+  // 중위를 보던 중 상위를 누르면 접으면서 상위로 올라간다(숨긴 중위가 선택된 채 남지 않게)
+  const atMid = withScope(DEFAULT_QUERY, "cat", { top: "생활용품", mid: "침구" });
+  const up = topToggle(atMid, "생활용품", null);
+  assert.deepEqual(up.fold, { top: "생활용품", armed: false });
+  assert.equal(up.go?.top, "생활용품");
+  assert.equal(up.go?.mid, null);
+  // 이동 중(주소가 아직 중위) 접힘은 유지, 상위 주소에 닿으면 armed
+  assert.equal(foldAfter(atMid, up.fold), up.fold);
+  const landed = foldAfter(atTop, up.fold);
+  assert.deepEqual(landed, { top: "생활용품", armed: true });
+  assert.equal(topExpanded(atTop, "생활용품", landed), false);
+  // 뒤로가기로 top=X&mid=Y 에 돌아오면 접힘을 풀고 편다(선택된 중위가 숨지 않게)
+  assert.equal(topExpanded(atMid, "생활용품", landed), true);
+  assert.equal(foldAfter(atMid, landed), null);
+  // 다른 상위 → 그 상위로 가서 편다
+  const other = topToggle(atTop, "가구/인테리어", { top: "생활용품", armed: true });
+  assert.equal(other.fold, null);
+  assert.equal(other.go?.top, "가구/인테리어");
+  assert.equal(foldAfter(withScope(DEFAULT_QUERY, "cat", { top: "가구/인테리어" }), landed), null);
+  assert.equal(topExpanded(DEFAULT_QUERY, "생활용품", null), false, "추천 범위에서는 어느 상위도 펼치지 않는다");
+});
+
+test("검색 팝업 카테고리 — 확정은 쿠팡 경로, 실패는 사유를 그대로(빈칸 금지)", () => {
+  const base: SearchCategory = { status: "ok", categoryId: "63927", path: "패션의류잡화 > 여성패션 > 여성의류 > 원피스", top: "패션의류잡화", mid: "여성패션", reason: null, predictedAt: "2026-09-24T01:00:00.000Z", retryAfter: null, cached: false };
+  assert.deepEqual(searchCategoryView(base), { ok: true, text: "패션의류잡화 › 여성패션 › 여성의류 › 원피스", note: "쿠팡 판정 · 방금 추천" });
+  assert.match(searchCategoryView({ ...base, cached: true }).note, /저장분\(2026-09-24\)/);
+  const failed = searchCategoryView({ ...base, status: "failed", path: null, top: null, mid: null, reason: "HTTP 500 — 일시 장애" });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.text, "쿠팡 카테고리 추천 실패 — HTTP 500 — 일시 장애");
+  assert.equal(failed.note, "다음 검색·수집 때 다시 묻습니다");
+  const definite = searchCategoryView({ ...base, status: "failed", path: "주방용품", top: null, mid: null, reason: "예측 카테고리가 1단계(주방용품)뿐이라 상위·중위를 정할 수 없음", retryAfter: "2026-10-24T01:00:00.000Z", cached: true });
+  assert.match(definite.text, /1단계\(주방용품\)뿐/);
+  assert.match(definite.note, /2026-10-24 이후 다시 묻습니다\(저장분\)/);
+  // ok 로 적혔는데 경로가 비면 숨기지 않고 실패로 알린다
+  assert.equal(searchCategoryView({ ...base, path: null }).ok, false);
+});
+
+test("SKU 후보 행 → 해외도 새 SKU 상세(키워드 문맥 포함)", () => {
+  assert.equal(skuSpaPath({ origin: "1688", no: "A 1" }, "원피스"), "/sourcing/sku/1688/A%201?keyword=%EC%9B%90%ED%94%BC%EC%8A%A4");
+  assert.equal(skuSpaPath({ origin: "dome", no: "123" }, null), "/sourcing/sku/dome/123");
+});
+
+test("판매 판정 표시 — 법무 차단이 판매 판정보다 앞서고, 원가 미확인은 숨기지 않는다", () => {
+  const rec = { judgement: "추천" as const, reason: "동일상품가 11,500원 ≥ 최소마진가 7,440원(최소마진 10%)" };
+  assert.deepEqual(saleJudgeView(rec), { badge: "추천", text: rec.reason, tone: "ok", repriced: false });
+  assert.equal(saleJudgeView({ judgement: "비추천", reason: "r" }).tone, "bad");
+  assert.equal(saleJudgeView({ judgement: "판단 보류", reason: "r" }).tone, "warn");
+  // 법무 차단 + 추천 → 배지를 내리고 참고 줄로만(탈락 배지 옆에 추천이 나란히 서지 않게)
+  const blocked = saleJudgeView(rec, true);
+  assert.equal(blocked.badge, null);
+  assert.equal(blocked.tone, "muted");
+  assert.match(blocked.text, /^법무 차단이 먼저입니다 — 판매 판정\(참고\) 추천: 동일상품가/);
+  assert.equal(costWarning(true), null);
+  assert.equal(costWarning(false), "원가 확인 안 됨 — 마진 계산 불가");
+});
+
+test("등록 판매가 재판정 — 서버 판정은 초안 권장가 기준, 입력가가 문턱 아래면 입력가로 비추천", () => {
+  const judge = { judgement: "추천" as const, reason: "동일상품가 12,000원 ≥ 최소마진가 9,000원", minMarginPrice: 9000, resaleMinimum: 10000 };
+  // 문턱 위면 서버 판정 그대로(입력가를 올려도 시장 근거는 그대로다)
+  assert.deepEqual(saleJudgeView(judge, false, 12000), { badge: "추천", text: judge.reason, tone: "ok", repriced: false });
+  // 최소 재판매가 미만 — 서버가 거절하므로 마진보다 먼저
+  const resale = saleJudgeView(judge, false, 8500);
+  assert.equal(resale.badge, "비추천");
+  assert.equal(resale.repriced, true);
+  assert.match(resale.text, /^입력 판매가 8,500원 < 공급사 최소 재판매가 10,000원 — .*400/);
+  // 최소마진가 미만(재판매가 미설정)
+  const low = saleJudgeView({ ...judge, resaleMinimum: null }, false, 8500);
+  assert.deepEqual(low, { badge: "비추천", text: "입력 판매가 8,500원 < 최소마진가 9,000원 — 최소마진 미달", tone: "bad", repriced: true });
+  // 원가 미확인(문턱 없음)이면 서버 판정(판단 보류) 그대로
+  assert.equal(saleJudgeView({ judgement: "판단 보류", reason: "원가 미확인", minMarginPrice: null, resaleMinimum: null }, false, 100).badge, "판단 보류");
+  // 법무 차단이 여전히 먼저
+  assert.equal(saleJudgeView(judge, true, 8500).tone, "muted");
 });

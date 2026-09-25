@@ -27,6 +27,8 @@
   import RegisterPanel from "$lib/review/RegisterPanel.svelte";
   import Icon from "$lib/ui/Icon.svelte";
   import { onEscape } from "$lib/ui/keys";
+  import VerdictBadge from "$lib/ui/VerdictBadge.svelte";
+  import { saleJudgeView } from "$lib/sourcing/format";
   import type { PageProps } from "./$types";
 
   /**
@@ -46,6 +48,10 @@
   const draftHref = (id: string) => `${resolve("/review")}/${encodeURIComponent(id)}`;
   const reviewable = $derived(d !== null && (d.status === "ai_reviewed" || d.status === "draft"));
   const editable = $derived(d !== null && d.status !== "listed" && d.status !== "dropped");
+  // 판정(서버 lib/margin.ts judgeSale — SKU 목록·상세·등록 준비와 같은 함수). 비추천·보류는 막지 않고 보인다
+  const sale = $derived(d ? saleJudgeView(d.sale) : null);
+  // 판매가 미상(근거 pool·floor) 초안의 가격·마진율은 최소마진가 임시값 — 제목 줄에 판매가·마진으로 내세우지 않는다(판정 줄과 모순 방지)
+  const saleUnknown = $derived(d?.sale.basis === "unknown");
 
   // ───── 편집 ─────
   let base = $state<EditForm>({ summary: "", highlights: "", spec: {}, hero: null, images: [] });
@@ -222,10 +228,20 @@
         <header class="head">
           <p class="meta"><span class="st st-{d.status}">{statusLabel(d.status)}</span> {d.keyword} · {d.supplySource} {d.supplyNo} · 만든 때 {formatAsOf(d.createdAt).text}</p>
           <h2 class="title">{d.title}</h2>
-          <p class="money"><span class="lbl">마진</span><span class="key num">{pct(d.marginRate)}</span></p>
-          <p class="money-sub">매입 <b class="num">{won(d.supplyCost)}</b> → 판매 <b class="num">{won(d.price.mid)}</b>
-            <span class="range num">({won(d.price.low)}~{won(d.price.high)} · 하한 {won(d.price.floor)})</span></p>
+          {#if saleUnknown}
+            <p class="money"><span class="lbl">마진</span><span class="key">판매가 미상</span></p>
+            <p class="money-sub">매입 <b class="num">{won(d.supplyCost)}</b> → 판매가 미상 <span class="range">— 초안 가격 {won(d.price.mid)}는 판매가 근거가 아닌 임시값입니다</span></p>
+          {:else}
+            <p class="money"><span class="lbl">마진</span><span class="key num">{pct(d.marginRate)}</span></p>
+            <p class="money-sub">매입 <b class="num">{won(d.supplyCost)}</b> → 판매 <b class="num">{won(d.price.mid)}</b>
+              <span class="range num">({won(d.price.low)}~{won(d.price.high)} · 하한 {won(d.price.floor)})</span></p>
+          {/if}
           <p class="basis">가격 근거 <b>{BASIS_LABEL[d.priceBasis]}</b></p>
+          {#if sale?.badge}<p class="judge {sale.tone}"><VerdictBadge verdict={sale.badge} /><span>{sale.text}</span></p>{/if}
+          <p class="basis">
+            {d.sale.basisLabel} ·
+            {#if d.sale.costUnit !== null}원가 <span class="num">{won(d.sale.costUnit)}</span> + 셀러 부담 배송 <span class="num">{won(d.sale.shipBorne)}</span> = 실질원가 <span class="num">{won(d.sale.realCost)}</span>{:else}실질원가 <span class="num">{won(d.sale.realCost)}</span>(옛 초안 — 원가 분해 없음){/if}
+          </p>
           {#if ok.handled}<p class="handled">마지막 처리 {ok.handled.action} · <b>{ok.handled.name}</b> · {formatAsOf(ok.handled.at).text}</p>{/if}
         </header>
 
@@ -451,6 +467,22 @@
     line-height: var(--lh-section);
     font-weight: 700;
   }
+  /* 판정 줄 — 배지 + 사유(SKU 화면과 같은 판정) */
+  .judge {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-1);
+    margin: 4px 0 0;
+    color: var(--ink-2);
+    font-size: 13px;
+  }
+  .judge.bad {
+    color: var(--danger);
+  }
+  .judge.warn {
+    color: var(--warn);
+  }
   .money {
     display: flex;
     flex-wrap: wrap;
@@ -631,17 +663,6 @@
   }
   .fold[open] summary :global(svg) {
     transform: rotate(90deg);
-  }
-  .warnline {
-    display: flex;
-    gap: var(--sp-icon);
-    align-items: flex-start;
-    margin: 0;
-    padding: 8px 12px;
-    border-radius: var(--radius-sm);
-    background: var(--warn-tint);
-    color: var(--warn);
-    font-size: 13px;
   }
   .f {
     display: flex;

@@ -5,13 +5,16 @@
   import { formatAsOf } from "../shell/time";
   import Button from "../ui/Button.svelte";
   import Skeleton from "../ui/Skeleton.svelte";
-  import { enabledMarkets, ratioText } from "./filters";
+  import { enabledMarkets, foldAfter, ratioText, topExpanded, topToggle, type TopFold } from "./filters";
   import { withScope, type ExploreQuery } from "./query";
+  import { slide } from "svelte/transition";
+  import { DUR, easeOut, ms } from "../ui/motion";
 
   /**
    * S2 좌측 범위 목록 — 오늘 추천 · ★ 확정 · 켜진 큐레이션 시장의 상위 › 중위(A-3 1단계).
    * 켜진 범위 = E-1 "위치"(accent-tint 면 + 700). 항목은 링크라 뒤로가기로 돌아온다(S2 완료 조건 ②).
    * 트리를 못 읽어도 여기에만 사유를 쓰고, 추천·★·검색은 그대로 동작한다(S2 빈 상태).
+   * 펼쳐진 상위를 다시 누르면 접힌다(filters.ts topToggle) — 접힘은 화면 안 상태라 다른 상위로 가면 풀린다.
    */
   let {
     tree,
@@ -28,6 +31,21 @@
   const markets = $derived(tree?.ok ? enabledMarkets(tree.markets) : null);
   const isTop = (top: string) => query.scope === "cat" && query.top === top && query.mid === null;
   const isMid = (top: string, mid: string) => query.scope === "cat" && query.top === top && query.mid === mid;
+
+  /** 사람이 접은 지금 상위. 주소가 다른 상위로 바뀌거나, 접은 뒤 주소에 다시 중위가 오면(뒤로가기) 푼다(filters.ts foldAfter) */
+  let fold = $state<TopFold | null>(null);
+  $effect(() => {
+    const next = foldAfter(query, fold);
+    if (next !== fold) fold = next;
+  });
+
+  function clickTop(event: MouseEvent, top: string) {
+    // 새 탭·새 창으로 여는 누름은 링크에 맡긴다
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const next = topToggle(query, top, fold);
+    fold = next.fold;
+    if (next.go === null) event.preventDefault();
+  }
 </script>
 
 <nav class="scope" aria-label="범위">
@@ -57,20 +75,22 @@
       {/if}
       <ul>
         {#each m.tops as t (t.name)}
-          {@const open = query.scope === "cat" && query.top === t.name}
+          {@const open = topExpanded(query, t.name, fold)}
           <li>
             <a
               class="item"
               class:on={isTop(t.name)}
-              class:within={open && !isTop(t.name)}
+              class:within={query.scope === "cat" && query.top === t.name && !isTop(t.name)}
               aria-current={isTop(t.name) ? "page" : undefined}
+              aria-expanded={t.mids.length > 0 ? open : undefined}
               href={hrefFor(withScope(query, "cat", { top: t.name }))}
+              onclick={(event) => clickTop(event, t.name)}
             >
               <span class="name">{t.name}</span>
               <span class="n num" title="통과 / 전체 키워드">{ratioText(t.passed, t.keywords)}</span>
             </a>
             {#if open && t.mids.length > 0}
-              <ul class="mids">
+              <ul class="mids" transition:slide={{ duration: ms(DUR), easing: easeOut }}>
                 {#each t.mids as mid (mid.name)}
                   <li>
                     <a
@@ -137,7 +157,7 @@
     color: var(--ink);
     font-size: var(--fs-table);
     text-decoration: none;
-    transition: background-color var(--dur-fast) var(--ease-out-quart);
+    transition: background-color var(--dur-hover) var(--ease-out-quart);
   }
   .item.mid {
     min-height: 32px;

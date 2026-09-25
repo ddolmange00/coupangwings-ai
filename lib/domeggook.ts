@@ -43,6 +43,13 @@ export interface SupplyDetail {
   inventory: number;
   /** 사입(도매꾹) 최소 주문 수량 — 초기 자본을 결정한다 */
   domeMoq: number;
+  /**
+   * 구매 단위(qty.supplyUnit · qty.domeUnit). 실측(2026-09-24, 20건): 전부 1.
+   * 1 이 아니면 "개당가 × 단위" 인지 공식 문서로 확인하지 못했다 — lib/margin.ts purchaseCost 가 원가 미확인으로 돌린다.
+   * null = 필드가 없거나 0·형식 오류(parseUnit) — 1 로 메우지 않는다(원가 미확인 — 구매 단위 미상).
+   */
+  supplyUnit: number | null;
+  domeUnit: number | null;
   country: string;
   manufacturer: string;
   /** 대부분 '상세페이지 참조' 같은 placeholder — GTIN 자동화의 한계 */
@@ -70,6 +77,17 @@ function num(v: unknown): number {
   const token = /-?[\d,]+/.exec(String(v ?? ""))?.[0] ?? "";
   const n = parseInt(token.replace(/,/g, ""), 10);
   return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * 구매 단위(qty.supplyUnit · qty.domeUnit) — 양의 정수(숫자 또는 숫자만 든 문자열)만 받는다.
+ * 🔴 없음·0·형식 오류는 null 이다. `num() || 1` 로 메우면 모르는 단위가 "1개"라는 주장이 되어 원가가 확정돼 버린다.
+ */
+export function parseUnit(v: unknown): number | null {
+  const s = typeof v === "number" ? String(v) : typeof v === "string" ? v.trim() : "";
+  if (!/^\d+$/.test(s)) return null;
+  const n = Number(s);
+  return n > 0 ? n : null;
 }
 
 /** 수량별 계단가 한 구간 */
@@ -340,6 +358,8 @@ export async function supplyDetail(
       returnShippingFee: num(ret.deliAmt),
       inventory: num(qty.inventory),
       domeMoq: num(qty.domeMoq) || 1,
+      supplyUnit: parseUnit(qty.supplyUnit),
+      domeUnit: parseUnit(qty.domeUnit),
       country: String(detail.country ?? ""),
       countryRaw: String(detail.country ?? ""),
       countryName: parseCountry(String(detail.country ?? "")),

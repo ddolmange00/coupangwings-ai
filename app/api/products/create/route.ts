@@ -7,6 +7,8 @@ import { WORKER_COOKIE, workerNameFromCookie } from "@/lib/worker";
 import { cookies } from "next/headers";
 import { writeCost } from "@/lib/costs";
 import { env } from "@/lib/env";
+import { purchaseCost } from "@/lib/margin";
+import { isBlocked, judge as legalJudge } from "@/lib/legalGate";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -106,6 +108,8 @@ export async function POST(req: Request) {
     spec: ProductSpec;
     summary: string | null;
     overriddenSpec: string[];
+    /** 초안의 발견 키워드 — 법무 판정 입력(draftOne 과 같은 입력) */
+    keyword: string;
   } | null = null;
   const vendorId = e.COUPANG_VENDOR_ID;
   const vendorUserId = e.COUPANG_VENDOR_USER_ID;
@@ -172,6 +176,7 @@ export async function POST(req: Request) {
         spec: r.spec,
         summary: r.summary,
         overriddenSpec: r.overriddenSpec,
+        keyword: draft.keyword,
       };
     } finally {
       database.close();
@@ -199,8 +204,10 @@ export async function POST(req: Request) {
   if (!detail.ok) return Response.json({ error: detail.reason }, { status: 502 });
   const title = detail.data.title;
   const shippingFee = detail.data.shippingFee;
-  // 매입가는 시장 구분을 따른다 — 위탁=priceSupply, 사입=priceDome (원가 장부·감시 기준가에 쓴다)
-  const costPrice = market === "dome" ? detail.data.priceDome : detail.data.priceSupply;
+  // 원가 = lib/margin.ts purchaseCost(해당 시장·최소 주문 수량의 상세 공급가) — 초안·SKU 화면·등록 준비와 같은 함수.
+  //    원가 장부·감시 기준가에만 쓴다(쿠팡으로 보내는 본문에는 안 들어간다). 못 정하면 null — 장부에 틀린 원가를 쓰지 않고 사유를 남긴다.
+  const bought = purchaseCost(detail.data, market);
+  const costPrice = bought.ok ? bought.cost : null;
 
   // 🔴 품절 상품은 등록하지 않는다. 재고 0 을 1 로 올려 구매 가능 상태로 만들면
   //    주문을 받고도 보낼 물건이 없다(위탁 1번 사망원인, 레포트 §4-1).
@@ -223,6 +230,35 @@ export async function POST(req: Request) {
       },
       { status: 400 },
     );
+  }
+
+  // 🔴 공급사 최소 재판매가 — 그 아래 판매가는 공급사 규정 위반이다. 판정(lib/margin.ts judgeSale)은 비추천으로 경고만 하고
+  //    등록 준비 기본 판매가(초안 가격)가 그 아래일 수 있다 — 화면을 우회해도 여기서 막는다(최종 방어선). 0 = 미설정.
+  const resaleMinimum = detail.data.resaleMinimum > 0 ? detail.data.resaleMinimum : null;
+  if (resaleMinimum != null && b.sellPrice < resaleMinimum) {
+    return Response.json(
+      {
+        error: `판매가 ${b.sellPrice.toLocaleString("ko-KR")}원이 공급사 최소 재판매가 ${resaleMinimum.toLocaleString("ko-KR")}원보다 낮습니다 — 그 값으로는 공급사 규정 위반이라 등록하지 않습니다. 판매가를 ${resaleMinimum.toLocaleString("ko-KR")}원 이상으로 정하십시오.`,
+        field: "sellPrice",
+      },
+      { status: 400 },
+    );
+  }
+
+  // 🔴 법무 최종 관문 — 초안 만들기(lib/sourcingRun.ts draftOne)·SKU 상세와 같은 함수·같은 입력(상품명·분류 경로·원산지·키워드).
+  //    초안 없이 오는 수동 등록·차단 전에 만든 옛 초안도 여기서 막힌다. 규칙표를 못 읽으면 판정을 못 한 것이라 막는다(fail-closed).
+  const legal = legalJudge({
+    name: title,
+    categoryPath: detail.data.categoryPath,
+    origin: detail.data.countryName,
+    keyword: fromDraft?.keyword ?? null,
+  });
+  if (legal.reason) {
+    return Response.json({ error: `법무 판정 불가 — ${legal.reason} · 판정 전에는 등록하지 않습니다`, field: "legal" }, { status: 400 });
+  }
+  if (isBlocked(legal)) {
+    const why = legal.hits.filter((h) => h.level === "BLOCK").map((h) => `${h.label}(${h.matchedOn}) — ${h.action}`).join(" / ");
+    return Response.json({ error: `법무 차단 — ${why}`, field: "legal" }, { status: 400 });
   }
 
   // 출고지 / 반품지
@@ -572,24 +608,30 @@ export async function POST(req: Request) {
         dome_no: String(b.no),
         market,
         name: title,
-        // 감시(lib/watch.ts)의 price_up 판정 기준가 — 등록 시점 원가를 함께 남긴다
-        supplyPrice: costPrice,
+        // 감시(lib/watch.ts)의 price_up 판정 기준가 — 등록 시점 원가를 함께 남긴다(원가 미확인이면 싣지 않는다 — 아래 costWarning)
+        //    기준가를 잰 원가 기준도 함께 — 감시가 같은 기준(purchaseCost)으로 현재 원가를 잰다
+        ...(costPrice != null ? { supplyPrice: costPrice, supplyPriceBasis: "purchaseCost" as const } : {}),
         shipFee: shippingFee,
       });
     } catch (e) {
       // 등록은 성공했는데 장부만 실패한 경우 — 조용히 넘기지 않는다
       listingSaved = `감시 장부 기록 실패 — ${e instanceof Error ? e.message : String(e)}`;
     }
-    try {
-      // 마진 계산에 쓴 것과 같은 원가: 도매꾹 단가 + 셀러가 부담하는 배송비만
-      // (착불이면 구매자 부담이라 0 — lib/margin.ts:68 과 같은 규칙)
-      writeCost(sellerProductId, {
-        cost: costPrice,
-        shipping: detail.data.shippingBearer === "P" ? shippingFee : 0,
-        name: title,
-      });
-    } catch (e) {
-      costSaved = `원가 장부 기록 실패 — ${e instanceof Error ? e.message : String(e)}`;
+    if (!bought.ok) {
+      // 틀린 원가(다른 시장 가격·0원)를 장부에 쓰면 가격 하한 경보·주문 실마진이 거짓이 된다 — 쓰지 않고 사유를 돌려준다
+      costSaved = `원가 장부 기록 안 함 — ${bought.reason} · 감시의 매입가 인상 경보도 기준가가 없어 돌지 않습니다`;
+    } else {
+      try {
+        // 마진 계산에 쓴 것과 같은 원가: 도매꾹 단가 + 셀러가 부담하는 배송비만
+        // (착불이면 구매자 부담이라 0 — lib/margin.ts:68 과 같은 규칙)
+        writeCost(sellerProductId, {
+          cost: bought.cost,
+          shipping: detail.data.shippingBearer === "P" ? shippingFee : 0,
+          name: title,
+        });
+      } catch (e) {
+        costSaved = `원가 장부 기록 실패 — ${e instanceof Error ? e.message : String(e)}`;
+      }
     }
   }
   const baseNote = b.requestApproval

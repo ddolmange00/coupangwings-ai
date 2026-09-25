@@ -1,10 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
-import { searchSupply, type Result as DomeResult, type SupplyItem } from "./domeggook.ts";
+import { searchSupply, supplyDetail, type Result as DomeResult, type SupplyDetail, type SupplyItem } from "./domeggook.ts";
 import { shopItems, shopItemsForProduct, type MarketResult, type ShopItem, type ShopSearchData } from "./marketSearch.ts";
 import { classifyShopChannel } from "./priceCompare.ts";
 import { classifyMarket, type MarketRow, type ProductCandidate } from "./productResolve.ts";
-import { calcMargin, DEFAULT_CATEGORY_FEE } from "./margin.ts";
-import { KEYWORD_POLICY, keywordSupplyState } from "./sourcingPolicy.ts";
+import { judgeSale, purchaseCost } from "./margin.ts";
+import { KEYWORD_POLICY, keywordSupplyState, minMarginRateFor } from "./sourcingPolicy.ts";
 const SUPPLY_THROTTLE_MS = 400;
 const MARKET_BETWEEN_REQUESTS_MS = 120;
 const MATCH_KEYWORD_LIMIT = 40;
@@ -62,6 +62,11 @@ export interface SourcingPipelineDeps {
     supply: SupplyItem,
     market: MarketRow,
   ) => Promise<"same" | "unclear" | "different">;
+  /**
+   * 도매꾹 상세 — 확정 짝·시세 밴드가 난 후보의 **원가를 확정**한다(lib/margin.ts purchaseCost).
+   * 🔴 목록 가격은 원가가 아니다. 없으면(주입 안 함) 그 행은 cost_source='list'(원가 미확인)로 남고 판정을 내지 않는다.
+   */
+  supplyDetail?: (no: string, market: "supply" | "dome") => Promise<DomeResult<SupplyDetail>>;
   delay: (milliseconds: number) => Promise<void>;
   now: () => Date;
 }
@@ -82,6 +87,7 @@ export interface SourcingPipelineOptions {
 export const defaultSourcingPipelineDeps: SourcingPipelineDeps = {
   searchSupply,
   shopItems,
+  supplyDetail,
   // 확정 짝 한 건당 다나와 상품페이지 1회(10초)가 든다 — 확정은 드물어 배치 증가가 제한적이다.
   confirmWithImage: async (supply, market) => {
     if (!market.productId) return "unclear";
@@ -616,6 +622,12 @@ export interface ProductMatchRow {
   breakeven: number | null;
   margin: number | null;
   marginRate: number | null;
+  /** domePrice 의 출처 — detail = 도매꾹 상세로 확정한 원가(purchaseCost) · list = 목록가/호출자 값(원가 미확인, 판정 안 함) */
+  costSource: "detail" | "list";
+  /** 판매가 예측 — 같은 종류·용도 상품군(시세 밴드) 중앙값·표본 수·대표 표본(JSON [{title,price}] 최대 3). 없으면 null */
+  predictedPrice: number | null;
+  predictedN: number | null;
+  predictedSamples: string | null;
 }
 
 /**
@@ -624,15 +636,41 @@ export interface ProductMatchRow {
  * 🔴 배치(collectMatchStage)와 단건 대조(/api/product-match)가 **이 함수 하나**를 공유한다.
  *    단건 경로가 저장을 안 하던 탓에 [시장가 대조 지금 실행] 결과가 새로고침에 사라졌고,
  *    키워드 상세의 비교표는 영원히 "매칭 대기"였다.
+ *
+ * 같은 날·같은 키워드·같은 상품·같은 시장 출처(UNIQUE)는 한 행이다. 겹칠 때의 규칙(생산자 한 곳에서 보장):
+ * - 목록가 행(cost_source='list')은 마진·마진율·손익분기를 싣지 않는다 — 원가 미확인 원가로 낸 마진은 없는 이익이다
+ *   (옛 단건 경로가 목록가로 낸 마진이 matched·margin>0 집계에 섞였다).
+ * - 목록가 행이 같은 날 **상세 확정 원가 행**(detail)을 만나면 원가·판정 묶음을 강등하지 않고 기존 행을 유지한다.
+ *   오후 대조가 도매꾹 한도(429)에 걸려 목록가밖에 못 얻어도 오전의 확정 원가·마진이 지워지지 않게.
+ *   시장 짝·판정·마진은 그 원가로 함께 낸 한 묶음이라 일부만 바꾸면 행 안의 숫자가 서로 어긋난다 — 묶음째 둔다.
+ * - 판매가 예측(predicted_*)은 새 값이 없으면 기존 값을 둔다 — 단건 대조는 예측을 만들지 않으므로 배치 예측을 지우지 않는다.
+ *
+ * @returns keptConfirmedCost — 목록가 행이 와서 기존 확정 원가 행을 유지했으면 true(호출자가 사용자에게 알린다)
  */
-export function persistProductMatchRow(db: DatabaseSync, row: ProductMatchRow): void {
-  db.prepare(
-    `INSERT OR REPLACE INTO product_match(
+export function persistProductMatchRow(db: DatabaseSync, row: ProductMatchRow): { keptConfirmedCost: boolean } {
+  const listCost = row.costSource === "list";
+  // 기존 확정 원가 행을 목록가 행이 덮으려는가 — SET 의 각 열이 이 조건으로 기존 값을 고른다
+  const keep = "(excluded.cost_source='list' AND product_match.cost_source='detail')";
+  const judged = [
+    "dome_price", "deli_fee", "deli_who", "cost_source",
+    "market_name", "market_price", "similarity", "verdict", "verdict_note",
+    "breakeven", "margin", "margin_rate",
+  ].map((c) => `${c}=CASE WHEN ${keep} THEN product_match.${c} ELSE excluded.${c} END`);
+  const predicted = ["predicted_price", "predicted_n", "predicted_samples"].map(
+    (c) => `${c}=CASE WHEN excluded.predicted_price IS NULL THEN product_match.${c} ELSE excluded.${c} END`,
+  );
+  const saved = db.prepare(
+    `INSERT INTO product_match(
        matched_date,keyword,dome_no,dome_market,dome_name,dome_price,deli_fee,deli_who,
        market_source,market_name,market_price,similarity,verdict,verdict_note,
-       breakeven,margin,margin_rate
-     ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-  ).run(
+       breakeven,margin,margin_rate,cost_source,predicted_price,predicted_n,predicted_samples
+     ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(matched_date,keyword,dome_no,market_source) DO UPDATE SET
+       dome_market=excluded.dome_market,
+       dome_name=excluded.dome_name,
+       ${[...judged, ...predicted].join(",\n       ")}
+     RETURNING cost_source`,
+  ).get(
     row.matchedDate,
     row.keyword,
     row.domeNo,
@@ -647,10 +685,15 @@ export function persistProductMatchRow(db: DatabaseSync, row: ProductMatchRow): 
     row.similarity,
     row.verdict,
     row.verdictNote,
-    row.breakeven,
-    row.margin,
-    row.marginRate,
-  );
+    listCost ? null : row.breakeven,
+    listCost ? null : row.margin,
+    listCost ? null : row.marginRate,
+    row.costSource,
+    row.predictedPrice,
+    row.predictedN,
+    row.predictedSamples,
+  ) as { cost_source: string | null } | undefined;
+  return { keptConfirmedCost: listCost && saved?.cost_source === "detail" };
 }
 
 function matchTargets(db: DatabaseSync, snapshotDate: string, limit = MATCH_KEYWORD_LIMIT): { keyword: string }[] {
@@ -806,20 +849,49 @@ async function runMatchStage(
           }
         }
 
-        const evaluation = summarizeAutoMatch(confirmed, band, {
-          cost: item.price,
+        // 🔴 원가 확정 — 판정(동일상품·예측)이 날 후보만 도매꾹 상세를 부른다(목록가는 원가가 아니다, 대표님 2026-09-24).
+        //    짝도 밴드도 없는 후보는 판매가 미상이라 어차피 판단 보류 — 상세 호출을 쓰지 않는다.
+        let cost: { price: number; shippingFee: number; shippingBearer: string; source: "detail" | "list"; note: string | null } = {
+          price: item.price,
           shippingFee: item.shippingFee,
           shippingBearer: item.shippingBearer,
-        });
+          source: "list",
+          note: "원가 미확인 — 도매꾹 목록가뿐입니다(상세 미확인)",
+        };
+        // 🔴 상세 조회 실패는 원가 미확인 사유로만 두지 않는다 — 실패로 세고 오류로 남긴다(단계가 성공처럼 보이지 않게).
+        //    인증(401/403)·키 없음·한도(429)는 다음 후보도 똑같이 막히므로 이 상품까지 목록가로 남기고 단계를 멈춘다.
+        let detailBlocked = false;
+        if ((confirmed || band) && deps.supplyDetail) {
+          const detail = await deps.supplyDetail(item.no, "supply");
+          if (!detail.ok) {
+            cost = { ...cost, note: `원가 미확인 — 도매꾹 상세 조회 실패: ${detail.reason}` };
+            keywordFailed = true;
+            recordError(db, runId, `${target.keyword}/${item.no}`, `도매꾹 상세 조회 실패: ${detail.reason}`, deps.now());
+            if (notes.length < 10) notes.push(`${target.keyword}/${item.no}: 도매꾹 상세 조회 실패 — ${detail.reason}`);
+            detailBlocked =
+              detail.status === 401 || detail.status === 403 || detail.status === 429 || detail.reason.includes(".env 에 없습니다");
+            if (detailBlocked) {
+              notes.push("도매꾹 상세 조회가 인증·호출 한도 오류로 막혀 남은 상품 대조 후보를 건너뜁니다");
+              stopForConfiguration = true;
+            }
+          } else {
+            const bought = purchaseCost(detail.data, "supply");
+            cost = bought.ok
+              ? { price: bought.cost, shippingFee: detail.data.shippingFee, shippingBearer: detail.data.shippingBearer, source: "detail", note: null }
+              : { ...cost, note: bought.reason };
+          }
+        }
+
+        const evaluation = summarizeAutoMatch(confirmed, band, cost);
         persistProductMatchRow(db, {
           matchedDate: snapshotDate,
           keyword: target.keyword,
           domeNo: item.no,
           domeMarket: "supply",
           domeName: item.title,
-          domePrice: item.price,
-          deliFee: item.shippingFee,
-          deliWho: item.shippingBearer,
+          domePrice: cost.price,
+          deliFee: cost.shippingFee,
+          deliWho: cost.shippingBearer,
           marketSource: market.data.source,
           marketName: evaluation.marketName,
           marketPrice: evaluation.marketPrice,
@@ -829,8 +901,13 @@ async function runMatchStage(
           breakeven: evaluation.breakeven,
           margin: evaluation.margin,
           marginRate: evaluation.marginRate,
+          costSource: cost.source,
+          predictedPrice: band ? band.median : null,
+          predictedN: band ? (band.sampleN ?? band.samples.length) : null,
+          predictedSamples: band ? JSON.stringify(band.samples.slice(0, 3).map((x) => ({ title: x.title, price: x.price }))) : null,
         });
         rowsWritten += 1;
+        if (detailBlocked) break;
         await deps.delay(MARKET_BETWEEN_REQUESTS_MS);
       }
       done += 1;
@@ -856,7 +933,7 @@ async function runMatchStage(
 function summarizeAutoMatch(
   confirmed: { row: MarketRow; similarity: number } | null,
   band: ProductCandidate["band"],
-  input: { cost: number; shippingFee: number; shippingBearer: string },
+  cost: { price: number; shippingFee: number; shippingBearer: string; source: "detail" | "list"; note: string | null },
 ): {
   verdict: "matched" | "ambiguous" | "no_match";
   marketName: string | null;
@@ -867,23 +944,36 @@ function summarizeAutoMatch(
   breakeven: number | null;
   note: string;
 } {
+  // 판정은 화면과 같은 한 함수(lib/margin.ts judgeSale) — 위탁 최소마진. 원가 미확인이면 마진·판정을 만들지 않는다.
+  const decision = judgeSale({
+    cost: cost.source === "detail" ? cost.price : null,
+    costNote: cost.note,
+    shippingFee: cost.shippingFee,
+    shippingBearer: cost.shippingBearer,
+    minMarginRate: minMarginRateFor("supply"),
+    same: confirmed ? { price: confirmed.row.price, label: `${confirmed.row.source} ${confirmed.row.name}` } : null,
+    predicted: band
+      ? {
+          price: band.median,
+          sampleN: band.sampleN ?? band.samples.length,
+          samples: band.samples.slice(0, 3).map((x) => ({ title: x.title, price: x.price })),
+          label: `같은 종류 상품 ${band.sampleN ?? band.samples.length}건 중앙값`,
+        }
+      : null,
+  });
+  const judged = `${decision.judgement} — ${decision.reason}`;
   if (confirmed) {
-    const m = calcMargin({
-      sellPrice: confirmed.row.price,
-      costPrice: input.cost,
-      shippingFee: input.shippingFee,
-      shippingBearer: input.shippingBearer,
-      categoryFeeRate: DEFAULT_CATEGORY_FEE,
-    });
+    // 🔴 margin 칸은 **동일상품 기준**만 싣는다(matched 행만 읽는 요약·목록이 예측 마진을 확정 마진으로 오해하지 않게).
+    const m = decision.basis === "same" ? decision.margin : null;
     return {
       verdict: "matched",
       marketName: confirmed.row.name,
       marketPrice: confirmed.row.price,
       similarity: confirmed.similarity,
-      margin: m.margin,
-      marginRate: m.marginRate,
-      breakeven: m.breakEvenPrice,
-      note: `확정 짝(유사도 ${confirmed.similarity.toFixed(2)}) — 브랜드·제목이 일치합니다`,
+      margin: m ? m.margin : null,
+      marginRate: m ? m.marginRate : null,
+      breakeven: m ? m.breakEvenPrice : null,
+      note: `확정 짝(유사도 ${confirmed.similarity.toFixed(2)}) — 브랜드·제목이 일치합니다 · ${judged}`,
     };
   }
   if (band) {
@@ -895,7 +985,7 @@ function summarizeAutoMatch(
       margin: null,
       marginRate: null,
       breakeven: null,
-      note: `같은 상품은 못 찾았고 비슷한 ${band.samples.length}건이 ${band.low.toLocaleString()}~${band.high.toLocaleString()}원에 팔립니다 — 마진은 만들지 않습니다`,
+      note: `같은 상품은 못 찾았고 같은 종류 ${band.samples.length}건이 ${band.low.toLocaleString()}~${band.high.toLocaleString()}원에 팔립니다(판매가 예측 중앙값 ${band.median.toLocaleString()}원) · ${judged}`,
     };
   }
   return {
@@ -906,7 +996,7 @@ function summarizeAutoMatch(
     margin: null,
     marginRate: null,
     breakeven: null,
-    note: "시장에서 비슷한 상품조차 찾지 못했습니다",
+    note: `시장에서 비슷한 상품조차 찾지 못했습니다 · ${judged}`,
   };
 }
 

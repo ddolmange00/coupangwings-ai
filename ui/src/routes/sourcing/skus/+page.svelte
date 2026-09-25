@@ -2,7 +2,7 @@
   import { goto, invalidate } from "$app/navigation";
   import { resolve } from "$app/paths";
   import type { SkuLane, SkuListRow, SkuSort } from "$lib/api/contract/skus";
-  import { DRAFT_STATUS_LABEL, percent, vsMinText, won } from "$lib/sourcing/format";
+  import { DRAFT_STATUS_LABEL, SALE_BASIS_WORD, percent, vsMinText, won } from "$lib/sourcing/format";
   import { setPage } from "$lib/shell/pageMeta.svelte";
   import DataTable from "$lib/ui/DataTable.svelte";
   import type { Column } from "$lib/ui/dataTable";
@@ -22,10 +22,11 @@
     setPage("소싱", ok ? ok.asOf : null, data.res.ok ? "" : data.res.reason);
   });
 
+  // 레인 = 판정(lib/margin.ts judgeSale): 판매가(동일상품·예측) ≥ 최소마진가 추천 · 미만 비추천 · 원가 미확인·판매가 미상 판단 보류
   const LANES: readonly { id: SkuLane; label: string }[] = [
-    { id: "pass", label: "최소마진 이상" },
-    { id: "below", label: "미달" },
-    { id: "unpriced", label: "판매가 미확인" },
+    { id: "pass", label: "추천" },
+    { id: "below", label: "비추천" },
+    { id: "unpriced", label: "판단 보류" },
   ];
   const href = (lane: SkuLane, sort: SkuSort) => {
     const sp = new URLSearchParams();
@@ -40,25 +41,29 @@
   const columns: Column<SkuListRow>[] = [
     { id: "title", header: "상품", value: (r) => r.title, rowHeader: true, core: true, cell: titleCell },
     { id: "keyword", header: "발견 키워드", value: (r) => r.keyword, cell: kwCell, width: "128px" },
-    { id: "cost", header: "매입가", value: (r) => r.cost, numeric: true, unit: "원", width: "92px" },
+    { id: "cost", header: "원가", value: (r) => r.cost, numeric: true, cell: costCell, width: "104px" },
     { id: "sell", header: "판매가(근거)", value: (r) => r.sellPrice, numeric: true, cell: sellCell, width: "132px", missing: (r) => r.saleLabel },
     { id: "unit", header: "개당 마진", value: (r) => r.marginUnit, numeric: true, core: true, cell: unitCell, width: "104px", missing: () => "판매가 근거가 없어 계산하지 않았습니다" },
     { id: "rate", header: "마진율", value: (r) => r.marginRate, numeric: true, cell: rateCell, width: "84px", missing: () => "모름" },
     { id: "vsmin", header: "최소마진 대비", value: (r) => r.vsMin, numeric: true, cell: vsCell, width: "124px", missing: () => "모름" },
     { id: "comp", header: "경쟁", value: (r) => r.competition, width: "96px", missing: () => "경쟁 신호 없음" },
     { id: "draft", header: "초안", value: (r) => (r.draft ? DRAFT_STATUS_LABEL[r.draft.status] : null), cell: draftCell, width: "112px", missing: () => "초안 없음" },
-    { id: "verdict", header: "판정", value: (r) => r.verdict, core: true, cell: verdictCell, width: "88px" },
+    { id: "verdict", header: "판정", value: (r) => r.judge.judgement, core: true, cell: verdictCell, width: "104px" },
+    { id: "register", header: "등록", value: () => "등록 준비", cell: registerCell, width: "96px" },
   ];
 </script>
 
 {#snippet titleCell(r: SkuListRow)}
-  <span class="tt"><span class="name" title={r.title}>{r.title}</span><span class="sub">{r.buyVia} · {r.origin} {r.no} · {r.route}</span></span>
+  <span class="tt"><span class="name" title={r.title}>{r.title}</span><span class="sub">{r.buyVia} · {r.origin} {r.no} · {r.route ?? "경로 없음(판매가 근거 없음)"}</span></span>
 {/snippet}
 {#snippet kwCell(r: SkuListRow)}
   <span>{#if r.starred}<span title="★ 확정 키워드">★ </span>{/if}{r.keyword}</span>
 {/snippet}
+{#snippet costCell(r: SkuListRow)}
+  <span class="two" title={r.costNote ?? "도매꾹 상세 공급가(최소 주문 수량)"}><span class="num">{won(r.cost)}</span><span class="sub" class:warn={!r.costConfirmed}>{r.costConfirmed ? `배송 ${won(r.shipBorne)}` : "원가 미확인"}</span></span>
+{/snippet}
 {#snippet sellCell(r: SkuListRow)}
-  <span class="two" title={r.saleLabel}><span class="num">{won(r.sellPrice)}</span><span class="sub">{r.sellPrice === null ? "근거 없음" : `같은 상품${r.similarity !== null ? ` · ${r.similarity.toFixed(2)}` : ""}`}</span></span>
+  <span class="two" title={r.saleLabel}><span class="num">{won(r.sellPrice)}</span><span class="sub">{SALE_BASIS_WORD[r.judge.basis]}{r.judge.basis === "same" && r.similarity !== null ? ` · ${r.similarity.toFixed(2)}` : r.judge.sampleN !== null ? ` · 표본 ${r.judge.sampleN}` : ""}</span></span>
 {/snippet}
 {#snippet unitCell(r: SkuListRow)}
   <span class="num" class:below={r.lane === "below"}>{won(r.marginUnit)}</span>
@@ -74,7 +79,15 @@
   {#if r.draft}<a href="{resolve('/review')}/{encodeURIComponent(r.draft.id)}" onclick={(e) => e.stopPropagation()}>{DRAFT_STATUS_LABEL[r.draft.status]}</a>{:else}<span class="none">—</span>{/if}
 {/snippet}
 {#snippet verdictCell(r: SkuListRow)}
-  <VerdictBadge verdict={r.verdict} />
+  <span class="two" title={r.verdictReason}><VerdictBadge verdict={r.verdict} /><span class="sub" class:below={r.judge.judgement === "비추천"}>{r.judge.judgement}</span></span>
+{/snippet}
+{#snippet registerCell(r: SkuListRow)}
+  <!-- 판정과 무관하게 있다 — 비추천·보류는 초안 만들기 화면이 경고로 보인다(대표님 2026-09-24). 법무로 막히면 서버가 주소를 비우고 사유를 싣는다 -->
+  {#if r.registerHref}
+    <a class="lnk" href="{resolve('/')}{r.registerHref.slice(1)}" title={r.judge.judgement === "추천" ? "초안 만들기" : `${r.judge.judgement} — ${r.judge.reason}`} onclick={(e) => e.stopPropagation()}>등록 준비</a>
+  {:else}
+    <span class="blocked" title={r.registerDisabledReason ?? "서버가 등록 준비 주소도 사유도 주지 않았습니다"}>{r.registerDisabledReason ?? "서버가 등록 준비 주소도 사유도 주지 않았습니다"}</span>
+  {/if}
 {/snippet}
 
 <div class="skus">
@@ -91,24 +104,24 @@
       </div>
     </div>
     <p class="summary">
-      같은 상품으로 확인된 SKU <b class="num">{ok.matchedTotal.toLocaleString("ko-KR")}</b>개 · 최소마진 이상 {ok.counts.pass} · 미달 {ok.counts.below} · 판매가 미확인 {ok.counts.unpriced}{ok.latestDate ? ` · 최근 대조 ${ok.latestDate}` : ""}
+      대조된 SKU(동일상품·판매가 예측) <b class="num">{ok.matchedTotal.toLocaleString("ko-KR")}</b>개 · 추천 {ok.counts.pass} · 비추천 {ok.counts.below} · 판단 보류 {ok.counts.unpriced}{ok.latestDate ? ` · 최근 대조 ${ok.latestDate}` : ""}
       {#if ok.excluded.outOfFocus || ok.excluded.legal}<span class="sub"> · 제외: 카테고리 밖 {ok.excluded.outOfFocus} · 인증·판매금지 키워드 {ok.excluded.legal}</span>{/if}
     </p>
     {#if ok.reason}<p class="warnline"><Icon name="alert" size={16} />{ok.reason}</p>{/if}
     <DataTable rows={ok.rows} {columns} key={(r) => r.id} label="후보 SKU · {LANES.find((l) => l.id === data.lane)?.label}" onopen={open} minWidth="1240px">
       {#snippet empty()}
         {#if ok.matchedTotal === 0}
-          <EmptyState kind="first-use" title="동일상품으로 확인된 SKU 가 아직 없습니다" body="키워드 상세에서 [상품단위 대조]를 돌리면 같은 상품이 확인된 SKU 가 여기에 쌓입니다.">
+          <EmptyState kind="first-use" title="대조된 SKU 가 아직 없습니다" body="키워드 상세에서 [상품단위 대조]를 돌리면 같은 상품(동일상품)·같은 종류(판매가 예측)로 대조된 SKU 가 여기에 쌓입니다.">
             {#snippet action()}<a class="lnk" href={resolve("/sourcing")}>소싱 탐색으로</a>{/snippet}
           </EmptyState>
         {:else if data.lane === "pass"}
-          <EmptyState kind="first-use" title="최소마진을 넘는 SKU 가 없습니다" body="미달 {ok.counts.below}건 · 판매가 미확인 {ok.counts.unpriced}건 — 미달 탭에서 무엇이 부족한지 봅니다." />
+          <EmptyState kind="first-use" title="추천 SKU 가 없습니다" body="비추천 {ok.counts.below}건 · 판단 보류 {ok.counts.unpriced}건 — 원가가 도매꾹 상세로 확인되지 않은 SKU 는 판단 보류입니다(다음 상품 대조 때 확정)." />
         {:else}
           <EmptyState kind="first-use" title="이 레인에 SKU 가 없습니다" />
         {/if}
       {/snippet}
     </DataTable>
-    <p class="sub">판정은 C-2 가정: 최소마진 이상+같은 상품 = S급 · 미달 = 탈락 · 판매가 미확인 = 관찰. 최소마진 위탁 10% · 사입 15%.</p>
+    <p class="sub">원가 = 도매꾹 상세 공급가(해당 시장·최소 주문 수량). 판매가 = 동일상품가 → 없으면 같은 종류 상품군 중앙값(판매가 예측). 판매가 ≥ 최소마진가면 추천 · 미만 비추천 · 원가 미확인·판매가 미상은 판단 보류. 최소마진 위탁 10% · 사입 15%. 판정과 무관하게 [등록 준비]를 누를 수 있습니다(법무 차단 품목만 막힘).</p>
   {/if}
 </div>
 
@@ -207,7 +220,14 @@
   .none {
     color: var(--ink-3);
   }
+  .sub.warn {
+    color: var(--warn);
+  }
   .lnk {
     font-size: 14px;
+  }
+  .blocked {
+    color: var(--danger);
+    font-size: var(--fs-aux);
   }
 </style>

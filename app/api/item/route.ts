@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { supplyDetail, searchSupply, isUsableModel, type Market } from "@/lib/domeggook";
-import { calcMargin, grade, DEFAULT_CATEGORY_FEE } from "@/lib/margin";
+import { calcMargin, grade, DEFAULT_CATEGORY_FEE, purchaseCost } from "@/lib/margin";
 import { feeFromCategoryPath } from "@/lib/fees";
 import { judge } from "@/lib/legalGate";
 import { judgeDifficulty } from "@/lib/difficulty";
@@ -34,7 +34,10 @@ export async function GET(req: NextRequest) {
   }
 
   const v = d.data;
-  const cost = market === "dome" ? v.priceDome || v.priceSupply : v.priceSupply;
+  // 🔴 원가 단일 기준(lib/margin.ts purchaseCost) — 해당 시장·최소 주문 수량의 상세 공급가.
+  //    옛 `priceDome || priceSupply` 처럼 다른 시장 가격으로 메우지 않는다. 못 정하면 0 + costReason(원가 미확인).
+  const bought = purchaseCost(v, market);
+  const cost = bought.ok ? bought.cost : 0;
   const common = {
     shippingFee: v.shippingFee,
     shippingBearer: v.shippingBearer,
@@ -91,6 +94,10 @@ export async function GET(req: NextRequest) {
     market,
     name: v.title,
     cost,
+    /** 원가 근거 문장(확정) 또는 미확인 사유 */
+    costBasis: bought.ok ? bought.basis : null,
+    costReason: bought.ok ? null : bought.reason,
+    costQty: bought.ok ? bought.qty : null,
     priceDome: v.priceDome,
     priceSupply: v.priceSupply,
     tiers: market === "dome" ? v.priceDomeTiers : v.priceSupplyTiers,
@@ -98,7 +105,8 @@ export async function GET(req: NextRequest) {
     shippingBearer: v.shippingBearer,
     inventory: v.inventory,
     domeMoq: v.domeMoq,
-    initialCapital: v.priceDome * v.domeMoq,
+    // 사입 초기 자본 = 확정 원가 × 최소 주문 수량. 원가 미확인이면 0(costReason 이 사유)
+    initialCapital: market === "dome" ? (bought.ok ? bought.cost * bought.qty : 0) : v.priceDome * v.domeMoq,
     resaleMinimum: v.resaleMinimum,
     returnShippingFee: v.returnShippingFee,
     country: v.countryName || v.countryRaw,

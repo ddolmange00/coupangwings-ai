@@ -193,12 +193,16 @@ test("스냅샷에 있으면 그 값을 쓰고 비어 있는 축만 실시간으
   database.close();
 });
 
-test("🔴 키워드 상세의 관련 카테고리 — 추천·카테고리 화면과 같은 기준: ① 쿠팡 판정 ② 수집 계보, LLM 분류는 쓰지 않는다", async () => {
+test("🔴 키워드 상세의 관련 카테고리 — 추천·카테고리 화면과 같은 기준: ① 쿠팡 판정 ② 키워드 자신이 시드일 때 그 계보, LLM 분류는 쓰지 않는다", async () => {
+  // 규칙 변경(lib/db.ts keywordLineageSql, 2026-09-24): 발굴 시드의 계보는 물려주지 않는다 — 연관어로 발견된 키워드는
+  //    시드의 하위 상품이 아니다(실측: 시드 '필러' → 보톡스가 칼/가위/도마에). 쿠팡 판정이 없으면 분류 대기(null)다.
   const database = db();
   ensureCategoryPredictTable(database);
   // 시드 계보 — 네이버 연관어로 차량 매트 시드에서 발견됐다.
   seedKeyword(database, "층간소음매트", { seed: "차량매트" });
   seedKeyword(database, "돗자리", { seed: "차량매트" });
+  // 키워드 자신이 큐레이션 시드다 — 쿠팡 판정이 실패해도 자기 계보가 있다.
+  seedKeyword(database, "차량매트", { seed: "차량매트" });
   // LLM 분류가 다른 경로를 적어 두었어도 소속은 수집 계보다.
   seedKeyword(database, "현관문도어락", {
     seed: "차량용거치대", cat1: "보안용품", cat2: "도어락", catPath: "보안용품 > 도어락", source: "ollama:gemma4:12b",
@@ -211,10 +215,11 @@ test("🔴 키워드 상세의 관련 카테고리 — 추천·카테고리 화�
   );
   predicted.run("층간소음매트", "23", "생활용품 > 생활잡화 > 매트 > 층간소음매트", "생활용품", "생활잡화", AT.toISOString(), "ok", null);
   predicted.run("돗자리", null, null, null, null, AT.toISOString(), "failed", "HTTP 500 — 일시 장애");
+  predicted.run("차량매트", null, null, null, null, AT.toISOString(), "failed", "HTTP 500 — 일시 장애");
 
   const list = await resolveKeywords(
     database,
-    { mode: "list", snapshotDate: DATE, keywords: ["층간소음매트", "돗자리", "현관문도어락", "캠핑랜턴"], trends: false },
+    { mode: "list", snapshotDate: DATE, keywords: ["층간소음매트", "돗자리", "차량매트", "현관문도어락", "캠핑랜턴"], trends: false },
     deps(),
   );
   assert.ok(list.ok);
@@ -226,16 +231,13 @@ test("🔴 키워드 상세의 관련 카테고리 — 추천·카테고리 화�
     rank: null,
     source: "coupang-predict",
   });
+  assert.equal(category("돗자리"), null, "예측이 실패했고 키워드 자신이 시드가 아니면 분류 대기 — 발굴 시드 계보를 물려받지 않는다");
   assert.deepEqual(
-    category("돗자리"),
+    category("차량매트"),
     { cid: null, path: "자동차용품 > 매트/시트/쿠션 > 바닥매트/카매트", rank: null, source: "seed" },
-    "예측이 실패했으면 수집 계보",
+    "예측이 실패했어도 키워드 자신이 시드면 그 계보",
   );
-  assert.deepEqual(
-    category("현관문도어락"),
-    { cid: null, path: "자동차용품 > 차량용디지털기기 > 차량용거치대", rank: null, source: "seed" },
-    "LLM 분류(보안용품 > 도어락)는 소속에 쓰지 않는다",
-  );
+  assert.equal(category("현관문도어락"), null, "LLM 분류(보안용품 > 도어락)도 발굴 시드 계보(차량용거치대)도 소속에 쓰지 않는다");
   assert.equal(category("캠핑랜턴"), null);
 
   // 직접 검색(키워드 상세 진입)도 같은 우선순위다.

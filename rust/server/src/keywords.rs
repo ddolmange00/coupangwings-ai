@@ -1,6 +1,6 @@
 //! #10 공용 키워드 표 — 저장분만 읽어 네 범위(recommend·cat·starred·search)를 **같은 행**으로 만든다.
 //! 계약: ui/src/lib/api/contract/keywords.ts. TS 가 정본인 이식:
-//!   keywordLineageSql lib/db.ts:166-184 · productFilter :112-121 · SCOPE_SQL/REPORT_SCOPE_LABEL :849-850 ·
+//!   keywordLineageSql lib/db.ts:176-196 · productFilter :112-121 · SCOPE_SQL/REPORT_SCOPE_LABEL :849-850 ·
 //!   categoryKeywords :1108-1187 · keywordScores :1060-1102 · starredPortfolio :503-513 · portfolioVerdict lib/topicStats.ts:42-58 ·
 //!   recommendKeywords·poolFilter·poolExclusion lib/sourcingRun.ts · gradeByPercentile/gradeByReference lib/grade.ts:101-136 ·
 //!   행 변환 app/sourcing/category/[cat]/CategoryKeywords.tsx:96-124(+ 비상품 규칙) · readStored 의 공급 읽기 lib/keywordResolve.ts:263-302.
@@ -67,15 +67,20 @@ pub struct Lineage {
     pub source: String,
 }
 
+/// 소속 = ① 쿠팡 판정 ② 키워드 자신이 큐레이션 시드면 그 계보(lself) ③ 없으면 None(분류 대기).
+/// 발굴 시드(ls)의 계보는 물려주지 않는다 — ls 는 풀 판정(발굴 시드 켜짐·법무 경로, load_rows)만 읽는다.
 pub fn lineage(conn: &Connection, kd: &str) -> R<Lineage> {
-    let seed_join = format!("LEFT JOIN seed_universe ls ON ls.seed = {kd}.seed");
-    let seed_path = "CASE WHEN ls.cat1 IS NOT NULL THEN ls.path END".to_string();
-    let seed_source = "CASE WHEN ls.cat1 IS NOT NULL THEN 'seed' END".to_string();
+    let seed_joins = format!(
+        "LEFT JOIN seed_universe ls ON ls.seed = {kd}.seed \
+         LEFT JOIN seed_universe lself ON lself.seed = {kd}.keyword AND lself.cat1 IS NOT NULL"
+    );
+    let seed_path = "lself.path".to_string();
+    let seed_source = "CASE WHEN lself.seed IS NOT NULL THEN 'seed' END".to_string();
     if !table_exists(conn, "keyword_category_predict")? {
         return Ok(Lineage {
-            joins: seed_join,
-            top: "ls.cat1".into(),
-            mid: "ls.cat2".into(),
+            joins: seed_joins,
+            top: "lself.cat1".into(),
+            mid: "lself.cat2".into(),
             path: seed_path,
             source: seed_source,
         });
@@ -83,10 +88,10 @@ pub fn lineage(conn: &Connection, kd: &str) -> R<Lineage> {
     let predicted = "lp.keyword IS NOT NULL";
     Ok(Lineage {
         joins: format!(
-            "LEFT JOIN keyword_category_predict lp ON lp.keyword = {kd}.keyword AND lp.status = 'ok' {seed_join}"
+            "LEFT JOIN keyword_category_predict lp ON lp.keyword = {kd}.keyword AND lp.status = 'ok' {seed_joins}"
         ),
-        top: format!("CASE WHEN {predicted} THEN lp.top_category ELSE ls.cat1 END"),
-        mid: format!("CASE WHEN {predicted} THEN lp.mid_category ELSE ls.cat2 END"),
+        top: format!("CASE WHEN {predicted} THEN lp.top_category ELSE lself.cat1 END"),
+        mid: format!("CASE WHEN {predicted} THEN lp.mid_category ELSE lself.cat2 END"),
         path: format!("CASE WHEN {predicted} THEN lp.category_path ELSE {seed_path} END"),
         source: format!("CASE WHEN {predicted} THEN 'coupang-predict' ELSE {seed_source} END"),
     })
@@ -325,6 +330,9 @@ pub fn recommend(
     let passed = count(&format!("{pool_where} AND verdict_screen = '통과'"), &pool_params)?;
     let pending = count(&format!("{pool_where} AND verdict_screen = '확인 대기'"), &pool_params)?;
 
+    // 상위›중위당 MAX_PER_MID_CATEGORY — keyword_score.top/mid_category 는 lineage() 와 같은 소속 식으로 적힌다
+    // (lib/sourcingCollector.ts storeKeywordScores). 소속이 없는 분류 대기(top NULL)는 한 분야가 아니므로 키워드마다 따로
+    // 세어 상한에 묶지 않는다 — 한 묶음으로 세면 분류 대기가 3개만 남고 나머지가 추천에서 숨는다.
     let select_sql = format!(
         "WITH pool AS (
            SELECT keyword, score, coverage, top_category, mid_category, monthly_qc, supply_count,
@@ -334,7 +342,7 @@ pub fn recommend(
          ),
          ranked AS (
            SELECT *, ROW_NUMBER() OVER (
-                       PARTITION BY COALESCE(top_category, ''), COALESCE(mid_category, '사용자 추가')
+                       PARTITION BY CASE WHEN top_category IS NULL THEN keyword END, top_category, mid_category
                        ORDER BY score DESC, monthly_qc DESC, keyword ASC) AS rn
              FROM pool
          )

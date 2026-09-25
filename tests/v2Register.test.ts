@@ -11,21 +11,72 @@ test("인증 유형 — NOT_REQUIRED·빈 값은 빼고 이름·필수 여부를
   );
 });
 
-test("등록 재료 — 매입가는 시장 구분을 따르고, 필수옵션 힌트를 붙인다", () => {
+const DRAFT = {
+  supplySource: "도매꾹" as const,
+  priceBasis: "band" as const,
+  price: { low: 11_400, mid: 12_000, high: 12_600, floor: 9_000 },
+  evidence: {
+    matched: null,
+    band: { low: 10_000, median: 12_000, high: 14_000, sampleN: 5, soldSamples: 2, samples: [{ title: "비슷한 수저통", price: 12_000 }] },
+    competition: null, alternatives: [], quality: null, marketQuality: null, collectedAt: "2026-09-24T00:00:00.000Z",
+  },
+};
+
+test("등록 재료 — 원가는 옛 prepare 가 purchaseCost 로 낸 값 그대로, 필수옵션 힌트를 붙인다", () => {
   const p = reshapePrepare("dome:3@x", {
     no: "3", market: "dome", title: "수저통", categoryCode: "7890", predictedCategory: { id: "7890", name: "수저통" }, categoryPredictionError: null,
     draft: { id: "dome:3@x", price: { mid: 12000 } },
-    source: { priceSupply: 5000, priceDome: 4200, shippingFee: 3000, shippingBearer: "P", inventory: 40, apiModel: "", imageReusable: true, heroImage: "h.jpg", categoryPath: ["주방"] },
+    source: { costPrice: 4200, costNote: "사입(도매꾹) 상세 공급가 · 최소 주문 1개 기준 개당 4,200원", priceSupply: 5000, priceDome: 4200, resaleMinimum: 0, shippingFee: 3000, shippingBearer: "P", inventory: 40, apiModel: "", imageReusable: true, heroImage: "h.jpg", categoryPath: ["주방"] },
     vision: { spec: { modelNo: "K-3", madeIn: "중국", extra: { a: "b" }, brand: " " } },
     meta: { mandatoryAttributes: [{ attributeTypeName: "색상", exposureStandard: "EXPOSED" }, { attributeTypeName: "수량", basicUnit: "개" }], noticeGroups: ["주방용품"], certifications: [] },
     margin: null,
     blockers: ["도매꾹 재고 0"],
-  });
+  }, DRAFT);
   assert.equal(p.source.costPrice, 4200);
+  assert.match(p.source.costNote ?? "", /최소 주문 1개/);
   assert.equal(p.sellPrice, 12000);
+  // 판정 — 지금 원가(4,200 + 선불 배송 3,000)·사입 최소마진 15%로 초안 판매가(예측 12,000원)를 다시 판다
+  assert.equal(p.sale.basis, "predicted");
+  assert.equal(p.sale.judgement, "추천");
+  assert.equal(p.sale.minMarginPrice, 10_313, "⌈(4,200 + 3,000) ÷ (1 − 0.1518 − 0.15)⌉");
+  assert.equal(p.sale.resaleMinimum, null, "재판매가 0 = 미설정 → null");
   assert.deepEqual(p.spec, { modelNo: "K-3", madeIn: "중국" }, "빈 칸·extra 는 싣지 않는다");
   assert.deepEqual(p.meta?.mandatoryAttributes, [{ name: "색상", hint: "EXPOSED" }, { name: "수량", hint: "단위 개" }]);
   assert.deepEqual(p.blockers, ["도매꾹 재고 0"]);
+});
+
+test("등록 재료 — 원가 미확인이면 판단 보류, 옛 키워드 표본가(pool) 초안은 판매가 미상으로 말한다", () => {
+  const legacy = {
+    no: "3", market: "dome" as const, title: "수저통", categoryCode: "7890", predictedCategory: null, categoryPredictionError: null,
+    draft: { id: "dome:3@x", price: { mid: 12000 } },
+    source: { costPrice: 0, costNote: "원가 미확인 — 사입(도매꾹) 구매 단위가 10개입니다(개당가×단위 여부 미확인)", priceSupply: 0, priceDome: 400, resaleMinimum: 0, shippingFee: 0, shippingBearer: "C", inventory: 40, apiModel: "", imageReusable: true, heroImage: "h.jpg", categoryPath: ["주방"] },
+    vision: { error: "없음" }, meta: null, margin: null, blockers: [],
+  };
+  const unknownCost = reshapePrepare("dome:3@x", legacy, DRAFT);
+  assert.equal(unknownCost.source.costPrice, 0);
+  assert.equal(unknownCost.sale.judgement, "판단 보류");
+  assert.match(unknownCost.sale.reason, /구매 단위가 10개/);
+  assert.equal(unknownCost.sale.minMarginPrice, null);
+  const pool = reshapePrepare("dome:3@x", { ...legacy, source: { ...legacy.source, costPrice: 4200, costNote: null } }, { ...DRAFT, priceBasis: "pool" });
+  assert.equal(pool.sale.basis, "unknown");
+  assert.equal(pool.sale.judgement, "판단 보류");
+  assert.match(pool.sale.basisLabel, /판매가 미상 — 초안 가격은 판매가 근거가 아닙니다/);
+});
+
+test("🔴 등록 재료 — 초안 판매가(예측 12,000원)가 지금 공급사 최소 재판매가 아래면 비추천 + 사유, 재판매가를 계약에 싣는다", () => {
+  const legacy = {
+    no: "3", market: "dome" as const, title: "수저통", categoryCode: "7890", predictedCategory: null, categoryPredictionError: null,
+    draft: { id: "dome:3@x", price: { mid: 12000 } },
+    source: { costPrice: 4200, costNote: null, priceSupply: 5000, priceDome: 4200, resaleMinimum: 15_000, shippingFee: 3000, shippingBearer: "P", inventory: 40, apiModel: "", imageReusable: true, heroImage: "h.jpg", categoryPath: ["주방"] },
+    vision: { error: "없음" }, meta: null, margin: null, blockers: [],
+  };
+  const p = reshapePrepare("dome:3@x", legacy, DRAFT);
+  assert.equal(p.sale.resaleMinimum, 15_000);
+  assert.equal(p.sale.judgement, "비추천", "최소마진가(10,313원)는 넘지만 공급사 규정 아래");
+  assert.equal(p.sale.reason, "예측가 12,000원 < 공급사 최소 재판매가 15,000원 — 그 값으로는 공급사 규정 위반입니다");
+  assert.equal(p.sale.minMarginPrice, 10_313, "문턱은 그대로 보인다");
+  // 지금 도매꾹 값이 초안 기록보다 앞선다 — 초안에 재판매가가 없어도(옛 초안) 등록 준비는 지금 값으로 판다
+  assert.equal(reshapePrepare("dome:3@x", { ...legacy, source: { ...legacy.source, resaleMinimum: 12_000 } }, DRAFT).sale.judgement, "추천");
 });
 
 test("등록 본문 — 초안 id·카테고리·판매가·고시·승인요청 여부가 없으면 사유", () => {

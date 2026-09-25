@@ -1,22 +1,101 @@
-import type { CompareRow, OverseasAltRes, OverseasSku, OverseasSkuRes, SkuCompareRes, SkuDetailRes, SkuLane, SkuListRes, SkuListRow } from "../src/lib/api/contract/skus.ts";
+import type {
+  CompareRow,
+  OverseasAltRes,
+  OverseasSku,
+  OverseasSkuRes,
+  SaleJudgementView,
+  SkuCompareRes,
+  SkuDetailRes,
+  SkuLane,
+  SkuListRes,
+  SkuListRow,
+} from "../src/lib/api/contract/skus.ts";
+import type { LegalJudgement } from "../src/lib/api/contract/keywordDetail.ts";
 
-/** 가짜 S4·S5 응답(dev:mock 전용) */
+/**
+ * 가짜 S4·S5 응답(dev:mock 전용). 판정 세 경우가 한 번씩은 나온다 — 흉내는 lib/margin.ts judgeSale 의 모양만 따른다:
+ *   추천 = 5000(동일상품) · 5001(판매가 예측) · 5004 / 비추천 = 6001 / 판단 보류 = 6002(판매가 미상) · 5010(원가 미확인)
+ *   법무 차단 + 판매 판정 추천 = 7001(목록 밖 · /sourcing/sku/supply/7001 로만) — 화면이 법무를 앞세우는지 보는 자리.
+ */
 
 const now = () => new Date().toISOString();
-const row = (no: string, title: string, kw: string, cost: number, sell: number | null, origin: "supply" | "dome" = "supply", draft: SkuListRow["draft"] = null): SkuListRow => {
+const krw = (n: number) => `${n.toLocaleString("ko-KR")}원`;
+const LIST_COST_NOTE = "원가 미확인 — 도매꾹 목록가뿐입니다(상세 미확인 · 다음 상품 대조 때 확정)";
+const PREDICTED_SAMPLES = [
+  { title: "TPE 요가매트 8mm 논슬립", price: 12900 },
+  { title: "양면 요가매트 10mm", price: 12300 },
+  { title: "요가매트 6mm 스트랩 포함", price: 11200 },
+];
+
+/** judgeSale 흉내 — 판매가(동일상품·예측) ≥ 최소마진가 추천 · 미만 비추천 · 원가 미확인·판매가 미상 판단 보류 */
+export function judgeOf(cost: number | null, sell: number | null, min: number, predicted: boolean, costNote: string | null): SaleJudgementView {
+  const basis = sell === null ? "unknown" : predicted ? "predicted" : "same";
+  const base = {
+    basis,
+    basisLabel:
+      basis === "same" ? `동일상품 · naver 같은 상품 ${krw(sell ?? 0)}` : basis === "predicted" ? "판매가 예측 · 같은 종류 상품 7건 중앙값" : "판매가 미상 — 국내에 같은 상품도 같은 종류 상품군도 확인하지 못했습니다",
+    price: sell,
+    sampleN: basis === "predicted" ? 7 : null,
+    samples: basis === "predicted" ? PREDICTED_SAMPLES : [],
+  } as const;
+  if (cost === null) return { ...base, minMarginPrice: null, judgement: "판단 보류", reason: costNote ?? "원가 미확인 — 도매꾹 상세로 확인한 원가가 없습니다" };
+  // 흉내 수수료 12% + 300원 — 개당 마진 = 판매가×0.88 − 원가 − 300 ≥ 판매가×최소마진
+  const floor = Math.ceil((cost + 300) / (0.88 - min));
+  if (sell === null) return { ...base, minMarginPrice: floor, judgement: "판단 보류", reason: `판매가 미상 — 판단 보류(최소마진가 ${krw(floor)})` };
+  const word = basis === "same" ? "동일상품가" : "예측가";
+  const rate = `${Math.round(min * 100)}%`;
+  return sell >= floor
+    ? { ...base, minMarginPrice: floor, judgement: "추천", reason: `${word} ${krw(sell)} ≥ 최소마진가 ${krw(floor)}(최소마진 ${rate})` }
+    : { ...base, minMarginPrice: floor, judgement: "비추천", reason: `${word} ${krw(sell)} < 최소마진가 ${krw(floor)}(최소마진 ${rate})` };
+}
+
+const registerHrefOf = (origin: string, no: string, keyword: string, judge: SaleJudgementView) =>
+  `/review/new?${new URLSearchParams({ origin, no, keyword, judgement: judge.judgement, reason: judge.reason }).toString()}`;
+/** 판정 사유 흉내(서버 skuDetail.ts skuVerdictOf — 법무 차단은 호출하는 쪽이 따로) */
+const verdictReasonOf = (judge: SaleJudgementView) =>
+  judge.judgement === "판단 보류" ? `판단 보류 — ${judge.reason}` : judge.judgement === "비추천" ? `비추천 — ${judge.reason}` : `추천(${judge.basis === "same" ? "동일상품" : "판매가 예측"}) — ${judge.reason}`;
+
+const row = (
+  no: string,
+  title: string,
+  kw: string,
+  cost: number,
+  sell: number | null,
+  origin: "supply" | "dome" = "supply",
+  draft: SkuListRow["draft"] = null,
+  opt: { predicted?: boolean; costUnconfirmed?: boolean } = {},
+): SkuListRow => {
   const min = origin === "dome" ? 0.15 : 0.1;
-  const unit = sell === null ? null : Math.round(sell * 0.88 - cost - 300);
+  const costConfirmed = !opt.costUnconfirmed;
+  const costNote = costConfirmed ? null : LIST_COST_NOTE;
+  const judge = judgeOf(costConfirmed ? cost : null, sell, min, opt.predicted === true, costNote);
+  const unit = sell === null || !costConfirmed ? null : Math.round(sell * 0.88 - cost - 300);
   const rate = sell === null || unit === null ? null : unit / sell;
-  const lane: SkuLane = rate === null ? "unpriced" : rate >= min ? "pass" : "below";
-  return { id: `${origin}:${no}`, origin, no, title, keyword: kw, route: "EXACT", buyVia: origin === "dome" ? "사입" : "위탁", cost, shipBorne: 0, sellPrice: sell, saleLabel: sell ? "같은 상품 · naver 동일" : "시장가 없음", similarity: sell ? 0.91 : null, breakEven: Math.round(cost * 1.25), marginUnit: unit, marginRate: rate, minMarginRate: min, vsMin: rate === null ? null : rate - min, lane, verdict: lane === "pass" ? "S급" : lane === "below" ? "탈락" : "관찰", competition: "경쟁 보통", starred: kw === "경추베개", draft, matchedDate: "2026-09-23" };
+  const lane: SkuLane = judge.judgement === "추천" ? "pass" : judge.judgement === "비추천" ? "below" : "unpriced";
+  const verdict = judge.judgement === "판단 보류" ? "관찰" : judge.judgement === "비추천" ? "탈락" : judge.basis === "same" ? "S급" : "검토";
+  return {
+    // 경로는 판정 근거로(서버 skuList.ts) — 동일상품 EXACT · 판매가 예측 신규등록(동일상품가 없음) · 근거 없음 null
+    id: `${origin}:${no}`, origin, no, title, keyword: kw, route: judge.basis === "same" ? "EXACT" : judge.basis === "predicted" ? "신규등록" : null, buyVia: origin === "dome" ? "사입" : "위탁", cost, costConfirmed, costNote, shipBorne: 0,
+    sellPrice: sell, saleLabel: judge.basisLabel, similarity: sell && !opt.predicted ? 0.91 : null, breakEven: Math.round(cost * 1.25), marginUnit: unit, marginRate: rate,
+    minMarginRate: min, vsMin: rate === null ? null : rate - min, lane, verdict, verdictReason: verdictReasonOf(judge), competition: "경쟁 보통", starred: kw === "경추베개", draft, matchedDate: "2026-09-23",
+    judge, registerHref: registerHrefOf(origin, no, kw, judge), registerDisabledReason: null,
+  };
 };
 const rows: SkuListRow[] = [
   row("5000", "스텐 수저통 3구 물빠짐 걸이형", "수저통", 5200, 11500, "supply", { id: "supply:5000@2026-09-20", status: "ai_reviewed" }),
-  row("5001", "TPE 요가매트 8mm 양면 논슬립", "요가매트", 5900, 12300),
+  row("5001", "TPE 요가매트 8mm 양면 논슬립", "요가매트", 5900, 12300, "supply", null, { predicted: true }),
   row("5004", "메모리폼 경추베개 커버 분리형", "경추베개", 7800, 13100),
+  row("5010", "실리콘 주방 집게 2P 세트", "주방집게", 3100, 8900, "supply", null, { costUnconfirmed: true }),
   row("6001", "라텍스 요가매트 6mm", "요가매트", 9100, 10900, "dome"),
   row("6002", "원목 수납선반 3단", "선반", 14000, null),
 ];
+/** 법무 차단 품목 — 목록(#17)은 법무 차단 키워드를 빼므로 상세 주소로만 연다 */
+const legalBlockedRow = row("7001", "어린이 자석 블록 100pcs 대용량", "자석블록", 6400, 15900);
+const LEGAL_OK: LegalJudgement = { hits: [], worst: null, reason: null, blocked: false, needsAck: false, summary: "규칙표 해당 없음 — 블랙리스트 방식(안전 보증 아님)" };
+const LEGAL_BLOCKED: LegalJudgement = {
+  hits: [{ id: "magnet-kids", level: "BLOCK", label: "어린이 자석 완구", detail: "소형 강자석 — 삼킴 사고로 판매 금지 품목", action: "등록하지 않습니다", matchedOn: "상품명 '어린이 자석'" }],
+  worst: "BLOCK", reason: null, blocked: true, needsAck: false, summary: "판매 금지 · 어린이 자석 완구",
+};
 
 export function handleSkus(method: string, url: URL): { status: number; body: unknown } | null {
   const p = url.pathname;
@@ -40,21 +119,31 @@ export function handleSkus(method: string, url: URL): { status: number; body: un
   const [, origin = "", no = "", match] = m;
   if (origin !== "supply" && origin !== "dome") return { status: 400, body: { ok: false, reason: `해외 SKU(${origin})는 overseas 경로로 읽습니다` } };
   if (method === "POST" && match) return { status: 200, body: { ok: true, asOf: now(), verdict: "matched", marketTitle: "스텐 수저통 동일", marketPrice: 11900, similarity: 0.92, note: "사진 일치", persisted: true, persistWarning: null } };
-  const r = rows.find((x) => x.no === no) ?? row(no, `도매 상품 ${no}`, "수저통", 6000, null, origin as "supply" | "dome");
+  const r = (no === legalBlockedRow.no ? legalBlockedRow : rows.find((x) => x.no === no)) ?? row(no, `도매 상품 ${no}`, "수저통", 6000, null, origin as "supply" | "dome");
+  const legal = r === legalBlockedRow ? LEGAL_BLOCKED : LEGAL_OK;
+  // 상세는 도매꾹 상세를 다시 읽는다 — 원가를 못 읽으면 0 + 사유(contract SkuDetail.cost)
+  const detailCostNote = r.costConfirmed
+    ? `${r.buyVia}(${r.origin === "dome" ? "도매꾹" : "도매매"}) 상세 공급가 · 최소 주문 ${r.origin === "dome" ? 30 : 1}개 기준`
+    : "원가 미확인 — 도매꾹 상세에 공급가가 없습니다(옵션가만 있음)";
+  const judge = r.costConfirmed ? r.judge : { ...r.judge, reason: detailCostNote };
   const res: SkuDetailRes = {
     ok: true, asOf: now(),
     sku: {
       origin: r.origin, no, title: r.title, image: `https://cdn.example.com/sku-${no}.jpg`, keyword: url.searchParams.get("keyword") ?? r.keyword, buyVia: r.buyVia,
-      sourceUrl: `https://domeggook.com/${no}`, cost: r.cost, tiers: r.origin === "dome" ? [{ qty: 1, price: r.cost }, { qty: 30, price: Math.round(r.cost * 0.93) }] : [{ qty: 1, price: r.cost }],
+      sourceUrl: `https://domeggook.com/${no}`, cost: r.costConfirmed ? r.cost : 0, costConfirmed: r.costConfirmed, costNote: detailCostNote, costQty: r.origin === "dome" ? 30 : 1, tiers: r.origin === "dome" ? [{ qty: 1, price: r.cost }, { qty: 30, price: Math.round(r.cost * 0.93) }] : [{ qty: 1, price: r.cost }],
       moq: r.origin === "dome" ? 30 : null, initialCapital: r.origin === "dome" ? r.cost * 30 : null, shippingFee: 3000, shippingBearer: "C", inventory: 120, optionCount: 3,
       model: "DM-100", modelUsable: true, imageReusable: true, country: "중국", categoryPath: ["생활용품", "수납"], breakEven: r.breakEven,
       sale: r.sellPrice ? { basis: "same", price: r.sellPrice, label: "같은 상품 · naver 스텐 수저통 동일 · 유사도 0.91" } : { basis: "none", price: null, label: "아직 시장가 대조 전" },
-      marginUnit: r.marginUnit, marginRate: r.marginRate, minMarginRate: r.minMarginRate, vsMin: r.vsMin, route: r.sellPrice ? "EXACT" : null, verdict: r.verdict,
-      verdictReason: r.lane === "pass" ? "최소마진 이상 + 같은 상품 확인(EXACT)" : r.lane === "below" ? "최소마진 미달" : "판매가 근거가 없어 마진을 모릅니다 — [시장가 대조]",
+      marginUnit: r.marginUnit, marginRate: r.marginRate, minMarginRate: r.minMarginRate, vsMin: r.vsMin, route: judge.basis === "same" ? "EXACT" : r.sellPrice ? "신규등록" : null,
+      verdict: legal.blocked ? "탈락" : r.verdict,
+      verdictReason: legal.blocked ? "법무 차단 품목" : verdictReasonOf(judge),
+      judge,
       matches: r.sellPrice ? [{ source: "naver", title: "스텐 수저통 동일", price: r.sellPrice, similarity: 0.91, verdict: "matched", note: "사진 일치", date: "2026-09-23", keyword: r.keyword }] : [],
-      legal: { hits: [], worst: null, reason: null, blocked: false, needsAck: false, summary: "규칙표 해당 없음 — 블랙리스트 방식(안전 보증 아님)" },
+      legal,
       difficulty: { level: "보통", reasons: ["옵션 3가지 — 품절 감시 부담"] }, certReason: "자동 확인 불가 — 도매꾹 API 에 인증 데이터가 없습니다(실측). 공급사에 KC·전파인증 번호를 확인한 뒤 등록하십시오.",
-      registerHref: `/review/new?origin=${r.origin}&no=${no}&keyword=${encodeURIComponent(r.keyword)}`, blockReason: null,
+      registerHref: legal.blocked ? null : registerHrefOf(r.origin, no, url.searchParams.get("keyword") ?? r.keyword, judge),
+      registerDisabledReason: legal.blocked ? `법무 차단 — ${legal.summary}` : null,
+      blockReason: legal.blocked ? `법무 차단 — ${legal.summary}` : null,
     },
   };
   return { status: 200, body: res };
@@ -82,16 +171,38 @@ function alts(method: string): { status: number; body: OverseasAltRes } | null {
   ] } };
 }
 let marketLoaded = false;
+/**
+ * 해외 판정 — 서버(lib/overseasOpportunity.ts)와 같은 모양: 국내 시세는 키워드 표본이라 판매가 근거가 아니다 → 늘 판매가 미상·판단 보류.
+ * 원가 = 수입원가 8,530원 · 최소마진 15%. 상품번호 끝자리 1 은 원화 환산가가 없어 수입원가 미확인인 경우.
+ */
+function overseasJudge(id: string): SaleJudgementView {
+  const judge = noFx(id) ? judgeOf(null, null, 0.15, false, "수입원가 미확인 — 원화 환산가가 없어 수입원가를 계산할 수 없습니다") : judgeOf(8530, null, 0.15, false, null);
+  return { ...judge, basisLabel: "판매가 미상 — 국내 키워드 시세 30건 중앙값 22,900원(키워드로 모은 표본이라 같은 종류 판매가 예측이 아님)" };
+}
+const noFx = (id: string) => id.endsWith("1");
+function overseasOpportunity(id: string): NonNullable<OverseasSku["opportunity"]> {
+  const judge = overseasJudge(id);
+  const landed = !noFx(id);
+  return {
+    priceKrw: landed ? 7900 : null, shippingKrw: null, landedCostKrw: landed ? 8530 : null, shippingMissing: true, dutyKrw: landed ? 630 : null, vatPrepayKrw: landed ? 916 : null,
+    marketSampleN: 30, soldSampleN: 12, marketLow: 12900, marketP25: 17900, marketMedian: 22900, marketP75: 29800, marketHigh: 45000,
+    floorPrice: judge.minMarginPrice, minMarginRate: 0.15, priceGapRatio: landed ? 2.7 : null, priceGapWarning: false,
+    note: landed ? "국제배송비 미확정 — 현재 수입원가는 하한입니다." : "원화 환산가가 없어 수입원가를 계산할 수 없습니다",
+    judge,
+  };
+}
 function overseas(method: string, url: URL, platform: string, id: string, market: boolean): { status: number; body: OverseasSkuRes | { ok: false; reason: string } } {
   if (market && method === "POST") marketLoaded = true;
   const keyword = url.searchParams.get("keyword") ?? "";
   const sku: OverseasSku = {
     platform: platform as OverseasSku["platform"], platformLabel: platform === "1688" ? "1688" : platform === "temu" ? "Temu" : "AliExpress", id, keyword, title: "코르크 요가매트 5mm 친환경 TPE 양면",
-    image: null, url: "https://detail.1688.com/offer/5.html", currency: "CNY", priceOriginal: 42, priceKrw: 7900, fxRate: 188, shippingOriginal: null, moq: 2, seller: "义乌某工厂", rating: 4.7, reviewCount: 311, salesText: "월 3천+",
+    image: null, url: "https://detail.1688.com/offer/5.html", currency: "CNY", priceOriginal: 42, priceKrw: noFx(id) ? null : 7900, fxRate: noFx(id) ? null : 188, shippingOriginal: null, moq: 2, seller: "义乌某工厂", rating: 4.7, reviewCount: 311, salesText: "월 3천+",
     firstSeen: "2026-09-18T02:00:00Z", lastSeen: "2026-09-23T02:00:00Z", sourceNote: "검색 인덱스 경유 — 원문 시점 보증 못 함",
     market: marketLoaded ? { collectedAt: now(), sampleN: 38, attempts: [{ platform: "naver", ok: true, itemCount: 30, reason: "" }, { platform: "coupang", ok: false, itemCount: 0, reason: "크롤러 시간 초과" }] } : null,
-    opportunity: marketLoaded ? { priceKrw: 7900, shippingKrw: null, landedCostKrw: 8530, shippingMissing: true, dutyKrw: 630, vatPrepayKrw: 916, marketSampleN: 30, soldSampleN: 12, marketLow: 12900, marketP25: 17900, marketMedian: 22900, marketP75: 29800, marketHigh: 45000, floorPrice: 12600, suggestedPrice: 22900, marginRate: 0.47, marginKrw: 10700, minMarginRate: 0.15, viability: "viable", priceGapRatio: 2.7, priceGapWarning: false, autoReady: false, note: "국제배송비 미확정 — 현재 수입원가는 하한입니다. 후보 추천은 가능하지만 자동 등록은 보류합니다." } : null,
-    legal: { hits: [], worst: null, reason: null, blocked: false, needsAck: false, summary: "규칙표 해당 없음 — 블랙리스트 방식(안전 보증 아님)" },
+    opportunity: marketLoaded ? overseasOpportunity(id) : null,
+    legal: LEGAL_OK,
+    registerHref: null,
+    registerDisabledReason: "해외 상품 등록은 2단계 작업입니다 — 지금은 국내 도매(위탁·사입) 상품만 초안을 만들 수 있습니다",
   };
   return { status: 200, body: { ok: true, asOf: now(), sku } };
 }

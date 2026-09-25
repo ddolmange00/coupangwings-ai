@@ -1,5 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { ProductDetail } from "./productResolve.ts";
+import { judgeSale, type SaleDecision } from "./margin.ts";
+import { minMarginRateFor } from "./sourcingPolicy.ts";
 
 /**
  * 등록 초안 — 상세페이지 생성부터 사람 승인까지가 여기서 산다.
@@ -113,6 +115,19 @@ export interface DraftEvidence {
   marketQuality: { rating: number | null; reviewCount: number | null } | null;
   /** 이 근거를 언제 모았나. 재검증이 "며칠 전 값"인지 알아야 한다. */
   collectedAt: string;
+  /**
+   * 원가 분해 — supplyCost(실질원가)는 셀러 부담 배송비를 합친 값이라 SKU 화면의 "원가"와 숫자가 달라 보였다
+   * (실측 2026-09-24: 63411861 목록 원가 4,050원 vs 초안 7,050원 = 4,050 + 배송 3,000).
+   * unit = lib/margin.ts purchaseCost 의 원가(해당 시장 · 최소 주문 수량 상세 공급가). 2026-09-24 이전 초안에는 없다.
+   */
+  cost?: { unit: number; shipBorne: number; shipFee: number; shipBearer: string };
+  /** 초안을 만들 때의 판매가 근거·판정(lib/margin.ts judgeSale). 2026-09-24 이전 초안에는 없다. */
+  judgement?: { basis: "same" | "predicted" | "unknown"; judgement: "추천" | "비추천" | "판단 보류"; reason: string; minMarginPrice: number | null };
+  /**
+   * 초안을 만들 때의 공급사 최소 재판매가(도매꾹 상세, 0 = 미설정 → null). 검수 화면의 판정(judgeDraftSale)이 이 값으로
+   * 재판매가 규칙을 다시 본다. 2026-09-25 이전 초안에는 없다(undefined — 그때는 모른다).
+   */
+  resaleMinimum?: number | null;
 }
 
 export interface ProductDraft {
@@ -133,6 +148,37 @@ export interface ProductDraft {
   createdAt: string;
   updatedAt: string;
   reviewedAt: string | null;
+}
+
+/**
+ * 초안 판매가의 판정 — lib/margin.ts judgeSale 을 초안 값으로 돌린다(SKU 목록·SKU 상세와 같은 함수).
+ *   confirmed → 동일상품 · band → 판매가 예측 · floor(최소마진가 임시 기입)·pool(옛 규칙의 키워드 전체 표본) → 판매가 미상.
+ * cost 는 호출자가 준다 — 검수 화면은 초안의 실질원가(supplyCost, 배송비 포함 · shipping 0), 등록 준비는 지금 도매꾹 원가.
+ * 공급사 최소 재판매가도 같은 규칙으로 본다 — 호출자가 지금 도매꾹 값을 주면(등록 준비) 그것, 안 주면(undefined) 초안에 기록된 값.
+ */
+export function judgeDraftSale(
+  draft: Pick<ProductDraft, "supplySource" | "priceBasis" | "price" | "evidence">,
+  cost: { cost: number | null; costNote: string | null; shippingFee: number; shippingBearer: string; resaleMinimum?: number | null },
+): SaleDecision {
+  const origin = draft.supplySource === "도매꾹" ? "dome" : draft.supplySource === "도매매" ? "supply" : "overseas";
+  const mid = draft.price.mid;
+  const band = draft.evidence.band;
+  const matched = draft.evidence.matched;
+  return judgeSale({
+    ...cost,
+    resaleMinimum: cost.resaleMinimum !== undefined ? cost.resaleMinimum : (draft.evidence.resaleMinimum ?? null),
+    minMarginRate: minMarginRateFor(origin),
+    same: draft.priceBasis === "confirmed" ? { price: mid, label: matched ? matched.title : "초안의 동일상품가" } : null,
+    predicted:
+      draft.priceBasis === "band"
+        ? {
+            price: mid,
+            sampleN: band?.sampleN ?? 0,
+            samples: (band?.samples ?? []).slice(0, 3),
+            label: band ? `같은 종류 상품 ${band.sampleN}건 중앙값 ${band.median.toLocaleString("ko-KR")}원` : "초안의 판매가 예측(표본 기록 없음)",
+          }
+        : null,
+  });
 }
 
 /**
@@ -175,13 +221,9 @@ export function draftFrom(
   const at = now().toISOString();
   // 🔴 근거의 이름이 실제로 무엇을 봤는지와 일치해야 한다. band 와 pool 을 한 이름으로
   //    묶으면 검수도 사람도 "이 값이 얼마나 믿을 만한가"를 구별할 수 없다.
-  const basis: PriceBasis = detail.sale
-    ? "confirmed"
-    : !detail.suggested?.withinMarket
-      ? "floor"
-      : detail.band
-        ? "band"
-        : "pool";
+  //    판매가 규칙(2026-09-24): 동일상품 → confirmed · 같은 종류 상품군 예측 → band · 판매가 미상(최소마진가 임시 기입) → floor.
+  //    키워드 전체 표본(pool)은 더 이상 판매가 근거로 만들지 않는다(옛 초안 표기용으로만 남는다).
+  const basis: PriceBasis = detail.sale ? "confirmed" : detail.suggested?.saleBasis === "predicted" ? "band" : "floor";
 
   // 동일 상품이 확인되면 그 가격이 기준이다 — 경쟁 상대가 정확히 그 값이기 때문이다.
   const price = detail.sale
@@ -250,6 +292,14 @@ export function draftFrom(
           ? { rating: detail.sale.rating, reviewCount: detail.sale.reviewCount }
           : null,
       collectedAt: at,
+      cost: { unit: supply.price, shipBorne: borne, shipFee: supply.shipFee ?? 0, shipBearer: supply.shipBearer ?? "" },
+      judgement: {
+        basis: detail.saleDecision.basis,
+        judgement: detail.saleDecision.judgement,
+        reason: detail.saleDecision.reason,
+        minMarginPrice: detail.saleDecision.minMarginPrice,
+      },
+      resaleMinimum: detail.operations?.resaleMinimum ?? null,
     },
     sections: null,
     status: "draft",

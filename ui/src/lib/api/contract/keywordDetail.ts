@@ -17,7 +17,7 @@
  * 원본이 바뀌면 여기와 어댑터(app/api/v2/_lib/*)를 같이 고친다.
  */
 import type { Res } from "./common";
-import type { ExcludedKind } from "./keywords";
+import type { ExcludedKind, KeywordRow } from "./keywords";
 
 /** 못 채운 항목과 사유. 조용히 비우지 않는다 — lib/keywordResolve.ts:105-106 의 missing 과 같은 모양 */
 export interface Missing {
@@ -206,16 +206,43 @@ export interface SearchReq {
  * 검색량을 못 받으면 Fail(사유) — 빈 성공으로 숨기지 않는다.
  * 성공하면 keyword_lookup 표에 저장한다(lib/keywordLookup.ts): row_json = keywords.ts KeywordRow(Rust #10 scope=search 가 싣는 행,
  * 판정·등급은 추천 표와 같은 규칙) · candidate_json = 이 candidate 전체(#12 가 12개월 추이를 여기서 읽는다).
- * 결과 표시는 #10 scope=search 로 다시 읽는다(화면통일 — 검색 결과 = 추천 표와 같은 행).
+ * 결과 표시: 화면은 이 응답으로 **팝업**(키워드 정보 + 카테고리 + 판정)을 바로 띄운다 — 판정은 row(저장한 표 행)라
+ * 추천 창 밖(제외)이어도 숨지 않는다. 표는 #10 scope=search 로 다시 읽는다(화면통일 — 검색 결과 = 추천 표와 같은 행).
+ * 🔴 검색은 도매·시장가 외부 조회를 하지 않는다 — 그것은 팝업의 버튼(#15 quick)이 한다.
+ *
+ * 카테고리 = 쿠팡 카테고리 추천(lib/coupangOps.ts predictCategory) — 연관어·수집 계보가 아니다.
+ * lib/sourcingCollector.ts predictKeywordCategory 가 수집과 같은 캐시(keyword_category_predict)·같은 규칙으로 1건을 묻고 적는다.
+ * 확정되면 candidate.category 를 이 경로(source "coupang-predict")로 바꾼 뒤 저장한다 — 표 행 상위›중위도 같은 경로다.
  */
 export type SearchRes = Res<{
   query: string;
   candidate: KeywordCandidate;
+  category: SearchCategory;
+  /** 저장한 표 행(keyword_lookup.row_json — 판정·제외 사유·등급). 저장하지 못했으면 null(사유는 storedReason) */
+  row: KeywordRow | null;
   /** keyword_lookup 에 저장했나. false 면 storedReason 에 사유(조회 결과는 이 응답에만 있다) */
   stored: boolean;
   storedReason: string | null;
   logReason: string | null;
 }>;
+
+/** 검색 키워드의 쿠팡 카테고리 — keyword_category_predict 한 줄(CategoryPredictRow lib/sourcingCollector.ts)에 cached 를 더했다 */
+export interface SearchCategory {
+  /** ok = 상위·중위까지 있는 경로 확정 · failed = reason 에 사유(빈칸으로 두지 않는다) */
+  status: "ok" | "failed";
+  categoryId: string | null;
+  /** " > " 경로(depth1 부터). 실패여도 1단계 경로면 값이 있을 수 있다 */
+  path: string | null;
+  top: string | null;
+  mid: string | null;
+  reason: string | null;
+  /** 예측한 시각(ISO) */
+  predictedAt: string;
+  /** 확정 실패를 다시 물을 수 있는 시각. null = 다음 검색·수집 때 다시 묻는다 */
+  retryAfter: string | null;
+  /** true = 이번에 묻지 않고 저장분을 썼다 */
+  cached: boolean;
+}
 
 // ─────────────────────────────────────────────────────────────────────────
 // #12 GET /api/v2/sourcing/keywords/{kw}

@@ -5,10 +5,12 @@ import type {
   LookupStep,
   NewListingViability,
   SaleBasis,
+  SearchCategory,
   SkuBuyVia,
   SkuRow,
   TrendPoint,
 } from "../api/contract/keywordDetail";
+import type { SaleBasisKind, SaleJudgement } from "../api/contract/skus";
 
 /**
  * S2·S3 표기 — 순수 함수(시험 대상). 행 모양은 서버가 만든다(A-4 ①). 여기서는 **글자로 옮기기만** 한다.
@@ -65,6 +67,24 @@ export function excludedParts(summary: ExcludedSummary): {
 export function categoryCell(row: Pick<KeywordRow, "top" | "mid" | "categorySource">): { text: string | null; title: string } {
   const text = row.top === null ? null : row.mid ? `${row.top}›${row.mid}` : row.top;
   return { text, title: `출처: ${row.categorySource ?? "모름"}` };
+}
+
+/**
+ * 검색 팝업의 카테고리 줄 — 쿠팡 카테고리 추천 결과(#11 category). 확정이면 경로를 "›" 로, 실패면 사유를 그대로(빈칸 금지).
+ * note = 저장분인지·언제 다시 묻는지.
+ */
+export function searchCategoryView(c: SearchCategory): { ok: boolean; text: string; note: string } {
+  if (c.status === "ok" && c.path) {
+    const text = c.path.split(" > ").join(" › ");
+    return { ok: true, text, note: c.cached ? `쿠팡 판정 · 저장분(${c.predictedAt.slice(0, 10)})` : "쿠팡 판정 · 방금 추천" };
+  }
+  // 서버(검색 라우트·수집 캐시)는 원인만 싣는다 — "쿠팡 카테고리 추천 실패" 머리말은 여기 한 곳에서 붙인다
+  const reason = c.reason ?? (c.status === "ok" ? "확정으로 적혔지만 경로가 비어 있습니다" : "사유가 기록되지 않았습니다");
+  const text = `쿠팡 카테고리 추천 실패 — ${reason}`;
+  const note = c.retryAfter
+    ? `같은 답이 올 실패라 ${c.retryAfter.slice(0, 10)} 이후 다시 묻습니다${c.cached ? "(저장분)" : ""}`
+    : "다음 검색·수집 때 다시 묻습니다";
+  return { ok: false, text, note };
 }
 
 /** 판정 칸 — 판정어와 사유. 판정이 없으면(분류 대기) 사유만 */
@@ -179,4 +199,41 @@ export function linePoints(values: readonly number[], w: number, h: number, left
     x: left + i * step,
     y: span === 0 ? h / 2 : pad + (1 - (v - min) / span) * (h - pad * 2),
   }));
+}
+
+/** 판매가 근거 종류 → 화면 말(lib/margin.ts SALE_BASIS_WORD 와 같은 말) */
+export const SALE_BASIS_WORD: Readonly<Record<SaleBasisKind, string>> = { same: "동일상품", predicted: "판매가 예측", unknown: "판매가 미상" };
+
+/**
+ * 판매 판정 표시(SKU 상세 · 해외 SKU · 초안 검수 · 등록 준비 공용).
+ * 🔴 법무 차단이 판매 판정보다 앞선다 — 차단이면 판매 판정 배지를 내리고(badge null) 참고 줄로만 흐리게 보인다.
+ * 법무 차단 품목은 판매가가 맞아도 팔 수 없으므로 "탈락(법무) + 추천" 을 나란히 두면 행동이 모순된다.
+ * tone: ok 추천 · bad 비추천 · warn 판단 보류 · muted 법무 차단으로 참고만.
+ *
+ * entered = 사람이 지금 입력한 판매가(등록 화면). 서버 판정은 **초안 권장가** 기준이라, 입력가가 문턱 아래로 내려가면 입력가로 다시 판정한다:
+ *   입력가 < 공급사 최소 재판매가(resaleMinimum) → 비추천(서버 create 가 400 으로 거절) — 마진보다 먼저 본다.
+ *   입력가 < 최소마진가(minMarginPrice) → 비추천(입력가 기준 사유).
+ *   그 밖이면 서버 판정 그대로(판매가 근거는 시장가라 입력가를 올린다고 추천이 되지 않는다). repriced = 입력가로 다시 판정했나.
+ */
+export function saleJudgeView(
+  judge: { judgement: SaleJudgement; reason: string; minMarginPrice?: number | null; resaleMinimum?: number | null },
+  legalBlocked = false,
+  entered: number | null = null,
+): { badge: SaleJudgement | null; text: string; tone: "ok" | "bad" | "warn" | "muted"; repriced: boolean } {
+  if (legalBlocked) return { badge: null, text: `법무 차단이 먼저입니다 — 판매 판정(참고) ${judge.judgement}: ${judge.reason}`, tone: "muted", repriced: false };
+  const resale = judge.resaleMinimum ?? null;
+  const floor = judge.minMarginPrice ?? null;
+  if (entered !== null && resale !== null && entered < resale) {
+    return { badge: "비추천", text: `입력 판매가 ${won(entered)} < 공급사 최소 재판매가 ${won(resale)} — 이 값으로는 등록이 거절됩니다(서버 400)`, tone: "bad", repriced: true };
+  }
+  if (entered !== null && floor !== null && entered < floor) {
+    return { badge: "비추천", text: `입력 판매가 ${won(entered)} < 최소마진가 ${won(floor)} — 최소마진 미달`, tone: "bad", repriced: true };
+  }
+  const tone = judge.judgement === "추천" ? "ok" : judge.judgement === "비추천" ? "bad" : "warn";
+  return { badge: judge.judgement, text: judge.reason, tone, repriced: false };
+}
+
+/** 원가 미확인 경고 — 숨기지 않는다. 확인된 원가면 null(미확인 사유는 각 화면이 원가 근거 칸·판정 사유로 이미 보인다) */
+export function costWarning(confirmed: boolean): string | null {
+  return confirmed ? null : "원가 확인 안 됨 — 마진 계산 불가";
 }

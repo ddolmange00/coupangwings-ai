@@ -66,6 +66,7 @@ $next = Join-Path $root '.next'
 $nextPrev = Join-Path $root '.next-prev'
 $uiBuild = Join-Path $root 'ui\build'
 $uiPrev = Join-Path $root 'ui\build-prev'
+$uiNext = Join-Path $root 'ui\build-next'
 $nextSwapped = $false
 $uiTouched = $false
 try {
@@ -75,16 +76,20 @@ try {
   if ($changed -match '^package(-lock)?\.json$') { Step '패키지(루트)' { npm install --no-audit --no-fund } }
   if ($changed -match '^ui/package(-lock)?\.json$') { Step '패키지(새 화면)' { npm --prefix ui install --no-audit --no-fund } }
 
-  # 서버를 켠 채로 지을 수 있는 것부터. ui/build 는 게이트웨이가 바로 읽으므로 되돌릴 사본을 먼저 떠 둔다.
-  if (Test-Path $uiPrev) { Remove-Item -LiteralPath $uiPrev -Recurse -Force -ErrorAction Stop }
-  if (Test-Path $uiBuild) { Copy-Item -LiteralPath $uiBuild -Destination $uiPrev -Recurse -ErrorAction Stop }
-  $uiTouched = $true
-  Step '새 화면 빌드(ui/build)' { npm --prefix ui run build }
+  # 서버를 켠 채로 지을 수 있는 것부터. ui/build 는 게이트웨이가 바로 읽으므로 ui/build-next 에 지어 두고 교체 창에서 바꿔 끼운다
+  #    (켜진 채 ui/build 를 새로 지으면 교체 창까지 새 화면이 옛 Node API 응답을 받아 깨진다 — ui/svelte.config.js UI_BUILD_DIR).
+  if (Test-Path $uiNext) { Remove-Item -LiteralPath $uiNext -Recurse -Force -ErrorAction Stop }
+  $env:UI_BUILD_DIR = 'build-next'
+  try { Step '새 화면 빌드(ui/build-next)' { npm --prefix ui run build } } finally { Remove-Item Env:UI_BUILD_DIR -ErrorAction SilentlyContinue }
   Step 'Rust 게이트웨이 빌드' { cargo build --release --manifest-path rust/server/Cargo.toml }
 
   while ((Get-Date).Minute % 5 -ne 4) { Start-Sleep -Seconds 10 }
   Log '교체 창 — 서버를 멈춥니다'
   Step '서버 멈춤' { node scripts/serve.mjs --stop }
+  if (Test-Path $uiPrev) { Remove-Item -LiteralPath $uiPrev -Recurse -Force -ErrorAction Stop }
+  if (Test-Path $uiBuild) { Rename-Item -LiteralPath $uiBuild -NewName 'build-prev' -ErrorAction Stop }
+  $uiTouched = $true
+  Rename-Item -LiteralPath $uiNext -NewName 'build' -ErrorAction Stop
   if (Test-Path $nextPrev) { Remove-Item -LiteralPath $nextPrev -Recurse -Force -ErrorAction Stop }
   Rename-Item -LiteralPath $next -NewName '.next-prev' -ErrorAction Stop
   $nextSwapped = $true
@@ -113,6 +118,7 @@ try {
     Remove-Item -LiteralPath $uiBuild -Recurse -Force -ErrorAction SilentlyContinue
     Rename-Item -LiteralPath $uiPrev -NewName 'build'
   }
+  if (Test-Path $uiNext) { Remove-Item -LiteralPath $uiNext -Recurse -Force -ErrorAction SilentlyContinue }
   node scripts/serve.mjs --ensure 2>&1 | ForEach-Object { Add-Content -LiteralPath $logFile -Value "   $_" -Encoding UTF8 }
   Log "이전 버전으로 서버 켬(종료 코드 $LASTEXITCODE) — 코드는 $((git rev-parse --short HEAD).Trim()) 에 있으나 실행 중인 것은 이전 빌드"
   exit 1

@@ -10,6 +10,7 @@ import {
   CATEGORY_PREDICT_RETRY_DAYS,
   persistClassifications,
   predictKeywordCategories,
+  predictKeywordCategory,
   storeKeywordScores,
   type CategoryPredictDeps,
 } from "../lib/sourcingCollector.ts";
@@ -277,6 +278,69 @@ test("🔴 카테고리 예측은 키워드당 한 번 — 확정은 재사용, 
   database.close();
 });
 
+test("🔴 검색 키워드 1건 카테고리 — 수집과 같은 캐시·규칙: 확정은 재사용, 확정 실패는 재질문 전까지 저장분, 트리는 예측 성공 때만", async () => {
+  const database = new DatabaseSync(":memory:");
+  const asked: string[] = [];
+  let treeLoads = 0;
+  const deps = {
+    predict: async (name: string) => {
+      asked.push(name);
+      return PREDICTIONS[name] ?? { ok: false as const, status: 200, reason: `쿠팡이 카테고리를 추천하지 못했습니다(FAILURE) — ${name}` };
+    },
+    loadTree: async () => {
+      treeLoads += 1;
+      return COUPANG_TREE;
+    },
+    now: () => AT,
+  };
+
+  // 수집된 적 없는 키워드도 묻고 적는다(keyword_score 에 없어도)
+  const first = await predictKeywordCategory(database, "층간소음매트", deps);
+  assert.equal(first.cached, false);
+  assert.deepEqual(
+    { ...first.row },
+    {
+      keyword: "층간소음매트",
+      status: "ok",
+      categoryId: "23",
+      categoryPath: "생활용품 > 생활잡화 > 매트 > 층간소음매트",
+      top: "생활용품",
+      mid: "생활잡화",
+      predictedAt: AT.toISOString(),
+      reason: null,
+      retryAfter: null,
+    },
+  );
+  assert.equal(predictRow(database, "층간소음매트")?.status, "ok", "수집과 같은 표에 적는다");
+  assert.equal(treeLoads, 1);
+
+  // 확정분은 다시 묻지 않는다
+  const again = await predictKeywordCategory(database, "층간소음매트", deps);
+  assert.equal(again.cached, true);
+  assert.deepEqual({ ...again.row }, { ...first.row });
+  assert.deepEqual(asked, ["층간소음매트"]);
+
+  // 추천 못 함(확정 실패) — 트리를 읽지 않고, 재질문 시각 전에는 저장분(사유 그대로)을 돌려준다
+  const miss = await predictKeywordCategory(database, "원피스", deps);
+  assert.equal(miss.row.status, "failed");
+  assert.match(String(miss.row.reason), /HTTP 200 — 쿠팡이 카테고리를 추천하지 못했습니다/);
+  assert.equal(miss.row.retryAfter, new Date(AT.getTime() + CATEGORY_PREDICT_RETRY_DAYS * DAY_MS).toISOString());
+  assert.equal(treeLoads, 1, "예측이 실패하면 전체 트리를 읽지 않는다");
+  const missAgain = await predictKeywordCategory(database, "원피스", deps);
+  assert.deepEqual([missAgain.cached, missAgain.row.reason], [true, miss.row.reason]);
+  const later = new Date(AT.getTime() + (CATEGORY_PREDICT_RETRY_DAYS + 1) * DAY_MS);
+  assert.equal((await predictKeywordCategory(database, "원피스", { ...deps, now: () => later })).cached, false, "재질문 시각이 지나면 다시 묻는다");
+
+  // 일시 오류는 저장분으로 막지 않는다 — 다음 검색에서 다시 묻는다
+  asked.length = 0;
+  await predictKeywordCategory(database, "칼꽂이", deps);
+  const retry = await predictKeywordCategory(database, "칼꽂이", deps);
+  assert.equal(retry.cached, false);
+  assert.deepEqual(asked, ["칼꽂이", "칼꽂이"]);
+  assert.equal(retry.row.reason, "HTTP 500 — 일시 장애");
+  database.close();
+});
+
 test("일시 오류(네트워크·429·5xx)와 확정 실패(추천 못 함·그 밖의 4xx)를 가른다", async () => {
   const database = predictDb();
   storeKeywordScores(database, DAY);
@@ -296,7 +360,7 @@ test("일시 오류(네트워크·429·5xx)와 확정 실패(추천 못 함·그
   database.close();
 });
 
-test("🔴 1단계뿐인 예측은 계보로 쓰지 않는다 — 확정 실패로 남기고 시드 계보를 그대로 둔다", async () => {
+test("🔴 1단계뿐인 예측은 계보로 쓰지 않는다 — 확정 실패로 남기고 분류 대기(소속 없음)로 둔다", async () => {
   const database = predictDb();
   storeKeywordScores(database, DAY);
   // id 10 = "주방용품" — 상위만 있고 중위가 없다.
@@ -314,7 +378,34 @@ test("🔴 1단계뿐인 예측은 계보로 쓰지 않는다 — 확정 실패�
   const spoon = database
     .prepare("SELECT top_category, mid_category, category_source, scope_blocked FROM keyword_score WHERE snapshot_date=? AND keyword=?")
     .get(DAY, "수저통") as Record<string, unknown>;
-  assert.deepEqual({ ...spoon }, { top_category: "주방용품", mid_category: "조리용품", category_source: "seed", scope_blocked: 0 });
+  // 발굴 시드 '주방'의 계보(주방용품 › 조리용품)를 물려받지 않는다 — 키워드 자신이 시드가 아니다
+  assert.deepEqual({ ...spoon }, { top_category: null, mid_category: null, category_source: null, scope_blocked: 0 });
+  database.close();
+});
+
+test("🔴 채점 저장의 소속은 세 화면과 같은 식 — 쿠팡 판정 → 키워드 자신인 시드 계보 → 분류 대기. 분류 대기도 추천에 소속 없이 나온다", async () => {
+  const database = predictDb();
+  // 키워드 자신이 큐레이션 시드인 행(시드 '주방' 자신)
+  database.prepare("INSERT INTO keyword_daily(snapshot_date, keyword, total_qc, seed) VALUES(?, '주방', 11000, '주방')").run(DAY);
+  database.prepare("INSERT INTO keyword_category(keyword, is_product, sourcing_fit) VALUES('주방', 1, 1)").run();
+  database.prepare("INSERT INTO supply_daily(snapshot_date, keyword, market, supply_count) VALUES(?, '주방', 'supply', 30)").run(DAY);
+  storeKeywordScores(database, DAY);
+  const read = (keyword: string) =>
+    ({ ...(database
+      .prepare("SELECT top_category, mid_category, category_source FROM keyword_score WHERE snapshot_date=? AND keyword=?")
+      .get(DAY, keyword) as Record<string, unknown>) });
+  assert.deepEqual(read("주방"), { top_category: "주방용품", mid_category: "조리용품", category_source: "seed" });
+  assert.deepEqual(read("층간소음매트"), { top_category: null, mid_category: null, category_source: null }, "발굴 시드 '차량매트'의 자동차용품을 물려받지 않는다");
+
+  await predictKeywordCategories(database, DAY, fakeDeps().deps);
+  const markets = CURATED_MARKETS.filter((market) => ["주방용품", "차량용품"].includes(market.label));
+  const applied = applyPredictedCategories(database, DAY, { markets, excluded: buildCuratedTree(COUPANG_TREE, markets, judge).excluded });
+  assert.deepEqual([applied.seed, applied.pending], [1, 2], "자기 시드 계보 = 주방 · 분류 대기 = 칼꽂이(일시 오류)·주방매트(트리에 없음)");
+  // 분류 대기는 풀에서 빠지지 않는다(풀 판정은 발굴 시드 계보 그대로) — 소속 없이 추천에 나온다
+  const recommended = recommendKeywords(database, { limit: 10, lane: "screen" });
+  const knife = recommended.rows.find((row) => row.keyword === "칼꽂이");
+  assert.ok(knife, "분류 대기 키워드가 추천에서 사라지면 안 된다");
+  assert.deepEqual([knife.top, knife.mid], [null, null]);
   database.close();
 });
 
@@ -377,7 +468,7 @@ test("🔴 계보를 실제 카테고리로 갈아 끼우고, 큐레이션 밖·
   const scores = () => database.prepare("SELECT keyword, score, coverage, verdict_screen FROM keyword_score ORDER BY keyword").all();
   const scoresBefore = scores();
   const applied = applyPredictedCategories(database, DAY, scope);
-  assert.deepEqual(applied, { predicted: 4, seed: 2, scopeExcluded: 2 });
+  assert.deepEqual(applied, { predicted: 4, seed: 0, pending: 2, scopeExcluded: 2 });
   assert.deepEqual(scores(), scoresBefore, "점수·판정은 건드리지 않는다");
 
   const read = (keyword: string) => ({
@@ -412,11 +503,11 @@ test("🔴 계보를 실제 카테고리로 갈아 끼우고, 큐레이션 밖·
     scope_blocked: 0,
     scope_reason: null,
   });
-  // 예측이 실패한 키워드는 시드 계보 그대로.
+  // 예측이 실패한 키워드는 분류 대기(소속 없음) — 발굴 시드 계보를 물려받지 않는다.
   assert.deepEqual(read("칼꽂이"), {
-    top_category: "주방용품",
-    mid_category: "조리용품",
-    category_source: "seed",
+    top_category: null,
+    mid_category: null,
+    category_source: null,
     scope_blocked: 0,
     scope_reason: null,
   });
@@ -431,9 +522,10 @@ test("🔴 계보를 실제 카테고리로 갈아 끼우고, 큐레이션 밖·
   const spoon = recommended.rows.find((row) => row.keyword === "수저통")!;
   assert.deepEqual([spoon.top, spoon.mid], ["주방용품", "주방수납/정리"], "추천 표의 상위·중위가 실제 카테고리다");
 
-  // 다음 채점 저장은 스냅샷 행을 시드 계보로 다시 쓴다 — 캐시만으로(추가 호출 없이) 다시 입힌다.
+  // 다음 채점 저장은 같은 소속 식이라 확정된 쿠팡 판정을 바로 적는다(범위 판정은 계보 교체가 다시 잰다) — 추가 호출 없이.
   storeKeywordScores(database, DAY);
-  assert.equal(read("수저통").category_source, "seed");
+  assert.equal(read("수저통").category_source, "coupang-predict");
+  assert.equal(read("층간소음매트").scope_blocked, 0, "범위 제외는 계보 교체 몫");
   assert.deepEqual(applyPredictedCategories(database, DAY, scope), applied);
   assert.equal(read("수저통").category_source, "coupang-predict");
 

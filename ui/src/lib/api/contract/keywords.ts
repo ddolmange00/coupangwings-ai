@@ -38,7 +38,7 @@ export type ExcludedKind = "legal" | "scope" | "nonProduct" | "hardGate" | "noSu
  * 없는 값은 null(0 으로 채우지 않는다) — 화면은 "—".
  *
  * 채우는 규칙(서버 한 곳):
- *   top·mid·categorySource  lib/db.ts keywordLineageSql — ① 쿠팡 카테고리 판정 ② 발굴 시드의 큐레이션 계보. 말은 lib/lineageLabel.ts
+ *   top·mid·categorySource  lib/db.ts keywordLineageSql — ① 쿠팡 카테고리 판정 ② 키워드 자신이 큐레이션 시드일 때 그 계보 ③ 없으면 null(분류 대기). 말은 lib/lineageLabel.ts
  *   monthlyQc·bid3          keyword_daily(행 스냅샷)의 total_qc·bid3
  *   supplyCount             supply_daily market='supply' 최신 1건(lib/keywordResolve.ts readStored 와 같은 읽기)
  *   score·coverage          keyword_score(채점 스냅샷). 법무 제외 행·채점 행이 없는 행은 null

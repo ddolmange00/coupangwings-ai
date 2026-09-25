@@ -19,6 +19,8 @@ const inFlight = new Map<string, Promise<Awaited<ReturnType<typeof draftOne>>>>(
 /**
  * #28b SKU 하나로 초안 만들기 — S5 [등록 준비]. 러너와 같은 머리(상세·가격 근거)와 꼬리(사진→판독→조각→검수)를 돈다.
  * 만든 초안은 S8 검수 → 승인 → 등록(#35)으로 간다. 🔴 검수 안 한 것은 나가지 않는다.
+ * 🔴 법무 차단(BLOCK)·규칙표 못 읽음·공급사 최소 재판매가 위반은 draftOne 이 초안을 만들지 않는다(422 + 사유) — 살아 있는 초안이 있어도 법무가 먼저다.
+ *    SKU 상세도 같은 판정으로 [등록 준비] 주소를 비우지만 화면은 우회할 수 있어 여기서 다시 막고, 최종 관문은 쿠팡 등록(app/api/products/create)이 한 번 더 막는다.
  */
 export async function POST(req: NextRequest) {
   let body: { origin?: unknown; no?: unknown; keyword?: unknown };

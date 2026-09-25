@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
+  import { fade } from "svelte/transition";
   import { MediaQuery } from "svelte/reactivity";
   import { goto } from "$app/navigation";
   import { resolve } from "$app/paths";
@@ -11,6 +12,7 @@
   import { setPage } from "$lib/shell/pageMeta.svelte";
   import { getStatusStream } from "$lib/shell/statusStream.svelte";
   import ExploreList from "$lib/sourcing/ExploreList.svelte";
+  import KeywordSearchPopup from "$lib/sourcing/KeywordSearchPopup.svelte";
   import { Explorer, setExplorer } from "$lib/sourcing/explorer.svelte";
   import { scopeTitle } from "$lib/sourcing/filters";
   import { apiParams, parseExplore, toSearchParams, withScope, type ExploreQuery } from "$lib/sourcing/query";
@@ -18,6 +20,7 @@
   import Button from "$lib/ui/Button.svelte";
   import Icon from "$lib/ui/Icon.svelte";
   import { slashFocus } from "$lib/ui/keys";
+  import { DUR_FAST, easeOut, ms } from "$lib/ui/motion";
   import SplitView from "$lib/ui/SplitView.svelte";
   import type { LayoutProps } from "./$types";
 
@@ -25,6 +28,7 @@
    * S2 소싱 탐색 + S3 키워드 상세가 함께 쓰는 틀(A-4 규칙 6). 목록 상태(Explorer)는 여기 하나 — S3 를 오가도 표를 다시 받지 않는다.
    * 범위·필터는 주소 쿼리, 연 키워드는 경로(/sourcing/k/:keyword). ≥1440px 는 목록 옆에 상세, 좁으면 상세가 목록 자리를 대신한다.
    * 🔴 진입만으로 쓰기 0(C-4): 검색 조회(#11)는 Enter, 수집(#8)은 버튼에서만.
+   * 검색 결과는 팝업(KeywordSearchPopup)으로 바로 보인다 — 판정이 제외여도 숨지 않는다. 도매·시장가는 팝업의 버튼에서만.
    */
   let { children }: LayoutProps = $props();
 
@@ -74,9 +78,10 @@
     listView?.focusActive();
   }
 
-  // ───── 검색(#11) ─────
+  // ───── 검색(#11) — 결과는 팝업 ─────
   let searchInput = $state<HTMLInputElement | null>(null);
   let searchText = $state("");
+  let searchPopup = $state(false);
   $effect(() => {
     if (query.scope === "search") searchText = query.q ?? "";
   });
@@ -85,7 +90,15 @@
     event.preventDefault();
     const q = searchText.trim();
     if (!q || explorer.search.phase === "running") return;
+    // 조회를 먼저 시작해(검색 상태가 곧바로 "조회 중") 팝업이 직전 검색 결과를 그리지 않게 한 뒤 연다
+    const run = explorer.runSearch(q);
+    searchPopup = true;
     await goto(listHref(withScope(query, "search", { q })), { keepFocus: true, noScroll: true });
+    await run;
+  }
+
+  async function retrySearch(q: string) {
+    if (explorer.search.phase === "running") return;
     await explorer.runSearch(q);
   }
 
@@ -172,11 +185,13 @@
   </ul>
 {/if}
 
+<KeywordSearchPopup bind:open={searchPopup} search={explorer.search} detailHref={(kw) => detailHref(kw, query)} onretry={(q) => void retrySearch(q)} />
+
 <SplitView open={keyword !== null} detailLabel={keyword ? `키워드 ${keyword} 상세` : "키워드 상세"} onclose={() => void close()}>
   {#snippet list()}
     <div class="explore" class:detail-open={keyword !== null}>
       {#if compact.current}
-        <details class="scope-fold">
+        <details class="scope-fold disclosure">
           <summary><Icon name="chevron-right" size={16} />범위 · <b>{scopeTitle(query)}</b></summary>
           <ScopeList tree={explorer.tree} {query} hrefFor={listHref} onretry={() => explorer.loadTree(true)} />
         </details>
@@ -191,7 +206,12 @@
     </div>
   {/snippet}
   {#snippet detail()}
-    {@render children()}
+    <!-- 상세가 열린 채 키워드만 바뀌면 내용을 크로스페이드(나가는 쪽 없음 — B-7a) -->
+    {#key keyword}
+      <div in:fade={{ duration: ms(DUR_FAST), easing: easeOut }}>
+        {@render children()}
+      </div>
+    {/key}
   {/snippet}
 </SplitView>
 {#if keyword === null}
