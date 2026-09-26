@@ -1,7 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
-import { approvalDir, exportDrafts, pendingDrafts, syncApprovalFolder, type SyncResult } from "./approvalQueue.ts";
+import { approvalDir, exportDrafts, pendingDrafts, reasonReportLines, syncApprovalFolder, type SyncResult } from "./approvalQueue.ts";
+import { readKeywordReasons, type StoredReasons } from "./db.ts";
 import { judge as legalJudge } from "./legalGate.ts";
 import { pickKeywords, runSourcing, type RunDeps, type RunResult } from "./sourcingRun.ts";
+import { RUN_INTERRUPTED_MARK } from "./sourcingSchema.ts";
 import { keywordLegalBlock } from "./sourcingSeeds.ts";
 import { activeSeedsForSupplyFirst, supplyFirstKeywords, type PopularSearch } from "./supplyFirst.ts";
 
@@ -58,6 +60,8 @@ export interface KeywordRunSummary {
   held: string[];
   /** 상품별 한 줄(사진 장수·판독 항목·검수 결과) — 초안이 왜 그렇게 나왔는지 여기서 본다. 조용히 사라지지 않게. */
   notes: string[];
+  /** 이 키워드를 왜 골랐나 — 최신 채점의 사유 카드(lib/db.ts readKeywordReasons). 손상이면 ok:false + 사유 */
+  reasons: StoredReasons;
 }
 
 export interface DailySourcingResult {
@@ -168,7 +172,8 @@ export async function runDailySourcing(
     ...supplyFirst.map((c) => ({ keyword: c.keyword, via: "supply" as const, seed: c.seed })),
   ];
 
-  // ③ 한 파이프라인으로 흐른다
+  // ③ 한 파이프라인으로 흐른다 — 고른 키워드의 사유 카드는 한 번에 읽어 결과에 싣는다(보고·승인대기 문서가 같은 사유를 말한다)
+  const reasons = readKeywordReasons(db, queue.map((item) => item.keyword));
   const runs: KeywordRunSummary[] = [];
   const seenImages: { no: string; urls: string[] }[] = [];
   for (const item of queue) {
@@ -216,6 +221,7 @@ export async function runDailySourcing(
       failures: r.failures,
       held: r.held,
       notes: r.steps.map((s) => `${s.title.slice(0, 24)} — ${s.note}`),
+      reasons: reasons.get(item.keyword) ?? { ok: false, reason: `${item.keyword} 사유를 읽은 결과가 없습니다` },
     });
   }
 
@@ -227,7 +233,7 @@ export async function runDailySourcing(
    */
   const dayOf = (iso: string) => localDate(new Date(iso));
   const todays = pendingDrafts(db).filter((d) => dayOf(d.createdAt) === date || dayOf(d.updatedAt) === date);
-  const exported = exportDrafts(todays, { dir, date });
+  const exported = exportDrafts(db, todays, { dir, date });
 
   return {
     date,
@@ -277,15 +283,28 @@ export function dailySourcingState(): DailySourcingState {
   });
 }
 
-/** 오늘 이미 끝까지 돌았나 — collect_run(tier='sourcing') 이 진실이다. 프로세스가 재시작돼도 두 번 돌지 않는다. */
+/**
+ * 오늘 이미 끝까지 돌았나 — collect_run(tier='sourcing') 이 진실이다. 프로세스가 재시작돼도 두 번 돌지 않는다.
+ * 🔴 중단 판정은 접두 표지(lib/sourcingSchema.ts RUN_INTERRUPTED_MARK)만 본다 — 요약에 키워드·사유 문장이 들어가므로
+ *    "중단" 글자 부분 일치는 "중단발 가발" 같은 키워드에 걸려 완료한 날을 다시 돌렸다(2026-09-26 검수).
+ */
 export function ranToday(db: DatabaseSync, date: string): boolean {
   const row = db
     .prepare(
       `SELECT 1 FROM collect_run WHERE tier='sourcing' AND snapshot_date=? AND finished_at IS NOT NULL
-         AND (error_text IS NULL OR error_text NOT LIKE '%중단%') LIMIT 1`,
+         AND (error_text IS NULL OR instr(error_text, ?) <> 1) LIMIT 1`,
     )
-    .get(date);
+    .get(date, RUN_INTERRUPTED_MARK);
   return Boolean(row);
+}
+
+/** 요약 한 줄용 사유 — 좋은 점 첫 줄 + 주의 수. 재시작 뒤 화면에는 collect_run 의 이 요약만 남는다 */
+function reasonGist(stored: StoredReasons): string {
+  if (!stored.ok) return `사유 기록 손상 — ${stored.reason}`;
+  const good = stored.reasons.find((r) => r.tone === "good");
+  const caution = stored.reasons.filter((r) => r.tone === "caution").length;
+  if (!good && caution === 0) return stored.reasons.length ? `판단 재료 없음(미확인 ${stored.reasons.length}건)` : "사유 기록 없음";
+  return [good ? `✓ ${good.text}` : "좋은 점 없음", caution ? `주의 ${caution}건` : null].filter(Boolean).join(" · ");
 }
 
 export function summarizeResult(r: DailySourcingResult): string {
@@ -294,18 +313,21 @@ export function summarizeResult(r: DailySourcingResult): string {
     `초안 ${r.drafted}건 · 등록준비 ${r.ready}건 · 접음 ${r.dropped}건 · 자동 보류(비추천·판단 보류) ${r.runs.reduce((n, run) => n + run.held.length, 0)}건 · 승인대기 출력 ${r.exported.length}건`,
     `폴더 동기화 승인 ${r.synced.approved.length} · 반려 ${r.synced.rejected.length}`,
     `${Math.round(r.tookMs / 60_000)}분`,
+    ...(r.runs.length ? [`고른 이유 — ${r.runs.map((run) => `${run.keyword}: ${reasonGist(run.reasons)}`).join(" | ")}`] : []),
     ...(r.failures.length ? [`실패 ${r.failures.length}건: ${r.failures.slice(0, 3).join(" | ")}`] : []),
   ].join(" · ");
 }
 
 /**
- * 화면용 상세 — 키워드마다 한 줄 + 상품별 한 줄(사진·판독·검수·왜 초안이 안 됐는지).
+ * 화면용 상세 — 키워드마다 한 줄 + 고른 사유(좋은 점·주의 — "  사유 " 로 시작) + 상품별 한 줄(사진·판독·검수·왜 초안이 안 됐는지).
  * 🔴 요약 숫자만 보이면 "초안 0건"이 왜 0인지 아무도 모른다(실측 2026-09-05: 6건 열람·초안 1건 — 5건은 이익 하한).
+ * 사유 줄은 "!"(실패 줄 표시)로 시작하지 않는다 — 화면(ui RunsPanel)이 "!" 로 시작하는 줄을 실패로 칠한다.
  */
 export function runDetails(r: DailySourcingResult): string[] {
   const lines: string[] = [];
   for (const run of r.runs) {
     lines.push(`[${run.keyword}${run.seed ? ` ← ${run.seed}` : ""}] 스캔 ${run.scanned} · 열람 ${run.opened} · 초안 ${run.drafted} · 등록준비 ${run.ready} · 접음 ${run.dropped} · 자동 보류 ${run.held.length} · ${run.seconds}초`);
+    for (const line of reasonReportLines(run.reasons)) lines.push(`  사유 ${line}`);
     for (const n of run.notes) lines.push(`  · ${n}`);
     // 실패 줄은 상품 note 와 같은 사유를 다시 말하는 경우가 많다(제목 앞머리만 다르게 잘림) — 사유 부분이 같으면 한 번만 싣는다.
     const reasonOf = (line: string) => line.slice(line.indexOf(" — ") + 3);
@@ -399,7 +421,7 @@ export async function startDailySourcing(options: StartOptions): Promise<{ ok: b
       note = summarizeResult(result);
     } catch (error) {
       state.error = error instanceof Error ? error.message : String(error);
-      note = `중단: ${state.error}`;
+      note = `${RUN_INTERRUPTED_MARK}${state.error}`;
     } finally {
       state.running = false;
       state.current = null;

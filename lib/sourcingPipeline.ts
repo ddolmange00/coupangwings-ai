@@ -381,9 +381,88 @@ export function segmentMarketItems(items: ShopItem[]): MarketSegmentDraft[] {
   }));
 }
 
-function confirmedTargets(db: DatabaseSync, snapshotDate: string, limit = MARKET_KEYWORD_LIMIT): { keyword: string; base_qc: number }[] {
-  // 시장가 배치도 전량 스윕 금지 — 부적합 제외·오늘 수집분 스킵·회당 상한(supplyTargets 주석 참조)
-  return db.prepare(
+/** 추천 풀 키워드 한 줄 — 시세 대상 순서를 정하는 재료 */
+export interface PoolMarketCandidate {
+  keyword: string;
+  /** 채점 당시 월검색(keyword_score.monthly_qc) */
+  monthlyQc: number;
+  /** 시세 수집 마지막 시도 시각(market_attempt.attempted_at — 성공·실패 모두). 한 번도 없으면 null */
+  lastAttemptAt: string | null;
+  /** 실패 뒤 다시 시도할 수 있는 시각(market_attempt.retry_after). 성공·시도 없음이면 null */
+  retryAfter: string | null;
+}
+
+/**
+ * 시세 배치에서 워치리스트(confirmed·★)가 먼저 확보하는 몫 [가정 — 대표님 결정 전 prior].
+ * 🔴 왜 나누나: 풀을 다 채운 뒤 워치리스트였더니 풀(359개)이 하루 몫(≈100)을 늘 넘어 워치리스트가 시세에서 사실상 빠졌다 —
+ *    워치리스트의 경쟁 신호(signal_daily)·S3 시장 근거가 그날 값으로 굳는다(2026-09-26 검수). 풀은 70%(≈70건)로
+ *    5일 안팎에 한 바퀴 돌아 판매 속도 창(28일) 안에 5~6회 쌓인다. 한쪽이 몫을 다 못 쓰면 남는 자리는 다른 쪽이 쓴다.
+ */
+export const MARKET_WATCH_SHARE = 0.3;
+
+/**
+ * 시세 배치 대상 — **워치리스트 몫(MARKET_WATCH_SHARE)을 먼저 확보하고 나머지를 추천 풀**, 남는 몫은 서로에게 넘긴다. 순수 함수.
+ *   풀 순서 = 마지막 시도 시각이 없는 것(한 번도 안 본 것) → 오래된 것 → 검색량 큰 것 → 가나다. 실패 뒤 유예(retryAfter > now)인 것은 뺀다.
+ *   워치리스트 순서 = 호출부가 준 순서(검색량순). 둘 다에 있는 키워드는 워치리스트 자리 한 번만.
+ * 🔴 왜 "마지막 시도"인가: "마지막 리뷰 스냅샷" 기준이면 매번 실패하거나 리뷰 없는 결과만 오는 키워드가 늘 null(맨 앞)이라
+ *    매일 같은 키워드가 크레딧을 먹고 순환이 멈췄다(2026-09-26 검수). 판매 속도·가격 여유·경쟁 과열 신호(lib/keywordSignals.ts)는
+ *    풀 키워드의 **반복 관측**이 있어야 서므로 가장 오래 안 본 풀 키워드부터 돌아 풀 전체를 일정한 주기로 훑는다.
+ */
+export function orderMarketTargets(
+  pool: readonly PoolMarketCandidate[],
+  watch: readonly { keyword: string; base_qc: number }[],
+  limit: number,
+  now: Date,
+): { keyword: string; base_qc: number }[] {
+  const nowIso = now.toISOString();
+  const cap = Math.max(0, limit);
+  const watchShare = Math.round(cap * MARKET_WATCH_SHARE);
+  const uniqueWatch = watch.filter((row, i) => watch.findIndex((w) => w.keyword === row.keyword) === i);
+  const inWatch = new Set(uniqueWatch.map((w) => w.keyword));
+  const poolOrdered = pool
+    .filter((p) => !inWatch.has(p.keyword) && !(p.retryAfter && p.retryAfter > nowIso))
+    .sort(
+      (a, b) =>
+        (a.lastAttemptAt ?? "").localeCompare(b.lastAttemptAt ?? "") ||
+        b.monthlyQc - a.monthlyQc ||
+        a.keyword.localeCompare(b.keyword),
+    )
+    .map((p) => ({ keyword: p.keyword, base_qc: p.monthlyQc }));
+  // 각자 몫 → 남는 자리는 서로에게(워치리스트가 모자라면 풀이, 풀이 모자라면 워치리스트가 더 쓴다)
+  const watchTake = Math.min(uniqueWatch.length, Math.max(watchShare, cap - poolOrdered.length));
+  const poolTake = Math.min(poolOrdered.length, cap - watchTake);
+  return [...uniqueWatch.slice(0, watchTake), ...poolOrdered.slice(0, poolTake)];
+}
+
+/** 최신 채점 스냅샷의 추천 풀(법무·범위 제외 뺀 keyword_score) — 오늘 이미 시세를 받은 것·지금 부적합 판정은 뺀다 */
+function poolMarketCandidates(db: DatabaseSync, snapshotDate: string): PoolMarketCandidate[] {
+  const hasScore = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='keyword_score'").get());
+  if (!hasScore) return [];
+  const columns = new Set((db.prepare("PRAGMA table_info(keyword_score)").all() as { name: string }[]).map((c) => c.name));
+  // 범위 제외 열이 없는 옛 표는 범위를 모른다 — 추측으로 풀을 넓히지 않고 풀 우선을 쓰지 않는다(워치리스트 순서만)
+  if (!columns.has("scope_blocked")) return [];
+  return (
+    db
+      .prepare(
+        `SELECT ks.keyword AS keyword, ks.monthly_qc AS monthlyQc,
+                ma.attempted_at AS lastAttemptAt, ma.retry_after AS retryAfter
+           FROM keyword_score ks
+           LEFT JOIN market_attempt ma ON ma.keyword = ks.keyword
+          WHERE ks.snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_score)
+            AND ks.legal_blocked = 0 AND ks.scope_blocked = 0
+            ${unfitGateSql(db, "ks.keyword")}
+            AND NOT EXISTS (
+              SELECT 1 FROM market_price mp
+              WHERE mp.keyword = ks.keyword AND mp.snapshot_date = @date
+            )`,
+      )
+      .all({ date: snapshotDate }) as unknown as PoolMarketCandidate[]
+  );
+}
+
+function confirmedTargets(db: DatabaseSync, snapshotDate: string, limit: number, now: Date): { keyword: string; base_qc: number }[] {
+  // 시장가 배치도 전량 스윕 금지 — 부적합 제외·오늘 수집분 스킵·실패 유예·회당 상한(supplyTargets 주석 참조)
+  const watch = db.prepare(
     `SELECT keyword,base_qc FROM watchlist w
      WHERE active=1 AND status IN ('confirmed','starred')
        ${unfitGateSql(db, "w.keyword")}
@@ -391,12 +470,17 @@ function confirmedTargets(db: DatabaseSync, snapshotDate: string, limit = MARKET
          SELECT 1 FROM market_price mp
          WHERE mp.keyword = w.keyword AND mp.snapshot_date = @date
        )
+       AND NOT EXISTS (
+         SELECT 1 FROM market_attempt ma
+         WHERE ma.keyword = w.keyword AND ma.retry_after > @now
+       )
      ORDER BY base_qc DESC
      LIMIT @limit`,
-  ).all({ date: snapshotDate, limit }) as unknown as {
+  ).all({ date: snapshotDate, limit, now: now.toISOString() }) as unknown as {
     keyword: string;
     base_qc: number;
   }[];
+  return orderMarketTargets(poolMarketCandidates(db, snapshotDate), watch, limit, now);
 }
 
 /** 키워드 1개의 시장가 수집 결과. 실패는 사유와 함께 돌려준다(조용한 실패 금지). */
@@ -440,17 +524,21 @@ export async function collectMarketForKeyword(
 
   const result = await deps.shopItems(keyword, 40);
   if (!result.ok) {
-    return { ...blank, ok: false, reason: result.reason, terminal: Boolean(result.terminal) };
+    const failed = { ...blank, ok: false, reason: result.reason, terminal: Boolean(result.terminal) };
+    recordMarketAttempt(db, failed, deps.now());
+    return failed;
   }
   const items = result.data.items.filter((item) => item.lowestPrice > 0);
   const prices = items.map((item) => item.lowestPrice).sort((a, b) => a - b);
   if (prices.length < 3) {
-    return {
+    const thin = {
       ...blank,
       ok: false,
       reason: `시장가 가격 표본 부족 — ${prices.length}건 (최소 3건 필요)`,
       terminal: false,
     };
+    recordMarketAttempt(db, thin, deps.now());
+    return thin;
   }
   const marketSource = result.data.source;
   db.prepare(
@@ -544,7 +632,7 @@ export async function collectMarketForKeyword(
     );
   });
 
-  return {
+  const collected: MarketKeywordResult = {
     keyword,
     ok: true,
     reason: null,
@@ -556,6 +644,34 @@ export async function collectMarketForKeyword(
     high: prices.at(-1) ?? prices[0],
     segments: segments.length,
   };
+  recordMarketAttempt(db, collected, deps.now());
+  return collected;
+}
+
+/**
+ * 시세 수집 실패 뒤 그 키워드를 다시 시도하기까지 미루는 일수 [가정] — 풀 한 바퀴(약 5일, MARKET_SHARE_OF_DAILY_ALLOWANCE 주석)보다 길게 두어
+ * 표본 부족·공급자 오류가 되풀이되는 키워드가 매 바퀴 크레딧을 먹지 않게 한다. 실패율을 실측하면 다시 잡는다.
+ */
+export const MARKET_RETRY_AFTER_FAIL_DAYS = 7;
+
+/**
+ * 시세 수집 시도를 market_attempt 에 남긴다(키워드당 마지막 한 줄 — 성공·실패 모두). 배치(collectMarketStage)와 화면 진입 수집
+ * (/api/market-refresh)이 같은 함수를 지나므로 둘 다 "시도"로 센다.
+ * 🔴 공급자 차단(terminal — 최종 공급자까지 막힘)은 그 키워드의 결과가 아니라 적지 않는다 — 적으면 막힌 동안 돈 키워드들이 순서 뒤로 밀리고
+ *    실패 유예까지 받는다.
+ */
+function recordMarketAttempt(db: DatabaseSync, outcome: MarketKeywordResult, now: Date): void {
+  if (outcome.terminal) return;
+  db.prepare(
+    `INSERT INTO market_attempt(keyword, attempted_at, ok, reason, retry_after) VALUES(?,?,?,?,?)
+     ON CONFLICT(keyword) DO UPDATE SET attempted_at=excluded.attempted_at, ok=excluded.ok, reason=excluded.reason, retry_after=excluded.retry_after`,
+  ).run(
+    outcome.keyword,
+    now.toISOString(),
+    outcome.ok ? 1 : 0,
+    outcome.reason ? outcome.reason.slice(0, 300) : null,
+    outcome.ok ? null : new Date(now.getTime() + MARKET_RETRY_AFTER_FAIL_DAYS * 86_400_000).toISOString(),
+  );
 }
 
 export async function collectMarketStage(
@@ -565,7 +681,7 @@ export async function collectMarketStage(
   emit?: Emit,
   limit = MARKET_KEYWORD_LIMIT,
 ): Promise<StageResult> {
-  const targets = confirmedTargets(db, snapshotDate, Math.max(0, Math.min(limit, MARKET_KEYWORD_LIMIT)));
+  const targets = confirmedTargets(db, snapshotDate, Math.max(0, Math.min(limit, MARKET_KEYWORD_LIMIT)), deps.now());
   const runId = beginRun(db, "market", snapshotDate, targets.length, deps.now());
   let done = 0;
   let failed = 0;

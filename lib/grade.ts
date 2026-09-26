@@ -120,6 +120,13 @@ export function gradeByPercentile(
  *     상위 10% ≥ 81 · 30% ≥ 66 · 60% ≥ 53 · 중앙 57 → a 만 79→81.
  *   🔴 이 값은 **입찰가 축이 있는 모집단** 기준이다. 입찰가가 없는 스냅샷(2026-09-05·08-29)은 미확인 축이
  *      분모에서 빠져 같은 산식으로도 10% ≥ 91 · 30% ≥ 74 가 나온다 — 단건 참조 등급은 입찰가가 있을 때만 믿을 수 있다.
+ *   2026-09-26 추천 신호 성분(판매 속도·가격 여유·경쟁 과열·공급 안정성 + 유행의 검색 가속도·계절성) 추가 뒤 — **값 유지**:
+ *     ① 신호는 추천 풀 키워드만 계산하고, 신호 행이 없는 키워드(이 값을 쓰는 단건·풀 밖 조회 대부분)는 신호 성분이 성분 목록에 없다
+ *        (KeywordGradeInput.signals) → 산식이 2026-09-05 측정 때와 같다.
+ *     ② 풀 키워드 영향 실측(실 DB 읽기 전용, 2026-09-25 채점 스냅샷 추천 풀 719개 — 신호 재료: 판매 속도 9 · 가격 여유 16 · 경쟁 과열 16 ·
+ *        공급 안정성 93 · 검색 가속도 458): 풀 안 백분위 컷이 신호 없이 10% 98 · 30% 97 · 60% 91 → 신호 포함 97 · 94 · 89(점수가 바뀐 키워드 450개).
+ *        풀은 걸러진 모집단이라 이 컷 자체를 참조값으로 쓰지 않는다(풀이 20건 이상이면 gradeByPercentile 이 쓰인다).
+ *     재료가 쌓이면(판매 속도·가격 여유 재료가 풀 대부분에 생기면) 같은 방식으로 다시 잰다.
  * 모집단이 있으면 언제나 gradeByPercentile 이 우선이다.
  */
 export const REFERENCE_CUTOFFS = { a: 81, b: 66, c: 53 };
@@ -363,7 +370,68 @@ export interface KeywordGradeInput {
   reviewMedian?: number | null;
   /** 시세 중앙값(market_price). null = 모름 */
   marketMedianPrice?: number | null;
+  /**
+   * 수집 끝에 굳힌 추천 신호(lib/keywordSignals.ts → keyword_signal). 채점(scoreKeywordSnapshot)·검색 행(keywordLookup)이 넘긴다.
+   * 🔴 두 가지 "없음"을 가른다(규칙은 여기 한 곳 — gradeKeyword):
+   *   null·생략 = **계산 대상 아님**(신호 행이 아예 없는 키워드 — 추천 풀 밖 검색 행·단건 조회). 신호 성분 4개(판매 속도·가격 여유·
+   *     경쟁 과열·공급 안정성)를 성분 목록에 넣지 않는다 → 근거 비율 분모에서 빠진다(안 잰 것을 "근거 부족"으로 깎지 않는다).
+   *   값이 있는데 score null = **계산했으나 재료 없음·실패** — 그 성분은 미확인으로 분모에 남는다(점수에는 안 든다, 0 으로 세지 않는다).
+   */
+  signals?: GradeSignals | null;
 }
+
+/** 신호 한 칸 — score 0~1(1 = 유리), evidence = 사람이 읽는 근거 문장 */
+export interface SignalInput {
+  score: number | null;
+  evidence: string;
+}
+
+export type GradeSignals = Partial<
+  Record<"searchMomentum" | "seasonality" | "salesVelocity" | "priceRoom" | "supplyStability" | "overheat", SignalInput>
+>;
+
+/**
+ * 유행(trend) 성분 — 데이터랩 12개월 배율(trendRatio, 직접 검색 조회만 받는다)이 있으면 그것,
+ * 없으면 수집 신호의 검색 가속도(searchMomentum)와 계절성(seasonality) 중 확인된 것의 평균.
+ * 계절성이 "매년 반복 아님"이면 0.5(중립)라 가속도만 있을 때보다 한쪽으로 쏠리지 않는다 — 계절 보정은 "다가오는 달이 작년에 강했나"로만 든다.
+ */
+function trendPart(input: KeywordGradeInput): { value: number | null; raw: string; source: string; formula: string } {
+  if (input.trendRatio != null) {
+    const value = trendScore(input.trendRatio);
+    return {
+      value,
+      raw: value == null ? "추이 미확인" : `최근 2개월이 이전 6개월의 ${input.trendRatio.toFixed(2)}배`,
+      source: "네이버 데이터랩 검색어 트렌드",
+      formula: "(log₂(배율) + 1) ÷ 2",
+    };
+  }
+  const parts = [input.signals?.searchMomentum, input.signals?.seasonality].filter(
+    (s): s is SignalInput & { score: number } => s != null && typeof s.score === "number" && Number.isFinite(s.score),
+  );
+  return {
+    value: parts.length ? parts.reduce((sum, s) => sum + s.score, 0) / parts.length : null,
+    raw: parts.length ? parts.map((s) => s.evidence).join(" · ") : "추이 미확인",
+    source: "검색광고 월검색 스냅샷 비교(keyword_daily) + 데이터랩 24개월 월별 추이(keyword_trend_monthly)",
+    formula: "검색 가속도 점수(28일 전 대비 배율 → (log₂+1)÷2)와 계절성 점수(작년 다음 두 달 ÷ 연평균 → 같은 식, 매년 반복 아니면 0.5) 중 확인된 것의 평균",
+  };
+}
+
+/** 신호 성분 한 칸 — 값은 신호 score 그대로, 없으면 미확인 */
+function signalPart(signal: SignalInput | undefined, missing: string): { value: number | null; raw: string } {
+  const value = signal && typeof signal.score === "number" && Number.isFinite(signal.score) ? clamp01(signal.score) : null;
+  return { value, raw: value == null ? (signal?.evidence ? `미확인 — ${signal.evidence}` : missing) : signal!.evidence };
+}
+
+/**
+ * 신호 성분 가중치 — 🔴 [가정] prior 다. 판매 성과 표본이 0건이라(ops_order_line 0행, 2026-09-26) 실측으로 맞출 수 없다 —
+ * **5단계에서 판매 결과(주문·반품)로 조정 예정**. 정한 근거:
+ *   판매 속도 10 — 실제로 팔린 증거(리뷰 증가)라 검색·광고 대리지표보다 직접적이다. 다만 표본이 상위 ~10개 상품뿐이라 입찰가(25)·수요(25)보다 낮게.
+ *   가격 여유 8  — 가격대(8)와 같은 무게. 가격대는 "시세가 남는 자리인가", 여유는 "도매가로 사서 판매 흔적 가격에 팔면 남는가"다.
+ *   경쟁 과열 4 · 공급 안정성 4 — 진입 장벽(10)·매입 가능성(20)과 일부 겹치는 보조 축이라 작게(같은 신호를 두 번 세지 않게).
+ * 🔴 성분이 늘면 근거 비율(coverage)의 분모가 커진다 — 신호를 계산한(추천 풀) 키워드 중 재료가 아직 없는 것은 근거 비율이 내려간다
+ *    (재료가 쌓이면 회복된다). 신호를 계산하지 않은 키워드(signals null)는 이 성분이 아예 없다(KeywordGradeInput.signals).
+ */
+export const SIGNAL_WEIGHTS = { salesVelocity: 10, priceRoom: 8, overheat: 4, supplyStability: 4 } as const;
 
 /**
  * 뉴스 비중 임계 — 이 위면 이슈성 검색어로 본다.
@@ -441,7 +509,55 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
     competition == null || density == null ? null : (competition + density) / 2;
   const supply = input.supplyCount == null ? null : sourceabilityScore(input.supplyCount);
   const clicks = input.monthlyClicks ?? null;
-  const trend = trendScore(input.trendRatio);
+  const trend = trendPart(input);
+  // 신호를 계산한 키워드만 신호 성분을 둔다 — 계산 대상이 아니었으면(signals null) 분모에서 뺀다(KeywordGradeInput.signals 머리말)
+  const computed = input.signals ?? null;
+  const signalComponents: Component[] = computed
+    ? (() => {
+        const velocity = signalPart(computed.salesVelocity, "판매 속도 미확인 — 이 스냅샷 신호에 없음(같은 상품 리뷰 증가)");
+        const room = signalPart(computed.priceRoom, "가격 여유 미확인 — 이 스냅샷 신호에 없음(판매 흔적 가격 − 최소마진가)");
+        const heat = signalPart(computed.overheat, "경쟁 과열 미확인 — 이 스냅샷 신호에 없음(리뷰 독점도·새 상품 비율)");
+        const stability = signalPart(computed.supplyStability, "공급 안정성 미확인 — 이 스냅샷 신호에 없음(도매 매물·원가 변화)");
+        return [
+          {
+            key: "salesVelocity",
+            label: "판매 속도",
+            value: velocity.value,
+            weight: SIGNAL_WEIGHTS.salesVelocity,
+            raw: velocity.raw,
+            source: "시장 표본의 같은 상품(nvMid) 리뷰 수 변화(market_item.review_count)",
+            formula: "상위 상품 주당 리뷰 증가 중앙값의 실측 분포 백분위(lib/keywordSignals.ts VELOCITY_ANCHORS)",
+          },
+          {
+            key: "priceRoom",
+            label: "가격 여유",
+            value: room.value,
+            weight: SIGNAL_WEIGHTS.priceRoom,
+            raw: room.raw,
+            source: "판매 흔적(리뷰 1건 이상) 시장 가격 중앙값 − 위탁 최소마진가(도매 목록 중앙가 + 셀러 부담 배송비)",
+            formula: "[가정] 여유율 0% 이하 0 · 30% 이상 1 · 사이는 선형",
+          },
+          {
+            key: "overheat",
+            label: "경쟁 과열",
+            value: heat.value,
+            weight: SIGNAL_WEIGHTS.overheat,
+            raw: heat.raw,
+            source: "시장 표본 상위 3개 상품 리뷰 점유율 + 최근 28일 새로 나타난 상품 비율",
+            formula: "1 − (두 비율의 실측 분포 백분위 평균) — 과열이 낮을수록 1",
+          },
+          {
+            key: "supplyStability",
+            label: "공급 안정성",
+            value: stability.value,
+            weight: SIGNAL_WEIGHTS.supplyStability,
+            raw: stability.raw,
+            source: "도매매 매물 수·원가 중앙값의 최근 28일 변화(supply_daily)",
+            formula: "[가정] 1 − max(매물 감소율 ÷ 50%, 원가 상승률 ÷ 20%)",
+          },
+        ];
+      })()
+    : [];
 
   // 이슈어는 제외하지 않고 상업성 성분을 깎는다 — "말복"처럼 검색은 많지만 팔 상품이 없는 것.
   const issue = typeof input.newsShare === "number" && input.newsShare > NEWS_SHARE_LIMIT;
@@ -527,12 +643,13 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
       {
         key: "trend",
         label: "유행",
-        value: trend,
+        value: trend.value,
         weight: 5,
-        raw: trend == null ? "추이 미확인" : `최근 2개월이 이전 6개월의 ${input.trendRatio!.toFixed(2)}배`,
-        source: "네이버 데이터랩 검색어 트렌드",
-        formula: "(log₂(배율) + 1) ÷ 2",
+        raw: trend.raw,
+        source: trend.source,
+        formula: trend.formula,
       },
+      ...signalComponents,
       {
         key: "entryBarrier",
         label: "진입 장벽",

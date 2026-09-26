@@ -133,13 +133,13 @@
         <p class="bad" role="alert">구글 쇼핑 조회 실패 — {google.reason}</p>
       {:else if google?.ok}
         <p class="fine">
-          같은 상품 후보 {google.items.filter((i) => i.kind === "same").length}건 · 비슷한 상품 {google.items.filter((i) => i.kind === "related").length}건{google.unrelated ? ` · 관련 없는 결과 ${google.unrelated}건 뺌` : ""}{google.dropped ? ` · 가격 없는 결과 ${google.dropped}건 뺌` : ""} · 남은 무료 크레딧 {num.format(google.remaining)}회 · 구글은 배송비를 주지 않습니다
+          같은 상품 후보 {google.items.filter((i) => i.kind === "same").length}건 · 비슷한 상품 {google.items.filter((i) => i.kind === "related").length}건{google.unrelated ? ` · 관련 없는 결과 ${google.unrelated}건 뺌` : ""}{google.dropped ? ` · 가격 없는 결과 ${google.dropped}건 뺌` : ""} · 남은 무료 크레딧 {num.format(google.remaining)}회
         </p>
         {#if google.items.length > 0}
           <div class="scroll">
             <table class="sellers">
               <thead>
-                <tr><th class="l">구분</th><th class="l">판매몰</th><th class="l">상품명</th><th>가격</th><th>배송비</th><th class="l">리뷰</th><th class="l">링크</th></tr>
+                <tr><th class="l">구분</th><th class="l">판매몰</th><th class="l">상품명</th><th>가격</th><th class="l">리뷰</th><th class="l">링크</th></tr>
               </thead>
               <tbody>
                 {#each google.items as g, i (i)}
@@ -148,7 +148,6 @@
                     <td class="l">{g.mall ?? "모름"}</td>
                     <td class="l name">{g.title}</td>
                     <td>{won(g.price)}</td>
-                    <td>모름</td>
                     <td class="l">{g.reviewCount === null ? "모름" : `${num.format(g.reviewCount)}건`}</td>
                     <td class="l">{#if g.url}<a href={g.url} target="_blank" rel="noopener noreferrer">구글에서 보기</a>{:else}없음{/if}</td>
                   </tr>

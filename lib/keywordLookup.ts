@@ -1,7 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { KeywordRow } from "../ui/src/lib/api/contract/keywords.ts";
+import type { KeywordReason, KeywordRow } from "../ui/src/lib/api/contract/keywords.ts";
+import { keywordReasonsOrThrow } from "./db.ts";
 import { DEFAULT_CUTOFFS, gradeByPercentile, gradeByReference, gradeKeyword } from "./grade.ts";
 import type { KeywordCandidate } from "./keywordResolve.ts";
+import { gradeSignalsOf, readKeywordSignals, type KeywordSignal } from "./keywordSignals.ts";
 import { judge as legalJudge } from "./legalGate.ts";
 import { lineageLabel } from "./lineageLabel.ts";
 import { judgeCoverage, poolExclusion } from "./sourcingRun.ts";
@@ -30,6 +32,17 @@ export interface SearchRowContext {
   seedPath: string | null;
   /** 그 시드의 seed_universe.active(true·false). 시드가 없으면(직접 검색·직접 추가·계보 밖) null — poolExclusion scope 규칙 */
   seedActive: boolean | null;
+  /**
+   * 사유 카드 — 최신 채점 스냅샷의 keyword_score.reasons(lib/db.ts readKeywordReasons). 채점 행이 없거나 옛 행이면 빈 배열.
+   * 검색 행의 판정은 이 자리에서 다시 재지만 사유는 다시 만들지 않는다 — 신호(판매 속도·계절성…)는 수집 끝 채점만 계산한다.
+   */
+  reasons: KeywordReason[];
+  /**
+   * 최신 채점 스냅샷에 굳힌 이 키워드의 신호(keyword_signal) — 판정을 채점(scoreKeywordSnapshot)과 **같은 입력**으로 다시 재려고 넘긴다
+   * (신호 성분이 근거 비율에 들어가므로 빼면 같은 키워드가 검색과 추천에서 다른 판정을 받는다). 추천 풀 밖이라 안 쟀으면 빈 배열 —
+   * gradeKeyword 가 "계산 대상 아님"으로 보고 신호 성분을 근거 비율 분모에서 뺀다(lib/grade.ts KeywordGradeInput.signals).
+   */
+  signals: KeywordSignal[];
 }
 
 const tableExists = (db: DatabaseSync, name: string) =>
@@ -37,7 +50,7 @@ const tableExists = (db: DatabaseSync, name: string) =>
 const columnExists = (db: DatabaseSync, table: string, column: string) =>
   (db.prepare(`PRAGMA table_info(${JSON.stringify(table)})`).all() as { name: string }[]).some((c) => c.name === column);
 
-/** 검색 행의 문맥을 읽는다 — SELECT 만(읽기 전용 핸들로도 부를 수 있다). 표·열이 없으면 그 칸만 비운다. */
+/** 검색 행의 문맥을 읽는다 — SELECT 만(읽기 전용 핸들로도 부를 수 있다). 표·열이 없으면 그 칸만 비운다. 사유 기록이 손상됐으면 던진다. */
 export function readSearchRowContext(db: DatabaseSync, keyword: string): SearchRowContext {
   let category: SearchRowContext["category"] = null;
   if (tableExists(db, "keyword_category")) {
@@ -81,7 +94,12 @@ export function readSearchRowContext(db: DatabaseSync, keyword: string): SearchR
     seedPath = row?.path ?? null;
     seedActive = row ? row.active === 1 : null;
   }
-  return { category, watch, poolScores, seedPath, seedActive };
+  let signals: KeywordSignal[] = [];
+  if (tableExists(db, "keyword_score")) {
+    const latest = (db.prepare("SELECT MAX(snapshot_date) AS d FROM keyword_score").get() as { d: string | null }).d;
+    if (latest) signals = readKeywordSignals(db, latest, [keyword]).get(keyword) ?? [];
+  }
+  return { category, watch, poolScores, seedPath, seedActive, reasons: keywordReasonsOrThrow(db, keyword), signals };
 }
 
 /** 분류 없음 — 제외가 아니다. 채점은 이 키워드를 풀에 넣지 않고 unclassified 로 센다(lib/sourcingRun.ts scoreKeywordSnapshot) */
@@ -113,6 +131,7 @@ export function searchTableRow(candidate: KeywordCandidate, ctx: SearchRowContex
     monthlyQc: e.monthlyQc,
     bid3: e.bid3,
     supplyCount: e.supplyCount,
+    reasons: ctx.reasons,
     watch:
       ctx.watch?.status === "starred"
         ? ("starred" as const)
@@ -149,6 +168,7 @@ export function searchTableRow(candidate: KeywordCandidate, ctx: SearchRowContex
     sourcingFit: true,
     reviewMedian: e.reviewMedian,
     marketMedianPrice: e.marketMedianPrice,
+    signals: gradeSignalsOf(ctx.signals),
   });
   const scored = { score: graded.score, coverage: graded.evidence.coverage };
   if (candidate.exclusion?.kind === "scope") return excluded("scope", candidate.exclusion.reason, scored);

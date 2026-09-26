@@ -13,7 +13,7 @@ export async function POST() {
   try {
     ensureSourcingSchema(db);
     const synced = syncApprovalFolder(db);
-    const exported = exportDrafts(pendingDrafts(db), { date: localDate() });
+    const exported = exportDrafts(db, pendingDrafts(db), { date: localDate() });
     invalidate("sourcing");
     return Response.json({
       ok: true,

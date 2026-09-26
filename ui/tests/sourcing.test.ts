@@ -1,15 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { KeywordRow, KeywordsRes, TreeMarket } from "../src/lib/api/contract/keywords.ts";
+import type { KeywordReason, KeywordRow, KeywordsRes, TreeMarket } from "../src/lib/api/contract/keywords.ts";
 import type { JobState } from "../src/lib/api/contract/status.ts";
 import { countLine, enabledMarkets, foldAfter, numChipLabel, ratioText, recommendLine, scopeTitle, toggleNum, toggleVerdict, topExpanded, topToggle } from "../src/lib/sourcing/filters.ts";
-import { costWarning, excludedParts, linePoints, periodLabel, saleJudgeView, searchCategoryView, skuSpaPath, trendView, vsMinText } from "../src/lib/sourcing/format.ts";
+import { NO_REASONS, costWarning, excludedParts, linePoints, periodLabel, reasonAsOf, reasonSummary, saleJudgeView, searchCategoryView, skuSpaPath, trendView, vsMinText } from "../src/lib/sourcing/format.ts";
 import type { SearchCategory } from "../src/lib/api/contract/keywordDetail.ts";
 import { keywordJobs, runningKinds, settleJobs } from "../src/lib/sourcing/jobs.ts";
 import { DEFAULT_QUERY, apiParams, clearFilters, filtersActive, groupRows, parseExplore, toSearchParams, withScope } from "../src/lib/sourcing/query.ts";
 
 function row(keyword: string, lane: KeywordRow["lane"]): KeywordRow {
-  return { keyword, top: "생활용품", mid: "침구", categorySource: "쿠팡 판정", monthlyQc: 1000, bid3: 300, supplyCount: 10, coverage: 0.8, score: 70, grade: "B", lane, excludedKind: lane === "제외" ? "legal" : null, reason: null, watch: null };
+  return { keyword, top: "생활용품", mid: "침구", categorySource: "쿠팡 판정", monthlyQc: 1000, bid3: 300, supplyCount: 10, coverage: 0.8, score: 70, grade: "B", lane, excludedKind: lane === "제외" ? "legal" : null, reason: null, watch: null, reasons: [] };
 }
 
 test("주소 → 상태 → 주소가 같은 문자열로 돈다(뒤로가기 복원)", () => {
@@ -153,6 +153,23 @@ test("검색 팝업 카테고리 — 확정은 쿠팡 경로, 실패는 사유�
   assert.match(definite.note, /2026-10-24 이후 다시 묻습니다\(저장분\)/);
   // ok 로 적혔는데 경로가 비면 숨기지 않고 실패로 알린다
   assert.equal(searchCategoryView({ ...base, path: null }).ok, false);
+});
+
+test("사유 카드 요약 — 좋은 점 첫 줄 + 주의 수, 좋은 점이 없으면 주의·미확인, 빈 배열은 기록 없음(빈칸 아님)", () => {
+  const good = (text: string): KeywordReason => ({ signal: "salesVelocity", tone: "good", text, asOf: "2026-09-25" });
+  const caution = (text: string): KeywordReason => ({ signal: "overheat", tone: "caution", text, asOf: "2026-09-04" });
+  const unknown: KeywordReason = { signal: "myResults", tone: "unknown", text: "내 판매 기록 없음", asOf: null };
+  assert.equal(reasonSummary([]), null, "빈 배열은 요약 없음 — 칸은 — + NO_REASONS 툴팁");
+  assert.match(NO_REASONS, /^사유 기록 없음/);
+  const full = reasonSummary([good("리뷰 +1,240건"), good("가격 여유 38%"), caution("광고 과열"), caution("매물 감소"), unknown]);
+  assert.equal(full?.text, "✓ 리뷰 +1,240건 · 주의 2");
+  assert.equal(full?.title, "✓ 리뷰 +1,240건 (9/25 기준)\n✓ 가격 여유 38% (9/25 기준)\n! 광고 과열 (9/4 기준)\n! 매물 감소 (9/4 기준)\n? 내 판매 기록 없음");
+  assert.equal(reasonSummary([caution("광고 과열")])?.text, "! 광고 과열", "유일한 주의 줄이면 수를 다시 붙이지 않는다");
+  assert.equal(reasonSummary([caution("광고 과열"), caution("매물 감소")])?.text, "! 광고 과열 · 주의 2");
+  assert.equal(reasonSummary([unknown, unknown])?.text, "? 미확인 2건");
+  assert.equal(reasonAsOf("2026-09-05"), "9/5 기준");
+  assert.equal(reasonAsOf(null), null, "재료가 없는 신호는 날짜를 붙이지 않는다");
+  assert.equal(reasonAsOf("어제"), "어제 기준", "날짜 모양이 아니면 받은 글자 그대로");
 });
 
 test("SKU 후보 행 → 해외도 새 SKU 상세(키워드 문맥 포함)", () => {

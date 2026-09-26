@@ -19,7 +19,7 @@ export async function POST() {
     db = new DatabaseSync(DB_PATH);
     ensureSourcingSchema(db);
     const synced = syncApprovalFolder(db);
-    const exported = exportDrafts(pendingDrafts(db), { date: localDate() });
+    const exported = exportDrafts(db, pendingDrafts(db), { date: localDate() });
     invalidate("sourcing");
     const res: SyncRes = {
       ok: true,

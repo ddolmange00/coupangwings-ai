@@ -269,6 +269,8 @@ export async function buildKeywordDetail(
     snapshotDate,
     scoredAt: score?.scored_at ?? null,
     watchStatus,
+    // 표 행(Rust #10·검색 행)과 같은 읽기 — readSearchRowContext 가 lib/db.ts readKeywordReasons 로 읽었다(손상이면 거기서 던진다)
+    reasons: ctx.reasons,
   };
 
   const stamps = [score?.scored_at, lookup?.lookedUpAt].filter((s): s is string => Boolean(s)).sort();

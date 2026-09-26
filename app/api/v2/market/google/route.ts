@@ -30,6 +30,5 @@ export async function POST(req: Request) {
     unrelated: r.unrelated,
     dropped: r.dropped,
     remaining: r.remaining,
-    shippingKnown: false,
   } satisfies GoogleShoppingRes);
 }

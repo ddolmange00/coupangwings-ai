@@ -123,6 +123,19 @@ test("🔴 수집이 끝나면 점수를 저장한다 — 건수·법무 제외�
   assert.ok((stored[0].score as number) > 0, "점수가 굳어 있다");
   assert.ok((stored[0].coverage as number) > 0, "근거 비율이 굳어 있다");
   assert.ok(JSON.parse(String(stored[0].components)).length > 0, "성분 근거가 함께 저장된다");
+  // 🔴 채점 직전에 추천 풀(법무 제외 뺀 2개)의 신호 7종을 굳히고, 사유 카드를 reasons 열에 계약 모양(필드 4개)으로 적는다
+  assert.deepEqual(first.signals.ok ? first.signals.stored.keywords : first.signals.reason, 2);
+  const signalRows = database.prepare("SELECT keyword, signal, score, evidence FROM keyword_signal WHERE snapshot_date=? ORDER BY keyword, signal").all("2026-09-20") as unknown as { keyword: string; signal: string; score: number | null; evidence: string }[];
+  assert.equal(signalRows.length, 14, "키워드 2 × 신호 7");
+  assert.ok(signalRows.every((row) => row.evidence.length > 0), "모름이어도 무엇이 없는지 문장이 있다");
+  const reasonsOf = (keyword: string) =>
+    JSON.parse(String((database.prepare("SELECT reasons FROM keyword_score WHERE keyword=?").get(keyword) as { reasons: string }).reasons)) as Record<string, unknown>[];
+  const spoon = reasonsOf("수저통");
+  assert.ok(spoon.length > 0);
+  assert.ok(spoon.every((r) => Object.keys(r).sort().join(",") === "asOf,signal,text,tone"), JSON.stringify(spoon));
+  // 재료가 한 스냅샷뿐인 픽스처 — 판매 기록 없음은 모름 줄로 남는다
+  assert.ok(spoon.some((r) => r.signal === "myResults" && r.tone === "unknown" && /판매 기록 없음/.test(String(r.text))));
+  assert.deepEqual(reasonsOf("맥세이프보조배터리"), [], "법무 제외는 풀 밖이라 사유 카드가 없다");
 
   // 같은 스냅샷을 다시 채점하면 갈아 끼운다 — 사라진 키워드가 남지 않는다.
   database.prepare("DELETE FROM keyword_daily WHERE keyword=?").run("칼꽂이");
@@ -130,6 +143,31 @@ test("🔴 수집이 끝나면 점수를 저장한다 — 건수·법무 제외�
   assert.equal(again.stored, 1);
   const rows = database.prepare("SELECT keyword FROM keyword_score WHERE legal_blocked=0").all() as unknown as { keyword: string }[];
   assert.deepEqual(rows.map((r) => r.keyword), ["수저통"]);
+  const signalKeywords = database.prepare("SELECT DISTINCT keyword FROM keyword_signal WHERE snapshot_date=?").all("2026-09-20") as unknown as { keyword: string }[];
+  assert.deepEqual(signalKeywords.map((r) => r.keyword), ["수저통"], "신호도 스냅샷째 갈아 끼운다");
+  database.close();
+});
+
+test("🔴 신호 계산이 실패해도 그날 채점은 계속한다 — 풀 키워드는 '계산했으나 실패'(미확인 + 사유)로 채점·저장, 사유는 결과에", () => {
+  const database = scoringDb();
+  // 주문 장부 표가 옛 모양(열 없음) — 신호 계산(내 판매 결과)의 준비 단계에서 던진다. 채점 자체는 이 표를 읽지 않는다.
+  database.exec("CREATE TABLE ops_order_line (x INTEGER)");
+  const result = storeKeywordScores(database, "2026-09-20");
+  assert.equal(result.signals.ok, false);
+  assert.match(result.signals.ok ? "" : result.signals.reason, /no such column/);
+  assert.equal(result.stored, 2, "채점은 신호 없이 진행됐다");
+  // 실패 신호를 저장해 검색 행(keywordLookup)도 같은 판정을 받는다
+  const signalRows = database.prepare("SELECT keyword, score, evidence FROM keyword_signal WHERE snapshot_date='2026-09-20'").all() as unknown as { keyword: string; score: number | null; evidence: string }[];
+  assert.equal(signalRows.length, 14);
+  assert.ok(signalRows.every((r) => r.score == null && /^신호 계산 실패 — no such column/.test(r.evidence)));
+  const stored = database.prepare("SELECT reasons, components FROM keyword_score WHERE keyword='수저통'").get() as { reasons: string; components: string };
+  const reasons = JSON.parse(stored.reasons) as { tone: string; text: string }[];
+  assert.equal(reasons.length, 7);
+  assert.ok(reasons.every((r) => r.tone === "unknown" && /신호 계산 실패/.test(r.text)));
+  // 풀 키워드는 계산 대상이었으므로 신호 성분이 미확인으로 분모에 남는다(신호 행 없음 = 계산 대상 아님과 다르다)
+  const components = JSON.parse(stored.components) as { key: string; value: number | null; raw: string }[];
+  const velocity = components.find((c) => c.key === "salesVelocity");
+  assert.ok(velocity && velocity.value === null && /신호 계산 실패/.test(velocity.raw));
   database.close();
 });
 

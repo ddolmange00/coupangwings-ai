@@ -29,7 +29,7 @@ export async function POST(req: NextRequest) {
     invalidate("sourcing");
     if (r.ok || r.status === "ai_reviewed") {
       const draft = readDraft(db, parsed.id);
-      if (draft) refreshDraftFile(draft);
+      if (draft) refreshDraftFile(db, draft);
     }
     const logReason = logWrite(worker, "draft-rebuild", parsed.id, r.ok ? r.note : `실패 — ${r.note}`);
     if (!r.ok && r.status === null) return fail(r.note, 404);

@@ -14,7 +14,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kaibra-v2-"));
 process.env.KAIBRA_DATA_DIR = dir;
 process.env.KAIBRA_CONFIG_DIR = dir;
 
-const { DB_PATH } = await import("../lib/db.ts");
+const { DB_PATH, readKeywordReasons } = await import("../lib/db.ts");
 const { ensureSourcingDb, storeKeywordScores } = await import("../lib/sourcingCollector.ts");
 const { resolveKeywords } = await import("../lib/keywordResolve.ts");
 const { gradeByPercentile, DEFAULT_CUTOFFS } = await import("../lib/grade.ts");
@@ -25,6 +25,7 @@ const { buildKeywordDetail, noExternalResolveDeps, NO_EXTERNAL_REASON } = await 
 const { buildSkus, skuVerdict } = await import("../app/api/v2/_lib/skus.ts");
 const { calcMargin, judgeSale } = await import("../lib/margin.ts");
 const { collectJob, dailyJob, opsJob, lastFinishedRun } = await import("../app/api/v2/_lib/status.ts");
+const { RUN_INTERRUPTED_MARK } = await import("../lib/sourcingSchema.ts");
 const { keywordJobStates, keywordJobs, startJob, finishJob } = await import("../app/api/v2/_lib/jobs.ts");
 const { runLookup, startMatch } = await import("../app/api/v2/_lib/lookup.ts");
 
@@ -58,6 +59,8 @@ ensureSourcingDb();
     day.run(DAY, keyword, 1_200 + i * 700, 20 + i, i % 5, bid, bid);
     category.run(keyword);
     if (i % 2 === 0) supply.run(DAY, keyword, i * 3);
+    // 28일 전 스냅샷 — 검색 가속도 신호(lib/keywordSignals.ts)가 서는 키워드와 안 서는 키워드를 섞는다(신호 성분도 근거 비율에 든다)
+    if (i % 2 === 0) day.run("2026-08-26", keyword, 1_000 + i * 700, 20 + i, i % 5, bid, bid);
   }
   day.run(DAY, LEGAL_KEYWORD, 5_000, 30, 3, 800, 800);
   category.run(LEGAL_KEYWORD);
@@ -113,6 +116,8 @@ test("검색 행 = 저장 행 — 같은 키워드면 판정·사유·점수·�
       assert.equal(row.coverage, stored.coverage, stored.keyword);
       assert.equal(row.grade, byPercentile(stored.score), stored.keyword);
       assert.equal(row.excludedKind, null);
+      // 사유 카드는 다시 만들지 않는다 — 같은 채점 행의 reasons 그대로(S2 표 Rust #10 과 같은 출처)
+      assert.deepEqual({ ok: true, reasons: row.reasons }, readKeywordReasons(db, [stored.keyword]).get(stored.keyword), stored.keyword);
       lanes.add(row.lane ?? "");
     }
     assert.deepEqual([...lanes].sort(), ["통과", "확인 대기"], "픽스처가 두 판정을 모두 만들어야 비교가 의미 있다");
@@ -159,9 +164,13 @@ test("#12 키워드 상세 — 저장분만(외부 호출 0), 추이는 검색 �
     };
     assert.equal(body.head.verdict, stored.verdict_screen, "머리 판정 = S2 표 판정");
     assert.equal(body.head.recommendScore, stored.score);
+    assert.deepEqual({ ok: true, reasons: body.head.reasons }, readKeywordReasons(db, [keyword]).get(keyword), "머리 사유 = 표 행 사유");
     assert.deepEqual(body.trend.series?.map((p) => p.estimatedQc), [3_200, 4_000]);
     assert.equal(body.trend.estimated, true);
-    assert.deepEqual(body.trend.history, [{ snapshotDate: DAY, monthlyQc: 1_200 + 4 * 700 }]);
+    assert.deepEqual(body.trend.history, [
+      { snapshotDate: "2026-08-26", monthlyQc: 1_000 + 4 * 700 },
+      { snapshotDate: DAY, monthlyQc: 1_200 + 4 * 700 },
+    ]);
     assert.equal(body.candidate?.evidence.bid3, 300 + 4 * 150, "입찰가는 저장분(keyword_daily.bid3)");
     assert.equal(body.legal.blocked, false);
     assert.match(body.legal.summary, /규칙표 해당 없음/);
@@ -534,7 +543,9 @@ test("#4 상태 — 수집·매일 소싱·판매 적재: 메모리가 진실, �
   const note = { started_at: "2026-09-23T09:00:00Z", finished_at: "2026-09-23T10:00:00Z", seeds_total: 10, seeds_ok: 10, seeds_failed: 0, error_text: "큐레이션 수집 — 시장 16개" };
   assert.equal(collectJob(idle, note).lastError, null, "진행 메모는 실패가 아니다");
   assert.equal(collectJob(idle, note).done, 10);
-  assert.match(collectJob(idle, { ...note, error_text: "수집 중단: boom" }).lastError ?? "", /중단/);
+  assert.match(collectJob(idle, { ...note, error_text: `${RUN_INTERRUPTED_MARK}큐레이션 수집 | 수집 중단: boom` }).lastError ?? "", /수집 중단: boom/);
+  // 🔴 진행 메모 속 "중단"(단계별 멈춤 사유)은 실행 중단이 아니다 — 접두 표지만 본다
+  assert.equal(collectJob(idle, { ...note, error_text: "입찰가 수집 · 중단(인증·키 오류, 남은 4건은 다음 수집)" }).lastError, null);
   assert.equal(collectJob(idle, null).startedAt, null);
 
   const daily = dailyJob(
@@ -542,6 +553,11 @@ test("#4 상태 — 수집·매일 소싱·판매 적재: 메모리가 진실, �
     { started_at: "a", finished_at: "b", seeds_total: 20, seeds_ok: 7, seeds_failed: 3, error_text: "키워드-퍼스트 7개 · 초안 2건" },
   );
   assert.deepEqual([daily.done, daily.total, daily.failed, daily.lastError], [7, 20, 3, null]);
+  // 요약에 "중단발 가발" 같은 키워드가 들어가도 실패가 아니다 · 표지가 붙은 행만 실패
+  const idleDaily = { running: false, date: null, trigger: null, startedAt: null, finishedAt: null, current: null, result: null, error: null };
+  const summaryRow = { started_at: "a", finished_at: "b", seeds_total: 1, seeds_ok: 1, seeds_failed: 0, error_text: "고른 이유 — 중단발 가발: ✓ 판매 속도" };
+  assert.equal(dailyJob(idleDaily, summaryRow).lastError, null);
+  assert.equal(dailyJob(idleDaily, { ...summaryRow, error_text: `${RUN_INTERRUPTED_MARK}LLM 없음` }).lastError, `${RUN_INTERRUPTED_MARK}LLM 없음`);
 
   const ops = opsJob(false, {
     lastFinished: { runId: 1, startedAt: "s", finishedAt: "f", trigger: "collection", ordersUpserted: 1, returnsUpserted: 0, revenueUpserted: 0, failures: ["반품 조회 실패 — 429"] },

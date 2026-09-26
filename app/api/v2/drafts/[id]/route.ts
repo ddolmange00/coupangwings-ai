@@ -66,7 +66,7 @@ export async function PATCH(req: NextRequest) {
       }
       invalidate("sourcing");
       const saved = readDraft(db, draft.id);
-      if (saved) refreshDraftFile(saved);
+      if (saved) refreshDraftFile(db, saved);
     }
     const logReason = next.changed.length ? logWrite(worker, "draft-edit", draft.id, next.changed.join(", ")) : null;
     const status = readDraft(db, draft.id)?.status ?? draft.status;

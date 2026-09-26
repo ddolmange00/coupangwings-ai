@@ -87,8 +87,8 @@ export function handleSetup(method: string, url: URL, body: string): { status: n
     const res: RunsRes = {
       ok: true, asOf: now(),
       daily: { running: state.running, trigger: state.running ? "manual" : null, startedAt: state.running ? ago(0.02) : null, finishedAt: null, current: state.running ? "[수저통] 상품 3/12 열람 중" : null, error: null,
-        details: ["[수저통 ← 주방용품] 스캔 30 · 열람 6 · 초안 1 · 등록준비 1 · 접음 4 · 312초", "  · 스텐 수저통 3구 — 초안 (마진 31%)", "  · 세라믹 수저통 — 접음: 이익 하한 미달(마진 8%)", "  ! 원목 수저통 — 대표 이미지 판독 실패(비전 LLM 시간 초과)", "[건너뜀] 전기 수저 살균기 — 법무 게이트 cert-electric"] },
-      lastRun: { snapshotDate: "2026-09-24", startedAt: ago(6), finishedAt: ago(5), note: "키워드-퍼스트 12개 · 공급-퍼스트 6개 · 건너뜀 2개 · 초안 3건 · 등록준비 2건 · 접음 9건 · 승인대기 출력 3건 · 58분" },
+        details: ["[수저통 ← 주방용품] 스캔 30 · 열람 6 · 초안 1 · 등록준비 1 · 접음 4 · 312초", "  사유 ✓ 좋은 점 — 최근 14일 같은 상품 3개 리뷰 +1,240건 (9/24 기준)", "  사유 ! 주의 — 광고 경쟁 깊이 15 — 풀 상위 10% (9/23 기준)", "  사유 ? 미확인 1건 — 내 판매 기록 없음", "  · 스텐 수저통 3구 — 초안 (마진 31%)", "  · 세라믹 수저통 — 접음: 이익 하한 미달(마진 8%)", "  ! 원목 수저통 — 대표 이미지 판독 실패(비전 LLM 시간 초과)", "[건너뜀] 전기 수저 살균기 — 법무 게이트 cert-electric"] },
+      lastRun: { snapshotDate: "2026-09-24", startedAt: ago(6), finishedAt: ago(5), note: "키워드-퍼스트 12개 · 공급-퍼스트 6개 · 건너뜀 2개 · 초안 3건 · 등록준비 2건 · 접음 9건 · 승인대기 출력 3건 · 58분 · 고른 이유 — 수저통: ✓ 최근 14일 같은 상품 3개 리뷰 +1,240건 · 주의 1건 | 도마: 사유 기록 없음" },
       history: [
         { runId: 41, tier: "sourcing", tierLabel: "매일 소싱", snapshotDate: "2026-09-24", seedsTotal: 18, seedsOk: 16, seedsFailed: 2, rowsWritten: 3, finishedAt: ago(5) },
         { runId: 40, tier: "match", tierLabel: "상품매칭", snapshotDate: "2026-09-24", seedsTotal: 120, seedsOk: 120, seedsFailed: 0, rowsWritten: 411, finishedAt: ago(7) },

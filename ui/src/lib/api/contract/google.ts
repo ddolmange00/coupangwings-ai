@@ -29,8 +29,9 @@ export type GoogleShoppingRes = Res<{
   unrelated: number;
   /** 가격·제목이 없어 버린 결과 수 */
   dropped: number;
-  /** 이달 남은 Bright Data 무료 크레딧(앱 장부 기준) */
+  /**
+   * 이달 남은 Bright Data 무료 크레딧(앱 장부 기준).
+   * 구글 결과에는 배송비가 없고 화면도 싣지 않는다 — 실제로 팔리는 가격이 판매가를 정하는 근거라 배송비는 보지 않는다(대표님 2026-09-26)
+   */
   remaining: number;
-  /** 구글 결과에는 배송비가 없다 — 화면이 "배송비 모름"으로 보인다 */
-  shippingKnown: false;
 }>;

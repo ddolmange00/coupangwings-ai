@@ -23,7 +23,7 @@
    * 키보드(APG Grid, 행 포커스형): 표 안 Tab 정지 1개(마지막으로 있던 행 또는 열 머리).
    *   ↑↓ 행 · Home/End 처음/끝 · PageUp/PageDown · Enter 열기 · Space 선택 · Esc 목록 복귀(onescape)
    *   첫 행에서 ↑ = 열 머리로, 열 머리에서 ←→ 이동 · Enter/Space 정렬 · ↓ 행으로
-   *   좁은 화면: → 나머지 열 펼치기 · ← 접기
+   *   좁은 화면(또는 detail 이 있으면 모든 폭): → 나머지 열·detail 펼치기 · ← 접기
    * 200행 초과면 가상 스크롤(행 40px, 터치 48px — 고정 높이). 좁은 화면(<768px)은 core 열(≤3)만 + 행 펼침.
    * 선택 = accent-tint 배경 한 단계, 키보드 포커스 = 2px 강조 외곽선(선택과 별개).
    * 모션(B-7): 정렬·필터·새 데이터로 행 순서가 바뀌면 남아 있는 행이 200ms 에 새 자리로 미끄러지고(보이는 칸보다 멀리
@@ -50,6 +50,12 @@
     onescape?: () => void;
     /** 행이 0개일 때(불러오는 중 아님) 표 아래에 그릴 빈 상태 */
     empty?: Snippet;
+    /**
+     * 행 펼침 칸에 더 그릴 것(키워드 사유 카드 등). 있으면 넓은 화면에서도 행을 펼칠 수 있다(→·← · 끝 칸 단추).
+     * 좁은 화면은 접힌 열 목록 아래에 그린다. detailLabel = 펼침 단추의 화면 읽기 말(예: "추천 사유").
+     */
+    detail?: Snippet<[T]>;
+    detailLabel?: string;
   };
 
   let {
@@ -66,6 +72,8 @@
     onopen,
     onescape,
     empty,
+    detail,
+    detailLabel = "자세히",
   }: Props = $props();
 
   const narrow = new MediaQuery("max-width: 767.98px");
@@ -76,7 +84,9 @@
 
   const shown = $derived(fold ? columns.filter((c) => c.core) : columns);
   const folded = $derived(fold ? columns.filter((c) => !c.core) : []);
-  const expandable = $derived(folded.length > 0);
+  const expandable = $derived(folded.length > 0 || detail !== undefined);
+  /** 펼침 단추·머리 칸의 화면 읽기 말 — 무엇이 펼쳐지는지 */
+  const expandLabel = $derived([folded.length > 0 ? "나머지 열" : null, detail ? detailLabel : null].filter(Boolean).join("·"));
   const span = $derived(shown.length + (expandable ? 1 : 0));
   const titleColumn = $derived(columns.find((c) => c.rowHeader) ?? columns[0]);
   const sortable = $derived(shown.filter((c) => c.sortable !== false));
@@ -349,7 +359,7 @@
             {/if}
           </th>
         {/each}
-        {#if expandable}<th scope="col"><span class="visually-hidden">나머지 열</span></th>{/if}
+        {#if expandable}<th scope="col"><span class="visually-hidden">{expandLabel}</span></th>{/if}
       </tr>
     </thead>
     <!-- 행마다 tbody 하나 — 펼침 행이 같은 묶음에 붙어 함께 움직인다(animate: 는 each 의 유일한 자식 요소에만 걸린다) -->
@@ -400,7 +410,7 @@
                 class="expand"
                 class:open={isOpen}
                 tabindex={-1}
-                aria-label="{titleColumn ? formatCell(titleColumn.value(row), false, undefined) : ''} 나머지 열 {isOpen ? '접기' : '펼치기'}"
+                aria-label="{titleColumn ? formatCell(titleColumn.value(row), false, undefined) : ''} {expandLabel} {isOpen ? '접기' : '펼치기'}"
                 onclick={(event) => {
                   event.stopPropagation();
                   activeKey = k;
@@ -420,14 +430,19 @@
             }}
           >
             <td colspan={span}>
-              <dl>
-                {#each folded as col (col.id)}
-                  <div class="pair">
-                    <dt>{col.header}</dt>
-                    <dd class:num={col.numeric}>{@render value(row, col)}</dd>
-                  </div>
-                {/each}
-              </dl>
+              {#if folded.length > 0}
+                <dl>
+                  {#each folded as col (col.id)}
+                    <div class="pair">
+                      <dt>{col.header}</dt>
+                      <dd class:num={col.numeric}>{@render value(row, col)}</dd>
+                    </div>
+                  {/each}
+                </dl>
+              {/if}
+              {#if detail}
+                <div class="detail" class:after-pairs={folded.length > 0}>{@render detail(row)}</div>
+              {/if}
             </td>
           </tr>
         {/if}
@@ -667,5 +682,10 @@
   dd {
     margin: 0;
     text-align: end;
+  }
+  .detail.after-pairs {
+    margin-top: var(--sp-1);
+    padding-top: var(--sp-1);
+    border-top: var(--line);
   }
 </style>

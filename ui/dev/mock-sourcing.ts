@@ -10,7 +10,7 @@ import type {
   SkuRow,
   SkusRes,
 } from "../src/lib/api/contract/keywordDetail.ts";
-import type { KeywordRow, KeywordScope, KeywordsRes, TreeRes, WatchRes } from "../src/lib/api/contract/keywords.ts";
+import type { KeywordReason, KeywordRow, KeywordScope, KeywordsRes, TreeRes, WatchRes } from "../src/lib/api/contract/keywords.ts";
 
 /**
  * 가짜 S2·S3 응답(dev:mock 전용) — 목업(S2/S3)의 8개 키워드 + 제외·분류 대기 몇 개.
@@ -34,19 +34,49 @@ const SEEDS: Seed[] = [
   ["수납박스", "생활용품", "수납/정리", 27600, 350, 64, 0.88, 55, "C", "통과", "공급은 많지만 클릭단가가 낮아 수익성 근거가 약합니다"],
 ];
 
+/**
+ * 사유 카드(keywords.ts KeywordReason) — 좋은 점만·좋은 점+주의+미확인·주의만·미확인만을 섞는다. 나머지는 빈 배열(옛 채점 = "사유 기록 없음").
+ */
+const REASONS: Record<string, KeywordReason[]> = {
+  요가매트: [
+    { signal: "salesVelocity", tone: "good", text: "최근 14일 같은 상품 3개 리뷰 +1,240건(주 +620) · 풀 상위 5%", asOf: "2026-09-24" },
+    { signal: "priceRoom", tone: "good", text: "시장 중앙가 대비 매입가 여유 38% · 표본 24개", asOf: "2026-09-24" },
+    { signal: "searchMomentum", tone: "good", text: "월 검색 4주 새 +18%(스냅샷 4개)", asOf: "2026-09-24" },
+    { signal: "overheat", tone: "caution", text: "광고 경쟁 깊이 15 — 풀 상위 10%", asOf: "2026-09-23" },
+    { signal: "myResults", tone: "unknown", text: "내 판매 기록 없음 — 이 키워드로 판 적이 없습니다", asOf: null },
+  ],
+  경추베개: [
+    { signal: "myResults", tone: "good", text: "지난 30일 내 판매 12건 · 반품 0건", asOf: "2026-09-24" },
+    { signal: "supplyStability", tone: "good", text: "도매 매물 18개가 4주째 유지", asOf: "2026-09-24" },
+  ],
+  캠핑의자: [
+    { signal: "seasonality", tone: "good", text: "작년 같은 달 대비 검색 +42% — 가을 캠핑 상승 구간 진입", asOf: "2026-09-20" },
+    { signal: "supplyStability", tone: "caution", text: "도매 매물 2주 새 27 → 19개(-30%)", asOf: "2026-09-24" },
+    { signal: "overheat", tone: "caution", text: "파워링크 3위 단가 4주 새 +35%", asOf: "2026-09-24" },
+  ],
+  행거: [
+    { signal: "priceRoom", tone: "caution", text: "최근 3회 열람분 모두 이익 하한 미달 — 매입가 여유 6%", asOf: "2026-09-22" },
+    { signal: "salesVelocity", tone: "unknown", text: "판매 흔적 재료 없음 — 같은 상품 리뷰를 아직 받지 않았습니다", asOf: null },
+  ],
+  홈캠: [
+    { signal: "salesVelocity", tone: "unknown", text: "판매 흔적 재료 없음 — 같은 상품 짝이 없습니다", asOf: null },
+    { signal: "seasonality", tone: "unknown", text: "12개월 추이 없음 — 직접 검색 조회 전", asOf: null },
+  ],
+};
+
 const watch = new Map<string, "starred" | "excluded">([["경추베개", "starred"]]);
 const searched = new Map<string, KeywordRow>();
 
 function row(s: Seed): KeywordRow {
   const [keyword, top, mid, monthlyQc, bid3, supplyCount, coverage, score, grade, lane, reason] = s;
-  return { keyword, top, mid, categorySource: "쿠팡 판정", monthlyQc, bid3, supplyCount, coverage, score, grade, lane, excludedKind: null, reason, watch: watch.get(keyword) ?? null };
+  return { keyword, top, mid, categorySource: "쿠팡 판정", monthlyQc, bid3, supplyCount, coverage, score, grade, lane, excludedKind: null, reason, watch: watch.get(keyword) ?? null, reasons: REASONS[keyword] ?? [] };
 }
 
 const EXCLUDED: KeywordRow[] = [
-  { keyword: "홍삼 선물세트", top: "생활용품", mid: "수납/정리", categorySource: "수집 계보", monthlyQc: 15400, bid3: 980, supplyCount: 30, coverage: null, score: null, grade: null, lane: "제외", excludedKind: "legal", reason: "건강기능식품 — 판매 허가 필요", watch: null },
-  { keyword: "이사 업체", top: "생활용품", mid: "수납/정리", categorySource: "수집 계보", monthlyQc: 22000, bid3: 2400, supplyCount: 0, coverage: null, score: null, grade: null, lane: "제외", excludedKind: "nonProduct", reason: "비상품 판정 — 서비스 검색어", watch: null },
+  { keyword: "홍삼 선물세트", top: "생활용품", mid: "수납/정리", categorySource: "수집 계보", monthlyQc: 15400, bid3: 980, supplyCount: 30, coverage: null, score: null, grade: null, lane: "제외", excludedKind: "legal", reason: "건강기능식품 — 판매 허가 필요", watch: null, reasons: [] },
+  { keyword: "이사 업체", top: "생활용품", mid: "수납/정리", categorySource: "수집 계보", monthlyQc: 22000, bid3: 2400, supplyCount: 0, coverage: null, score: null, grade: null, lane: "제외", excludedKind: "nonProduct", reason: "비상품 판정 — 서비스 검색어", watch: null, reasons: [] },
 ];
-const UNCLASSIFIED: KeywordRow = { keyword: "리빙박스 대형", top: "생활용품", mid: "수납/정리", categorySource: "수집 계보", monthlyQc: 9100, bid3: 300, supplyCount: 40, coverage: null, score: null, grade: null, lane: null, excludedKind: null, reason: "분류 대기 — 상품성 분류(비상품·소싱 적합) 전이라 추천 풀에 아직 들어가지 않았습니다", watch: null };
+const UNCLASSIFIED: KeywordRow = { keyword: "리빙박스 대형", top: "생활용품", mid: "수납/정리", categorySource: "수집 계보", monthlyQc: 9100, bid3: 300, supplyCount: 40, coverage: null, score: null, grade: null, lane: null, excludedKind: null, reason: "분류 대기 — 상품성 분류(비상품·소싱 적합) 전이라 추천 풀에 아직 들어가지 않았습니다", watch: null, reasons: [] };
 
 function allRows(): KeywordRow[] {
   return [...SEEDS.map(row), UNCLASSIFIED, ...EXCLUDED];
@@ -173,7 +203,7 @@ function detail(kw: string): KeywordDetailRes {
   if (r === null) {
     return ok({
       keyword: kw, collected: false,
-      head: { keyword: kw, top: null, mid: null, path: null, lineageSource: null, lineageLabel: null, verdict: null, excludedKind: null, verdictReason: "수집된 적 없는 키워드입니다", recommendScore: null, coverage: null, snapshotDate: null, scoredAt: null, watchStatus: null },
+      head: { keyword: kw, top: null, mid: null, path: null, lineageSource: null, lineageLabel: null, verdict: null, excludedKind: null, verdictReason: "수집된 적 없는 키워드입니다", recommendScore: null, coverage: null, snapshotDate: null, scoredAt: null, watchStatus: null, reasons: [] },
       candidate: null, trend: { series: null, estimated: true, history: [] }, legal, missing: [{ field: "verdict", reason: "수집·조회 이력이 없습니다" }],
     });
   }
@@ -181,7 +211,7 @@ function detail(kw: string): KeywordDetailRes {
   const w = watch.get(kw) ?? null;
   return ok({
     keyword: kw, collected: true,
-    head: { keyword: kw, top: r.top, mid: r.mid, path: `${r.top}>${r.mid}`, lineageSource: "coupang-predict", lineageLabel: "쿠팡 판정", verdict: r.lane, excludedKind: r.excludedKind, verdictReason: r.reason, recommendScore: r.score, coverage: r.coverage, snapshotDate: "2026-09-24", scoredAt: new Date(Date.now() - 6 * 3600_000).toISOString(), watchStatus: w },
+    head: { keyword: kw, top: r.top, mid: r.mid, path: `${r.top}>${r.mid}`, lineageSource: "coupang-predict", lineageLabel: "쿠팡 판정", verdict: r.lane, excludedKind: r.excludedKind, verdictReason: r.reason, recommendScore: r.score, coverage: r.coverage, snapshotDate: "2026-09-24", scoredAt: new Date(Date.now() - 6 * 3600_000).toISOString(), watchStatus: w, reasons: r.reasons },
     candidate: c,
     trend: { series: kw === "선반" ? null : (c.evidence.trendSeries ?? null), estimated: true, history: [{ snapshotDate: "2026-09-10", monthlyQc: (r.monthlyQc ?? 0) - 2400 }, { snapshotDate: "2026-09-17", monthlyQc: (r.monthlyQc ?? 0) - 900 }, { snapshotDate: "2026-09-24", monthlyQc: r.monthlyQc ?? 0 }] },
     legal,
@@ -252,7 +282,7 @@ export function handleSourcing(method: string, url: URL, body: string, jar: Map<
     const q = String((JSON.parse(body || "{}") as { q?: unknown }).q ?? "").trim();
     if (!q) return { status: 400, body: { ok: false, reason: "검색어가 비었습니다" } };
     if (q.includes("실패")) return { status: 502, body: { ok: false, reason: "네이버 검색광고 429 — 요청 한도를 넘었습니다" } };
-    const r: KeywordRow = { keyword: q, top: "생활용품", mid: "수납/정리", categorySource: "쿠팡 판정", monthlyQc: 12400, bid3: 410, supplyCount: 16, coverage: 0.66, score: 57, grade: "C", lane: "확인 대기", excludedKind: null, reason: "직접 검색 — 채점 스냅샷 밖이라 확인이 필요합니다", watch: null };
+    const r: KeywordRow = { keyword: q, top: "생활용품", mid: "수납/정리", categorySource: "쿠팡 판정", monthlyQc: 12400, bid3: 410, supplyCount: 16, coverage: 0.66, score: 57, grade: "C", lane: "확인 대기", excludedKind: null, reason: "직접 검색 — 채점 스냅샷 밖이라 확인이 필요합니다", watch: null, reasons: [] };
     searched.set(q, r);
     const category: SearchCategory = q.includes("미분류")
       ? { status: "failed", categoryId: null, path: null, top: null, mid: null, reason: "쿠팡 응답 FAILURE — 추천 결과 없음", predictedAt: now(), retryAfter: null, cached: false }

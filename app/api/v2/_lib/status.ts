@@ -3,6 +3,7 @@ import type { JobState } from "../../../../ui/src/lib/api/contract/status.ts";
 import type { DailySourcingState } from "../../../../lib/dailySourcing.ts";
 import { readRunState, type RunState } from "../../../../lib/opsLedger.ts";
 import type { CollectorState } from "../../../../lib/sourcingCollectionState.ts";
+import { isInterruptedRun } from "../../../../lib/sourcingSchema.ts";
 
 /**
  * #4 GET /api/v2/status 의 모양 변환 — 작업 3종(수집·매일 소싱·판매 적재)을 JobState 로.
@@ -39,10 +40,11 @@ export function lastFinishedRun(db: DatabaseSync, tier: "keywords" | "sourcing")
 
 /**
  * collect_run.error_text 는 실패 사유만 담지 않는다 — 수집은 진행 메모("큐레이션 수집 — 시장 N개…")를,
- * 매일 소싱은 결과 요약을 같은 칸에 적는다. 그래서 **중단**만 실패로 읽는다 — 매일 소싱의 ranToday
- * (lib/dailySourcing.ts:282 `error_text NOT LIKE '%중단%'`)와 같은 판정이다.
+ * 매일 소싱은 결과 요약(고른 키워드·사유 문장)을 같은 칸에 적는다. 그래서 **중단**만 실패로 읽는다 —
+ * 판정은 접두 표지(lib/sourcingSchema.ts isInterruptedRun)만 본다. 매일 소싱의 ranToday 와 같은 판정이다
+ * ("중단" 글자 부분 일치는 "중단발 가발" 같은 키워드·단계별 멈춤 메모에 걸린다).
  */
-const interrupted = (text: string | null) => (text && text.includes("중단") ? text : null);
+const interrupted = (text: string | null) => (isInterruptedRun(text) ? text : null);
 
 /** 키워드 수집 — lib/sourcingCollectionState.ts(프로세스 메모리) + 마지막으로 끝난 keywords 행 */
 export function collectJob(state: CollectorState, last: CollectRunRow | null): JobState {

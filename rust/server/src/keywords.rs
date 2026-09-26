@@ -846,6 +846,57 @@ pub struct KeywordRow {
     pub excluded_kind: Option<String>,
     pub reason: Option<String>,
     pub watch: Option<String>,
+    /// "왜 지금 추천하나" 사유 카드 — keyword_score.reasons(수집 끝 채점 때 굳힌 JSON) 그대로. 채점 행이 없거나 옛 행이면 빈 배열.
+    /// keyword_lookup.row_json 은 사유가 생기기 전에 저장된 행이 남아 있다 — 그 행은 필드가 없으므로 빈 배열(= 옛 행, 화면 "사유 기록 없음").
+    #[serde(default)]
+    pub reasons: Vec<KeywordReason>,
+}
+
+/// 계약 SignalKind — 모르는 이름은 역직렬화에서 거절한다(조용히 버리지 않는다)
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SignalKind {
+    SalesVelocity,
+    PriceRoom,
+    SearchMomentum,
+    Seasonality,
+    Overheat,
+    SupplyStability,
+    MyResults,
+}
+
+/// 계약 KeywordReason.tone
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ReasonTone {
+    Good,
+    Caution,
+    Unknown,
+}
+
+/// 계약 KeywordReason — 사유 한 줄(순서·개수는 쓰는 쪽 lib/keywordSignals.ts 가 정한 그대로 싣는다)
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeywordReason {
+    pub signal: SignalKind,
+    pub tone: ReasonTone,
+    pub text: String,
+    /// 🔴 키 필수(값은 날짜 글자 또는 null) — serde 는 Option 필드가 빠지면 None 으로 받는데, 그러면 Node 엄격 파서
+    /// (lib/db.ts parseKeywordReasons — asOf 키가 없으면 해석 실패)와 판정이 갈린다. deserialize_with 를 달면 빠진 키가 오류가 된다.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub as_of: Option<String>,
+}
+
+/// keyword_score.reasons 한 칸 → 사유 목록. NULL(옛 행) = 빈 배열.
+/// 🔴 해석 실패는 빈 배열로 삼키지 않는다 — 같은 표의 components 해석 실패(recommend)와 같이 응답 오류(500)로 올린다.
+///    쓰는 쪽이 우리 서버(수집 끝 채점) 하나라 손상 = 결함이고, 빈 카드로 보이면 "사유 기록 없음"(옛 행)과 구분되지 않는다.
+///    계약에 행 단위 오류 칸이 없어(SignalKind 에 "기록 손상"이 없다) 행에 가짜 사유 줄을 만들지 않는다.
+pub fn parse_reasons(keyword: &str, raw: Option<&str>) -> R<Vec<KeywordReason>> {
+    match raw {
+        None => Ok(Vec::new()),
+        Some(json) => serde_json::from_str(json)
+            .map_err(|e| format!("{keyword} 사유 카드(keyword_score.reasons) JSON 해석 실패: {e}")),
+    }
 }
 
 /// 행 하나를 만들 재료(저장분 그대로)
@@ -890,6 +941,8 @@ pub struct ScoreData {
     pub scope_blocked: bool,
     pub scope_reason: Option<String>,
     pub scored_at: Option<String>,
+    /// keyword_score.reasons 해석본(열이 없거나 NULL 이면 빈 배열)
+    pub reasons: Vec<KeywordReason>,
 }
 
 /// lib/lineageLabel.ts LINEAGE_SOURCE_LABEL
@@ -946,9 +999,15 @@ pub fn load_rows(
         } else {
             "NULL AS scored_at"
         };
+        // 사유 카드 열은 옛 채점 표에 없다 — 없으면 NULL(= 빈 배열)
+        let reasons = if column_exists(conn, "keyword_score", "reasons")? {
+            "reasons"
+        } else {
+            "NULL AS reasons"
+        };
         Some(
             conn.prepare(&format!(
-                "SELECT score, coverage, verdict_screen, reason_screen, legal_blocked, blocked_reason, {scope}, {at}
+                "SELECT score, coverage, verdict_screen, reason_screen, legal_blocked, blocked_reason, {scope}, {at}, {reasons}
                    FROM keyword_score WHERE snapshot_date = ?1 AND keyword = ?2"
             ))
             .map_err(e2s)?,
@@ -1045,22 +1104,33 @@ pub fn load_rows(
             }
         }
         if let (Some(stmt), Some(snap)) = (score_stmt.as_mut(), scored) {
-            row.score = stmt
+            let hit = stmt
                 .query_row(rusqlite::params![snap, keyword], |r| {
-                    Ok(ScoreData {
-                        score: r.get(0)?,
-                        coverage: r.get(1)?,
-                        verdict: r.get(2)?,
-                        reason: r.get(3)?,
-                        legal_blocked: r.get::<_, i64>(4)? == 1,
-                        blocked_reason: r.get(5)?,
-                        scope_blocked: r.get::<_, i64>(6)? == 1,
-                        scope_reason: r.get(7)?,
-                        scored_at: r.get(8)?,
-                    })
+                    Ok((
+                        ScoreData {
+                            score: r.get(0)?,
+                            coverage: r.get(1)?,
+                            verdict: r.get(2)?,
+                            reason: r.get(3)?,
+                            legal_blocked: r.get::<_, i64>(4)? == 1,
+                            blocked_reason: r.get(5)?,
+                            scope_blocked: r.get::<_, i64>(6)? == 1,
+                            scope_reason: r.get(7)?,
+                            scored_at: r.get(8)?,
+                            reasons: Vec::new(),
+                        },
+                        r.get::<_, Option<String>>(9)?,
+                    ))
                 })
                 .optional()
                 .map_err(e2s)?;
+            row.score = match hit {
+                Some((mut data, raw)) => {
+                    data.reasons = parse_reasons(keyword, raw.as_deref())?;
+                    Some(data)
+                }
+                None => None,
+            };
         }
         if let Some(stmt) = cat_stmt.as_mut()
             && let Some((is_product, fit, note, adult)) = stmt
@@ -1415,6 +1485,8 @@ pub fn assemble(d: &RowData, grader: Option<&Grader>) -> KeywordRow {
             Some("excluded") => Some("excluded".into()),
             _ => None,
         },
+        // 채점 행의 사유 그대로(판정·제외와 무관하게 같은 행의 기록) — 채점 행이 없으면 빈 배열
+        reasons: s.map(|x| x.reasons.clone()).unwrap_or_default(),
     }
 }
 

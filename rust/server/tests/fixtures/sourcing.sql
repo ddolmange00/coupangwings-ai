@@ -2,6 +2,8 @@
 -- 그 뒤 TS 쪽 변경을 손으로 맞췄다(2026-09-25): product_match 원가·예측 4열·category_rank_crawl·keyword_field 표(lib/sourcingSchema.ts),
 -- keyword_score 소속 열(top/mid_category·category_source)을 새 생산자 규칙(lib/sourcingCollector.ts storeKeywordScores = lib/db.ts keywordLineageSql)으로.
 -- 2026-09-26: market_item.shipping_fee · product_match 시장 근거 5열(market_link·market_mall·market_shipping_fee·market_review_count·predicted_sold_n).
+-- 2026-09-26: 사유 카드 — keyword_score.reasons(JSON, NULL = 옛 행) · keyword_signal 표(lib/keywordSignals.ts — 확정 DDL 과 대조함).
+--   사유 있는 행 = 냄비1 · 빈 배열 = 냄비3 · NULL(옛 행) = 그 밖 · keyword_lookup row_json 에 reasons 있는 행 = 냄비신상(나머지는 필드 없는 옛 행).
 -- 스키마는 TS 스키마와 표·열·색인이 같아야 한다 — 바꿀 때 ensureSourcingDb 로 만든 DB 와 대조한다.
 BEGIN;
 CREATE TABLE keyword_daily (
@@ -83,8 +85,35 @@ CREATE TABLE keyword_score (
       scope_reason TEXT,
       components TEXT NOT NULL DEFAULT '[]',
       scored_at TEXT NOT NULL DEFAULT '',
+      reasons TEXT,
       PRIMARY KEY (snapshot_date, keyword)
     );
+CREATE TABLE keyword_signal (
+      snapshot_date TEXT NOT NULL,
+      keyword TEXT NOT NULL,
+      signal TEXT NOT NULL,
+      value REAL,
+      score REAL,
+      n INTEGER NOT NULL DEFAULT 0,
+      evidence TEXT NOT NULL,
+      as_of TEXT,
+      PRIMARY KEY (snapshot_date, keyword, signal)
+    );
+CREATE TABLE keyword_trend_monthly (
+      keyword TEXT NOT NULL,
+      month TEXT NOT NULL,
+      ratio REAL NOT NULL,
+      fetched_at TEXT NOT NULL,
+      PRIMARY KEY (keyword, month)
+    );
+CREATE TABLE keyword_trend_fetch (
+      keyword TEXT PRIMARY KEY,
+      fetched_at TEXT NOT NULL,
+      status TEXT NOT NULL,
+      months INTEGER NOT NULL DEFAULT 0,
+      reason TEXT
+    );
+CREATE INDEX idx_keyword_trend_fetch_at ON keyword_trend_fetch(fetched_at);
 CREATE TABLE keyword_score_run (
       snapshot_date TEXT PRIMARY KEY,
       scored_at TEXT NOT NULL,
@@ -324,6 +353,13 @@ CREATE TABLE keyword_lookup (
       row_json TEXT NOT NULL,
       candidate_json TEXT NOT NULL
     );
+CREATE TABLE market_attempt (
+      keyword TEXT PRIMARY KEY,
+      attempted_at TEXT NOT NULL,
+      ok INTEGER NOT NULL,
+      reason TEXT,
+      retry_after TEXT
+    );
 CREATE INDEX idx_keyword_daily_date_qc
         ON keyword_daily(snapshot_date, total_qc DESC);
 CREATE INDEX idx_keyword_score_rank
@@ -437,9 +473,9 @@ INSERT INTO "seed_universe"("seed","source","path","cat1","cat2","first_seen","l
 INSERT INTO "seed_universe"("seed","source","path","cat1","cat2","first_seen","last_tried","last_yield","tries","productive","active") VALUES('생활잡화','d3','생활용품 > 생활잡화','생활용품','','2026-09-01',NULL,NULL,0,1,1);
 INSERT INTO "seed_universe"("seed","source","path","cat1","cat2","first_seen","last_tried","last_yield","tries","productive","active") VALUES('냄비1','d3','주방용품 > 취사도구 > 냄비1','주방용품','취사도구','2026-09-01',NULL,NULL,0,1,1);
 INSERT INTO "seed_universe"("seed","source","path","cat1","cat2","first_seen","last_tried","last_yield","tries","productive","active") VALUES('생활잡화1','d3','생활용품 > 생활잡화','생활용품','','2026-09-01',NULL,NULL,0,1,1);
-INSERT INTO "keyword_score"("snapshot_date","keyword","score","coverage","verdict_auto","verdict_screen","reason_auto","reason_screen","top_category","mid_category","category_source","monthly_qc","supply_count","legal_blocked","blocked_reason","scope_blocked","scope_reason","components","scored_at") VALUES('2026-09-23','냄비1',77,0.62,'확인 대기','통과','근거 62% < 기준 75%(auto) — 미확인: 광고 클릭단가','근거 62% ≥ 기준 60%(screen) — 미확인: 광고 클릭단가','주방용품','취사도구','seed',57627,10,0,NULL,0,NULL,'[{"key":"demand","label":"수요","value":0.7,"weight":25,"raw":"57627"}]','2026-09-23T10:12:55.069Z');
+INSERT INTO "keyword_score"("snapshot_date","keyword","score","coverage","verdict_auto","verdict_screen","reason_auto","reason_screen","top_category","mid_category","category_source","monthly_qc","supply_count","legal_blocked","blocked_reason","scope_blocked","scope_reason","components","scored_at","reasons") VALUES('2026-09-23','냄비1',77,0.62,'확인 대기','통과','근거 62% < 기준 75%(auto) — 미확인: 광고 클릭단가','근거 62% ≥ 기준 60%(screen) — 미확인: 광고 클릭단가','주방용품','취사도구','seed',57627,10,0,NULL,0,NULL,'[{"key":"demand","label":"수요","value":0.7,"weight":25,"raw":"57627"}]','2026-09-23T10:12:55.069Z','[{"signal":"salesVelocity","tone":"good","text":"최근 14일 같은 상품 3개 리뷰 +1,240건(주 +620) · 풀 상위 5%","asOf":"2026-09-23"},{"signal":"priceRoom","tone":"good","text":"시장 중앙가 대비 매입가 여유 38% · 표본 24개","asOf":"2026-09-23"},{"signal":"searchMomentum","tone":"good","text":"월 검색 4주 새 +18%(스냅샷 4개)","asOf":"2026-09-23"},{"signal":"overheat","tone":"caution","text":"광고 경쟁 깊이 15 — 풀 상위 10%","asOf":"2026-09-22"},{"signal":"myResults","tone":"unknown","text":"내 판매 기록 없음 — 이 키워드로 판 적이 없습니다","asOf":null}]');
 INSERT INTO "keyword_score"("snapshot_date","keyword","score","coverage","verdict_auto","verdict_screen","reason_auto","reason_screen","top_category","mid_category","category_source","monthly_qc","supply_count","legal_blocked","blocked_reason","scope_blocked","scope_reason","components","scored_at") VALUES('2026-09-23','냄비2',59,0.75,'통과','통과','근거 75% ≥ 기준 75%(auto) — 미확인: 광고 클릭단가','근거 75% ≥ 기준 60%(screen) — 미확인: 광고 클릭단가',NULL,NULL,NULL,56254,17,0,NULL,0,NULL,'[{"key":"demand","label":"수요","value":0.7,"weight":25,"raw":"56254"}]','2026-09-23T10:12:55.069Z');
-INSERT INTO "keyword_score"("snapshot_date","keyword","score","coverage","verdict_auto","verdict_screen","reason_auto","reason_screen","top_category","mid_category","category_source","monthly_qc","supply_count","legal_blocked","blocked_reason","scope_blocked","scope_reason","components","scored_at") VALUES('2026-09-23','냄비3',77,0.8333333333333334,'통과','통과','근거 83% ≥ 기준 75%(auto) — 미확인: 광고 클릭단가','근거 83% ≥ 기준 60%(screen) — 미확인: 광고 클릭단가','주방용품','취사도구','coupang-predict',54881,24,0,NULL,0,NULL,'[{"key":"demand","label":"수요","value":0.7,"weight":25,"raw":"54881"}]','2026-09-23T10:12:55.069Z');
+INSERT INTO "keyword_score"("snapshot_date","keyword","score","coverage","verdict_auto","verdict_screen","reason_auto","reason_screen","top_category","mid_category","category_source","monthly_qc","supply_count","legal_blocked","blocked_reason","scope_blocked","scope_reason","components","scored_at","reasons") VALUES('2026-09-23','냄비3',77,0.8333333333333334,'통과','통과','근거 83% ≥ 기준 75%(auto) — 미확인: 광고 클릭단가','근거 83% ≥ 기준 60%(screen) — 미확인: 광고 클릭단가','주방용품','취사도구','coupang-predict',54881,24,0,NULL,0,NULL,'[{"key":"demand","label":"수요","value":0.7,"weight":25,"raw":"54881"}]','2026-09-23T10:12:55.069Z','[]');
 INSERT INTO "keyword_score"("snapshot_date","keyword","score","coverage","verdict_auto","verdict_screen","reason_auto","reason_screen","top_category","mid_category","category_source","monthly_qc","supply_count","legal_blocked","blocked_reason","scope_blocked","scope_reason","components","scored_at") VALUES('2026-09-23','냄비4',77,0.5,'확인 대기','확인 대기','근거 50% < 기준 75%(auto) — 미확인: 광고 클릭단가','근거 50% < 기준 60%(screen) — 미확인: 광고 클릭단가','주방용품','취사도구','coupang-predict',53508,31,0,NULL,0,NULL,'[{"key":"demand","label":"수요","value":0.7,"weight":25,"raw":"53508"}]','2026-09-23T10:12:55.069Z');
 INSERT INTO "keyword_score"("snapshot_date","keyword","score","coverage","verdict_auto","verdict_screen","reason_auto","reason_screen","top_category","mid_category","category_source","monthly_qc","supply_count","legal_blocked","blocked_reason","scope_blocked","scope_reason","components","scored_at") VALUES('2026-09-23','냄비5',0,0,NULL,NULL,NULL,NULL,NULL,NULL,NULL,0,NULL,1,'생활용품 — KC 안전확인·안전기준준수 대상 여부 확인',0,NULL,'[]','2026-09-23T10:12:55.069Z');
 INSERT INTO "keyword_score"("snapshot_date","keyword","score","coverage","verdict_auto","verdict_screen","reason_auto","reason_screen","top_category","mid_category","category_source","monthly_qc","supply_count","legal_blocked","blocked_reason","scope_blocked","scope_reason","components","scored_at") VALUES('2026-09-23','냄비8',61,0.75,'통과','통과','근거 75% ≥ 기준 75%(auto) — 미확인: 광고 클릭단가','근거 75% ≥ 기준 60%(screen) — 미확인: 광고 클릭단가','주방용품','취사도구','coupang-predict',48016,19,0,NULL,0,NULL,'[{"key":"demand","label":"수요","value":0.7,"weight":25,"raw":"48016"}]','2026-09-23T10:12:55.069Z');
@@ -517,7 +553,8 @@ INSERT INTO "access_log"("id","at","name","action","target","detail") VALUES(6,'
 INSERT INTO "access_log"("id","at","name","action","target","detail") VALUES(7,'2026-09-18T05:00:00.000Z','정','name-set',NULL,'첫 접속');
 INSERT INTO "access_log"("id","at","name","action","target","detail") VALUES(8,'2026-09-17T05:00:00.000Z','한','name-set',NULL,'첫 접속');
 INSERT INTO "screen_summary"("key","snapshot_date","computed_at","elapsed_ms","payload") VALUES('categoryReport','2026-09-23','2026-09-23T10:20:00.000Z',12,'{"snapshotDate":"2026-09-23","groups":[{"name":"주방용품","keywords":11,"totalQc":503462,"confirmed":1,"avgDepth":4.045454545454546,"matched":3,"strong":1,"room":3,"cat2":[{"name":"보관/밀폐용기","keywords":4,"totalQc":176961,"confirmed":1,"avgDepth":3.25,"matched":1,"strong":1,"room":1},{"name":"취사도구","keywords":7,"totalQc":326501,"confirmed":0,"avgDepth":4.5,"matched":2,"strong":0,"room":2}],"top":[{"keyword":"냄비1","total_qc":57627},{"keyword":"냄비3","total_qc":54881},{"keyword":"냄비4","total_qc":53508},{"keyword":"냄비5","total_qc":52135},{"keyword":"냄비6","total_qc":50762}]},{"name":"스포츠/레져","keywords":5,"totalQc":178311,"confirmed":0,"avgDepth":4.1,"matched":0,"strong":0,"room":2,"cat2":[{"name":"캠핑","keywords":5,"totalQc":178311,"confirmed":0,"avgDepth":4.1,"matched":0,"strong":0,"room":2}],"top":[{"keyword":"캠핑의자5","total_qc":70000},{"keyword":"캠핑의자1","total_qc":30167},{"keyword":"캠핑의자2","total_qc":28794},{"keyword":"캠핑의자4","total_qc":26048},{"keyword":"캠핑의자6","total_qc":23302}]},{"name":"가구/홈데코","keywords":5,"totalQc":102780,"confirmed":0,"avgDepth":2.7,"matched":0,"strong":0,"room":0,"cat2":[{"name":"인테리어용품","keywords":5,"totalQc":102780,"confirmed":0,"avgDepth":2.7,"matched":0,"strong":0,"room":0}],"top":[{"keyword":"수납함1","total_qc":39778},{"keyword":"인테리어소품1","total_qc":17810},{"keyword":"인테리어소품2","total_qc":16437},{"keyword":"인테리어소품3","total_qc":15064},{"keyword":"인테리어소품4","total_qc":13691}]},{"name":"생활용품","keywords":2,"totalQc":35620,"confirmed":0,"avgDepth":2.5,"matched":0,"strong":0,"room":0,"cat2":[{"name":"안전용품","keywords":1,"totalQc":27421,"confirmed":0,"avgDepth":3.5,"matched":0,"strong":0,"room":0},{"name":"(중분류 없음)","keywords":1,"totalQc":8199,"confirmed":0,"avgDepth":1.5,"matched":0,"strong":0,"room":0}],"top":[{"keyword":"캠핑의자3","total_qc":27421},{"keyword":"생활잡화1","total_qc":8199}]}],"inScope":23,"classified":38,"totalKeywords":38,"bySource":{"쿠팡 판정":21,"수집 계보":2},"matchReason":null}');
-INSERT INTO "keyword_lookup"("keyword","looked_up_at","looked_up_by","row_json","candidate_json") VALUES('냄비신상','2026-09-24T01:00:00.000Z','김대표','{"keyword":"냄비신상","top":null,"mid":null,"categorySource":null,"monthlyQc":12345,"bid3":640,"supplyCount":7,"coverage":0.75,"score":66,"grade":"B","lane":"통과","excludedKind":null,"reason":"근거 75% ≥ 기준 60%(screen) — 미확인: 유행","watch":null}','{}');
+INSERT INTO "keyword_signal"("snapshot_date","keyword","signal","value","score","n","evidence","as_of") VALUES('2026-09-23','냄비1','salesVelocity',620,0.95,3,'최근 14일 같은 상품 3개 리뷰 +1,240건(주 +620)','2026-09-23'),('2026-09-23','냄비1','priceRoom',0.38,0.8,24,'판매 흔적 가격 중앙 18,900원 − 최소마진가 11,700원 = 여유 38%','2026-09-23'),('2026-09-23','냄비1','myResults',NULL,NULL,0,'판매 기록 없음',NULL);
+INSERT INTO "keyword_lookup"("keyword","looked_up_at","looked_up_by","row_json","candidate_json") VALUES('냄비신상','2026-09-24T01:00:00.000Z','김대표','{"keyword":"냄비신상","top":null,"mid":null,"categorySource":null,"monthlyQc":12345,"bid3":640,"supplyCount":7,"coverage":0.75,"score":66,"grade":"B","lane":"통과","excludedKind":null,"reason":"근거 75% ≥ 기준 60%(screen) — 미확인: 유행","watch":null,"reasons":[{"signal":"searchMomentum","tone":"good","text":"월 검색 4주 새 +22%(스냅샷 4개)","asOf":"2026-09-23"},{"signal":"salesVelocity","tone":"unknown","text":"판매 흔적 재료 없음 — 같은 상품 리뷰를 아직 받지 않았습니다","asOf":null}]}','{}');
 INSERT INTO "keyword_lookup"("keyword","looked_up_at","looked_up_by","row_json","candidate_json") VALUES('냄비2','2026-09-24T02:00:00.000Z','박알바','{"keyword":"냄비2","top":"주방용품","mid":"취사도구","categorySource":"수집 계보","monthlyQc":12345,"bid3":640,"supplyCount":7,"coverage":0.75,"score":91,"grade":"A","lane":"통과","excludedKind":null,"reason":"근거 75% ≥ 기준 60%(screen) — 미확인: 유행","watch":null}','{}');
 INSERT INTO "keyword_lookup"("keyword","looked_up_at","looked_up_by","row_json","candidate_json") VALUES('냄비3','2026-09-22T02:00:00.000Z','박알바','{"keyword":"냄비3","top":"주방용품","mid":"취사도구","categorySource":"수집 계보","monthlyQc":12345,"bid3":640,"supplyCount":7,"coverage":0.75,"score":11,"grade":"B","lane":"통과","excludedKind":null,"reason":"근거 75% ≥ 기준 60%(screen) — 미확인: 유행","watch":null}','{}');
 INSERT INTO "keyword_lookup"("keyword","looked_up_at","looked_up_by","row_json","candidate_json") VALUES('냄비위험','2026-09-24T03:00:00.000Z','김대표','{"keyword":"냄비위험","top":"주방용품","mid":"취사도구","categorySource":"수집 계보","monthlyQc":12345,"bid3":640,"supplyCount":7,"coverage":null,"score":null,"grade":null,"lane":"제외","excludedKind":"legal","reason":"전기용품: KC 인증 확인","watch":null}','{}');

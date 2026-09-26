@@ -224,7 +224,6 @@ const handle: Connect.NextHandleFunction = async (req, res, next) => {
       unrelated: 36,
       dropped: 1,
       remaining: 2301,
-      shippingKnown: false,
     };
     return send(res, 200, body);
   }

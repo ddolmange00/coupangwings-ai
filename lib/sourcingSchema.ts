@@ -14,8 +14,54 @@ function addColumn(db: DatabaseSync, table: string, name: string, declaration: s
   }
 }
 
+/**
+ * 추천 신호 표 — 생산은 lib/keywordSignals.ts 한 곳(수집 끝 채점 직전), 소비는 채점(lib/sourcingRun.ts scoreKeywordSnapshot)·
+ * 검색 행(lib/keywordLookup.ts)·Rust 서버(읽기만). 채점 표(keyword_score)처럼 수집이 끝날 때 한 번 굳히고 화면은 다시 재지 않는다.
+ *
+ * keyword_signal — 스냅샷 × 추천 풀 키워드 × 신호 7종(ui/src/lib/api/contract/keywords.ts SignalKind) 한 줄.
+ *   value    신호 원값(신호마다 뜻이 다르다 — keywordSignals.ts 각 함수 머리말). 재료가 없으면 NULL
+ *   score    0~1(1 = 유리 · 경쟁 과열도 "과열이 낮을수록 1"로 뒤집어 둔다). 재료가 없으면 NULL — 0 이 아니라 모름
+ *   n        그 판정에 쓴 표본 수(상품 수·스냅샷 수·개월 수)
+ *   evidence 사람이 읽는 문장(숫자·기간·표본 수 포함). 모름이면 무엇이 없는지
+ *   as_of    그 신호 재료의 기준 날짜(YYYY-MM-DD). 재료가 없으면 NULL
+ * keyword_trend_monthly — 데이터랩 검색어 트렌드 월별 상대지표(키워드 1개씩 요청 — 그 키워드 24개월 안의 최대 달 = 100).
+ *   🔴 상대지표라 **키워드 사이 비교가 아니라 같은 키워드의 기간 비교**에만 쓴다(메모리: 네이버 API HUB 확정 사실 — 쇼핑인사이트 상대지표 함정).
+ * keyword_trend_fetch — 키워드별 마지막 조회(ok·empty·failed + 사유). 최근에 받은 키워드를 건너뛰고 실패 사유를 숨기지 않는 자리.
+ */
+export function ensureSignalTables(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS keyword_signal (
+      snapshot_date TEXT NOT NULL,
+      keyword TEXT NOT NULL,
+      signal TEXT NOT NULL,
+      value REAL,
+      score REAL,
+      n INTEGER NOT NULL DEFAULT 0,
+      evidence TEXT NOT NULL,
+      as_of TEXT,
+      PRIMARY KEY (snapshot_date, keyword, signal)
+    );
+    CREATE TABLE IF NOT EXISTS keyword_trend_monthly (
+      keyword TEXT NOT NULL,
+      month TEXT NOT NULL,
+      ratio REAL NOT NULL,
+      fetched_at TEXT NOT NULL,
+      PRIMARY KEY (keyword, month)
+    );
+    CREATE TABLE IF NOT EXISTS keyword_trend_fetch (
+      keyword TEXT PRIMARY KEY,
+      fetched_at TEXT NOT NULL,
+      status TEXT NOT NULL,
+      months INTEGER NOT NULL DEFAULT 0,
+      reason TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_keyword_trend_fetch_at ON keyword_trend_fetch(fetched_at);
+  `);
+}
+
 /** 소싱 화면이 소비하는 T2~T5 영속 스키마. 기존 Python DB와 새 설치 DB를 모두 마이그레이션한다. */
 export function ensureSourcingSchema(db: DatabaseSync): void {
+  ensureSignalTables(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS watchlist (
       keyword TEXT PRIMARY KEY,
@@ -299,6 +345,18 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
       candidate_json TEXT NOT NULL
     );
 
+    -- 시세(시장가) 수집 마지막 시도 — 키워드당 한 줄(lib/sourcingPipeline.ts collectMarketForKeyword 가 성공·실패 모두 적는다).
+    --   attempted_at 시각 · ok 1/0 · reason 실패 사유 · retry_after 실패면 다시 시도할 수 있는 시각(성공은 NULL)
+    --   시세 배치 순서(orderMarketTargets)가 "마지막 시도 시각"으로 돈다 — 매번 실패하는 키워드가 맨 앞에 붙박이지 않게.
+    --   collect_error 는 실패만(run 단위)이고 market_price 는 성공만이라 둘로는 "마지막 시도"를 못 잰다.
+    CREATE TABLE IF NOT EXISTS market_attempt (
+      keyword TEXT PRIMARY KEY,
+      attempted_at TEXT NOT NULL,
+      ok INTEGER NOT NULL,
+      reason TEXT,
+      retry_after TEXT
+    );
+
     CREATE INDEX IF NOT EXISTS idx_draft_status ON product_draft(status, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_draft_keyword ON product_draft(keyword, created_at DESC);
 
@@ -373,16 +431,28 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
   }
 }
 
-/** 새 서버 프로세스에는 in-memory 수집 Promise가 없으므로 미종료 행은 이전 실행의 잔여물이다. */
+/**
+ * **실행 중단 표지** — collect_run.error_text 맨 앞에만 붙는다. 붙이는 곳: 수집 예외(lib/sourcingCollector.ts runSourcingCollection)·
+ * 매일 소싱 예외(lib/dailySourcing.ts startDailySourcing)·미종료 행 정리(closeInterruptedRuns·ensureSourcingDb).
+ * 🔴 error_text 는 실패 사유만 담지 않는다 — 수집 진행 메모(단계별 "중단(인증·키 오류…)"·"중단: 한도")와 매일 소싱 요약(고른 키워드와
+ *    사유 문장 — "중단발 가발" 같은 키워드)이 같은 칸에 들어간다. 그래서 "중단" 글자 부분 일치로 판정하면 오판한다(2026-09-26 검수).
+ *    읽는 쪽(ranToday·app/api/v2/_lib/status.ts)은 isInterruptedRun 으로 이 접두만 본다.
+ */
+export const RUN_INTERRUPTED_MARK = "[중단] ";
+
+/** 실행 행이 중단으로 끝났나 — 접두 표지만 본다(글자 부분 일치 금지, RUN_INTERRUPTED_MARK 머리말) */
+export function isInterruptedRun(errorText: string | null | undefined): boolean {
+  return typeof errorText === "string" && errorText.startsWith(RUN_INTERRUPTED_MARK);
+}
+
+/** 새 서버 프로세스에는 in-memory 수집 Promise가 없으므로 미종료 행은 이전 실행의 잔여물이다. 중단 표지를 맨 앞에 붙인다. */
 export function closeInterruptedRuns(db: DatabaseSync, finishedAt: string): number {
   const result = db.prepare(
     `UPDATE collect_run
      SET finished_at=?,
-         error_text=CASE
-           WHEN error_text IS NULL OR error_text='' THEN '앱 종료로 중단된 수집을 재시작 전에 정리했습니다'
-           ELSE error_text || ' | 앱 종료로 중단된 수집을 재시작 전에 정리했습니다'
-         END
+         error_text=? || CASE WHEN error_text IS NULL OR error_text='' THEN '' ELSE error_text || ' | ' END
+                      || '앱 종료로 중단된 수집을 재시작 전에 정리했습니다'
      WHERE finished_at IS NULL`,
-  ).run(finishedAt);
+  ).run(finishedAt, RUN_INTERRUPTED_MARK);
   return Number(result.changes);
 }

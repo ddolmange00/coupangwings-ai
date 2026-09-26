@@ -77,6 +77,26 @@ export interface KeywordRow {
   excludedKind: ExcludedKind | null;
   reason: string | null;
   watch: "starred" | "excluded" | null;
+  /**
+   * "왜 지금 추천하나" 사유 카드 — keyword_score.reasons(JSON, 수집 끝 채점 때 굳힌 값 · lib/keywordSignals.ts). 채점 행이 없으면 빈 배열.
+   * 순서 = good(점수 높은 순, 최대 3) → caution(최대 2) → unknown(전부). 옛 채점 행(reasons 열 없음·NULL)도 빈 배열 — 화면은 "사유 기록 없음".
+   */
+  reasons: KeywordReason[];
+}
+
+/** 신호 이름 — 판매 속도 · 가격 여유 · 검색 가속도 · 계절성 · 경쟁 과열 · 공급 안정성 · 내 판매 결과 */
+export type SignalKind = "salesVelocity" | "priceRoom" | "searchMomentum" | "seasonality" | "overheat" | "supplyStability" | "myResults";
+
+/**
+ * 사유 한 줄. text 는 사람이 읽는 완결 문장(숫자·기간·표본 수 포함 — 예: "최근 14일 같은 상품 3개 리뷰 +1,240건(주 +620) · 풀 상위 5%").
+ * tone: good = 추천 이유 · caution = 주의 · unknown = 재료가 없어 판단 못 함(text 에 무엇이 없는지).
+ * asOf = 그 신호의 기준 날짜(YYYY-MM-DD) — 재료가 오래되면 화면이 날짜로 보인다. 재료가 없으면 null.
+ */
+export interface KeywordReason {
+  signal: SignalKind;
+  tone: "good" | "caution" | "unknown";
+  text: string;
+  asOf: string | null;
 }
 
 // ─────────────────────────────────────────────────────────────────────────

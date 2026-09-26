@@ -29,8 +29,9 @@ function withKeywordTables(database: DatabaseSync): DatabaseSync {
 }
 
 /**
- * 근거가 다 갖춰진 키워드 한 줄 — 수요·광고(깊이·클릭·입찰가)·도매 매물·시세.
- * 확인 성분 가중치 93/118 = 0.79 ≥ autoDraftConfidence(0.75). bid·supply·price 를 빼면 근거가 떨어진다.
+ * 기본 근거를 갖춘 키워드 한 줄 — 수요·광고(깊이·클릭·입찰가)·도매 매물·시세.
+ * 확인 성분 가중치 93/144 = 0.65 — 신호 재료(검색 추이·시장 리뷰 표본·도매 이력)가 없으면 screen(0.60) 통과·auto(0.75) 확인 대기.
+ * addSignalEvidence 를 더하면 134/144 = 0.93. bid·supply·price 를 빼면 근거가 떨어진다.
  */
 function addKeyword(
   database: DatabaseSync,
@@ -68,6 +69,27 @@ function addKeyword(
          VALUES('2026-09-01', ?, 'danawa', 10, ?, ?, ?, ?, ?)`,
       )
       .run(keyword, price, price, price, price, price);
+  }
+}
+
+/**
+ * 신호 재료까지 갖춘 키워드 — 28일 전 검색 스냅샷(검색 가속도) · 도매 수집 2회(공급 안정성 · 가격 여유의 원가) ·
+ * 리뷰 있는 시장 표본 2회(판매 속도 · 가격 여유 · 경쟁 과열 · 진입 장벽). 채점 직전 신호 계산(storeKeywordScores)이 이것으로 신호를 세운다.
+ */
+function addSignalEvidence(database: DatabaseSync, keyword: string): void {
+  database
+    .prepare(`INSERT INTO keyword_daily(snapshot_date, keyword, total_qc, bid3, seed, mobile_clk, pc_clk) VALUES('2026-08-04', ?, 10000, 1500, '주방', 10, 0)`)
+    .run(keyword);
+  database
+    .prepare("INSERT INTO supply_daily(snapshot_date, keyword, market, supply_count, median_cost, ship_fee, ship_bearer) VALUES('2026-08-20', ?, 'supply', 30, 5000, 3000, 'P')")
+    .run(keyword);
+  database.prepare("UPDATE supply_daily SET median_cost = 5000, ship_fee = 3000, ship_bearer = 'P' WHERE snapshot_date = '2026-09-01' AND keyword = ?").run(keyword);
+  const item = database.prepare(
+    "INSERT INTO market_item(snapshot_date, keyword, source, name, price, product_id, review_count) VALUES(?, ?, 'brightdata_naver', ?, 20000, ?, ?)",
+  );
+  for (let i = 0; i < 6; i += 1) {
+    item.run("2026-08-20", keyword, `${keyword} 상품${i}`, `p${i}`, 100 + i * 10);
+    item.run("2026-09-01", keyword, `${keyword} 상품${i}`, `p${i}`, 150 + i * 10);
   }
 }
 
@@ -306,6 +328,11 @@ test("🔴 저장된 채점이 없으면 사유를 그대로 낸다 — 즉석 �
   assert.equal(after.reason, null, "읽혔으면 사유가 없다");
   assert.ok(after.scoredAt, "채점 시각이 따라온다");
   assert.ok(after.rows[0].components.length > 0, "성분 근거가 저장분에서 그대로 온다");
+  // 🔴 사유 카드는 엄격 파서(lib/db.ts parseKeywordReasons) 한 곳 — 계약 밖 모양(asOf 키 누락)·손상은 빈 카드로 숨기지 않고 던진다(Rust #10 500 과 같다)
+  database.prepare("UPDATE keyword_score SET reasons = ? WHERE keyword = '수저통'").run(JSON.stringify([{ signal: "priceRoom", tone: "good", text: "여유" }]));
+  assert.throws(() => recommendKeywords(database, { limit: 10, lane: "screen" }), /수저통 사유 카드\(keyword_score\.reasons\) 해석 실패 — 0번째 줄 asOf/);
+  database.prepare("UPDATE keyword_score SET reasons = NULL WHERE keyword = '수저통'").run();
+  assert.deepEqual(recommendKeywords(database, { limit: 10, lane: "screen" }).rows[0].reasons, [], "옛 행(NULL)은 빈 배열");
   database.close();
 });
 
@@ -314,7 +341,10 @@ test("🔴 자동 키워드 선택 — 분류가 1순위, 접미사 규칙이 �
   // "고양이의날·장염증상·포메라니안"이 그대로 남았다. is_product/sourcing_fit 을 함께 쓰면
   // 상위 25건 중 비상품이 "속눈썹연장" 정도로 줄었다(약 92%).
   const database = withKeywordTables(db());
-  for (const keyword of ["경추베개", "속눈썹연장", "반도체", "소품샵", "모니터", "단체티주문제작"]) addKeyword(database, keyword);
+  for (const keyword of ["경추베개", "속눈썹연장", "반도체", "소품샵", "모니터", "단체티주문제작"]) {
+    addKeyword(database, keyword);
+    addSignalEvidence(database, keyword);
+  }
   database.exec("UPDATE keyword_category SET is_product=0, sourcing_fit=0 WHERE keyword IN ('반도체','소품샵')");
   score(database);
   const picked = pickKeywords(database, { limit: 10 }).keywords;
@@ -351,7 +381,7 @@ test("🔴 조건검색은 SQL 에서 건다 — 월검색량·공급·근거 �
   addKeyword(database, "수저통", { qc: 12_000, supply: 30 });
   addKeyword(database, "수저통대형", { qc: 40_000, supply: 5 });
   addKeyword(database, "캠핑의자", { qc: 12_000, supply: 30, seed: "캠핑" });
-  addKeyword(database, "입찰가없음", { bid: null }); // 68/118 = 0.58 → screen 기준 미만
+  addKeyword(database, "입찰가없음", { bid: null }); // 68/144 = 0.47 → screen 기준 미만
   score(database);
 
   const only = (input: Parameters<typeof recommendKeywords>[1]) =>
@@ -364,7 +394,7 @@ test("🔴 조건검색은 SQL 에서 건다 — 월검색량·공급·근거 �
   assert.deepEqual(only({ limit: 10, lane: "screen", filters: { topCategory: "주방용품" } }).sort(), ["수저통", "수저통대형", "입찰가없음"]);
   assert.deepEqual(only({ limit: 10, lane: "screen", filters: { keywordLike: "수저" } }).sort(), ["수저통", "수저통대형"]);
   assert.deepEqual(only({ limit: 10, lane: "screen", filters: { verdict: "확인 대기" } }), ["입찰가없음"]);
-  assert.deepEqual(only({ limit: 10, lane: "screen", filters: { minCoverage: 0.7 } }).sort(), ["수저통", "수저통대형", "캠핑의자"]);
+  assert.deepEqual(only({ limit: 10, lane: "screen", filters: { minCoverage: 0.6 } }).sort(), ["수저통", "수저통대형", "캠핑의자"]);
 
   // 조건검색이 좁혀도 poolSize 는 저장분 전체를 말한다 — "몇 건 중 몇 건"을 화면이 셀 수 있어야 한다.
   const narrow = recommendKeywords(database, { limit: 10, lane: "screen", filters: { keywordLike: "수저" } });
@@ -406,24 +436,28 @@ test("🔴 카테고리가 맞아도 키워드 자체가 인증·판매금지 �
 
 test("신뢰도(근거 비율) 분리 — auto 0.75 · screen 0.60 미만은 '확인 대기'로 따로 나온다", () => {
   const database = withKeywordTables(db());
-  addKeyword(database, "근거충분"); // 93/118 = 0.79
-  addKeyword(database, "시세없음", { price: null }); // 85/118 = 0.72
-  addKeyword(database, "입찰가없음", { bid: null }); // 68/118 = 0.58
+  addKeyword(database, "근거충분"); // 134/144 = 0.93 — 신호 재료까지
+  addSignalEvidence(database, "근거충분");
+  addKeyword(database, "신호없음"); // 93/144 = 0.65 — 신호 성분(판매 속도·가격 여유 등)이 미확인이라 auto 기준 미만
+  addKeyword(database, "입찰가없음", { bid: null }); // 68/144 = 0.47
   score(database);
 
   const auto = recommendKeywords(database, { limit: 10, lane: "auto" });
   const verdict = (rows: typeof auto.rows, keyword: string) => rows.find((row) => row.keyword === keyword)?.verdict;
   assert.equal(verdict(auto.rows, "근거충분"), "통과");
-  assert.equal(verdict(auto.rows, "시세없음"), "확인 대기");
+  assert.equal(verdict(auto.rows, "신호없음"), "확인 대기");
   assert.equal(verdict(auto.rows, "입찰가없음"), "확인 대기");
 
   const screen = recommendKeywords(database, { limit: 10, lane: "screen" });
   assert.equal(verdict(screen.rows, "근거충분"), "통과");
-  assert.equal(verdict(screen.rows, "시세없음"), "통과");
+  assert.equal(verdict(screen.rows, "신호없음"), "통과");
   assert.equal(verdict(screen.rows, "입찰가없음"), "확인 대기");
+  const full = screen.rows.find((row) => row.keyword === "근거충분")!;
+  assert.ok(Math.abs(full.coverage - 134 / 144) < 1e-9, String(full.coverage));
+  assert.match(recommendKeywords(database, { limit: 10, lane: "auto" }).rows.find((row) => row.keyword === "신호없음")!.reason, /판매 속도/, "무엇이 비어서 대기인지 말한다");
 
   const pending = screen.rows.find((row) => row.keyword === "입찰가없음")!;
-  assert.ok(Math.abs(pending.coverage - 68 / 118) < 1e-9, String(pending.coverage));
+  assert.ok(Math.abs(pending.coverage - 68 / 144) < 1e-9, String(pending.coverage));
   assert.match(pending.reason, /광고 클릭단가/, "무엇이 비어서 대기인지 한 줄로 말한다");
   assert.deepEqual([pending.top, pending.mid], ["주방용품", "조리용품"]);
   // 통과가 먼저, 확인 대기가 뒤에 온다.
@@ -860,5 +894,25 @@ test("🔴 판매 흔적 없는 짝 + 판매 흔적 있는 같은 종류도 없�
   const again = judgeDraftSale(d, { cost: d.supplyCost, costNote: null, shippingFee: 0, shippingBearer: "C" });
   assert.equal(again.basis, "unknown");
   assert.match(again.reason, /^판매 흔적 없음 — 동일상품가는 등록가일 뿐/);
+  database.close();
+});
+
+test("🔴 초안 근거에 그 키워드의 추천 사유 카드를 복사한다(5단계 적중률 추적) — 기록이 손상됐으면 초안은 살리고 실패로 올린다", async () => {
+  const database = withKeywordTables(db());
+  score(database); // 채점 표(reasons 열 포함)를 만든다 — 키워드 0건
+  const reasons = [
+    { signal: "priceRoom", tone: "good", text: "판매 흔적 상품 5개 중앙 15,000원 − 최소마진가 9,000원 = 여유 +40%", asOf: "2026-09-01" },
+    { signal: "myResults", tone: "unknown", text: "판매 기록 없음 — 주문 장부(ops_order_line)가 비어 있습니다", asOf: null },
+  ];
+  database.prepare("INSERT INTO keyword_score(snapshot_date, keyword, reasons) VALUES('2026-09-01', '수저통', ?)").run(JSON.stringify(reasons));
+  const ok = await runSourcing(database, { keyword: "수저통", take: 1 }, deps());
+  assert.deepEqual(ok.steps[0].draft?.evidence.keywordReasons, reasons);
+
+  database.prepare("UPDATE keyword_score SET reasons = '{깨짐' WHERE keyword = '수저통'").run();
+  database.exec("DELETE FROM product_draft");
+  const broken = await runSourcing(database, { keyword: "수저통", take: 1 }, deps());
+  assert.ok(broken.steps[0].draft, "초안은 산다");
+  assert.equal(broken.steps[0].draft?.evidence.keywordReasons, undefined, "빈 배열로 메우지 않는다 — '그때 사유가 없었다'로 읽힌다");
+  assert.ok(broken.failures.some((f) => /추천 사유를 싣지 못함/.test(f)), JSON.stringify(broken.failures));
   database.close();
 });

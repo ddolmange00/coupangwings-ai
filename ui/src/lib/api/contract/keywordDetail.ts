@@ -17,7 +17,7 @@
  * 원본이 바뀌면 여기와 어댑터(app/api/v2/_lib/*)를 같이 고친다.
  */
 import type { Res } from "./common";
-import type { ExcludedKind, KeywordRow } from "./keywords";
+import type { ExcludedKind, KeywordReason, KeywordRow } from "./keywords";
 
 /** 못 채운 항목과 사유. 조용히 비우지 않는다 — lib/keywordResolve.ts:105-106 의 missing 과 같은 모양 */
 export interface Missing {
@@ -285,6 +285,11 @@ export interface KeywordHead {
   /** 그 스냅샷을 채점한 시각(ISO). 채점 전이면 null */
   scoredAt: string | null;
   watchStatus: WatchStatus | null;
+  /**
+   * "왜 지금 추천하나" 사유 카드 — keywords.ts KeywordRow.reasons 와 같은 출처·같은 순서(최신 채점 스냅샷의 keyword_score.reasons).
+   * 채점 행이 없거나 옛 행이면 빈 배열(화면 "사유 기록 없음"). 기록이 손상됐으면 #12 가 500 Fail(키워드·사유) — 빈 카드로 숨기지 않는다.
+   */
+  reasons: KeywordReason[];
 }
 
 /** 월 검색량 수집 이력 — keyword_daily 스냅샷마다 실측(추정 아님) */

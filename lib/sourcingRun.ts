@@ -5,11 +5,14 @@ import { renderDraft } from "./draftRender.ts";
 import { draftFrom, readDraft, recordReview, saveDraft, saveSections, type ProductDraft } from "./productDraft.ts";
 import { reviewDraft, reviewNote, type DraftReview, type ReviewDeps } from "./draftReview.ts";
 import { env } from "./env.ts";
-import { gradeKeyword, keywordShape } from "./grade.ts";
+import { gradeKeyword, keywordShape, type GradeSignals, type KeywordGradeInput } from "./grade.ts";
+import { parseKeywordReasons, readKeywordReasons } from "./db.ts";
+import { buildReasons, gradeSignalsOf, readKeywordSignals, type KeywordSignal } from "./keywordSignals.ts";
+import type { KeywordReason } from "../ui/src/lib/api/contract/keywords.ts";
 import { isBlocked, judge as legalJudge, type GateInput, type GateVerdict } from "./legalGate.ts";
 import { calcMargin, purchaseCost } from "./margin.ts";
 import { KEYWORD_POLICY, PRODUCT_MARGIN_POLICY, minMarginRateFor } from "./sourcingPolicy.ts";
-import { readMarketStats } from "./marketStats.ts";
+import { readMarketStats, type MarketStats } from "./marketStats.ts";
 import { keywordLegalBlock, type CuratedJudge } from "./sourcingSeeds.ts";
 import type { ProductDetail, ProductDetailDeps } from "./productResolve.ts";
 import { classifyMarket, resolveProductDetail, resolveProducts } from "./productResolve.ts";
@@ -339,6 +342,18 @@ function legalStop(
 }
 
 /**
+ * 초안 근거(evidence.keywordReasons)에 복사할 그 키워드의 사유 카드 — 5단계 적중률 추적용(옵션 필드).
+ * 읽기는 lib/db.ts readKeywordReasons 한 곳(키워드 표·상세·보고와 같은 규칙). 기록이 손상됐으면 초안은 살리고 사유를 failures 에 올린다 —
+ * 빈 배열을 실으면 "그때 사유가 없었다"로 읽힌다.
+ */
+function draftReasons(db: DatabaseSync, keyword: string, failures: string[]): KeywordReason[] | undefined {
+  const stored = readKeywordReasons(db, [keyword]).get(keyword);
+  if (stored?.ok) return stored.reasons;
+  failures.push(`${keyword} — 초안에 추천 사유를 싣지 못함: ${stored ? stored.reason : "조회 결과 없음"}`);
+  return undefined;
+}
+
+/**
  * 공급사 최소 재판매가 위반 — 판매가 근거(동일상품가, 없으면 예측 중앙가 = saleDecision.price)가 그보다 낮으면 사유.
  * 판정(lib/margin.ts judgeSale)도 같은 규칙으로 비추천을 내지만 사람이 고른 초안(draftOne)은 비추천을 막지 않는다 —
  * 재판매가는 규정이라 풀 수 없어 여기서 따로 막는다. 판매가 미상이면 초안가가 최소마진가·재판매가 하한(suggestedPrice floor)이라 위반이 없다.
@@ -444,7 +459,7 @@ export async function runSourcing(
     }
 
     // 🔴 초안의 시각도 실행의 시계(deps.now)를 따른다 — 검수·시도 기록·승인 대기함 출력이 같은 "오늘"을 봐야 한다.
-    const draft = draftFrom(detail.data, keyword, deps.now ?? (() => new Date()));
+    const draft = draftFrom(detail.data, keyword, deps.now ?? (() => new Date()), draftReasons(db, keyword, failures));
     if (!draft) {
       // 판매가 미상(짝 유무 무관)은 최소마진가 임시 초안이 나오므로 여기 오지 않는다 — 남는 것은 매입처·원가가 없는 경우뿐이다
       step.note = "초안 불가 — 살 곳이나 팔 값이 없습니다";
@@ -599,6 +614,8 @@ export interface KeywordRecommendation {
   supplyCount: number | null;
   /** 이 점수를 만든 성분 전량(저장 시점 값) */
   components: ScoreComponent[];
+  /** 사유 카드(keyword_score.reasons). 옛 채점 행(NULL)은 빈 배열 */
+  reasons: KeywordReason[];
 }
 
 export interface RecommendResult {
@@ -735,6 +752,8 @@ export interface KeywordScoreRow {
   reasonAuto: string;
   reasonScreen: string;
   components: ScoreComponent[];
+  /** "왜 지금 추천하나" 사유 카드(lib/keywordSignals.ts buildReasons — 계약 순서) → keyword_score.reasons */
+  reasons: KeywordReason[];
 }
 
 export interface KeywordScoreSnapshot {
@@ -747,18 +766,30 @@ export interface KeywordScoreSnapshot {
   unclassified: number;
 }
 
-/**
- * **스냅샷 하나를 통째로 채점한다** — 수집이 끝난 자리에서 한 번 돌고, 화면은 그 결과를 읽기만 한다.
- *
- * 🔴 판정 규칙(풀 조건·접미사·법무·매입 가능성·gradeKeyword·근거 비율)은 **이 함수에만** 있다.
- *    화면 경로(recommendKeywords)는 저장된 표를 읽어 정렬·쿼터·limit·조건검색만 건다.
- *    두 벌로 나뉘면 "화면이 A 라 한 것"과 "자동화가 고른 것"이 갈라진다.
- */
-export function scoreKeywordSnapshot(db: DatabaseSync, snapshotDate: string): KeywordScoreSnapshot {
-  // 🔴 JOIN 의 seed_universe.active = 1 과 WHERE 의 검색량 창·상품성 분류·광고 클릭은 poolExclusion 의 scope(꺼진 시드)·outOfRange·
-  //    nonProduct(분류) 조건을 **SQL 로 먼저 좁힌 것**이다
-  //    (스냅샷 전량을 JS 로 올리지 않으려고). 조건을 바꾸면 poolExclusion 과 같이 바꾼다 — 아래 루프가 같은 함수로 다시 확인한다.
-  const rows = db
+/** 채점 풀 SQL 한 줄 — scoreKeywordSnapshot·poolKeywords 가 같은 행을 읽는다 */
+interface PoolRow {
+  keyword: string;
+  total_qc: number;
+  depth: number | null;
+  clicks: number;
+  bid1: number | null;
+  bid3: number | null;
+  news_share: number | null;
+  adult: number | null;
+  is_product: number | null;
+  sourcing_fit: number | null;
+  seed_active: number;
+  top: string | null;
+  mid: string | null;
+  seed_path: string | null;
+  supply_count: number | null;
+}
+
+// 🔴 JOIN 의 seed_universe.active = 1 과 WHERE 의 검색량 창·상품성 분류·광고 클릭은 poolExclusion 의 scope(꺼진 시드)·outOfRange·
+//    nonProduct(분류) 조건을 **SQL 로 먼저 좁힌 것**이다
+//    (스냅샷 전량을 JS 로 올리지 않으려고). 조건을 바꾸면 poolExclusion 과 같이 바꾼다 — 호출부 루프가 같은 함수로 다시 확인한다.
+function readPoolRows(db: DatabaseSync, snapshotDate: string): PoolRow[] {
+  return db
     .prepare(
       `SELECT d.keyword AS keyword, d.total_qc AS total_qc, d.pl_avg_depth AS depth,
               (COALESCE(d.mobile_clk, 0) + COALESCE(d.pc_clk, 0)) AS clicks,
@@ -778,23 +809,74 @@ export function scoreKeywordSnapshot(db: DatabaseSync, snapshotDate: string): Ke
           AND (COALESCE(d.mobile_clk, 0) + COALESCE(d.pc_clk, 0)) > 0
         ORDER BY d.total_qc DESC`,
     )
-    .all(snapshotDate, KEYWORD_POLICY.intakeMinMonthlyQc, KEYWORD_POLICY.maxMonthlyQc) as {
-    keyword: string;
-    total_qc: number;
-    depth: number | null;
-    clicks: number;
-    bid1: number | null;
-    bid3: number | null;
-    news_share: number | null;
-    adult: number | null;
-    is_product: number | null;
-    sourcing_fit: number | null;
-    seed_active: number;
-    top: string | null;
-    mid: string | null;
-    seed_path: string | null;
-    supply_count: number | null;
-  }[];
+    .all(snapshotDate, KEYWORD_POLICY.intakeMinMonthlyQc, KEYWORD_POLICY.maxMonthlyQc) as unknown as PoolRow[];
+}
+
+/** 풀 행의 gradeKeyword 입력 — 채점과 풀 판정(하드 게이트)이 같은 입력을 쓴다 */
+function gradeInputOf(row: PoolRow, stat: MarketStats | undefined, signals: GradeSignals | null): KeywordGradeInput {
+  return {
+    keyword: row.keyword,
+    monthlyQc: row.total_qc,
+    adDepth: row.depth,
+    bid: row.bid3 ?? row.bid1,
+    supplyCount: row.supply_count,
+    monthlyClicks: row.clicks,
+    newsShare: row.news_share,
+    adult: row.adult == null ? null : row.adult === 1,
+    sourcingFit: true,
+    reviewMedian: stat?.reviewMedian ?? null,
+    marketMedianPrice: stat?.medianPrice ?? null,
+    signals,
+  };
+}
+
+/** 풀 진입 판정 — poolExclusion 한 곳(하드 게이트는 gradeKeyword blocked — 신호·시세와 무관하다) */
+function poolExclusionOf(row: PoolRow, blocked: string | null): { kind: PoolExclusionKind; reason: string } | null {
+  return poolExclusion(
+    {
+      keyword: row.keyword,
+      monthlyQc: row.total_qc,
+      clicks: row.clicks,
+      isProduct: row.is_product,
+      sourcingFit: row.sourcing_fit,
+      seedActive: row.seed_active === 1,
+      // SQL 이 is_product=1·sourcing_fit=1 행만 올리므로 비상품 사유 꼬리가 쓰일 일이 없다
+      productNote: null,
+      seedPath: row.seed_path,
+      supplyCount: row.supply_count,
+      hardGate: blocked,
+    },
+    legalJudge,
+  );
+}
+
+/**
+ * 스냅샷의 **추천 풀 키워드**(풀 판정을 통과한 것 — 법무·형태·매물 0·하드 게이트 제외) — 채점과 같은 SQL·같은 판정.
+ * 신호 계산(lib/keywordSignals.ts)과 데이터랩 추이 수집이 이 목록만 돈다(풀 밖에 비용을 쓰지 않는다).
+ * 범위 제외(scope_blocked)는 채점 뒤 계보 교체가 정하므로 여기서는 모른다 — 신호는 그 몫까지 잰다(수십 건).
+ */
+export function poolKeywords(db: DatabaseSync, snapshotDate: string): string[] {
+  return readPoolRows(db, snapshotDate)
+    .filter((row) => !poolExclusionOf(row, gradeKeyword(gradeInputOf(row, undefined, null)).blocked))
+    .map((row) => row.keyword);
+}
+
+/**
+ * **스냅샷 하나를 통째로 채점한다** — 수집이 끝난 자리에서 한 번 돌고, 화면은 그 결과를 읽기만 한다.
+ *
+ * 🔴 판정 규칙(풀 조건·접미사·법무·매입 가능성·gradeKeyword·근거 비율·사유 카드)은 **이 함수에만** 있다.
+ *    화면 경로(recommendKeywords)는 저장된 표를 읽어 정렬·쿼터·limit·조건검색만 건다.
+ *    두 벌로 나뉘면 "화면이 A 라 한 것"과 "자동화가 고른 것"이 갈라진다.
+ * 신호는 저장분(keyword_signal — 채점 직전 storeKeywordScores 가 굳힌 것)을 읽는다. 저장이 실패한 날은 storeKeywordScores 가
+ * 그날 쓴 신호(계산 실패면 lib/keywordSignals.ts failedSignals)를 signals 로 넘긴다 — 저장분에 남은 다른 실행의 신호를 섞지 않게.
+ * 신호 행이 없는 풀 키워드는 계산 대상이 아니었던 것으로 본다(gradeKeyword signals null — 신호 성분이 분모에서 빠진다).
+ */
+export function scoreKeywordSnapshot(
+  db: DatabaseSync,
+  snapshotDate: string,
+  signalsOverride?: ReadonlyMap<string, KeywordSignal[]>,
+): KeywordScoreSnapshot {
+  const rows = readPoolRows(db, snapshotDate);
 
   // 🔴 분류를 못 받은 키워드는 풀 조인(INNER)에서 조용히 사라진다 — 몇 개가 그래서 빠졌는지 세어 화면이 말하게 한다.
   const unclassified = Number(
@@ -816,39 +898,13 @@ export function scoreKeywordSnapshot(db: DatabaseSync, snapshotDate: string): Ke
 
   const legal: { keyword: string; reason: string }[] = [];
   const stats = readMarketStats(db, rows.map((r) => r.keyword));
+  const signals = signalsOverride ?? readKeywordSignals(db, snapshotDate);
   const scored: KeywordScoreRow[] = [];
   for (const row of rows) {
-    const stat = stats.get(row.keyword);
-    const graded = gradeKeyword({
-      keyword: row.keyword,
-      monthlyQc: row.total_qc,
-      adDepth: row.depth,
-      bid: row.bid3 ?? row.bid1,
-      supplyCount: row.supply_count,
-      monthlyClicks: row.clicks,
-      newsShare: row.news_share,
-      adult: row.adult == null ? null : row.adult === 1,
-      sourcingFit: true,
-      reviewMedian: stat?.reviewMedian ?? null,
-      marketMedianPrice: stat?.medianPrice ?? null,
-    });
+    const own = signals.get(row.keyword) ?? [];
+    const graded = gradeKeyword(gradeInputOf(row, stats.get(row.keyword), gradeSignalsOf(own)));
     // 풀 진입 조건은 poolExclusion 한 곳 — 법무만 사유와 함께 남기고(수를 숨기지 않는다) 나머지는 풀 밖이다.
-    const excluded = poolExclusion(
-      {
-        keyword: row.keyword,
-        monthlyQc: row.total_qc,
-        clicks: row.clicks,
-        isProduct: row.is_product,
-        sourcingFit: row.sourcing_fit,
-        seedActive: row.seed_active === 1,
-        // SQL 이 is_product=1·sourcing_fit=1 행만 올리므로 비상품 사유 꼬리가 쓰일 일이 없다
-        productNote: null,
-        seedPath: row.seed_path,
-        supplyCount: row.supply_count,
-        hardGate: graded.blocked,
-      },
-      legalJudge,
-    );
+    const excluded = poolExclusionOf(row, graded.blocked);
     if (excluded) {
       if (excluded.kind === "legal") legal.push({ keyword: row.keyword, reason: excluded.reason });
       continue;
@@ -876,6 +932,8 @@ export function scoreKeywordSnapshot(db: DatabaseSync, snapshotDate: string): Ke
         weight: c.weight,
         raw: c.raw,
       })),
+      // 신호를 못 잰 키워드(신호 표 없음·채점 직전 계산 전)는 빈 배열 — 화면은 "사유 기록 없음"
+      reasons: buildReasons(own),
     });
   }
   return { snapshotDate, rows: scored, legal, unclassified };
@@ -943,6 +1001,7 @@ interface StoredScoreRow {
   verdict: string;
   reason: string;
   components: string;
+  reasons: string | null;
 }
 
 /**
@@ -987,10 +1046,10 @@ export function recommendKeywords(db: DatabaseSync, input: RecommendInput): Reco
   const scoreColumns = new Set(
     (db.prepare("PRAGMA table_info(keyword_score)").all() as { name: string }[]).map((column) => column.name),
   );
-  if (!scoreColumns.has("scope_blocked")) {
+  if (!scoreColumns.has("scope_blocked") || !scoreColumns.has("reasons")) {
     return empty(
       snapshotDate,
-      "채점 표가 옛 형식입니다 — 범위 제외 열(scope_blocked)이 없습니다. 수집기 초기화(ensureSourcingDb)를 거친 뒤 다시 읽으십시오",
+      `채점 표가 옛 형식입니다 — ${scoreColumns.has("scope_blocked") ? "사유 카드 열(reasons)" : "범위 제외 열(scope_blocked)"}이 없습니다. 수집기 초기화(ensureSourcingDb)를 거친 뒤 다시 읽으십시오`,
     );
   }
 
@@ -1022,7 +1081,7 @@ export function recommendKeywords(db: DatabaseSync, input: RecommendInput): Reco
   const select = db.prepare(
     `WITH pool AS (
        SELECT keyword, score, coverage, top_category, mid_category, monthly_qc, supply_count,
-              ${verdictColumn} AS verdict, ${reasonColumn} AS reason, components
+              ${verdictColumn} AS verdict, ${reasonColumn} AS reason, components, reasons
          FROM keyword_score
         WHERE ${poolWhere} AND ${verdictColumn} = ?
      ),
@@ -1032,7 +1091,7 @@ export function recommendKeywords(db: DatabaseSync, input: RecommendInput): Reco
                    ORDER BY score DESC, monthly_qc DESC, keyword ASC) AS rn
          FROM pool
      )
-     SELECT keyword, score, coverage, top_category, mid_category, monthly_qc, supply_count, verdict, reason, components
+     SELECT keyword, score, coverage, top_category, mid_category, monthly_qc, supply_count, verdict, reason, components, reasons
        FROM ranked
       WHERE rn <= ?
       ORDER BY score DESC, monthly_qc DESC, keyword ASC
@@ -1051,6 +1110,9 @@ export function recommendKeywords(db: DatabaseSync, input: RecommendInput): Reco
         monthlyQc: row.monthly_qc,
         supplyCount: row.supply_count,
         components: JSON.parse(row.components) as ScoreComponent[],
+        // 옛 채점 행(reasons 열 추가 전 저장분)은 NULL = 빈 배열(화면은 "사유 기록 없음"). 해석은 lib/db.ts 엄격 파서 한 곳 —
+        // 손상·계약 밖 모양은 던진다(Rust #10 parse_reasons 의 500 과 같은 규칙, 빈 카드로 숨기지 않는다)
+        reasons: parseKeywordReasons(row.keyword, row.reasons),
       }),
     );
   const wanted: RecommendVerdict[] = filters.verdict ? [filters.verdict] : ["통과", "확인 대기"];
@@ -1168,12 +1230,12 @@ export async function draftOne(
 
   const resale = resaleViolation(detail.data);
   if (resale) return { ok: false, draftId: null, existing: false, missing: [], failures: [], note: resale };
-  const draft = draftFrom(detail.data, input.keyword, deps.now ?? (() => new Date()));
-  if (!draft) return { ok: false, draftId: null, existing: false, note: "초안 불가 — 살 곳이나 팔 값이 없습니다", missing: [], failures: [] };
-  const saved = saveDraft(db, draft);
-  if (!saved.saved) return { ok: false, draftId: draft.id, existing: true, note: `저장 안 됨 — ${saved.reason}`, missing: [], failures: [] };
-
   const failures: string[] = [];
+  const draft = draftFrom(detail.data, input.keyword, deps.now ?? (() => new Date()), draftReasons(db, input.keyword, failures));
+  if (!draft) return { ok: false, draftId: null, existing: false, note: "초안 불가 — 살 곳이나 팔 값이 없습니다", missing: [], failures };
+  const saved = saveDraft(db, draft);
+  if (!saved.saved) return { ok: false, draftId: draft.id, existing: true, note: `저장 안 됨 — ${saved.reason}`, missing: [], failures };
+
   const guards = llmGuards(deps);
   const step: RunStep = { title: draft.title, no: input.no, ok: false, note: "", draft: null, missing: [], review: null };
   await completeDraft({

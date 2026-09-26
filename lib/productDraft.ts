@@ -4,6 +4,7 @@ import { judgeSale, priceEvidenceOf, shippedTotalMedian, type PriceEvidence, typ
 import type { MarketLinkKind } from "./marketLinks.ts";
 import { minMarginRateFor } from "./sourcingPolicy.ts";
 import { supplyPageUrl } from "./sourcingLinks.ts";
+import type { KeywordReason } from "../ui/src/lib/api/contract/keywords.ts";
 
 /**
  * 등록 초안 — 상세페이지 생성부터 사람 승인까지가 여기서 산다.
@@ -151,6 +152,12 @@ export interface DraftEvidence {
    * 재판매가 규칙을 다시 본다. 2026-09-25 이전 초안에는 없다(undefined — 그때는 모른다).
    */
   resaleMinimum?: number | null;
+  /**
+   * 초안을 만들 때 그 키워드의 추천 사유 카드(keyword_score.reasons 복사 — lib/db.ts readKeywordReasons, lib/sourcingRun.ts draftReasons).
+   * 5단계에서 "무슨 이유로 고른 키워드가 실제로 팔렸나"(사유별 적중률)를 대조하는 자리다. 2026-09-26 이전 초안에는 없다(undefined).
+   * 채점 행이 없거나 옛 행이면 빈 배열(그때 사유가 기록되지 않았다).
+   */
+  keywordReasons?: KeywordReason[];
 }
 
 export interface ProductDraft {
@@ -239,6 +246,8 @@ export function draftFrom(
    */
   keyword: string,
   now: () => Date = () => new Date(),
+  /** 그 키워드의 추천 사유 카드(호출부가 readKeywordReasons 로 읽어 넘긴다). 생략하면 evidence 에 싣지 않는다 */
+  keywordReasons?: KeywordReason[],
 ): ProductDraft | null {
   const supply = detail.supply;
   // 살 곳이 없으면 초안이 성립하지 않는다.
@@ -355,6 +364,7 @@ export function draftFrom(
         minMarginPrice: detail.saleDecision.minMarginPrice,
       },
       resaleMinimum: detail.operations?.resaleMinimum ?? null,
+      ...(keywordReasons ? { keywordReasons } : {}),
     },
     sections: null,
     status: "draft",

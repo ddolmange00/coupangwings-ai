@@ -9,6 +9,7 @@
   import VerdictBadge from "../ui/VerdictBadge.svelte";
   import type { SearchPhase } from "./explorer.svelte";
   import { EXCLUDED_KIND_LABEL, count, percent, searchCategoryView, stepText, won } from "./format";
+  import ReasonCard from "./ReasonCard.svelte";
   import TrendLine from "./TrendLine.svelte";
 
   /**
@@ -116,11 +117,18 @@
         <span class="lbl">판정</span>
         <div class="val">
           {#if row}
+            {@const pass = row.lane === "통과" || row.lane === "확인 대기"}
             <p class="verdict">
               {#if row.lane}<VerdictBadge verdict={row.lane} />{:else}<span class="wait">분류 대기</span>{/if}
               {#if row.excludedKind}<span class="kind">{EXCLUDED_KIND_LABEL[row.excludedKind]}</span>{/if}
             </p>
-            <p class="why">{row.reason ?? "사유가 기록되지 않았습니다"}</p>
+            <!-- 제외·분류 대기는 판정 사유가 결론이라 위에, 통과·확인 대기의 근거 비율 문장은 사유 카드 아래 작은 글씨로 -->
+            {#if !pass}<p class="why">{row.reason ?? "사유가 기록되지 않았습니다"}</p>{/if}
+            {#if row.reasons === undefined}
+              <p class="why bad">{SKEW}</p>
+            {:else}
+              <ReasonCard reasons={row.reasons} note={pass ? (row.reason ?? "사유가 기록되지 않았습니다") : null} />
+            {/if}
             <p class="fine">점수 {row.score === null ? "—" : Math.round(row.score)}{row.grade ? ` · ${row.grade}` : ""} · 근거 {percent(row.coverage)}</p>
           {:else if done.row === undefined}
             <p class="why bad">{SKEW}</p>

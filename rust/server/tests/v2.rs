@@ -3,7 +3,7 @@
 //! (p) /v2 SPA — 캐시 규칙·SPA 되돌림·_app 404·빌드 없음 503
 //! (e) #5 SSE — 첫 값·바뀔 때만·asOf 무시·ping·Node 실패·마지막 연결이 끊기면 읽기 멈춤
 //! (t) #9 트리 — 시장·상위·중위·partial·수동 제외·passed·켜짐·모르는 라벨·요약 준비 전
-//! (k) #10 키워드 표 — 네 범위·행 규칙·풀 판정·검색 합치기·필터·오류 코드
+//! (k) #10 키워드 표 — 네 범위·행 규칙·풀 판정·검색 합치기·필터·오류 코드·사유 카드(있음·빈 배열·옛 행·손상·열 없음)
 //! (w) #13 ★/숨김 — 기존 줄·새 줄(수집분·조회분)·법무 거절·저장분 없음·기록
 
 use std::path::{Path, PathBuf};
@@ -623,6 +623,65 @@ async fn k_search_starred_and_errors() {
     let empty = setup(false).await;
     let (st, _) = get_json(&format!("{}/api/v2/sourcing/keywords", empty.base), None).await;
     assert_eq!(st, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn k_reason_cards() {
+    let env = setup(true).await;
+    let url = |q: &str| format!("{}/api/v2/sourcing/keywords?{q}", env.base);
+
+    // 사유 있는 행 · 빈 배열 행 · 옛 행(NULL) — 채점 행의 reasons 를 그대로 싣는다(순서·asOf 포함)
+    let (st, r) = get_json(&url(""), None).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    let pot = &row(&r, "냄비1")["reasons"];
+    let tones: Vec<&str> = pot.as_array().expect("reasons").iter().map(|x| x["tone"].as_str().expect("tone")).collect();
+    assert_eq!(tones, ["good", "good", "good", "caution", "unknown"]);
+    assert_eq!(pot[0]["signal"], "salesVelocity");
+    assert_eq!(pot[0]["asOf"], "2026-09-23");
+    assert_eq!(pot[4]["asOf"], Value::Null, "재료가 없으면 asOf null");
+    assert_eq!(row(&r, "냄비3")["reasons"], json!([]), "빈 배열로 저장된 행");
+    assert_eq!(row(&r, "수납함1")["reasons"], json!([]), "reasons NULL = 옛 행");
+
+    // 검색 — 조회 저장분(row_json)의 reasons, 필드가 없는 옛 row_json 은 빈 배열
+    let (st, s) = get_json(&url(&format!("scope=search&q={}", enc("냄비"))), None).await;
+    assert_eq!(st, StatusCode::OK, "{s}");
+    assert_eq!(row(&s, "냄비신상")["reasons"].as_array().expect("r").len(), 2);
+    assert_eq!(row(&s, "냄비2")["reasons"], json!([]), "조회 행이 이겼고 그 row_json 은 옛 행");
+    assert_eq!(row(&s, "냄비1")["reasons"].as_array().expect("r").len(), 5, "채점 행");
+
+    // 채점 행이 없는 행(카테고리 풀 판정 행)은 빈 배열
+    let (_, c) = get_json(&url(&format!("scope=cat&top={}", enc("스포츠/레져"))), None).await;
+    assert_eq!(row(&c, "캠핑의자5")["reasons"], json!([]));
+
+    // 손상된 기록은 빈 카드로 숨기지 않는다 — 응답 오류(500)에 키워드와 사유
+    let conn = env.conn();
+    conn.execute("UPDATE keyword_score SET reasons = '{깨짐' WHERE keyword = '냄비1'", []).expect("upd");
+    let (st, v) = get_json(&url(""), None).await;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+    assert!(v["reason"].as_str().expect("r").contains("냄비1 사유 카드(keyword_score.reasons) JSON 해석 실패"), "{v}");
+    // 계약 밖 신호 이름도 거절
+    conn.execute(
+        "UPDATE keyword_score SET reasons = '[{\"signal\":\"luck\",\"tone\":\"good\",\"text\":\"운\",\"asOf\":null}]' WHERE keyword = '냄비1'",
+        [],
+    )
+    .expect("upd");
+    let (st, _) = get_json(&url(""), None).await;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+    // asOf 키가 빠진 줄도 거절 — Node 엄격 파서(lib/db.ts parseKeywordReasons)와 같은 판정(null 은 허용, 키 누락은 손상)
+    conn.execute(
+        "UPDATE keyword_score SET reasons = '[{\"signal\":\"priceRoom\",\"tone\":\"good\",\"text\":\"여유\"}]' WHERE keyword = '냄비1'",
+        [],
+    )
+    .expect("upd");
+    let (st, v) = get_json(&url(""), None).await;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
+    assert!(v["reason"].as_str().expect("r").contains("asOf"), "{v}");
+
+    // 열이 없는 옛 채점 표 — 모든 행 빈 배열(오류 아님)
+    conn.execute("ALTER TABLE keyword_score DROP COLUMN reasons", []).expect("drop");
+    let (st, r) = get_json(&url(""), None).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    assert!(r["rows"].as_array().expect("rows").iter().all(|x| x["reasons"] == json!([])));
 }
 
 // ---------------------------------------------------------------- (w) ★/숨김

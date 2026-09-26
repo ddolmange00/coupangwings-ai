@@ -76,8 +76,9 @@
     {/if}
     {#if d.details.length}
       <details class="fold disclosure" open>
-        <summary>마지막 실행 결과 — 키워드마다 한 줄 · 상품별 한 줄 ({d.details.length}줄)</summary>
-        <ul class="lines plain">{#each d.details as line, i (i)}<li class:bad={line.trimStart().startsWith("!")} class:sub1={line.startsWith("  ")}>{line.trim().replace(/^[·!] /, "")}</li>{/each}</ul>
+        <summary>마지막 실행 결과 — 키워드마다 한 줄 · 고른 사유 · 상품별 한 줄 ({d.details.length}줄)</summary>
+        <!-- "  사유 ✓·!·?" 줄 = 키워드를 고른 사유(lib/dailySourcing.ts runDetails) — 좋은 점·주의는 왼쪽 선 톤 색, 손상은 실패처럼 빨강 -->
+        <ul class="lines plain">{#each d.details as line, i (i)}<li class:bad={line.trimStart().startsWith("!") || line.startsWith("  사유 기록 손상")} class:sub1={line.startsWith("  ")} class:good={line.startsWith("  사유 ✓")} class:caution={line.startsWith("  사유 !")}>{line.trim().replace(/^[·!] /, "")}</li>{/each}</ul>
       </details>
     {:else if runs.lastRun}
       <p class="sub">상품별 한 줄은 이 앱이 켜져 있는 동안 돌린 실행만 보입니다(재시작 뒤에는 요약 한 줄).</p>
@@ -202,6 +203,12 @@
   }
   .bad {
     color: var(--danger);
+  }
+  .lines li.good {
+    border-left: 2px solid var(--ok);
+  }
+  .lines li.caution {
+    border-left: 2px solid var(--warn);
   }
   .live {
     color: var(--accent-strong);

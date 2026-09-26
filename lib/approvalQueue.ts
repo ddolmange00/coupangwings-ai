@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { latestScoreSnapshot, readKeywordReasons, type StoredReasons } from "./db.ts";
 import { dataPath } from "./paths.ts";
 import { listDrafts, readDraft, recordReview, type DraftStatus, type ProductDraft } from "./productDraft.ts";
 
@@ -76,8 +77,56 @@ const BASIS_LABEL: Record<string, string> = {
   floor: "시세를 못 봐 최소 마진 하한만으로 정한 값(가장 약한 근거)",
 };
 
-/** 초안 하나를 사람이 읽고 첫 줄만 고치면 되는 md 로 만든다. 순수 함수 — 파일은 exportDrafts 가 쓴다. */
-export function draftMarkdown(draft: ProductDraft): string {
+/** "2026-09-25" → " (9/25 기준)". 재료가 없는 신호(asOf null)는 붙이지 않는다 — 문장이 무엇이 없는지 말한다 */
+function reasonAsOf(asOf: string | null): string {
+  return asOf ? ` (${Number(asOf.slice(5, 7))}/${Number(asOf.slice(8, 10))} 기준)` : "";
+}
+
+/**
+ * 사유 카드(keyword_score.reasons) → 보고 글줄 — 승인대기 문서와 매일 소싱 결과(lib/dailySourcing.ts runDetails)가 같이 쓴다.
+ * 좋은 점·주의는 줄마다, 미확인은 건수와 문장(판단 재료가 없다는 사실은 남긴다). 빈 배열 = "기록 없음", 손상 = 그 사유(빈칸 금지).
+ * 줄 머리에 "사유"를 붙이지 않는다 — 문서는 "…를 고른 이유" 제목 아래, 결과는 "  사유 " 를 앞에 붙여 싣는다.
+ */
+export function reasonReportLines(stored: StoredReasons): string[] {
+  if (!stored.ok) return [`기록 손상 — ${stored.reason}`];
+  if (stored.reasons.length === 0) return ["기록 없음 — 채점 행이 없거나 사유가 생기기 전의 채점입니다"];
+  const lines = stored.reasons
+    .filter((r) => r.tone !== "unknown")
+    .map((r) => `${r.tone === "good" ? "✓ 좋은 점" : "! 주의"} — ${r.text}${reasonAsOf(r.asOf)}`);
+  const unknown = stored.reasons.filter((r) => r.tone === "unknown");
+  if (unknown.length) lines.push(`? 미확인 ${unknown.length}건 — ${unknown.map((r) => r.text).join(" · ")}`);
+  return lines;
+}
+
+/** 문서에 싣는 키워드 사유와 그 출처(제목 괄호에 그대로) — draftReasonsFor 가 만든다 */
+export interface DraftReasons {
+  stored: StoredReasons;
+  source: string;
+}
+
+const monthDay = (date: Date) => `${date.getMonth() + 1}/${date.getDate()}`;
+
+/**
+ * 초안들의 키워드 사유 — **초안을 만들 때 복사해 둔 사유(evidence.keywordReasons)가 우선**이다.
+ * 🔴 최신 채점 사유를 읽으면 다음 날 다시 쓴 문서(refreshDraftFile·재출력)에 다른 날 사유가 들어가 "이 초안을 왜 만들었나"가 바뀐다(2026-09-26 검수).
+ *    그 필드가 없는 옛 초안(2026-09-26 이전)만 최신 채점 사유(lib/db.ts readKeywordReasons)를 싣고, 그 사실과 채점 날짜를 출처에 밝힌다.
+ */
+export function draftReasonsFor(db: DatabaseSync, drafts: readonly ProductDraft[]): (draft: ProductDraft) => DraftReasons {
+  const legacy = drafts.filter((d) => !d.evidence.keywordReasons).map((d) => d.keyword);
+  const latest = reasonsOf(db, legacy);
+  const snap = legacy.length ? latestScoreSnapshot(db) : null;
+  const scoredOn = snap ? `${monthDay(new Date(`${snap}T00:00:00`))} 채점 사유` : "채점 기록 없음";
+  return (draft) =>
+    draft.evidence.keywordReasons
+      ? { stored: { ok: true, reasons: draft.evidence.keywordReasons }, source: `초안 만들 때(${monthDay(new Date(draft.createdAt))}) 채점의 사유` }
+      : { stored: latest(draft.keyword), source: `초안 만들 때 사유 기록 없음 — ${scoredOn}` };
+}
+
+/**
+ * 초안 하나를 사람이 읽고 첫 줄만 고치면 되는 md 로 만든다. 순수 함수 — 파일은 exportDrafts·refreshDraftFile 이 쓴다.
+ * reasons = 이 초안 키워드의 사유 카드와 출처(draftReasonsFor) — 왜 이 키워드를 골랐나.
+ */
+export function draftMarkdown(draft: ProductDraft, reasons: DraftReasons): string {
   const e = draft.evidence;
   const sections = draft.sections ?? [];
   const lines: string[] = [];
@@ -93,6 +142,9 @@ export function draftMarkdown(draft: ProductDraft): string {
     `- 판매가: **${won(draft.price.mid)}** (폭 ${won(draft.price.low)}~${won(draft.price.high)} · 손익 하한 ${won(draft.price.floor)}) · 마진율 ${pct(draft.marginRate)}`,
   );
   lines.push(`- 가격 근거: ${draft.priceBasis} — ${BASIS_LABEL[draft.priceBasis] ?? draft.priceBasis}`);
+  lines.push("");
+  lines.push(`## 키워드 "${draft.keyword}" 를 고른 이유 (${reasons.source})`);
+  for (const line of reasonReportLines(reasons.stored)) lines.push(`- ${line}`);
   lines.push("");
   lines.push("## 이 상품을 이 값에 파는 이유");
   if (e.matched) {
@@ -190,7 +242,11 @@ export function reflectDecisionInFile(
  * 초안이 다시 만들어졌을 때 md 를 **같은 자리에** 새로 쓴다 — 첫 줄이 아직 "승인: 대기"일 때만.
  * 🔴 사람이 판정을 적은 파일은 덮지 않는다(그 줄이 곧 사람의 결정이다). 파일이 없으면 만들지 않는다 — 내는 것은 exportDrafts 의 일이다.
  */
-export function refreshDraftFile(draft: ProductDraft, dir: string = approvalDir()): { file: string | null; written: boolean; reason: string | null } {
+export function refreshDraftFile(
+  db: DatabaseSync,
+  draft: ProductDraft,
+  dir: string = approvalDir(),
+): { file: string | null; written: boolean; reason: string | null } {
   const name = `${safeFileName(draft.id)}.md`;
   let file: string | null = null;
   try {
@@ -207,7 +263,7 @@ export function refreshDraftFile(draft: ProductDraft, dir: string = approvalDir(
   if (!file) return { file: null, written: false, reason: "파일 없음" };
   const current = parseDecision(fs.readFileSync(file, "utf-8"));
   if (current.decision !== "pending") return { file, written: false, reason: "사람 판정이 적힌 파일은 덮지 않습니다" };
-  fs.writeFileSync(file, draftMarkdown(draft), "utf-8");
+  fs.writeFileSync(file, draftMarkdown(draft, draftReasonsFor(db, [draft])(draft)), "utf-8");
   return { file, written: true, reason: null };
 }
 
@@ -218,8 +274,15 @@ export interface ExportResult {
   skipped: string[];
 }
 
-/** 초안들을 `승인대기/<date>/` 에 md 로 낸다. 있으면 건너뛴다. */
+/** 초안 키워드들의 사유를 한 번에 읽는다. readKeywordReasons 는 요청한 키워드마다 한 항목을 둔다 — 없으면 그 사실을 사유로 */
+function reasonsOf(db: DatabaseSync, keywords: string[]): (keyword: string) => StoredReasons {
+  const map = readKeywordReasons(db, [...new Set(keywords)]);
+  return (keyword) => map.get(keyword) ?? { ok: false, reason: `${keyword} 사유를 읽은 결과가 없습니다` };
+}
+
+/** 초안들을 `승인대기/<date>/` 에 md 로 낸다. 있으면 건너뛴다. 키워드 사유는 초안을 만들 때의 것(옛 초안만 최신 채점 — draftReasonsFor). */
 export function exportDrafts(
+  db: DatabaseSync,
   drafts: ProductDraft[],
   options: { dir?: string; date: string },
 ): ExportResult {
@@ -233,6 +296,7 @@ export function exportDrafts(
    *    둘이 되고, 사람이 한쪽에만 판정을 적으면 다른 쪽이 "대기"로 남아 동기화가 어긋난다(§3-J 잠재 결합).
    */
   const root = options.dir ?? approvalDir();
+  const reasonOf = draftReasonsFor(db, drafts);
   const existing = new Map<string, string>();
   try {
     for (const day of fs.readdirSync(root)) {
@@ -251,7 +315,7 @@ export function exportDrafts(
       continue;
     }
     const file = path.join(dayDir, name);
-    fs.writeFileSync(file, draftMarkdown(draft), "utf-8");
+    fs.writeFileSync(file, draftMarkdown(draft, reasonOf(draft)), "utf-8");
     written.push(file);
     existing.set(name, file);
   }

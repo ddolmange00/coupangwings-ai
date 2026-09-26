@@ -15,6 +15,7 @@ import {
   percentileOf,
   priceLevelScore,
   productFloors,
+  SIGNAL_WEIGHTS,
   sourceabilityScore,
   supplyDensityScore,
   type ProductGradeInput,
@@ -111,6 +112,12 @@ test("미확인 성분은 0이 아니라 분모에서 빠지고 근거 비율로
     trendRatio: 1.1,
     reviewMedian: 120,
     marketMedianPrice: 15_000,
+    signals: {
+      salesVelocity: { score: 0.6, evidence: "상위 상품 5개 리뷰 주 +30건(중앙)" },
+      priceRoom: { score: 0.8, evidence: "여유 +24%" },
+      overheat: { score: 0.4, evidence: "상위 3개 상품이 리뷰의 80%" },
+      supplyStability: { score: 1, evidence: "도매 매물 30→31건" },
+    },
   });
   const partial = gradeKeyword({ keyword: "주방장갑", monthlyQc: 10_000, monthlyClicks: 320 });
 
@@ -435,4 +442,54 @@ test("새 축이 없으면 점수가 변하지 않는다 — 미확인은 분모
   const open = gradeKeyword({ keyword: "캠핑의자", monthlyQc: 20_000, adDepth: 8, bid: 2_000, monthlyClicks: 50, reviewMedian: 5, marketMedianPrice: 25_000 });
   assert.ok(open.score > walled.score, "리뷰 장벽이 낮은 쪽이 높아야 한다");
   assert.ok(walled.components.find((c) => c.key === "entryBarrier")!.raw.includes("5,000건"));
+});
+
+test("🔴 추천 신호 — 유행은 검색 가속도·계절성 평균(추이 배율이 있으면 그것), 판매 속도·가격 여유·공급 안정성·경쟁 과열은 성분 · 없으면 미확인", () => {
+  const base = { keyword: "캠핑의자", monthlyQc: 20_000, adDepth: 8, bid: 2_000, monthlyClicks: 50 };
+  const part = (s: ReturnType<typeof gradeKeyword>, key: string) => s.components.find((c) => c.key === key)!;
+  const withSignals = gradeKeyword({
+    ...base,
+    signals: {
+      searchMomentum: { score: 0.8, evidence: "월 검색 +50%" },
+      seasonality: { score: 0.4, evidence: "작년 다음 두 달 연평균의 0.8배" },
+      salesVelocity: { score: 0.9, evidence: "리뷰 주 +80건" },
+      priceRoom: { score: null, evidence: "판매 흔적 표본 1건 — 최소 3건 필요" },
+    },
+  });
+  assert.ok(Math.abs(part(withSignals, "trend").value! - 0.6) < 1e-9);
+  assert.match(part(withSignals, "trend").raw, /월 검색 \+50% · 작년 다음 두 달/);
+  assert.equal(part(withSignals, "salesVelocity").value, 0.9);
+  assert.equal(part(withSignals, "salesVelocity").weight, SIGNAL_WEIGHTS.salesVelocity);
+  assert.equal(part(withSignals, "priceRoom").value, null, "재료 없는 신호는 미확인");
+  assert.match(part(withSignals, "priceRoom").raw, /미확인 — 판매 흔적 표본 1건/);
+  assert.equal(part(withSignals, "overheat").value, null);
+  // 검색 조회가 받아 온 12개월 배율이 있으면 그것이 유행이다(신호보다 앞선다)
+  const withRatio = gradeKeyword({ ...base, trendRatio: 2, signals: { searchMomentum: { score: 0, evidence: "x" } } });
+  assert.equal(part(withRatio, "trend").value, 1);
+  // 🔴 계산했으나 재료가 없는 신호(값은 있고 score null)는 성분이 분모에만 남아 근거 비율이 내려간다(0 으로 세지 않는다)
+  const empty = gradeKeyword({
+    ...base,
+    signals: {
+      salesVelocity: { score: null, evidence: "재관측 0개" },
+      priceRoom: { score: null, evidence: "원가 미수집" },
+      overheat: { score: null, evidence: "표본 0개" },
+      supplyStability: { score: null, evidence: "수집 1회" },
+    },
+  });
+  assert.ok(empty.evidence.coverage < withSignals.evidence.coverage);
+  assert.ok(empty.score > 0);
+  assert.match(part(empty, "salesVelocity").raw, /미확인 — 재관측 0개/);
+  // 🔴 계산 대상이 아니었으면(신호 행 없음 = signals 생략·null — 풀 밖 검색 행) 신호 성분이 아예 없다 — 분모에서 빠져 근거 비율이 깎이지 않는다
+  const none = gradeKeyword(base);
+  assert.deepEqual(
+    ["salesVelocity", "priceRoom", "overheat", "supplyStability"].map((key) => none.components.some((c) => c.key === key)),
+    [false, false, false, false],
+  );
+  assert.ok(none.evidence.coverage > empty.evidence.coverage, "안 잰 것을 근거 부족으로 깎지 않는다");
+  assert.equal(none.score, empty.score, "미확인은 점수에 들지 않으므로 점수는 같다");
+  assert.deepEqual(gradeKeyword({ ...base, signals: null }).evidence, none.evidence);
+  // 가격 여유가 크면 점수가 오르고, 과열이면 내려간다
+  const roomy = gradeKeyword({ ...base, signals: { priceRoom: { score: 1, evidence: "여유 +40%" }, overheat: { score: 1, evidence: "고르게 나뉨" } } });
+  const hot = gradeKeyword({ ...base, signals: { priceRoom: { score: 1, evidence: "여유 +40%" }, overheat: { score: 0, evidence: "상위 3개가 97%" } } });
+  assert.ok(roomy.score > hot.score);
 });

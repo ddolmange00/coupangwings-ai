@@ -50,7 +50,7 @@ export async function POST(req: NextRequest) {
     invalidate("sourcing");
     if (r.ok && r.draftId && !r.existing) {
       const draft = readDraft(db, r.draftId);
-      if (draft) refreshDraftFile(draft);
+      if (draft) refreshDraftFile(db, draft);
       logWrite(worker, "draft-create", r.draftId, `SKU ${key} · ${keyword} — ${r.note}`);
     }
     if (!r.ok || !r.draftId) return fail(r.note, r.existing ? 409 : 422);

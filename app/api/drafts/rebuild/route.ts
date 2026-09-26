@@ -32,7 +32,7 @@ export async function POST(req: NextRequest) {
     invalidate("sourcing");
     // 폴더 표면도 같은 내용이 되게 — 사람이 판정을 적었으면 그 파일은 그대로 둔다.
     const draft = r.ok || r.status === "ai_reviewed" ? readDraft(db, id) : null;
-    const file = draft ? refreshDraftFile(draft) : { file: null, written: false, reason: null };
+    const file = draft ? refreshDraftFile(db, draft) : { file: null, written: false, reason: null };
     return Response.json({ ...r, file: file.written ? file.file : null, fileReason: file.reason }, { status: r.ok ? 200 : 409 });
   } finally {
     db.close();

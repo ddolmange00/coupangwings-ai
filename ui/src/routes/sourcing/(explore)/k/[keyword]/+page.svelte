@@ -8,6 +8,7 @@
   import { getExplorer } from "$lib/sourcing/explorer.svelte";
   import { EXCLUDED_KIND_LABEL, GATE_LEVEL_LABEL, count, percent } from "$lib/sourcing/format";
   import { KeywordView } from "$lib/sourcing/keywordView.svelte";
+  import ReasonCard from "$lib/sourcing/ReasonCard.svelte";
   import { toSearchParams, withScope, DEFAULT_QUERY } from "$lib/sourcing/query";
   import SkuPanel from "$lib/sourcing/SkuPanel.svelte";
   import TrendLine from "$lib/sourcing/TrendLine.svelte";
@@ -34,6 +35,8 @@
   const ok = $derived(detail?.ok ? detail : null);
   const head = $derived(ok?.head ?? null);
   const cand = $derived(ok?.candidate ?? null);
+  /** 통과·확인 대기 — 판정 사유(근거 비율 문장)를 사유 카드 아래로 내린다 */
+  const passLane = $derived(head?.verdict === "통과" || head?.verdict === "확인 대기");
 
   $effect(() => {
     setPage("키워드 상세", ok ? ok.asOf : null, detail && !detail.ok ? detail.reason : "키워드를 받는 중");
@@ -101,9 +104,12 @@
       {#if ok.collected || head.verdict !== null}
         <div class="verdict">
           {#if head.verdict}<VerdictBadge verdict={head.verdict} />{:else}<span class="wait">분류 대기</span>{/if}
-          <span class="why">
-            {#if head.excludedKind}{EXCLUDED_KIND_LABEL[head.excludedKind]} — {/if}{head.verdictReason ?? "사유 없음"}
-          </span>
+          <!-- 제외·분류 대기는 판정 사유가 곧 결론이라 여기 둔다. 통과·확인 대기의 근거 비율 문장은 사유 카드 아래 작은 글씨로 -->
+          {#if !passLane}
+            <span class="why">
+              {#if head.excludedKind}{EXCLUDED_KIND_LABEL[head.excludedKind]} — {/if}{head.verdictReason ?? "사유 없음"}
+            </span>
+          {/if}
         </div>
         <dl class="meta">
           <div><dt>점수</dt><dd class="num">{head.recommendScore === null ? "—" : Math.round(head.recommendScore)}{cand?.grade ? ` · ${cand.grade}` : ""}</dd></div>
@@ -129,6 +135,21 @@
         {#if watchNote}<p class="fine" role="status">{watchNote}</p>{/if}
       {/if}
     </header>
+
+    {#if ok.collected || head.verdict !== null}
+      <section class="block" aria-labelledby="rs-title">
+        <div class="h">
+          <h3 id="rs-title">추천 사유</h3>
+          <span class="sub">왜 좋은가 · 왜 지금인가 — 수집 끝 채점 때 굳힌 값</span>
+        </div>
+        {#if head.reasons === undefined}
+          <!-- 화면(ui/build)과 Node API 는 따로 갱신된다 — 옛 API 응답엔 이 칸이 없다. 숨기지 않고 알린다 -->
+          <p class="bad">서버 응답에 사유 칸이 없습니다 — Node API 가 이 화면보다 옛 버전입니다(앱 갱신 뒤 다시 여십시오)</p>
+        {:else}
+          <ReasonCard reasons={head.reasons} note={passLane ? (head.verdictReason ?? "판정 사유 없음") : null} />
+        {/if}
+      </section>
+    {/if}
 
     {#if !ok.collected}
       <section class="block">

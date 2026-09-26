@@ -31,8 +31,17 @@ import {
   type CuratedTreeExclusion,
   type SourcingSeed,
 } from "./sourcingSeeds.ts";
-import { scoreKeywordSnapshot } from "./sourcingRun.ts";
-import { closeInterruptedRuns, ensureSourcingSchema } from "./sourcingSchema.ts";
+import { poolKeywords, scoreKeywordSnapshot } from "./sourcingRun.ts";
+import {
+  collectKeywordTrends,
+  computeKeywordSignals,
+  failedSignals,
+  SIGNAL_ORDER,
+  storeKeywordSignals,
+  type KeywordSignal,
+  type SignalStoreResult,
+} from "./keywordSignals.ts";
+import { closeInterruptedRuns, ensureSourcingSchema, RUN_INTERRUPTED_MARK } from "./sourcingSchema.ts";
 import { runListingWatch } from "./watch.ts";
 import {
   runSourcingPipeline,
@@ -105,6 +114,7 @@ export function ensureSourcingDb(): void {
       );
       CREATE INDEX IF NOT EXISTS idx_keyword_daily_date_qc
         ON keyword_daily(snapshot_date, total_qc DESC);
+      -- 키워드 선두 색인(idx_keyword_daily_keyword)은 여기서 만들지 않는다 — ensureKeywordDailyKeywordIndex 머리말
       CREATE TABLE IF NOT EXISTS keyword_category (
         keyword TEXT PRIMARY KEY,
         cat1 TEXT NOT NULL DEFAULT '',
@@ -171,20 +181,43 @@ export function ensureSourcingDb(): void {
     addColumn("seed_universe", "active", "INTEGER NOT NULL DEFAULT 1");
     addColumn("collect_run", "error_text", "TEXT");
     ensureSourcingSchema(db);
+    // 중단 표지(RUN_INTERRUPTED_MARK)를 맨 앞에 — 읽는 쪽(ranToday·상태)은 글자 부분 일치가 아니라 이 접두만 본다
     db.prepare(
       `UPDATE collect_run
        SET finished_at=?,
-           error_text=CASE
-             WHEN error_text IS NULL OR error_text='' THEN '앱 종료 등으로 중단된 수집을 정리했습니다'
-             ELSE error_text || ' | 앱 종료 등으로 중단된 수집을 정리했습니다'
-           END
+           error_text=? || CASE WHEN error_text IS NULL OR error_text='' THEN '' ELSE error_text || ' | ' END
+                        || '앱 종료 등으로 중단된 수집을 정리했습니다'
        WHERE finished_at IS NULL
          AND datetime(started_at) < datetime('now', ?)`,
-    ).run(new Date().toISOString(), `-${STALE_RUN_HOURS} hours`);
+    ).run(new Date().toISOString(), RUN_INTERRUPTED_MARK, `-${STALE_RUN_HOURS} hours`);
   } finally {
     db.close();
   }
   schemaState[SCHEMA_STATE_KEY] = DB_PATH;
+}
+
+/**
+ * 🔴 키워드 선두 색인 keyword_daily(keyword, snapshot_date) — **수집 시작(runSourcingCollection — keyword_daily 의 유일한 쓰기 주체)에서만** 만든다.
+ *
+ * 왜 필요한가: PK(snapshot_date, keyword)만으로는 "WHERE keyword = ?"(persistSignals 의 수요 변화 · lib/keywordLookup.ts 검색 행의 시드 경로)가
+ *   PK 색인 전체 스캔이다(EXPLAIN: SCAN keyword_daily USING INDEX sqlite_autoindex_keyword_daily_1, 실측 2026-09-26 키워드 1건 83ms ×
+ *   신호 단계 대상 7,396건 ≈ 10분 — collect_run tier='signals' 평균 795초와 맞는다). 색인 뒤에는 SEARCH … USING INDEX
+ *   idx_keyword_daily_keyword(keyword=?) 이고 1,000건 59ms(실 DB 사본에서 측정).
+ * 왜 ensureSourcingDb 가 아닌가: 1회 생성 비용(344만 행 사본 실측) 약 12초 · 디스크 +128MB 동안 쓰기 잠금을 쥔다. ensureSourcingDb 는
+ *   화면 라우트의 첫 호출에서도 돌므로 거기서 만들면 그 12초 동안 다른 쓰기가 SQLITE_BUSY 로 실패하거나, 반대로 다른 쓰기가 잠금을 쥐고 있으면
+ *   busy_timeout(5초) 뒤 화면 요청이 500 으로 죽는다. 수집은 원래 긴 쓰기 작업이라 12초가 묻힌다.
+ * 실패(잠금 등)는 수집을 죽이지 않고 사유를 돌려준다(호출부가 notes 에 싣고, CREATE … IF NOT EXISTS 라 다음 수집이 다시 시도한다).
+ * 색인이 없는 동안에도 결과는 같다 — 느릴 뿐이다.
+ */
+export function ensureKeywordDailyKeywordIndex(db: DatabaseSync): string | null {
+  try {
+    db.exec("CREATE INDEX IF NOT EXISTS idx_keyword_daily_keyword ON keyword_daily(keyword, snapshot_date)");
+    return null;
+  } catch (error) {
+    return `키워드 선두 색인(idx_keyword_daily_keyword) 생성 실패 — 다음 수집에서 다시 만듭니다(그동안 키워드 단독 조회가 느립니다): ${
+      error instanceof Error ? error.message : String(error)
+    }`;
+  }
 }
 
 /** 이미 있는 표에 컬럼을 늘린다 — CREATE TABLE IF NOT EXISTS 는 옛 표에 새 컬럼을 넣어 주지 않는다. */
@@ -283,6 +316,9 @@ function ensureKeywordScoreTables(db: DatabaseSync): void {
   addColumnIfMissing(db, "keyword_score", "category_source", "TEXT");
   addColumnIfMissing(db, "keyword_score", "scope_blocked", "INTEGER NOT NULL DEFAULT 0");
   addColumnIfMissing(db, "keyword_score", "scope_reason", "TEXT");
+  // 사유 카드(2026-09-26) — JSON 배열 KeywordReason(ui/src/lib/api/contract/keywords.ts). 순서 good(점수 높은 순 최대 3) → caution(최대 2) → unknown(전부).
+  // 규칙은 lib/keywordSignals.ts buildReasons 한 곳, 저장은 storeKeywordScores. 옛 행은 NULL(읽는 쪽이 빈 배열 — "사유 기록 없음").
+  addColumnIfMissing(db, "keyword_score", "reasons", "TEXT");
 }
 
 export interface KeywordScoreWriteResult {
@@ -294,6 +330,18 @@ export interface KeywordScoreWriteResult {
   /** 상품성 분류를 아직 못 받아 풀에 못 들어온 수 */
   unclassified: number;
   elapsedMs: number;
+  /**
+   * 채점 직전 신호 단계(lib/keywordSignals.ts) — 성공이면 키워드 수와 신호별로 재료가 있어 점수를 낸 수,
+   * 실패면 사유(채점은 계속했다 — 풀 키워드의 신호는 전부 "신호 계산 실패 — 사유" 미확인)
+   */
+  signals: { ok: true; stored: SignalStoreResult } | { ok: false; reason: string };
+}
+
+/** 수집 요약 notes 의 신호 꼬리 — 성공이면 신호별 재료 있는 수, 실패면 사유 */
+function signalNote(signals: KeywordScoreWriteResult["signals"]): string {
+  if (!signals.ok) return ` · 신호 계산 실패 — ${signals.reason}(풀 키워드 신호는 미확인으로 채점했습니다)`;
+  const { stored } = signals;
+  return ` · 신호 ${stored.keywords.toLocaleString("ko-KR")}건(재료 있음 ${SIGNAL_ORDER.map((s) => `${s} ${stored.known[s]}`).join(" · ")})`;
 }
 
 /**
@@ -305,7 +353,27 @@ export interface KeywordScoreWriteResult {
 export function storeKeywordScores(db: DatabaseSync, snapshotDate: string): KeywordScoreWriteResult {
   ensureKeywordScoreTables(db);
   const started = Date.now();
-  const snapshot = scoreKeywordSnapshot(db, snapshotDate);
+  // 🔴 신호를 먼저 굳힌다 — 채점(scoreKeywordSnapshot)은 keyword_signal 저장분만 읽는다(판단 규칙 한 곳 · 화면과 같은 값).
+  //    대상은 채점과 같은 SQL·같은 풀 판정의 추천 풀(poolKeywords)뿐이다.
+  const pool = poolKeywords(db, snapshotDate);
+  let signals: KeywordScoreWriteResult["signals"];
+  let signalsOverride: Map<string, KeywordSignal[]> | undefined;
+  try {
+    signals = { ok: true, stored: storeKeywordSignals(db, snapshotDate, computeKeywordSignals(db, snapshotDate, pool)) };
+  } catch (error) {
+    // 🔴 신호 실패가 그날 채점 전체를 막지 않게 따로 잡는다. 풀 키워드는 계산 대상이었으므로 "신호 행 없음"(계산 대상 아님 —
+    //    gradeKeyword 가 신호 성분을 분모에서 뺀다)으로 두지 않고 실패 신호(failedSignals — 미확인 + 사유)로 채점한다.
+    //    그 실패 신호를 저장해 두면 검색 행(lib/keywordLookup.ts)도 같은 판정을 받는다. 저장까지 실패하면 사유에 잇는다.
+    let reason = error instanceof Error ? error.message : String(error);
+    signalsOverride = new Map(pool.map((keyword) => [keyword, failedSignals(reason)]));
+    try {
+      storeKeywordSignals(db, snapshotDate, signalsOverride);
+    } catch (storeError) {
+      reason += ` · 실패 신호 저장도 실패: ${storeError instanceof Error ? storeError.message : String(storeError)}`;
+    }
+    signals = { ok: false, reason };
+  }
+  const snapshot = scoreKeywordSnapshot(db, snapshotDate, signalsOverride);
   const scoredAt = new Date().toISOString();
   // 🔴 소속은 채점(scoreKeywordSnapshot)의 row.top/mid(발굴 시드 계보 — 풀 판정 재료)를 옮겨 적지 않는다. 연관어가 시드 계보를
   //    물려받으면 오염된다(lib/db.ts keywordLineageSql 머리말 실측). 추천·키워드 검색·카테고리 화면이 같은 식을 읽게 여기서도 그 식을 쓴다.
@@ -319,9 +387,9 @@ export function storeKeywordScores(db: DatabaseSync, snapshotDate: string): Keyw
     INSERT INTO keyword_score(
       snapshot_date, keyword, score, coverage, verdict_auto, verdict_screen, reason_auto, reason_screen,
       top_category, mid_category, category_source, monthly_qc, supply_count, legal_blocked, blocked_reason,
-      components, scored_at
+      components, reasons, scored_at
     ) VALUES(@snapshotDate, @keyword, @score, @coverage, @verdictAuto, @verdictScreen, @reasonAuto, @reasonScreen,
-             @top, @mid, @categorySource, @monthlyQc, @supplyCount, @legalBlocked, @blockedReason, @components, @scoredAt)
+             @top, @mid, @categorySource, @monthlyQc, @supplyCount, @legalBlocked, @blockedReason, @components, @reasons, @scoredAt)
   `);
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -348,6 +416,7 @@ export function storeKeywordScores(db: DatabaseSync, snapshotDate: string): Keyw
         legalBlocked: 0,
         blockedReason: null,
         components: JSON.stringify(row.components),
+        reasons: JSON.stringify(row.reasons),
         scoredAt,
       });
     }
@@ -369,6 +438,8 @@ export function storeKeywordScores(db: DatabaseSync, snapshotDate: string): Keyw
         legalBlocked: 1,
         blockedReason: row.reason,
         components: "[]",
+        // 법무 제외는 풀 밖이라 신호를 재지 않는다 — 사유 카드 없음(빈 배열)
+        reasons: "[]",
         scoredAt,
       });
     }
@@ -397,6 +468,7 @@ export function storeKeywordScores(db: DatabaseSync, snapshotDate: string): Keyw
     legalExcluded: snapshot.legal.length,
     unclassified: snapshot.unclassified,
     elapsedMs: Date.now() - started,
+    signals,
   };
 }
 
@@ -1068,8 +1140,14 @@ const BID_BATCH = 20;
  * 시드 수집(612콜)보다 작다. 상위 검색량부터 채우고 다음 수집이 이어서 채운다(bid_at IS NULL 만).
  */
 export const BID_LIMIT_PER_RUN = 500;
-/** 시세 배치가 Bright Data 하루 몫에서 가져가는 비율. 나머지는 초안 파이프라인(제목·키워드 검색)이 쓴다. */
-export const MARKET_SHARE_OF_DAILY_ALLOWANCE = 0.3;
+/**
+ * 시세 배치가 Bright Data 하루 몫에서 가져가는 비율. 나머지는 초안 파이프라인(제목·키워드 검색)이 쓴다.
+ * 🔴 0.3 → 0.6(2026-09-26): 판매 속도 신호(lib/keywordSignals.ts)는 **같은 상품이 두 스냅샷 이상** 잡혀야 잰다. 월 5,000 크레딧 ÷ 30일 ≈ 하루 166 ×
+ *    0.6 ≈ 100건 중 추천 풀 몫 70%(≈70건 — 나머지 30%는 워치리스트, lib/sourcingPipeline.ts MARKET_WATCH_SHARE·orderMarketTargets)이면
+ *    추천 풀 359개(2026-09-25)를 약 5일 주기로 한 바퀴 돌아 창(28일) 안에 5~6회 쌓인다. 0.3(≈50건 중 풀 35건)이면 10일 주기라 2~3회뿐이다.
+ *    9월 사용 2,700건(남은 크레딧 ÷ 남은 날수로 나누므로 월말까지 고르게 간다 — brightDataAllowance).
+ */
+export const MARKET_SHARE_OF_DAILY_ALLOWANCE = 0.6;
 /** Bright Data 가 없을 때의 시세 배치 상한 — 다나와 요청 간격 10초 × 40 = 약 7분. */
 export const MARKET_LIMIT_WITHOUT_BRIGHTDATA = 40;
 /** 상품 대조 배치 키워드 상한 — 키워드당 최대 6상품 × 제목 검색 사다리(첫 성공에서 멈춤). */
@@ -1311,6 +1389,9 @@ export async function runSourcingCollection(onProgress?: ProgressListener): Prom
   }
   const db = new DatabaseSync(DB_PATH);
   db.exec("PRAGMA busy_timeout=5000");
+  // 쓰기 주체 한 곳에서만 만드는 색인(화면 경로에서 12초 잠금을 쥐지 않게) — 실패해도 수집은 계속, 사유는 notes
+  const indexNote = ensureKeywordDailyKeywordIndex(db);
+  if (indexNote) notes.push(indexNote);
   syncSeedUniverse(db, universe, snapshotDate);
   const seeds = activeSeeds(db);
   notes.push(
@@ -1335,6 +1416,7 @@ export async function runSourcingCollection(onProgress?: ProgressListener): Prom
   let rowsWritten = 0;
   let classified = 0;
   let classificationTotal = 0;
+  let aborted = false;
   const seen = new Set<string>();
   let currentItem: string | undefined;
   const emit = (phase: CollectionProgress["phase"]) =>
@@ -1501,11 +1583,31 @@ export async function runSourcingCollection(onProgress?: ProgressListener): Prom
      *    근거 비율에 들어간다. 분류 직후에 돌리면 같은 키워드가 매일 "확인 대기"로 굳는다.
      *    실패해도 수집 결과를 깨지 않되 사유는 notes 에 그대로 남긴다 — 화면이 "아직 채점 전"이라고 말한다.
      */
+    /**
+     * 🔴 계절성 재료 — 추천 풀 키워드의 데이터랩 24개월 월별 추이(lib/keywordSignals.ts collectKeywordTrends). 채점 직전에 받아야
+     *    오늘 채점의 계절성 신호가 그것을 쓴다. 하루 상한·최근 받은 것 건너뛰기는 그 함수가 지킨다. 실패해도 수집은 살리고 사유를 notes 에.
+     */
+    try {
+      const { fetchSearchTrends } = await import("./naverApiHub.ts");
+      const trends = await collectKeywordTrends(db, poolKeywords(db, snapshotDate), {
+        fetchTrend: async (keyword, months) => {
+          const result = await fetchSearchTrends([keyword], fetch, months);
+          if (!result.ok) return result;
+          return { ok: true, data: result.data.find((series) => series.keyword === keyword)?.data ?? [] };
+        },
+        now: () => new Date(),
+        sleep: delay,
+      });
+      notes.push(trends.note);
+    } catch (error) {
+      notes.push(`데이터랩 추이 수집 생략: ${error instanceof Error ? error.message : String(error)}`);
+    }
     try {
       const scored = storeKeywordScores(db, snapshotDate);
       notes.push(
         `키워드 채점 저장: ${scored.stored.toLocaleString("ko-KR")}건 · 법무 제외 ${scored.legalExcluded.toLocaleString("ko-KR")}건` +
-          ` · 미분류 ${scored.unclassified.toLocaleString("ko-KR")}건 · ${(scored.elapsedMs / 1000).toFixed(1)}초`,
+          ` · 미분류 ${scored.unclassified.toLocaleString("ko-KR")}건 · ${(scored.elapsedMs / 1000).toFixed(1)}초` +
+          signalNote(scored.signals),
       );
     } catch (error) {
       notes.push(`키워드 채점 저장 실패: ${error instanceof Error ? error.message : String(error)}`);
@@ -1568,9 +1670,12 @@ export async function runSourcingCollection(onProgress?: ProgressListener): Prom
       notes,
     };
   } catch (error) {
+    aborted = true;
     notes.push(`수집 중단: ${error instanceof Error ? error.message : String(error)}`);
     throw error;
   } finally {
+    // 중단이면 맨 앞에 중단 표지(RUN_INTERRUPTED_MARK) — 진행 메모 속 "중단"(단계별 멈춤 사유·키워드 글자)과 섞이지 않게
+    const text = notes.length ? notes.join(" | ") : null;
     db.prepare(
       `UPDATE collect_run SET seeds_ok=?, seeds_failed=?, rows_written=?, finished_at=?, error_text=?
        WHERE run_id=?`,
@@ -1579,7 +1684,7 @@ export async function runSourcingCollection(onProgress?: ProgressListener): Prom
       seedsFailed,
       rowsWritten,
       new Date().toISOString(),
-      notes.length ? notes.join(" | ") : null,
+      aborted ? `${RUN_INTERRUPTED_MARK}${text ?? ""}` : text,
       runId,
     );
     db.close();

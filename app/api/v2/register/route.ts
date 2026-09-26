@@ -91,7 +91,7 @@ export async function POST(req: NextRequest) {
         recordReview(db, r.draftId, "listed", `${prior}📦 쿠팡 등록 (${stamp}${worker ? ` · ${worker}` : ""}) — 상품ID ${sellerProductId ?? "미확인"} · ${r.requestApproval ? "승인요청" : "임시저장"}`);
         draftStatus = "listed";
         const saved = readDraft(db, r.draftId);
-        if (saved) refreshDraftFile(saved);
+        if (saved) refreshDraftFile(db, saved);
       }
     } catch (error) {
       warnings.push(`등록은 됐지만 초안 상태를 '등록됨'으로 못 바꿨습니다 — ${message(error)}`);

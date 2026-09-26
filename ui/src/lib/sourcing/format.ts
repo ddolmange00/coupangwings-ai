@@ -1,4 +1,4 @@
-import type { ExcludedKind, ExcludedSummary, KeywordRow } from "../api/contract/keywords";
+import type { ExcludedKind, ExcludedSummary, KeywordReason, KeywordRow } from "../api/contract/keywords";
 import type {
   DraftStatus,
   GateLevel,
@@ -91,6 +91,47 @@ export function searchCategoryView(c: SearchCategory): { ok: boolean; text: stri
 export function laneTitle(row: Pick<KeywordRow, "lane" | "excludedKind" | "reason">): string {
   const kind = row.excludedKind ? `${EXCLUDED_KIND_LABEL[row.excludedKind]} — ` : "";
   return `${row.lane ?? "판정 없음"} · ${kind}${row.reason ?? "사유 없음"}`;
+}
+
+// ── 사유 카드(keywords.ts KeywordReason — 순서는 서버가 정한 그대로: 좋은 점 → 주의 → 미확인) ──
+
+/** 톤 → 기호·말 */
+export const REASON_TONE: Readonly<Record<KeywordReason["tone"], { mark: string; label: string }>> = {
+  good: { mark: "✓", label: "좋은 점" },
+  caution: { mark: "!", label: "주의" },
+  unknown: { mark: "?", label: "미확인" },
+};
+
+/** 빈 배열 — 채점 행이 없거나 사유가 생기기 전의 채점(옛 행). 0 건이 아니라 기록이 없다 */
+export const NO_REASONS = "사유 기록 없음 — 채점 전이거나 사유가 생기기 전의 채점입니다";
+
+/** 신호의 기준 날짜 "2026-09-25" → "9/25 기준". 재료가 없는 신호(null)는 null — 문장이 무엇이 없는지 말한다 */
+export function reasonAsOf(asOf: string | null): string | null {
+  if (asOf === null) return null;
+  const m = /^\d{4}-(\d{2})-(\d{2})/.exec(asOf);
+  // 날짜 모양이 아니면 받은 글자 그대로 — 고쳐 쓰지 않는다
+  return m ? `${Number(m[1])}/${Number(m[2])} 기준` : `${asOf} 기준`;
+}
+
+/**
+ * 표 한 줄 요약 — 좋은 점 첫 줄 + 주의 수. 좋은 점이 없으면 주의 첫 줄, 둘 다 없으면 미확인 수.
+ * 빈 배열은 null(칸 "—" + 툴팁 NO_REASONS). title = 모든 줄(툴팁·펼치기 전 훑기).
+ */
+export function reasonSummary(reasons: readonly KeywordReason[]): { text: string; title: string } | null {
+  if (reasons.length === 0) return null;
+  const good = reasons.find((r) => r.tone === "good");
+  const cautions = reasons.filter((r) => r.tone === "caution");
+  const unknown = reasons.filter((r) => r.tone === "unknown").length;
+  const head = good ? `✓ ${good.text}` : cautions[0] ? `! ${cautions[0].text}` : `? 미확인 ${unknown}건`;
+  // 머리가 이미 유일한 주의 줄이면 수를 다시 붙이지 않는다
+  const tail = cautions.length > 0 && (good || cautions.length > 1) ? ` · 주의 ${cautions.length}` : "";
+  const title = reasons
+    .map((r) => {
+      const at = reasonAsOf(r.asOf);
+      return `${REASON_TONE[r.tone].mark} ${r.text}${at ? ` (${at})` : ""}`;
+    })
+    .join("\n");
+  return { text: `${head}${tail}`, title };
 }
 
 // ── SKU ──────────────────────────────────────────────

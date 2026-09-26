@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { closeInterruptedRuns, ensureSourcingSchema } from "../lib/sourcingSchema.ts";
+import { closeInterruptedRuns, ensureSourcingSchema, isInterruptedRun, RUN_INTERRUPTED_MARK } from "../lib/sourcingSchema.ts";
 import {
   collectMarketForKeyword,
   collectMarketStage,
@@ -13,6 +13,7 @@ import {
   collectSupplyForKeyword,
   collectSupplyStage,
   computeCompetitionScore,
+  orderMarketTargets,
   persistCompetitionSignals,
   persistProductMatchRow,
   persistSignals,
@@ -707,6 +708,11 @@ test("새 프로세스는 중단된 실행만 닫고 완료 이력은 보존한�
     n: number;
   };
   assert.equal(open.n, 0);
+  // 정리한 행에는 중단 표지가 맨 앞에(읽는 쪽은 접두만 본다), 완료 행은 그대로
+  const texts = db.prepare("SELECT tier, error_text FROM collect_run ORDER BY run_id").all() as unknown as { tier: string; error_text: string | null }[];
+  assert.ok(isInterruptedRun(texts[0].error_text), String(texts[0].error_text));
+  assert.equal(texts[0].error_text, `${RUN_INTERRUPTED_MARK}앱 종료로 중단된 수집을 재시작 전에 정리했습니다`);
+  assert.equal(texts[1].error_text, null);
   db.close();
 });
 
@@ -978,4 +984,88 @@ test("자동화 사진 대조는 확정 짝에만 걸린다 — 밴드·미지�
     { name: "y", price: 2, source: "danawa_live", link: null, productId: null },
   );
   assert.equal(verdict, "unclear", "못 본 것을 '다르다'로 적으면 멀쩡한 짝이 떨어진다");
+});
+
+test("🔴 시세 대상 — 워치리스트 몫(30%)을 먼저 확보하고 나머지는 추천 풀(마지막 시도 없음 → 오래된 순, 실패 유예 제외) · 남는 몫은 서로에게 · 겹치면 한 번", () => {
+  const now = new Date("2026-09-26T00:00:00.000Z");
+  const pool = [
+    { keyword: "최근", monthlyQc: 9_000, lastAttemptAt: "2026-09-20T00:00:00.000Z", retryAfter: null },
+    { keyword: "없음작은", monthlyQc: 2_000, lastAttemptAt: null, retryAfter: null },
+    { keyword: "오래됨", monthlyQc: 1_000, lastAttemptAt: "2026-09-01T00:00:00.000Z", retryAfter: null },
+    { keyword: "없음큰", monthlyQc: 8_000, lastAttemptAt: null, retryAfter: null },
+    // 실패 뒤 유예 중 — 매일 같은 실패 키워드가 크레딧을 먹지 않게 뺀다
+    { keyword: "유예중", monthlyQc: 99_000, lastAttemptAt: "2026-09-25T00:00:00.000Z", retryAfter: "2026-10-02T00:00:00.000Z" },
+    // 유예가 끝난 실패 — 마지막 시도 시각 순서로 다시 돈다
+    { keyword: "유예끝", monthlyQc: 500, lastAttemptAt: "2026-08-01T00:00:00.000Z", retryAfter: "2026-08-08T00:00:00.000Z" },
+  ];
+  const watch = [
+    { keyword: "워치1", base_qc: 50_000 },
+    { keyword: "최근", base_qc: 9_000 },
+    { keyword: "워치2", base_qc: 40_000 },
+    { keyword: "워치3", base_qc: 30_000 },
+  ];
+  const keys = (limit: number, p = pool, w = watch) => orderMarketTargets(p, w, limit, now).map((row) => row.keyword);
+  // 상한 5 — 워치리스트 몫 round(1.5)=2, 풀 3(풀 쪽 "최근"은 워치리스트 자리 한 번만)
+  assert.deepEqual(keys(5), ["워치1", "최근", "없음큰", "없음작은", "유예끝"]);
+  // 상한 10 — 풀 후보가 4개뿐이라 남는 자리를 워치리스트가 쓴다
+  assert.deepEqual(keys(10), ["워치1", "최근", "워치2", "워치3", "없음큰", "없음작은", "유예끝", "오래됨"]);
+  // 워치리스트가 없으면 풀이 전부, 풀이 없으면 워치리스트가 전부
+  assert.deepEqual(keys(3, pool, []), ["없음큰", "없음작은", "유예끝"]);
+  assert.deepEqual(keys(3, [], watch), ["워치1", "최근", "워치2"]);
+  assert.deepEqual(keys(0), []);
+});
+
+test("🔴 시세 배치 — 최신 채점의 추천 풀(법무·범위 제외 뺀 것)과 워치리스트 몫 · 시도 기록(성공·실패)이 다음 순서를 정한다", async () => {
+  const db = database();
+  db.exec(`
+    CREATE TABLE keyword_score (snapshot_date TEXT, keyword TEXT, monthly_qc INTEGER, legal_blocked INTEGER, scope_blocked INTEGER);
+    INSERT INTO keyword_score VALUES
+      ('2026-08-08', '풀A', 3000, 0, 0), ('2026-08-08', '풀B', 3000, 0, 0), ('2026-08-08', '풀C', 3000, 0, 0),
+      ('2026-08-08', '풀D', 3000, 0, 0), ('2026-08-08', '풀실패', 9000, 0, 0),
+      ('2026-08-08', '풀법무', 3000, 1, 0), ('2026-08-08', '풀범위', 3000, 0, 1), ('2026-08-07', '풀옛날', 3000, 0, 0);
+    -- 풀B·풀C 는 시도한 적이 있다(풀C 가 더 오래됨). 풀실패는 어제 실패해 유예 중(검색량이 커도 오늘 돌지 않는다)
+    INSERT INTO market_attempt(keyword, attempted_at, ok, reason, retry_after) VALUES
+      ('풀B', '2026-08-01T00:00:00.000Z', 1, NULL, NULL),
+      ('풀C', '2026-07-01T00:00:00.000Z', 1, NULL, NULL),
+      ('풀실패', '2026-08-08T00:00:00.000Z', 0, '시장가 가격 표본 부족 — 0건', '2026-08-15T00:00:00.000Z');
+  `);
+  insertWatch(db, "good", "confirmed");
+  insertWatch(db, "풀A", "confirmed");
+  db.prepare("UPDATE watchlist SET base_qc = 5000 WHERE keyword = '풀A'").run();
+  const asked: string[] = [];
+  const deps = fakeDeps();
+  const recording: SourcingPipelineDeps = {
+    ...deps,
+    shopItems: async (query, display) => {
+      asked.push(query);
+      if (query === "풀D") return { ok: false, status: 200, reason: "시장가 공급자 응답 형식 오류" };
+      return deps.shopItems(query, display);
+    },
+  };
+  // 상한 4 — 워치리스트 몫 1(good) · 풀 3(한 번도 시도 안 한 풀D → 오래된 풀C → 풀B). 풀A 는 워치리스트에 있어 워치리스트 자리로만 센다
+  await collectMarketStage(db, DATE, recording, undefined, 4);
+  assert.deepEqual(asked, ["good", "풀D", "풀C", "풀B"]);
+  // 시도 기록 — 성공은 유예 없음, 실패는 사유와 7일 유예
+  const attempts = Object.fromEntries(
+    (db.prepare("SELECT keyword, attempted_at, ok, reason, retry_after FROM market_attempt").all() as unknown as {
+      keyword: string; attempted_at: string; ok: number; reason: string | null; retry_after: string | null;
+    }[]).map((r) => [r.keyword, r]),
+  );
+  assert.deepEqual([attempts.good.ok, attempts.good.retry_after, attempts.good.attempted_at], [1, null, "2026-08-09T01:00:00.000Z"]);
+  assert.deepEqual([attempts["풀D"].ok, attempts["풀D"].reason, attempts["풀D"].retry_after], [0, "시장가 공급자 응답 형식 오류", "2026-08-16T01:00:00.000Z"]);
+  // 오늘 이미 시세를 받은 키워드는 다시 돌지 않고, 실패한 풀D 는 유예 중 — 남은 것은 풀A(워치리스트)뿐
+  asked.length = 0;
+  await collectMarketStage(db, DATE, recording, undefined, 4);
+  assert.deepEqual(asked, ["풀A"]);
+  db.close();
+});
+
+test("공급자 차단(terminal)은 그 키워드의 시도로 적지 않는다 — 막힌 동안 돈 키워드가 순서 뒤로 밀리거나 유예받지 않게", async () => {
+  const db = database();
+  insertWatch(db, "good", "confirmed");
+  const deps = fakeDeps();
+  const stage = await collectMarketStage(db, DATE, { ...deps, shopItems: async () => ({ ok: false, status: 403, reason: "모든 공급자 차단", terminal: true }) });
+  assert.equal(stage.failed, 1);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM market_attempt").get() as { n: number }).n, 0);
+  db.close();
 });

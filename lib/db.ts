@@ -5,6 +5,7 @@ import { dataPath } from "./paths.ts";
 import { LINEAGE_SOURCE_LABEL } from "./lineageLabel.ts";
 import { KEYWORD_POLICY } from "./sourcingPolicy.ts";
 import { marketLink } from "./marketLinks.ts";
+import type { KeywordReason, SignalKind } from "../ui/src/lib/api/contract/keywords.ts";
 
 // ⚠️ 파이프라인(scripts/pipeline.py)이 쓰는 저장소와 **반드시 같아야 한다.**
 //    2026-08-03 까지 이 화면은 구 `keywords.db`(5,664개·1일치)를 읽고 있었고
@@ -1113,6 +1114,92 @@ export function keywordScores(keywords: string[]): DbResult<Record<string, Keywo
     }
     return out;
   });
+}
+
+// ── 사유 카드(keyword_score.reasons) ────────────────────────────────────
+// 쓰는 곳 = 수집 끝 채점(lib/keywordSignals.ts). 읽는 곳 = 이 두 함수 하나뿐 — 키워드 표(검색 행)·키워드 상세·매일 소싱 보고·
+// 승인대기 문서가 모두 여기서 읽는다(Rust #10 은 rust/server/src/keywords.rs parse_reasons — 같은 규칙).
+
+/** 계약 SignalKind 전부 — Record 라 계약에 이름이 늘면 여기서 타입 오류가 난다 */
+const SIGNAL_KINDS: Readonly<Record<SignalKind, true>> = {
+  salesVelocity: true,
+  priceRoom: true,
+  searchMomentum: true,
+  seasonality: true,
+  overheat: true,
+  supplyStability: true,
+  myResults: true,
+};
+const REASON_TONES: Readonly<Record<KeywordReason["tone"], true>> = { good: true, caution: true, unknown: true };
+
+/**
+ * keyword_score.reasons 한 칸 → 사유 목록. NULL(옛 행) = 빈 배열.
+ * 🔴 JSON·모양이 계약(ui/src/lib/api/contract/keywords.ts KeywordReason)과 다르면 던진다 — 빈 카드로 보이면
+ *    "사유 기록 없음"(옛 행)과 구분되지 않는다. 쓰는 쪽이 우리 채점 하나라 손상 = 결함이다.
+ */
+export function parseKeywordReasons(keyword: string, raw: string | null): KeywordReason[] {
+  if (raw === null) return [];
+  const fail = (why: string) => new Error(`${keyword} 사유 카드(keyword_score.reasons) 해석 실패 — ${why}`);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw fail(`JSON 아님: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!Array.isArray(parsed)) throw fail("배열이 아닙니다");
+  return parsed.map((item: unknown, i) => {
+    const r = item as Record<string, unknown> | null;
+    if (typeof r !== "object" || r === null || Array.isArray(r)) throw fail(`${i}번째 줄이 객체가 아닙니다`);
+    const extra = Object.keys(r).filter((k) => !["signal", "tone", "text", "asOf"].includes(k));
+    if (extra.length) throw fail(`${i}번째 줄에 계약 밖 필드 ${extra.join(", ")}`);
+    if (typeof r.signal !== "string" || !Object.hasOwn(SIGNAL_KINDS, r.signal)) throw fail(`${i}번째 줄 signal 모름: ${String(r.signal)}`);
+    if (typeof r.tone !== "string" || !Object.hasOwn(REASON_TONES, r.tone)) throw fail(`${i}번째 줄 tone 모름: ${String(r.tone)}`);
+    if (typeof r.text !== "string") throw fail(`${i}번째 줄 text 가 글자가 아닙니다`);
+    if (r.asOf !== null && typeof r.asOf !== "string") throw fail(`${i}번째 줄 asOf 가 날짜 글자·null 이 아닙니다`);
+    return { signal: r.signal as SignalKind, tone: r.tone as KeywordReason["tone"], text: r.text, asOf: r.asOf };
+  });
+}
+
+/** 사유를 읽는 채점 스냅샷 — keyword_score MAX(snapshot_date). 표·행이 없으면 null. 승인대기 문서가 "M/D 채점 사유"라고 밝힐 때도 이것을 쓴다 */
+export function latestScoreSnapshot(db: DatabaseSync): string | null {
+  if (!tableExists(db, "keyword_score")) return null;
+  return (db.prepare("SELECT MAX(snapshot_date) AS d FROM keyword_score").get() as { d: string | null }).d;
+}
+
+/** 한 키워드의 사유 — 손상이면 ok:false + 사유(부르는 쪽이 표·상세에서는 던지고, 여러 키워드 보고에서는 그 키워드 줄에 싣는다) */
+export type StoredReasons = { ok: true; reasons: KeywordReason[] } | { ok: false; reason: string };
+
+/**
+ * 키워드들의 사유 카드 — 최신 채점 스냅샷(keyword_score MAX(snapshot_date) — S2 표·S3 머리·keywordScores 와 같은 스냅샷).
+ * 요청한 키워드마다 한 항목. 표·열·채점 행이 없으면 빈 배열(옛 행과 같은 "사유 기록 없음"). SELECT 만 — 읽기 전용 핸들로도 부른다.
+ */
+export function readKeywordReasons(db: DatabaseSync, keywords: readonly string[]): Map<string, StoredReasons> {
+  const out = new Map<string, StoredReasons>();
+  const empty = () => {
+    for (const keyword of keywords) out.set(keyword, { ok: true, reasons: [] });
+    return out;
+  };
+  if (keywords.length === 0 || !columnExists(db, "keyword_score", "reasons")) return empty();
+  const snap = latestScoreSnapshot(db);
+  if (!snap) return empty();
+  const read = db.prepare("SELECT reasons FROM keyword_score WHERE snapshot_date = ? AND keyword = ?");
+  for (const keyword of keywords) {
+    const row = read.get(snap, keyword) as { reasons: string | null } | undefined;
+    try {
+      out.set(keyword, { ok: true, reasons: parseKeywordReasons(keyword, row?.reasons ?? null) });
+    } catch (error) {
+      out.set(keyword, { ok: false, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return out;
+}
+
+/** 표·상세용 — 손상이면 던진다(Rust #10 의 500 과 같은 규칙) */
+export function keywordReasonsOrThrow(db: DatabaseSync, keyword: string): KeywordReason[] {
+  const stored = readKeywordReasons(db, [keyword]).get(keyword);
+  if (!stored) throw new Error(`${keyword} 사유 카드 조회 결과가 없습니다`);
+  if (!stored.ok) throw new Error(stored.reason);
+  return stored.reasons;
 }
 
 /**

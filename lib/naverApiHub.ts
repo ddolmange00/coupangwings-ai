@@ -437,17 +437,27 @@ function parseTrendSeries(raw: unknown): TrendSeries[] {
 }
 
 /**
- * 키워드들의 최근 12개월 월간 추이. 캐시에 없는 것만 5개씩 묶어 호출한다
+ * 키워드들의 최근 `months` 개월 월간 추이. 캐시에 없는 것만 5개씩 묶어 호출한다
  * (요청 1건 = 키워드 5개 — 문서상 그룹 5개 상한).
+ *
+ * 기간: 시작일은 **months 개월 전 달의 1일**이다 — 달 중간에서 시작하면 첫 달이 며칠치만 집계돼(마지막 달과 같은 함정 —
+ * dropPartialPeriod) 24개월 계절성 비교의 첫 해가 깎인다. 끝은 오늘(진행 중인 달은 호출부가 dropPartialPeriod 로 자른다).
+ * 조회 가능 기간: 공식 문서 "startDate … 2016년 1월 1일부터 조회할 수 있습니다"
+ * (developers.naver.com/docs/serviceapi/datalab/search/search.md, 2026-09-26 확인 — API HUB 는 같은 요청 본문을 받는다는 것이 이 모듈의 실호출 확인 범위,
+ * 24개월 요청 자체의 실호출은 미확인). 그래서 24개월(lib/keywordSignals.ts TREND_MONTHS)은 문서상 범위 안이다.
+ * 🔴 상대지표 — 한 요청의 모든 그룹·기간 중 최대 = 100. 키워드 1개씩 부르면 그 키워드 자신의 최대 달 = 100 이 되어
+ *    같은 키워드의 달끼리 비교(계절성)가 정밀해진다(여러 키워드를 묶으면 작은 키워드가 0.1 단위로 뭉개진다).
  */
 export async function fetchSearchTrends(
   keywords: string[],
   fetchImpl: Fetcher = fetch,
+  months = 12,
 ): Promise<Result<TrendSeries[]>> {
   const today = new Date();
-  const start = new Date(today);
-  start.setMonth(start.getMonth() - 12);
-  const tag = ymd(today);
+  // 달력 계산만 Date 로 하고 문자열은 직접 만든다 — ymd(toISOString)는 UTC 라 한국 시각 1일 0시가 전날(말일)로 찍힌다.
+  const startMonth = new Date(today.getFullYear(), today.getMonth() - months, 1);
+  const startDate = `${startMonth.getFullYear()}-${String(startMonth.getMonth() + 1).padStart(2, "0")}-01`;
+  const tag = `${ymd(today)} ${months}`;
 
   const unique = [...new Set(keywords.map((k) => k.trim()).filter(Boolean))];
   const out: TrendSeries[] = [];
@@ -469,7 +479,7 @@ export async function fetchSearchTrends(
       {
         method: "POST",
         body: JSON.stringify({
-          startDate: ymd(start),
+          startDate,
           endDate: ymd(today),
           timeUnit: "month",
           keywordGroups: chunk.map((k) => ({ groupName: k, keywords: [k] })),
