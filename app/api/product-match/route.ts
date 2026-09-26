@@ -142,6 +142,11 @@ export async function POST(req: NextRequest) {
         predictedPrice: null,
         predictedN: null,
         predictedSamples: null,
+        predictedSoldN: null,
+        marketLink: match.marketLink,
+        marketMall: match.marketMall,
+        marketShippingFee: match.marketShippingFee,
+        marketReviewCount: match.marketReviewCount,
       });
       persisted = true;
       if (saved.keptConfirmedCost) {

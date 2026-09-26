@@ -11,7 +11,9 @@ const m = (no: string, patch: Record<string, unknown> = {}) => ({
   deli_fee: 3000, deli_who: "C", market_source: "naver", market_name: "같은 수저통", market_price: 12000, similarity: 0.9,
   verdict: "matched", verdict_note: null, breakeven: null, margin: null, margin_rate: null,
   // 원가는 도매꾹 상세로 확정한 값(product_match.cost_source='detail')만 판정에 쓴다 — 아래 "원가 미확인" 시험이 반대쪽
-  cost_source: "detail", predicted_price: null, predicted_n: null, predicted_samples: null, ...patch,
+  cost_source: "detail", predicted_price: null, predicted_n: null, predicted_samples: null,
+  // 동일상품가는 판매 흔적(리뷰 1건 이상)이 있어야 판매가 근거다(lib/margin.ts judgeSale) — 기본 행은 팔린 짝
+  market_review_count: 25, predicted_sold_n: null, ...patch,
 });
 
 const LEGAL_OK = { blocked: false, reason: null, summary: "규칙표 해당 없음" };
@@ -72,10 +74,10 @@ test("SKU 경로 · 판정", () => {
   assert.equal((skuFromPath("/api/v2/sourcing/skus/1688/9") as { status: number }).status, 400, "해외는 overseas 경로로");
   assert.equal(skuFromPath("/api/v2/sourcing/skus/supply/abc").ok, false);
   const base = { cost: 5_000, shippingFee: 0, shippingBearer: "C", minMarginRate: 0.1, predicted: null };
-  const good = saleView(judgeSale({ ...base, same: { price: 12_000, label: "같은 것" } }));
-  const bad = saleView(judgeSale({ ...base, same: { price: 6_000, label: "같은 것" } }));
+  const good = saleView(judgeSale({ ...base, same: { price: 12_000, label: "같은 것", reviewCount: 10 } }));
+  const bad = saleView(judgeSale({ ...base, same: { price: 6_000, label: "같은 것", reviewCount: 10 } }));
   const held = saleView(judgeSale({ ...base, same: null }));
-  const predicted = saleView(judgeSale({ ...base, same: null, predicted: { price: 12_000, sampleN: 5, samples: [], label: "같은 종류" } }));
+  const predicted = saleView(judgeSale({ ...base, same: null, predicted: { price: 12_000, sampleN: 5, soldN: null, samples: [], label: "같은 종류" } }));
   assert.equal(skuVerdictOf({ legalBlocked: true, judge: good, exact: true }).verdict, "탈락", "법무 차단이 판정보다 먼저");
   assert.equal(skuVerdictOf({ legalBlocked: false, judge: held, exact: false }).verdict, "관찰");
   assert.equal(skuVerdictOf({ legalBlocked: false, judge: bad, exact: true }).verdict, "탈락");
@@ -145,4 +147,23 @@ test("동일상품은 같은 상품으로 확인된 대조(matched)만 — ambig
   assert.equal(rows[0]!.judge.basis, "unknown");
   assert.equal(rows[0]!.route, null);
   assert.equal(rows[0]!.lane, "unpriced");
+});
+
+test("🔴 동일상품 짝이어도 리뷰 0(판매 흔적 없음)이면 판매가 근거가 아니다 — 판매 흔적 있는 예측이 있으면 예측, 없으면 판매가 미확인", () => {
+  const { rows } = buildSkuList({
+    ...EMPTY,
+    matches: [
+      m("41", { market_review_count: 0 }),
+      m("42", { market_review_count: 0, predicted_price: 12_000, predicted_n: 6, predicted_sold_n: 6 }),
+      m("43", { market_review_count: null }),
+    ],
+  });
+  const [listed, withPredicted, unknown] = rows;
+  assert.equal(listed!.judge.basis, "unknown");
+  assert.equal(listed!.lane, "unpriced");
+  assert.match(listed!.judge.reason, /^판매 흔적 없음 — 동일상품가는 등록가일 뿐/);
+  assert.equal(withPredicted!.judge.basis, "predicted");
+  assert.equal(withPredicted!.judge.price, 12_000);
+  assert.equal(unknown!.judge.basis, "unknown", "리뷰 수를 모르는 옛 행도 판매가 근거가 아니다");
+  assert.match(unknown!.judge.reason, /^판매 흔적 미확인/);
 });

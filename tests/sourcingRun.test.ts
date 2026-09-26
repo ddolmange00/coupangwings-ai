@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { draftOne, pickKeywords, rebuildDraft, recommendKeywords, runSourcing, type RunDeps } from "../lib/sourcingRun.ts";
 import { ensureCategoryPredictTable, storeKeywordScores } from "../lib/sourcingCollector.ts";
 import { ensureSourcingSchema } from "../lib/sourcingSchema.ts";
+import { calcMargin } from "../lib/margin.ts";
 
 function db(): DatabaseSync {
   const database = new DatabaseSync(":memory:");
@@ -799,4 +800,65 @@ test("🔴 재판매가 차단은 판매가 예측에도 선다 — 재현: 위�
   assert.equal(run.drafted, 0);
   assert.ok(run.held.length >= 1 && run.held.every((h) => /초안 안 만듦 — 공급사 최소 재판매가 12,000원 > 예측가 9,900원/.test(h)), JSON.stringify(run.held));
   assert.ok(!run.failures.some((f) => /재판매가/.test(f)), "판정이지 실패가 아니다");
+});
+
+/**
+ * 판매 흔적 없는 동일상품 짝(리뷰 0 등록가 10,200원) + 같은 종류 6건(1,580~4,180원 · 중앙 2,250) — 도매매 24218943 모양.
+ * sold = 같은 종류 표본에 판매 흔적(리뷰)이 있나. 위탁 원가 1,000원 · 배송 착불.
+ */
+const unsoldPairDeps = (sold: boolean) => {
+  const title = "브랜드X 스텐 칼꽂이";
+  return deps({
+    searchSupply: async (_kw, market) => ({ ok: true, data: { totalCount: market === "supply" ? 1 : 0, items: market === "supply" ? [{ no: "24218943", title, price: 1_000, thumb: "https://cdn1.domeggook.com/t.jpg" } as never] : [] } }),
+    searchMarket: async () => ({
+      ok: true,
+      data: {
+        source: "brightdata_naver",
+        items: [
+          { title, price: 10_200, link: null, reviewCount: 0 },
+          ...[1_580, 1_900, 2_100, 2_400, 3_300, 4_180].map((price, i) => ({ title: `스텐 칼꽂이 꽂이형 ${i + 1}호`, price, link: null, reviewCount: sold ? 10 + i : 0 })),
+        ],
+      },
+    }),
+    supplyDetail: async () => {
+      const base = await deps().supplyDetail("1", "supply");
+      return base.ok ? { ok: true, data: { ...base.data, no: "24218943", title, priceSupply: 1_000, priceDome: 1_000, shippingFee: 0, shippingBearer: "C" } } : base;
+    },
+  });
+};
+
+test("🔴 이익 하한은 판정이 고른 판매가로 잰다 — 짝의 리뷰 0 등록가(10,200원) 마진으로 통과시키지 않는다(예측 2,250원 → 개당 이익 1,000원 미만)", async () => {
+  const database = db();
+  const r = await runSourcing(database, { keyword: "칼꽂이", take: 1 }, unsoldPairDeps(true), PASS);
+  const atPredicted = calcMargin({ sellPrice: 2_250, costPrice: 1_000, shippingFee: 0, shippingBearer: "C" }).margin;
+  assert.ok(atPredicted > 0 && atPredicted < 1_000, `재현 전제 — 예측가 마진 ${atPredicted}`);
+  assert.ok(calcMargin({ sellPrice: 10_200, costPrice: 1_000, shippingFee: 0, shippingBearer: "C" }).margin > 1_000, "등록가 마진이면 하한을 넘는다(옛 결함)");
+  assert.equal(r.drafted, 0, JSON.stringify(r.steps.map((s) => s.note)));
+  assert.match(r.steps[0]!.note, new RegExp(`개당 이익 ${atPredicted.toLocaleString("ko-KR")}원 < 하한 1,000원 \\(판매 2,250원`));
+  assert.ok(r.failures.some((f) => /하한 1,000원/.test(f)));
+  assert.equal((database.prepare("SELECT COUNT(*) AS n FROM product_draft").get() as { n: number }).n, 0);
+  database.close();
+});
+
+test("🔴 판매 흔적 없는 짝 + 판매 흔적 있는 같은 종류도 없음 = 짝 없는 판매가 미상과 같은 경로 — 자동은 held(사유), 사람 [등록 준비]는 최소마진가 임시 초안", async () => {
+  const run = await runSourcing(db(), { keyword: "칼꽂이", take: 1 }, unsoldPairDeps(false), PASS);
+  assert.equal(run.drafted, 0);
+  assert.equal(run.held.length, 1, JSON.stringify({ held: run.held, failures: run.failures }));
+  assert.match(run.held[0]!, /초안 안 만듦 — 판단 보류: 판매 흔적 없음 — 동일상품가는 등록가일 뿐 — 판단 보류\(최소마진가 [\d,]+원\)/);
+  assert.ok(!run.steps.some((s) => /살 곳이나 팔 값이 없습니다/.test(s.note)), "틀린 사유(팔 값 없음)를 내지 않는다");
+  assert.ok(!run.failures.some((f) => /판단 보류/.test(f)), "판정이지 실패가 아니다");
+
+  const database = db();
+  const one = await draftOne(database, { keyword: "칼꽂이", origin: "supply", no: "24218943" }, unsoldPairDeps(false), PASS);
+  assert.equal(one.ok, true, one.note);
+  const { readDraft, judgeDraftSale } = await import("../lib/productDraft.ts");
+  const d = readDraft(database, one.draftId!)!;
+  assert.equal(d.priceBasis, "floor", "최소마진가 임시 기입");
+  assert.equal(d.evidence.matched?.priceEvidence, "listed", "짝은 근거로 남는다");
+  assert.match(d.evidence.judgement?.reason ?? "", /^판매 흔적 없음 — 동일상품가는 등록가일 뿐/);
+  // 검수 화면 판정도 같은 사유 — floor 초안이라 판매가는 미상, 짝은 등록가일 뿐
+  const again = judgeDraftSale(d, { cost: d.supplyCost, costNote: null, shippingFee: 0, shippingBearer: "C" });
+  assert.equal(again.basis, "unknown");
+  assert.match(again.reason, /^판매 흔적 없음 — 동일상품가는 등록가일 뿐/);
+  database.close();
 });

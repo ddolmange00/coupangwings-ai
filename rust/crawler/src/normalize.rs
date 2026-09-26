@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::naver::is_search_link;
 use crate::pycompat::{integer, number, py_float_repr, text, utc_isoformat_now};
 
 /// Python 크롤러가 돌려주던 dict (키는 한글 필드명, 삽입 순서 유지).
@@ -87,6 +88,12 @@ impl BaseFields {
     }
 }
 
+/// 상품명 검색 주소는 상품 한 건을 가리키지 않는다(광고·중계 주소 대신 넣은 값 — naver::market_link) — 제목만 같고
+/// 가격·판매몰이 다른 행이 같은 주소를 갖는다. 그런 행은 판매몰까지 붙여 id 를 가른다(가격은 item_id 가 따로 넣는다).
+fn identity_url(url: &str, seller: &str) -> String {
+    if is_search_link(url) { format!("{url}\n{seller}") } else { url.to_string() }
+}
+
 pub fn base_item(platform: &str, fields: &BaseFields) -> Option<SourceItem> {
     let clean_title = text(&fields.title);
     let clean_url = text(&fields.url);
@@ -94,8 +101,9 @@ pub fn base_item(platform: &str, fields: &BaseFields) -> Option<SourceItem> {
     if clean_title.is_empty() || parsed_price <= 0.0 {
         return None;
     }
+    let seller = text(&fields.seller);
     Some(SourceItem {
-        id: item_id(platform, &clean_title, &clean_url, parsed_price),
+        id: item_id(platform, &clean_title, &identity_url(&clean_url, &seller), parsed_price),
         platform: platform.to_string(),
         title: clean_title,
         price_min: parsed_price,
@@ -103,7 +111,7 @@ pub fn base_item(platform: &str, fields: &BaseFields) -> Option<SourceItem> {
         currency: fields.currency.clone(),
         shipping_price: number(&fields.shipping),
         min_order_qty: integer(&fields.moq).filter(|moq| *moq != 0).unwrap_or(1),
-        seller: text(&fields.seller),
+        seller,
         rating: number(&fields.rating),
         review_count: integer(&fields.review_count),
         sales_text: text(&fields.sales_text),
@@ -198,8 +206,12 @@ pub fn normalize(platform: &str, rows: &[RawRow]) -> Vec<SourceItem> {
         if platform == "aliexpress" {
             item.price_max = number(&get_or(row, "가격_최대", "가격_USD_최대"));
         }
+        // 상품 주소는 주소로 가른다. 주소가 없거나 상품명 검색 주소면 (제목·가격·판매몰)로 — 검색 주소는 제목이 같으면 같아서
+        // 가격·판매자 다른 행이 합쳐졌다(2026-09-26 광고 주소 → 검색 주소 교체 뒤).
         let key = if item.url.is_empty() {
             format!("{}\0{}", item.title, py_float_repr(item.price_min))
+        } else if is_search_link(&item.url) {
+            format!("{}\0{}\0{}", item.title, py_float_repr(item.price_min), item.seller)
         } else {
             item.url.clone()
         };

@@ -5,7 +5,7 @@ import { DEFAULT_CATEGORY_FEE, MONTHLY_SERVICE_FEE, PAYMENT_FEE_RATE, VAT_RATE }
 import { brightDataAllowance } from "../../../../lib/marketSearch.ts";
 import { ALL_PAGES, missingKeys } from "../../../../lib/nav.ts";
 import { configFilePath, dataDir } from "../../../../lib/paths.ts";
-import { readSettings } from "../../../../lib/settings.ts";
+import { DEFAULT_OUTBOUND_SHIPPING_FEE, OUTBOUND_SHIPPING_FEE_MAX, readSettings } from "../../../../lib/settings.ts";
 import { groupsOf, KEY_LABEL, TARGET_MAX, TARGET_MIN } from "./settings.ts";
 
 /** #58 본문 — 로컬 파일·env·로컬 AI 상태만(외부 호출 0). 🔴 키 값은 masked() 모양으로만 */
@@ -27,6 +27,7 @@ export async function settingsBody(): Promise<SettingsBody> {
       monthlyServiceFee: MONTHLY_SERVICE_FEE,
     },
     target: { monthlyTarget: s.monthlyTarget, isSet: Boolean(s.updatedAt), updatedAt: s.updatedAt ?? null, min: TARGET_MIN, max: TARGET_MAX },
+    outboundShipping: { fee: s.outboundShippingFee, defaultFee: DEFAULT_OUTBOUND_SHIPPING_FEE, min: 0, max: OUTBOUND_SHIPPING_FEE_MAX },
     missing: [...missingMap.entries()].map(([key, pages]) => ({ key, label: KEY_LABEL.get(key) ?? key, pages })),
     paths: { dataDir: dataDir(), configFile: configFilePath() },
   };

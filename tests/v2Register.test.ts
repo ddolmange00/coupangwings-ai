@@ -22,6 +22,12 @@ const DRAFT = {
   },
 };
 
+/** 시장 근거 재료 — 이 파일의 등록 재료 시험은 두 시장 상세 조회 실패(사유)로 둔다(시장 근거 조립은 tests/marketEvidence.test.ts) */
+const MARKET = {
+  got: { supply: { ok: false as const, reason: "도매꾹 위탁 상세 조회 실패 — 시험" }, dome: { ok: false as const, reason: "도매꾹 사입 상세 조회 실패 — 시험" } },
+  outboundShippingFee: 3_000,
+};
+
 test("등록 재료 — 원가는 옛 prepare 가 purchaseCost 로 낸 값 그대로, 필수옵션 힌트를 붙인다", () => {
   const p = reshapePrepare("dome:3@x", {
     no: "3", market: "dome", title: "수저통", categoryCode: "7890", predictedCategory: { id: "7890", name: "수저통" }, categoryPredictionError: null,
@@ -32,7 +38,7 @@ test("등록 재료 — 원가는 옛 prepare 가 purchaseCost 로 낸 값 그�
     margin: null,
     blockers: ["도매꾹 재고 0"],
     options: null, optionsError: null,
-  }, DRAFT);
+  }, DRAFT, MARKET);
   assert.equal(p.source.costPrice, 4200);
   assert.match(p.source.costNote ?? "", /최소 주문 1개/);
   assert.equal(p.sellPrice, 12000);
@@ -49,6 +55,15 @@ test("등록 재료 — 원가는 옛 prepare 가 purchaseCost 로 낸 값 그�
   assert.equal(p.sale.minMarginRate, 0.15, "사입 최소마진");
   assert.deepEqual([p.source.priceSupply, p.source.priceDome, p.source.domeMoq], [5000, 4200, null], "원가 내역 — 최소 주문 수량을 모르면 null");
   assert.deepEqual(p.blockers, ["도매꾹 재고 0"]);
+  // 시장 근거 — 판정은 sale 과 같은 결정 · 두 시장 조회 실패는 칸마다 사유(0 으로 메우지 않는다)
+  assert.equal(p.marketEvidence.sale.judgement, p.sale.judgement);
+  assert.equal(p.marketEvidence.sale.basisLabel, p.sale.basisLabel);
+  assert.equal(p.marketEvidence.sale.myPrice, 12_000);
+  assert.deepEqual([p.marketEvidence.supply?.supply.available, p.marketEvidence.supply?.supply.reason, p.marketEvidence.supply?.supply.unitPrice], [false, "도매꾹 위탁 상세 조회 실패 — 시험", null]);
+  assert.equal(p.marketEvidence.supply?.dome.current, true, "초안 매입 시장 = 사입");
+  assert.match(p.marketEvidence.supply?.bundles.dome[0]?.note ?? "", /사입 상세 조회 실패/);
+  assert.equal(p.marketEvidence.sellers.length, 1, "옛 초안 표본 1건");
+  assert.deepEqual(p.marketEvidence.sellers[0]?.unrecorded, ["mall", "shippingFee", "reviewCount"], "옛 초안 — 기록 없음");
 });
 
 test("등록 재료 — 원가 미확인이면 판단 보류, 옛 키워드 표본가(pool) 초안은 판매가 미상으로 말한다", () => {
@@ -59,15 +74,24 @@ test("등록 재료 — 원가 미확인이면 판단 보류, 옛 키워드 표�
     vision: { error: "없음" }, meta: null, margin: null, blockers: [],
     options: null, optionsError: null,
   };
-  const unknownCost = reshapePrepare("dome:3@x", legacy, DRAFT);
+  const unknownCost = reshapePrepare("dome:3@x", legacy, DRAFT, MARKET);
   assert.equal(unknownCost.source.costPrice, 0);
   assert.equal(unknownCost.sale.judgement, "판단 보류");
   assert.match(unknownCost.sale.reason, /구매 단위가 10개/);
   assert.equal(unknownCost.sale.minMarginPrice, null);
-  const pool = reshapePrepare("dome:3@x", { ...legacy, source: { ...legacy.source, costPrice: 4200, costNote: null } }, { ...DRAFT, priceBasis: "pool" });
+  const pool = reshapePrepare("dome:3@x", { ...legacy, source: { ...legacy.source, costPrice: 4200, costNote: null } }, { ...DRAFT, priceBasis: "pool" }, MARKET);
   assert.equal(pool.sale.basis, "unknown");
   assert.equal(pool.sale.judgement, "판단 보류");
-  assert.match(pool.sale.basisLabel, /판매가 미상 — 초안 가격은 판매가 근거가 아닙니다/);
+  assert.match(pool.sale.basisLabel, /판매가 미상 — 초안 가격은 판매가 근거가 아닙니다\(옛 키워드 표본가\)/);
+  // 🔴 옛 confirmed 초안의 리뷰 0 등록가 — 초안 가격이 임시값·표본가가 아니므로 judgeSale 의 정확한 사유를 그대로(덮지 않는다)
+  const listed = reshapePrepare("dome:3@x", { ...legacy, source: { ...legacy.source, costPrice: 4200, costNote: null } }, {
+    ...DRAFT,
+    priceBasis: "confirmed",
+    evidence: { ...DRAFT.evidence, band: null, matched: { title: "같은 수저통", price: 12_000, url: null, basis: "title", priceEvidence: "listed", reviewCount: 0 } },
+  }, MARKET);
+  assert.equal(listed.sale.basis, "unknown");
+  assert.match(listed.sale.basisLabel, /^판매가 미상 — 동일상품 같은 수저통 12,000원은 판매 흔적 없음\(리뷰 0건\) — 등록가일 뿐이라 판매가 근거가 아닙니다/);
+  assert.equal(listed.marketEvidence.sale.basisLabel, listed.sale.basisLabel, "시장 근거 패널도 같은 문구");
 });
 
 test("🔴 등록 재료 — 초안 판매가(예측 12,000원)가 지금 공급사 최소 재판매가 아래면 비추천 + 사유, 재판매가를 계약에 싣는다", () => {
@@ -78,13 +102,13 @@ test("🔴 등록 재료 — 초안 판매가(예측 12,000원)가 지금 공급
     vision: { error: "없음" }, meta: null, margin: null, blockers: [],
     options: null, optionsError: null,
   };
-  const p = reshapePrepare("dome:3@x", legacy, DRAFT);
+  const p = reshapePrepare("dome:3@x", legacy, DRAFT, MARKET);
   assert.equal(p.sale.resaleMinimum, 15_000);
   assert.equal(p.sale.judgement, "비추천", "최소마진가(10,313원)는 넘지만 공급사 규정 아래");
   assert.equal(p.sale.reason, "예측가 12,000원 < 공급사 최소 재판매가 15,000원 — 그 값으로는 공급사 규정 위반입니다");
   assert.equal(p.sale.minMarginPrice, 10_313, "문턱은 그대로 보인다");
   // 지금 도매꾹 값이 초안 기록보다 앞선다 — 초안에 재판매가가 없어도(옛 초안) 등록 준비는 지금 값으로 판다
-  assert.equal(reshapePrepare("dome:3@x", { ...legacy, source: { ...legacy.source, resaleMinimum: 12_000 } }, DRAFT).sale.judgement, "추천");
+  assert.equal(reshapePrepare("dome:3@x", { ...legacy, source: { ...legacy.source, resaleMinimum: 12_000 } }, DRAFT, MARKET).sale.judgement, "추천");
 });
 
 test("등록 본문 — 초안 id·카테고리·판매가·고시·승인요청 여부가 없으면 사유", () => {
@@ -123,10 +147,10 @@ test("등록 재료 — 매입처 옵션·옵션 원본 오류를 그대로 옮�
     vision: { error: "없음" }, meta: null, margin: null, blockers: [],
     options, optionsError: null,
   };
-  const p = reshapePrepare("supply:3@x", legacy, DRAFT);
+  const p = reshapePrepare("supply:3@x", legacy, DRAFT, MARKET);
   assert.deepEqual(p.options, options);
   assert.equal(p.optionsError, null);
-  const broken = reshapePrepare("supply:3@x", { ...legacy, options: null, optionsError: "매입처 옵션(selectOpt)을 읽지 못했습니다 — JSON 형식 오류" }, DRAFT);
+  const broken = reshapePrepare("supply:3@x", { ...legacy, options: null, optionsError: "매입처 옵션(selectOpt)을 읽지 못했습니다 — JSON 형식 오류" }, DRAFT, MARKET);
   assert.equal(broken.options, null);
   assert.match(broken.optionsError ?? "", /JSON 형식 오류/);
 });

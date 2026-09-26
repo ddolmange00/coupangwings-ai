@@ -5,6 +5,7 @@ import { buildDetailHtml, pickDetailImages, type ProductSpec } from "@/lib/detai
 import { coupangGet } from "@/lib/coupang";
 import { predictCategory } from "@/lib/coupangOps";
 import { calcMargin, grade, purchaseCost } from "@/lib/margin";
+import type { SideDetail } from "@/app/api/v2/_lib/marketEvidence";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -317,5 +318,22 @@ export async function GET(req: NextRequest) {
      */
     options: detail.data.options,
     optionsError: detail.data.optionsError,
+    /**
+     * 조회한 시장(market) 칸의 매입 상세 — v2 등록 준비의 시장 근거 패널(위탁·사입 두 칸 · 묶음 원가표)이 쓴다
+     * (app/api/v2/_lib/marketEvidence.ts SideDetail). 다른 시장 칸은 v2 라우트가 한 번 더 조회한다 — 배송 규칙이 시장마다 다르다.
+     */
+    supplySide: {
+      priceSupply: detail.data.priceSupply,
+      priceDome: detail.data.priceDome,
+      priceSupplyTiers: detail.data.priceSupplyTiers,
+      priceDomeTiers: detail.data.priceDomeTiers,
+      domeMoq: detail.data.domeMoq,
+      supplyUnit: detail.data.supplyUnit,
+      domeUnit: detail.data.domeUnit,
+      inventory: detail.data.inventory,
+      shippingRule: detail.data.shippingRule,
+      shippingFee: detail.data.shippingFee,
+      shippingBearer: detail.data.shippingBearer,
+    } satisfies SideDetail,
   });
 }

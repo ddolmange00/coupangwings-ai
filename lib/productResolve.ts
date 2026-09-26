@@ -1,5 +1,16 @@
 import type { DatabaseSync } from "node:sqlite";
-import { calcMargin, DEFAULT_CATEGORY_FEE, judgeSale, minMarginPrice, purchaseCost, type SaleDecision } from "./margin.ts";
+import {
+  calcMargin,
+  DEFAULT_CATEGORY_FEE,
+  judgeSale,
+  minMarginPrice,
+  priceEvidenceOf,
+  purchaseCost,
+  shippedTotalMedian,
+  type PriceEvidence,
+  type SaleDecision,
+} from "./margin.ts";
+import { marketLink, type MarketLinkKind } from "./marketLinks.ts";
 import { NEW_LISTING_POLICY, PRODUCT_MARGIN_POLICY, newListingViability } from "./sourcingPolicy.ts";
 import { isBundle, matchSignal, quantityVerdict } from "./productMatch.ts";
 import {
@@ -121,6 +132,12 @@ export interface ProductCandidate {
      */
     rating: number | null;
     reviewCount: number | null;
+    /** 판매처(몰) 이름. 모르면 null */
+    mall: string | null;
+    /** 그 시장 상품의 배송비. 0 = 무료 · null = 모름 */
+    shippingFee: number | null;
+    /** url 의 종류 — product = 판매몰 상품 페이지 · search = 네이버에서 상품명으로 찾기(lib/marketLinks.ts). url 이 없으면 null */
+    linkKind: MarketLinkKind | null;
     /**
      * 이 가격이 **실제로 팔린 값인가**.
      *   sold   = 리뷰가 있다 → 누군가 그 값에 샀다. 진짜 시장가다.
@@ -133,7 +150,7 @@ export interface ProductCandidate {
      *    배수도 0.4배(역마진)부터 7.8배(아무도 안 사는 값)까지 흩어졌다.
      *    "짝을 찾았다"와 "그 값에 팔린다"는 다른 말이다 — 섞으면 없는 이익이 만들어진다.
      */
-    priceEvidence: "sold" | "listed" | "unknown";
+    priceEvidence: PriceEvidence;
   } | null;
 
   /**
@@ -152,6 +169,10 @@ export interface ProductCandidate {
       /** 별점·리뷰. null 은 모름 — 네이버 공급자만 준다. */
       rating?: number | null;
       reviewCount?: number | null;
+      /** 판매처·배송비(0 = 무료, null = 모름)·링크 종류(lib/marketLinks.ts). 2026-09-26 이전에 만든 밴드에는 없다 */
+      mall?: string | null;
+      shippingFee?: number | null;
+      linkKind?: MarketLinkKind | null;
     }[];
     /** 통계 계산에 실제 사용한 전체 표본 수. samples 는 화면용 상위 8건이라 더 작을 수 있다. */
     sampleN?: number;
@@ -191,7 +212,9 @@ export interface ProductCandidate {
     priceSource: "쿠팡 실판매가" | "전 판매처 최저가" | "검색 대표가";
   } | null;
   /**
-   * 짝을 못 찾았을 때 대신 내는 **추천 판매가**. sale 이 있으면 null.
+   * 짝을 못 찾았을 때 대신 내는 **추천 판매가**. 판매 흔적 있는 짝(sale.priceEvidence sold)이 있으면 null.
+   * 판매 흔적 없는(미확인) 짝이 있으면 판정(saleDecision)을 따른다 — 같은 종류 예측이면 그 예측가, 판매가 미상이면
+   * 짝 없는 행과 같이 최소마진가 임시 기입(saleBasis unknown · viability floor_only).
    * 마진 확정값이 아니라 제안이다 — 같은 상품이 시장에 없기 때문이다.
    */
   suggested: {
@@ -333,6 +356,9 @@ export interface ResolveProductsDeps {
         productId?: string | null;
         rating?: number | null;
         reviewCount?: number | null;
+        /** 판매처·배송비(0 = 무료 · null = 모름) */
+        mallName?: string | null;
+        shippingFee?: number | null;
       }[];
     }>
   >;
@@ -350,6 +376,9 @@ export interface ResolveProductsDeps {
         /** 공급자가 줄 때만. null 은 모름이다 — 별점 0점·리뷰 0건과 구별한다. */
         rating?: number | null;
         reviewCount?: number | null;
+        /** 판매처·배송비(0 = 무료 · null = 모름) */
+        mallName?: string | null;
+        shippingFee?: number | null;
       }[];
     }>
   >;
@@ -395,6 +424,8 @@ export interface ResolveProductsDeps {
         /** 별점·리뷰. 없으면 null — 0 으로 두면 "나쁨"과 "모름"이 구별되지 않는다. */
         rating?: number | null;
         reviewCount?: number | null;
+        /** 최소 주문 수량(페이지 표기에서 읽은 수). 없으면 null */
+        moq?: number | null;
       }[];
     }>
   >;
@@ -445,16 +476,24 @@ export interface MarketRow {
    */
   rating?: number | null;
   reviewCount?: number | null;
+  /** 판매처(몰) 이름. 모르면 null */
+  mallName?: string | null;
+  /** 배송비. 0 = 무료 · null = 모름(0 과 구별) */
+  shippingFee?: number | null;
 }
 
 /** 이 키워드로 수집해 둔 **실제 시장 상품**들. 마진의 판매가는 여기서만 나온다. */
 export function readMarketItems(db: DatabaseSync, keyword: string): MarketRow[] {
-  return db
+  // 배송비 열은 2026-09-26 가산 — 아직 없는 DB 는 NULL(모름)로 읽는다
+  const hasShipping = (db.prepare("PRAGMA table_info(market_item)").all() as { name: string }[]).some((c) => c.name === "shipping_fee");
+  const rows = db
     .prepare(
       `SELECT name, price, source, link,
               product_id AS productId,
               rating,
-              review_count AS reviewCount
+              review_count AS reviewCount,
+              mall_name AS mallName,
+              ${hasShipping ? "shipping_fee" : "NULL"} AS shippingFee
        FROM market_item
        WHERE keyword = ? AND snapshot_date = (
          SELECT MAX(snapshot_date) FROM market_item WHERE keyword = ?
@@ -462,6 +501,8 @@ export function readMarketItems(db: DatabaseSync, keyword: string): MarketRow[] 
        ORDER BY price ASC`,
     )
     .all(keyword, keyword) as unknown as MarketRow[];
+  // 🔴 옛 행의 광고·중계 링크(ader·cr3)는 읽을 때 같은 규칙으로 바꾼다(lib/marketLinks.ts) — 열리지 않는 링크를 내보내지 않는다
+  return rows.map((row) => ({ ...row, mallName: row.mallName || null, link: marketLink(row.link, row.name)?.url ?? null }));
 }
 
 /**
@@ -580,15 +621,21 @@ export function priceBand(
     samples: others
       .sort((a, b) => b.m.similarity - a.m.similarity)
       .slice(0, 8)
-      .map((x) => ({
-        title: x.row.name,
-        price: x.row.price,
-        similarity: x.m.similarity,
-        link: x.row.link,
-        // 🔴 표본마다 "이 값이 실제로 팔린 값인가"를 남긴다. null 은 모름(다나와는 안 준다).
-        rating: x.row.rating ?? null,
-        reviewCount: x.row.reviewCount ?? null,
-      })),
+      .map((x) => {
+        const link = marketLink(x.row.link, x.row.name);
+        return {
+          title: x.row.name,
+          price: x.row.price,
+          similarity: x.m.similarity,
+          link: link?.url ?? null,
+          // 🔴 표본마다 "이 값이 실제로 팔린 값인가"를 남긴다. null 은 모름(다나와는 안 준다).
+          rating: x.row.rating ?? null,
+          reviewCount: x.row.reviewCount ?? null,
+          mall: x.row.mallName ?? null,
+          shippingFee: x.row.shippingFee ?? null,
+          linkKind: link?.linkKind ?? null,
+        };
+      }),
     sampleN: others.length,
     /** 통계·추천가가 같은 표본을 보도록 전 표본 가격(오름차순). samples 는 화면용 상위 8건이라 더 작다. */
     prices,
@@ -657,6 +704,8 @@ export function suggestedPrice(
    * 🔴 이 아래로 등록하면 공급사 규정 위반이다 — 시세가 아니라 **하한**으로만 쓴다(판매가로 쓰지 않는 이유는 파일 머리 주석).
    */
   resaleMinimum: number | null = null,
+  /** 판매가 미상일 때 근거 문장의 "왜 모르나" 부분 — 짝 없는 행은 기본값, 판매 흔적 없는 짝이 있는 행은 호출자가 그 사유를 준다 */
+  unknownWhy: string = "같은 종류 상품군 시세가 없어",
 ): { price: number; low: number; high: number; floor: number; basis: string; withinMarket: boolean; saleBasis: "predicted" | "unknown" } | null {
   if (cost <= 0) return null;
   const round = (n: number) => Math.ceil(n / 100) * 100;
@@ -679,7 +728,7 @@ export function suggestedPrice(
       low: floor,
       high: round(floor * (1 + spread * 2)),
       floor,
-      basis: `판매가 미상 — 같은 종류 상품군 시세가 없어 ${floorWord}을 임시로 적었습니다(판매가 근거 아님 · 판단 보류)`,
+      basis: `판매가 미상 — ${unknownWhy} ${floorWord}을 임시로 적었습니다(판매가 근거 아님 · 판단 보류)`,
       withinMarket: false,
       saleBasis: "unknown",
     };
@@ -825,7 +874,9 @@ export function applyProductGrades(
   // 팔린 동종 밴드도 없으면 마진 숫자는 보여줄 수 있어도 등급 근거로 쓰지 않는다.
   const gradable = (row: Omit<ProductCandidate, "grade" | "action">) => {
     const trustworthyExact = row.sale?.priceEvidence !== "listed" || (row.band?.soldSamples ?? 0) > 0;
-    return (row.margin != null && trustworthyExact) || row.suggested != null;
+    // 짝이 있는 행의 최소마진가 임시 기입(판매가 미상)은 채점 근거가 아니다 — 등급은 모름(null) 그대로(buildCandidate unsoldFloorHint)
+    const pricedSuggestion = row.suggested != null && !(row.sale != null && row.suggested.saleBasis === "unknown");
+    return (row.margin != null && trustworthyExact) || pricedSuggestion;
   };
   const byPercentile = gradeByPercentile(
     rows.filter((row) => gradable(row) && !row.scored.blocked).map((row) => row.score),
@@ -944,19 +995,15 @@ function buildCandidate(
   //    제품들의 평균가라면 판매가격 예측"). 키워드 전체 표본은 다른 물건이 섞여 예측이 아니다 — 없으면 판매가 미상.
   const pricingRows = bandPrices.length >= MIN_BAND_SAMPLES ? bandPrices : [];
   const pricingSource: "band" | "keyword" | "none" = bandPrices.length >= MIN_BAND_SAMPLES ? "band" : "none";
+  // 같은 상품의 '등록가'가 있어도 리뷰 0이면 그 값에 팔렸다는 증거가 아니다(lib/margin.ts priceEvidenceOf).
+  const priceEvidence = paired ? priceEvidenceOf(paired.row.reviewCount ?? null) : null;
   // 🔴 신규등록 하한 = max(최소마진 하한, 공급사 최소 재판매가). 그 하한으로 아래 viability 를 다시 판다.
-  const hint = paired
-    ? null
-    : suggestedPrice(price, shipFee, shipBearer, pricingRows, minMarginRate, PRICE_SPREAD, ctx.supplyFacts?.resaleMinimum ?? null);
-  const hintMargin = hint
-    ? calcMargin({
-        sellPrice: hint.price,
-        costPrice: price,
-        shippingFee: shipFee,
-        shippingBearer: shipBearer,
-        categoryFeeRate: DEFAULT_CATEGORY_FEE,
-      })
-    : null;
+  //    판매 흔적 있는 짝이면 그 값이 판매가라 추천가를 만들지 않는다. 판매 흔적 없는 짝이면 같은 종류 예측을 함께 내고
+  //    어느 쪽을 판매가로 쓸지는 판정(judgeSale) 한 곳이 정한다 — 아래 hint 가 그 결정을 따른다.
+  const candidateHint =
+    priceEvidence === "sold"
+      ? null
+      : suggestedPrice(price, shipFee, shipBearer, pricingRows, minMarginRate, PRICE_SPREAD, ctx.supplyFacts?.resaleMinimum ?? null);
   const slicedPricingEvidence = marketPriceEvidence(pricingRows);
   const pricingEvidence =
     pricingSource === "band" && ctx.band
@@ -973,6 +1020,75 @@ function buildCandidate(
     pricingSource === "band"
       ? Math.min(ctx.band?.soldSamples ?? 0, pricingEvidence.sampleN)
       : pricingRows.filter((row) => (row.reviewCount ?? 0) > 0).length;
+
+  // 판매가·판정 단일 규칙. 원가는 상세로 확인한 값만(supplyFacts 가 있는 상세 경로) — 목록가는 원가 미확인이다.
+  // 공급사 최소 재판매가도 같은 규칙 안에서 본다 — 판매가(동일상품·예측)가 그보다 낮으면 비추천(lib/margin.ts judgeSale).
+  // 🔴 동일상품가는 판매 흔적(리뷰 1건 이상)이 있을 때만 판매가 근거다 — 판정이 리뷰 수로 가른다.
+  const saleDecision: SaleDecision = judgeSale({
+    cost: ctx.supplyFacts ? price : null,
+    costNote: "원가 미확인 — 도매꾹 목록가뿐입니다(상세 미확인)",
+    shippingFee: shipFee,
+    shippingBearer: shipBearer,
+    minMarginRate,
+    same: paired
+      ? {
+          price: sellPrice,
+          label: `${paired.row.source} ${paired.row.name}`,
+          reviewCount: paired.row.reviewCount ?? null,
+          // 판매처 목록(쿠팡 실판매가 등)으로 바꾼 판매가에는 검색 표본의 배송비를 붙이지 않는다 — 다른 판매처의 값이다
+          shippingFee: ctx.competition ? null : (paired.row.shippingFee ?? null),
+        }
+      : null,
+    predicted:
+      candidateHint?.saleBasis === "predicted"
+        ? {
+            price: candidateHint.price,
+            sampleN: pricingEvidence.sampleN,
+            soldN: pricingSoldSamples,
+            samples: (ctx.band?.samples ?? []).slice(0, 3).map((x) => ({ title: x.title, price: x.price })),
+            label: `같은 종류 상품 ${pricingEvidence.sampleN}건 중앙값 ${candidateHint.price.toLocaleString("ko-KR")}원`,
+            shipped: shippedTotalMedian(ctx.band?.samples ?? []),
+          }
+        : null,
+    resaleMinimum: ctx.supplyFacts?.resaleMinimum ?? null,
+  });
+  // 짝이 있는데 판정이 예측을 고르지 않았으면(판매 흔적 있는 짝 · 둘 다 판매 흔적 없음) 추천가를 내지 않는다 — 짝 없는 행만 예전 규칙.
+  // hint 는 등급·가격 위치·사업성에 쓴다(판매 흔적 없는 짝의 판매가 미상 행은 등급 모름 그대로).
+  const hint = !paired || saleDecision.basis === "predicted" ? candidateHint : null;
+  /**
+   * 🔴 판매 흔적 없는(또는 미확인) 짝 + 판매 흔적 있는 같은 종류도 없음 = 판매가 미상 — **짝 없는 판매가 미상과 같은 경로**로 간다:
+   *    최소마진가(또는 재판매가 하한) 임시 기입 · 판정 판단 보류 · 근거 문장에 짝이 판매가 근거가 아닌 이유.
+   *    예전엔 이 행만 추천가를 비워 초안이 "살 곳이나 팔 값이 없습니다"로 막혔다 — 정보가 더 많은 쪽이 더 막히는 비대칭이었다.
+   *    등급에는 쓰지 않는다(판매 흔적 없는 짝 행의 등급은 팔린 동종 밴드로만 — 아래 rankingMargin).
+   */
+  const unsoldFloorHint =
+    paired && saleDecision.basis === "unknown"
+      ? suggestedPrice(
+          price,
+          shipFee,
+          shipBearer,
+          [],
+          minMarginRate,
+          PRICE_SPREAD,
+          ctx.supplyFacts?.resaleMinimum ?? null,
+          `${priceEvidence === "listed" ? "동일상품 등록가는 판매 흔적 없음(리뷰 0건)" : "동일상품 판매 흔적 미확인(리뷰 수 모름)"}이고 판매 흔적 있는 같은 종류 상품군도 없어`,
+        )
+      : null;
+  const shownHint = hint ?? unsoldFloorHint;
+  const hintMargin = hint
+    ? calcMargin({
+        sellPrice: hint.price,
+        costPrice: price,
+        shippingFee: shipFee,
+        shippingBearer: shipBearer,
+        categoryFeeRate: DEFAULT_CATEGORY_FEE,
+      })
+    : null;
+  const shownMargin = hint
+    ? hintMargin
+    : unsoldFloorHint
+      ? calcMargin({ sellPrice: unsoldFloorHint.price, costPrice: price, shippingFee: shipFee, shippingBearer: shipBearer, categoryFeeRate: DEFAULT_CATEGORY_FEE })
+      : null;
   const pricingViability: NonNullable<ProductCandidate["suggested"]>["viability"] =
     newListingViability({
       sampleN: pricingEvidence.sampleN,
@@ -990,11 +1106,7 @@ function buildCandidate(
   const quadrant: Quadrant =
     origin === "overseas" ? "overseas" : paired ? "confirmed" : ctx.band ? "band" : "unknown";
 
-  // 같은 상품의 '등록가'가 있어도 리뷰 0이면 그 값에 팔렸다는 증거가 아니다.
-  // 이때 랭킹 경제성은 팔린 동종상품 밴드가 있으면 그 중앙값으로 평가한다.
-  const priceEvidence = paired
-    ? paired.row.reviewCount == null ? "unknown" as const : paired.row.reviewCount > 0 ? "sold" as const : "listed" as const
-    : null;
+  // 리뷰 0 짝이면 랭킹 경제성은 팔린 동종상품 밴드가 있으면 그 중앙값으로 평가한다.
   const soldBandMargin =
     paired && priceEvidence === "listed" && ctx.band && ctx.band.soldSamples > 0
       ? calcMargin({ sellPrice: ctx.band.median, costPrice: price, shippingFee: shipFee, shippingBearer: shipBearer, categoryFeeRate: DEFAULT_CATEGORY_FEE })
@@ -1027,27 +1139,7 @@ function buildCandidate(
     registrationBlockers: [],
     minMarginRate,
   });
-
-  // 판매가·판정 단일 규칙. 원가는 상세로 확인한 값만(supplyFacts 가 있는 상세 경로) — 목록가는 원가 미확인이다.
-  // 공급사 최소 재판매가도 같은 규칙 안에서 본다 — 판매가(동일상품·예측)가 그보다 낮으면 비추천(lib/margin.ts judgeSale).
-  const saleDecision: SaleDecision = judgeSale({
-    cost: ctx.supplyFacts ? price : null,
-    costNote: "원가 미확인 — 도매꾹 목록가뿐입니다(상세 미확인)",
-    shippingFee: shipFee,
-    shippingBearer: shipBearer,
-    minMarginRate,
-    same: paired ? { price: sellPrice, label: `${paired.row.source} ${paired.row.name} ${sellPrice.toLocaleString("ko-KR")}원` } : null,
-    predicted:
-      hint?.saleBasis === "predicted"
-        ? {
-            price: hint.price,
-            sampleN: pricingEvidence.sampleN,
-            samples: (ctx.band?.samples ?? []).slice(0, 3).map((x) => ({ title: x.title, price: x.price })),
-            label: `같은 종류 상품 ${pricingEvidence.sampleN}건 중앙값 ${hint.price.toLocaleString("ko-KR")}원`,
-          }
-        : null,
-    resaleMinimum: ctx.supplyFacts?.resaleMinimum ?? null,
-  });
+  const saleLink = paired ? marketLink(paired.row.link, paired.row.name) : null;
 
   return {
     id: `${origin}:${raw.no}`,
@@ -1070,7 +1162,7 @@ function buildCandidate(
           title: paired.row.name,
           // 마진에 쓴 값과 같은 값을 낸다 — 화면에서 둘이 어긋나면 계산이 틀려 보인다.
           price: sellPrice,
-          url: paired.row.link,
+          url: saleLink?.url ?? null,
           similarity: paired.similarity,
           basis: ctx.imageMatch?.verdict === "same" ? "image" : "title",
           confidence: "same",
@@ -1079,24 +1171,27 @@ function buildCandidate(
           imageMatch: ctx.imageMatch ?? null,
           rating: paired.row.rating ?? null,
           reviewCount: paired.row.reviewCount ?? null,
+          mall: paired.row.mallName ?? null,
+          shippingFee: paired.row.shippingFee ?? null,
+          linkKind: saleLink?.linkKind ?? null,
           priceEvidence: priceEvidence ?? "unknown",
         }
       : null,
     band: ctx.band,
     suggested:
-      hint && hintMargin
+      shownHint && shownMargin
         ? {
-            price: hint.price,
-            low: hint.low,
-            high: hint.high,
-            floor: hint.floor,
-            basis: hint.basis,
+            price: shownHint.price,
+            low: shownHint.low,
+            high: shownHint.high,
+            floor: shownHint.floor,
+            basis: shownHint.basis,
             // 표본이 밴드 최소치에 못 미치면 분포로 덮어쓰지 않는다 — 1건짜리 p75 로
             // "시세를 못 봤습니다"가 "시장 안"으로 뒤집히면 초안 근거 라벨까지 거짓이 된다.
             withinMarket:
               pricingEvidence.p75 != null && pricingEvidence.sampleN >= MIN_BAND_SAMPLES
-                ? hint.floor <= pricingEvidence.p75
-                : hint.withinMarket,
+                ? shownHint.floor <= pricingEvidence.p75
+                : shownHint.withinMarket,
             marketEvidence: {
               source: pricingSource,
               sampleN: pricingEvidence.sampleN,
@@ -1107,10 +1202,11 @@ function buildCandidate(
               p75: pricingEvidence.p75,
               high: pricingEvidence.high,
             },
-            viability: pricingViability,
-            saleBasis: hint.saleBasis,
-            margin: hintMargin.margin,
-            marginRate: hintMargin.marginRate,
+            // 판매 흔적 없는 짝의 최소마진가 임시 기입은 시세 판단이 아니다 — 하한뿐
+            viability: hint ? pricingViability : "floor_only",
+            saleBasis: shownHint.saleBasis,
+            margin: shownMargin.margin,
+            marginRate: shownMargin.marginRate,
           }
         : null,
     saleDecision,
@@ -1302,6 +1398,8 @@ export async function resolveProductDetail(
         productId: i.productId ?? null,
         rating: i.rating ?? null,
         reviewCount: i.reviewCount ?? null,
+        mallName: i.mallName ?? null,
+        shippingFee: i.shippingFee ?? null,
       }));
     // 확정 짝과 시세 밴드를 함께 받는다 — 어중간한 후보를 "그 상품"이라 부르지 않는다.
     const split = classifyMarket(d.title, rows, price, keyword);
@@ -1353,6 +1451,8 @@ export async function resolveProductDetail(
         productId: i.productId ?? null,
         rating: i.rating ?? null,
         reviewCount: i.reviewCount ?? null,
+        mallName: i.mallName ?? null,
+        shippingFee: i.shippingFee ?? null,
       }));
     const fromKeyword = priceBand(d.title, keywordRows, price, keyword, pair?.row);
     /**
@@ -1384,9 +1484,12 @@ export async function resolveProductDetail(
           title: pair.row.name,
           price: pair.row.price,
           similarity: pair.similarity,
-          link: pair.row.link,
+          link: marketLink(pair.row.link, pair.row.name)?.url ?? null,
           rating: pair.row.rating ?? null,
           reviewCount: pair.row.reviewCount ?? null,
+          mall: pair.row.mallName ?? null,
+          shippingFee: pair.row.shippingFee ?? null,
+          linkKind: marketLink(pair.row.link, pair.row.name)?.linkKind ?? null,
         }],
         low: pair.row.price,
         median: pair.row.price,

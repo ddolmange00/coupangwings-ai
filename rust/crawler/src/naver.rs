@@ -12,6 +12,8 @@ use crate::pycompat::{py_int, py_int_value, py_strip, py_type_name, truthy};
 
 pub const SEARCH_API: &str = "https://search.shopping.naver.com/api/search/all";
 pub const INTEGRATED_SEARCH: &str = "https://search.naver.com/search.naver";
+/// 링크가 없을 때의 "네이버에서 이 상품명으로 찾기" 주소(lib/marketLinks.ts naverSearchUrl 과 같은 자리).
+pub const SHOPPING_SEARCH: &str = "https://search.shopping.naver.com/search/all";
 const SHOPPING_REFERER: &str = "https://search.shopping.naver.com/";
 
 /// 한 페이지의 products 처리 결과.
@@ -38,6 +40,42 @@ fn str_field(product: &serde_json::Map<String, Value>, key: &str) -> Result<Stri
 
 fn raw_field(product: &serde_json::Map<String, Value>, key: &str, default: Value) -> Value {
     product.get(key).cloned().unwrap_or(default)
+}
+
+/// 네이버 광고 클릭(ader·m.ader·adcr.naver.com)·중계(cr3.shopping.naver.com/v2/bridge)·이동(search.shopping.naver.com/gate…) 주소인가.
+/// 광고 클릭은 1회용이고 중계·이동 주소는 다시 열면 HTTP 400 이라(실측 2026-09-26) 저장·표시하지 않는다 — lib/marketLinks.ts 와 같은 규칙.
+pub fn is_relay_link(url: &str) -> bool {
+    let url = url.trim();
+    let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else {
+        return false;
+    };
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = rest[..host_end].to_ascii_lowercase();
+    let path = rest[host_end..].to_ascii_lowercase();
+    matches!(host.as_str(), "ader.naver.com" | "m.ader.naver.com" | "adcr.naver.com")
+        || host
+            .strip_suffix(".shopping.naver.com")
+            .and_then(|sub| sub.strip_prefix("cr"))
+            .is_some_and(|digits| digits.chars().all(|c| c.is_ascii_digit()))
+        || (host == "search.shopping.naver.com" && path.starts_with("/gate"))
+}
+
+/// 링크가 상품명 검색 주소(market_link 가 광고·중계 대신 넣은 값)인가 — 상품 한 건을 가리키지 않아 행을 가르는 열쇠가 못 된다.
+pub fn is_search_link(url: &str) -> bool {
+    url.trim().starts_with(&format!("{SHOPPING_SEARCH}?"))
+}
+
+/// 저장할 상품 링크 — 앞 후보부터 열 수 있는 절대 주소(광고·중계 아님)를 고르고, 없으면 상품명 검색 주소.
+/// 🔴 네이버 상품번호 고정 주소(catalog/{nvMid})는 만들지 않는다 — 봇 차단(418)으로 열리는지 검증할 수 없었다.
+pub fn market_link(candidates: &[&str], title: &str) -> String {
+    for candidate in candidates {
+        let candidate = candidate.trim();
+        if (candidate.starts_with("https://") || candidate.starts_with("http://")) && !is_relay_link(candidate) {
+            return candidate.to_string();
+        }
+    }
+    let title = title.trim();
+    if title.is_empty() { String::new() } else { build_url(SHOPPING_SEARCH, &[("query", title)]) }
 }
 
 /// 쇼핑 검색 JSON 응답에서 행을 `out` 에 붙인다. Python 처럼 도중 오류가 나면 그때까지 붙인
@@ -91,7 +129,9 @@ pub fn append_api_products(payload: &Value, out: &mut Vec<RawRow>) -> Result<Pro
         row.insert("평점".into(), raw_field(product, "score", json!(0)));
         row.insert("리뷰수".into(), raw_field(product, "reviewCount", json!(0)));
         row.insert("배송비".into(), raw_field(product, "deliveryFee", json!(0)));
-        row.insert("링크".into(), raw_field(product, "pcUrl", json!("")));
+        // 판매몰 상품 주소(mallProductUrl) 우선 · pcUrl 이 광고·중계 주소면 버리고 상품명 검색 주소로 둔다
+        let text_of = |key: &str| product.get(key).and_then(Value::as_str).unwrap_or_default();
+        row.insert("링크".into(), json!(market_link(&[text_of("mallProductUrl"), text_of("pcUrl")], py_strip(&title))));
         row.insert("이미지".into(), raw_field(product, "imageUrl", json!("")));
         out.push(row);
     }
@@ -312,7 +352,9 @@ pub fn parse_integrated(html: &str) -> Result<Vec<RawRow>, String> {
         let link_el = parent_link.or_else(|| {
             card.select(&A_HREF).find(|anchor| soup_text(*anchor, " ").contains(title.as_str()))
         });
-        let link = link_el.and_then(|anchor| anchor.value().attr("href")).unwrap_or_default().to_string();
+        let href = link_el.and_then(|anchor| anchor.value().attr("href")).unwrap_or_default();
+        // 가격 카드의 링크는 대부분 광고 클릭·중계 주소다 — 그러면 상품명 검색 주소로 둔다(판매몰 주소는 그대로)
+        let link = market_link(&[href], &title);
         let image = [image_el.value().attr("src"), image_el.value().attr("data-src")]
             .into_iter()
             .flatten()

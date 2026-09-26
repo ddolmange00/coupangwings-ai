@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use kaibra_crawler::extended::{self, Frame, NaverSample, PageRequest};
 use kaibra_crawler::http::{self, HttpError, Session};
 use kaibra_crawler::naver::{self, ProductsOutcome};
-use kaibra_crawler::normalize::{RawRow, analytics_rows, item_id};
+use kaibra_crawler::normalize::{RawRow, analytics_rows, item_id, normalize};
 use kaibra_crawler::pycompat;
 use kaibra_crawler::{ali1688, useragent};
 use serde_json::{Value, json};
@@ -52,7 +52,59 @@ fn naver_api_empty_and_malformed_payloads() {
 }
 
 #[test]
+fn naver_links_drop_ad_and_relay_urls() {
+    // 광고 클릭(ader)·중계(cr3) 주소는 저장하지 않는다 — 판매몰 주소가 있으면 그것, 없으면 상품명 검색 주소(lib/marketLinks.ts 와 같은 규칙).
+    assert!(naver::is_relay_link("https://ader.naver.com/v1/abc?c=naver.search.pc.npla"));
+    assert!(naver::is_relay_link("https://cr3.shopping.naver.com/v2/bridge/searchGate?nv_mid=1"));
+    assert!(naver::is_relay_link("https://cr.shopping.naver.com/bridge"));
+    assert!(naver::is_relay_link("https://adcr.naver.com/adcr?x=1"));
+    assert!(naver::is_relay_link("https://m.ader.naver.com/v1/abc"));
+    assert!(naver::is_relay_link("https://search.shopping.naver.com/gate.nhn?id=1"));
+    assert!(naver::is_relay_link("https://search.shopping.naver.com/gate?id=1"));
+    assert!(!naver::is_relay_link("https://search.shopping.naver.com/catalog/1234"));
+    assert!(!naver::is_relay_link("https://smartstore.naver.com/main/products/1"));
+    assert!(!naver::is_relay_link("https://search.shopping.naver.com/search/all?query=x"));
+    let payload = json!({"shoppingResult": {"products": [
+        {"productTitle": "몰 주소 상품", "price": 1000, "pcUrl": "https://ader.naver.com/v1/x", "mallProductUrl": "https://smartstore.naver.com/main/products/9"},
+        {"productTitle": "<b>광고</b> 주소뿐", "price": 2000, "pcUrl": "https://cr3.shopping.naver.com/v2/bridge/searchGate?nv_mid=2"},
+        {"productTitle": "링크 없음", "price": 3000}
+    ]}});
+    let mut rows = Vec::new();
+    assert_eq!(naver::append_api_products(&payload, &mut rows), Ok(ProductsOutcome::Appended(3)));
+    assert_eq!(rows[0]["링크"], json!("https://smartstore.naver.com/main/products/9"));
+    assert_eq!(rows[1]["링크"], json!("https://search.shopping.naver.com/search/all?query=%EA%B4%91%EA%B3%A0+%EC%A3%BC%EC%86%8C%EB%BF%90"));
+    assert_eq!(rows[2]["링크"], json!("https://search.shopping.naver.com/search/all?query=%EB%A7%81%ED%81%AC+%EC%97%86%EC%9D%8C"));
+}
+
+#[test]
+fn naver_search_link_rows_are_not_merged_by_url() {
+    // 광고 주소 대신 넣은 상품명 검색 주소는 제목이 같으면 같다 — 가격·판매몰이 다른 행을 url 로 합치면 판매처가 사라진다.
+    let link = naver::market_link(&["https://ader.naver.com/v1/x"], "스텐 수저통");
+    assert!(naver::is_search_link(&link));
+    let row = |price: i64, mall: &str, url: &str| -> RawRow {
+        json!({"플랫폼": "네이버", "상품명": "스텐 수저통", "가격": price, "쇼핑몰": mall, "링크": url}).as_object().unwrap().clone()
+    };
+    let items = normalize(
+        "naver",
+        &[
+            row(9_900, "A몰", &link),
+            row(12_000, "B몰", &link),
+            row(9_900, "C몰", &link),
+            row(9_900, "A몰", &link),
+            row(8_000, "D몰", "https://smartstore.naver.com/main/products/1"),
+            row(8_500, "E몰", "https://smartstore.naver.com/main/products/1"),
+        ],
+    );
+    let kept: Vec<(f64, &str)> = items.iter().map(|i| (i.price_min, i.seller.as_str())).collect();
+    assert_eq!(kept, vec![(9_900.0, "A몰"), (12_000.0, "B몰"), (9_900.0, "C몰"), (8_000.0, "D몰")], "검색 주소 행은 (제목·가격·판매몰)로, 상품 주소는 주소로 가른다");
+    let ids: std::collections::HashSet<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids.len(), items.len(), "남긴 행의 id 도 서로 다르다");
+}
+
+#[test]
 fn naver_integrated_fallback_matches_python() {
+    // 기대값은 Python 수집기 결과에서 광고·중계 링크(8건)만 상품명 검색 주소로 바꿨다(2026-09-26 — 링크 규칙이 Python 과 갈라진 자리).
+    // 그 8건의 id 는 판매몰을 붙인 식(normalize.rs identity_url — 검색 주소는 행을 가르지 못한다)으로 다시 냈다.
     let rows = naver::parse_integrated(&fixture("naver_integrated.html")).expect("parse");
     let oracle = expected("naver_integrated.json");
     assert_eq!(rows.len(), 12);

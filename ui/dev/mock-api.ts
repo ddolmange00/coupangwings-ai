@@ -2,6 +2,7 @@ import type { Connect, Plugin } from "vite";
 import type { MeRes, RecentRes, SessionRes } from "../src/lib/api/contract/session.ts";
 import type { JobState, StatusRes } from "../src/lib/api/contract/status.ts";
 import type { Fail } from "../src/lib/api/contract/common.ts";
+import type { GoogleShoppingRes } from "../src/lib/api/contract/google.ts";
 import { handleSourcing } from "./mock-sourcing.ts";
 import { handleDrafts, mockImage } from "./mock-drafts.ts";
 import { handleProducts } from "./mock-products.ts";
@@ -207,6 +208,25 @@ const handle: Connect.NextHandleFunction = async (req, res, next) => {
   if (url.pathname.startsWith("/api/v2/orders") || url.pathname.startsWith("/api/v2/cs/")) {
     const hit = handleOrders(method, url, method === "GET" ? "" : await readBody(req));
     if (hit) return send(res, hit.status, hit.body);
+  }
+  if (method === "POST" && url.pathname === "/api/v2/market/google") {
+    // 구글 쇼핑 흉내 — 실측(2026-09-26 컵홀더) 모양: 같은 상품 후보 1 · 비슷한 상품 2 · 관련 없는 결과(검색어 "360" 의 카메라) 버림 · 배송비 없음
+    const b = JSON.parse((await readBody(req)) || "{}") as { query?: string; title?: string };
+    if (!b.query?.trim() || !b.title?.trim()) return send(res, 400, { ok: false, reason: "query·title 이 필요합니다" } satisfies Fail);
+    const body: GoogleShoppingRes = {
+      ok: true,
+      asOf: new Date().toISOString(),
+      items: [
+        { title: `${b.title.slice(0, 30)} PP`, price: 4800, mall: "gsshop", reviewCount: null, url: "https://www.google.com/search?ibp=oshop&q=mock-a", similarity: 0.59, kind: "same" },
+        { title: "360도 유모차 컵홀더 음료홀더, 1", price: 2790, mall: "coupang.com", reviewCount: null, url: "https://www.google.com/search?ibp=oshop&q=mock-b", similarity: 0.4, kind: "related" },
+        { title: "유모차 / 카시트 / 자전거 2in1 360도 회전 컵홀더", price: 3870, mall: "coupang.com", reviewCount: 12, url: null, similarity: 0.37, kind: "related" },
+      ],
+      unrelated: 36,
+      dropped: 1,
+      remaining: 2301,
+      shippingKnown: false,
+    };
+    return send(res, 200, body);
   }
   if (url.pathname.startsWith("/api/v2/results/")) {
     const hit = handleResults(method, url);

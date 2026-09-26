@@ -71,6 +71,7 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
       rating REAL,
       category_path TEXT,
       category_cid TEXT,
+      shipping_fee INTEGER,
       PRIMARY KEY (snapshot_date, keyword, source, name)
     );
 
@@ -326,6 +327,8 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
   addColumn(db, "market_item", "rating", "REAL");
   addColumn(db, "market_item", "category_path", "TEXT");
   addColumn(db, "market_item", "category_cid", "TEXT");
+  // 배송비(원). 0 = 무료배송 · NULL = 공급자가 안 줬다(모름) — 0 과 구별한다(2026-09-26 가산, 옛 행은 NULL).
+  addColumn(db, "market_item", "shipping_fee", "INTEGER");
   addColumn(db, "market_price", "product_total", "INTEGER");
   // 상품 목록에서 내부 분석 화면으로 이동한 뒤에도 선택한 판매가·판매처·원문을 복원한다.
   // 예전 DB는 제목만 보관하므로 JSON 스냅샷 열을 가산하고, 이후 수집분부터 채운다.
@@ -344,6 +347,13 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
   addColumn(db, "product_match", "predicted_price", "INTEGER");
   addColumn(db, "product_match", "predicted_n", "INTEGER");
   addColumn(db, "product_match", "predicted_samples", "TEXT");
+  // 시장 근거 보존(2026-09-26) — 대조한 시장 상품의 링크(광고·중계 주소 아님, lib/marketLinks.ts)·판매처·배송비·리뷰 수와
+  // 판매가 예측 표본 중 판매 흔적(리뷰 1건 이상)이 있는 수. 옛 행은 NULL = 모름(리뷰 수를 모르면 판매 흔적 미확인 — 동일상품가를 판매가 근거로 쓰지 않는다).
+  addColumn(db, "product_match", "market_link", "TEXT");
+  addColumn(db, "product_match", "market_mall", "TEXT");
+  addColumn(db, "product_match", "market_shipping_fee", "INTEGER");
+  addColumn(db, "product_match", "market_review_count", "INTEGER");
+  addColumn(db, "product_match", "predicted_sold_n", "INTEGER");
   db.exec("CREATE INDEX IF NOT EXISTS idx_watch_status ON watchlist(status, base_qc DESC)");
 
   // 🔴 구 DB 의 product_match 는 CREATE TABLE IF NOT EXISTS 를 그냥 지나쳐

@@ -45,6 +45,11 @@ export interface Settings {
    */
   autoCriteria?: unknown;
   searchCriteria?: unknown;
+  /**
+   * 사입 출고 택배비(원) — 사입 상품을 내가 고객에게 보낼 때 드는 택배비. 사입·위탁 비교와 묶음 원가(lib/supplyCompare.ts bundleTable)에 쓴다.
+   * 부재·무효값은 기본 3,000원. 0 ~ 100,000 정수.
+   */
+  outboundShippingFee: number;
 }
 
 /** 목표를 아직 정하지 않았을 때의 출발점. 화면은 "설정 전"임을 함께 표시한다. */
@@ -89,6 +94,15 @@ export const DEFAULT_LLM_CLASSIFY_LIMIT = 300;
 /** 광고 전환율 가정 기본값 — 네이버 쇼핑광고 업종 평균 목표 2~5% 의 하한 [통설]. */
 export const DEFAULT_AD_CVR = 0.02;
 
+/** 사입 출고 택배비 기본값 — 대표님 지정(2026-09-26). 설정 화면에서 바꾼다 */
+export const DEFAULT_OUTBOUND_SHIPPING_FEE = 3_000;
+export const OUTBOUND_SHIPPING_FEE_MAX = 100_000;
+
+/** 0 ~ 100,000 정수만 값으로 본다. 0 은 "택배비 없음"이라는 사람의 선택이라 기본값으로 바꾸지 않는다 */
+function isOutboundShippingFee(v: unknown): v is number {
+  return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= OUTBOUND_SHIPPING_FEE_MAX;
+}
+
 function normalizedClassifyLimit(j: Partial<Settings>): number {
   const value = Number(j.llmClassifyLimit);
   if (!Number.isFinite(value) || value <= 0) return DEFAULT_LLM_CLASSIFY_LIMIT;
@@ -119,6 +133,7 @@ export function readSettings(): Settings {
       //    기본값으로 돌아갔다. 필드를 늘릴 때 **쓰기와 읽기를 같이** 고쳐야 한다.
       autoCriteria: j.autoCriteria,
       searchCriteria: j.searchCriteria,
+      outboundShippingFee: isOutboundShippingFee(j.outboundShippingFee) ? j.outboundShippingFee : DEFAULT_OUTBOUND_SHIPPING_FEE,
     };
   } catch {
     // 파일이 없거나 깨졌다 — 기본값으로 가되 updatedAt=null 로 "미설정"임을 알린다
@@ -130,6 +145,7 @@ export function readSettings(): Settings {
       sourcingFocus: [...CURATED_MARKET_LABELS],
       llmClassifyLimit: DEFAULT_LLM_CLASSIFY_LIMIT,
       adCvr: DEFAULT_AD_CVR,
+      outboundShippingFee: DEFAULT_OUTBOUND_SHIPPING_FEE,
     };
   }
 }
@@ -201,6 +217,19 @@ export function writeAdCvr(cvr: number): Settings {
   }
   const current = readSettings();
   const next: Settings = { ...current, adCvr: cvr };
+  const file = FILE();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, "utf-8");
+  return next;
+}
+
+/** 사입 출고 택배비 저장 — 0 ~ 100,000 정수(범위 밖은 던진다. 화면 문구 검증은 app/api/v2/_lib/settings.ts parseOutboundShippingFee) */
+export function writeOutboundShippingFee(fee: number): Settings {
+  if (!isOutboundShippingFee(fee)) {
+    throw new Error(`출고 택배비는 0 ~ ${OUTBOUND_SHIPPING_FEE_MAX.toLocaleString("ko-KR")}원 정수여야 합니다`);
+  }
+  const current = readSettings();
+  const next: Settings = { ...current, outboundShippingFee: fee };
   const file = FILE();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, "utf-8");

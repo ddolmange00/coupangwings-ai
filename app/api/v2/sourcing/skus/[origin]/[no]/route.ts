@@ -8,7 +8,7 @@ import { minMarginRateFor } from "@/lib/sourcingPolicy";
 import { fail, message } from "../../../../_lib/http";
 import { legalJudgement } from "../../../../_lib/keywordDetail";
 import { registerHrefOf, skuFromPath, skuVerdictOf } from "../../../../_lib/skuDetail";
-import { parseSamples } from "../../../../_lib/skuList";
+import { pickSkuMatches, skuMarketEvidence, skuSaleInputs } from "../../../../_lib/marketEvidence";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -59,7 +59,8 @@ export async function GET(req: NextRequest) {
     const it = (await res.json()) as LegacyItem;
     if (!it.ok) return fail(it.reason ?? "도매꾹 조회 실패", 502);
     const stored = productByNo(no);
-    const matches = (stored.ok ? stored.data : [])
+    const rows = stored.ok ? stored.data : [];
+    const matches = rows
       .filter((m) => (m.market === "dome" ? "dome" : "supply") === origin)
       .map((m) => ({
         source: m.market_source ?? null,
@@ -70,13 +71,12 @@ export async function GET(req: NextRequest) {
         note: m.verdict_note ?? null,
         date: m.matched_date ?? "",
         keyword: (m as { keyword?: string }).keyword ?? "",
-        predictedPrice: m.predicted_price ?? null,
-        predictedN: m.predicted_n ?? null,
-        predictedSamples: m.predicted_samples ?? null,
       }));
-    const same = matches.find((m) => m.verdict === "matched" && m.price !== null && m.price > 0) ?? null;
-    // 판매가 예측 — 가장 최근 대조의 같은 종류 상품군 중앙값(배치 classifyMarket 밴드). 동일상품이 있으면 쓰지 않는다
-    const predictedRow = matches.find((m) => m.predictedPrice !== null && m.predictedPrice > 0) ?? null;
+    // 동일상품 = 같은 상품으로 확인된 가장 최근 대조 · 판매가 예측 = 가장 최근 대조의 같은 종류 상품군 중앙값(배치 classifyMarket 밴드).
+    // 매입 방식 비교(#18c)와 같은 고르기·같은 판정 입력(app/api/v2/_lib/marketEvidence.ts)
+    const picked = pickSkuMatches(rows, origin);
+    // 발견 키워드 — productByNo 가 keyword 열도 읽는다(KeywordProduct 타입에는 없는 열)
+    const sameKeyword = (picked.same as { keyword?: string } | null)?.keyword || null;
     const minRate = minMarginRateFor(origin);
     // 🔴 원가·판매가·판정은 목록(#17)·초안·등록 준비와 같은 함수(lib/margin.ts purchaseCost → judgeSale)
     const decision = judgeSale({
@@ -85,14 +85,7 @@ export async function GET(req: NextRequest) {
       shippingFee: it.shippingFee,
       shippingBearer: it.shippingBearer,
       minMarginRate: minRate,
-      same: same ? { price: same.price ?? 0, label: `${same.source ?? "시장"} ${same.title ?? ""}${same.similarity !== null ? ` · 유사도 ${same.similarity.toFixed(2)}` : ""}`.trim() } : null,
-      predicted: predictedRow
-        ? (() => {
-            const samples = parseSamples(predictedRow.predictedSamples);
-            const n = predictedRow.predictedN ?? samples.length;
-            return { price: predictedRow.predictedPrice ?? 0, sampleN: n, samples, label: `같은 종류 상품 ${n}건 중앙값(${predictedRow.date} 대조)` };
-          })()
-        : null,
+      ...skuSaleInputs(picked),
       // 공급사 최소 재판매가 — 판매가가 그보다 낮으면 비추천(초안·등록 준비와 같은 규칙). 0 = 미설정
       resaleMinimum: it.resaleMinimum > 0 ? it.resaleMinimum : null,
     });
@@ -107,12 +100,13 @@ export async function GET(req: NextRequest) {
         ? `법무 규칙표를 읽지 못함 — ${legal.reason} · 판정 전이라 초안 만들기·등록이 막힙니다`
         : null;
     const blockReason = legalStop ?? (!it.imageReusable ? "공급사가 상세이미지 외부 사용을 허용하지 않았습니다" : it.inventory <= 0 ? `도매 재고 ${it.inventory} — 품절` : null);
+    const saleLabel = decision.basis === "unknown" && !matches.length ? `${decision.basisLabel} · 아직 시장가 대조 전` : decision.basisLabel;
     const sku: SkuDetail = {
       origin,
       no,
       title: it.name,
       image: it.thumbOriginal || null,
-      keyword: keyword ?? same?.keyword ?? null,
+      keyword: keyword ?? sameKeyword,
       buyVia: origin === "dome" ? "사입" : "위탁",
       sourceUrl: supplyPageUrl(no, origin),
       cost: it.cost,
@@ -135,7 +129,7 @@ export async function GET(req: NextRequest) {
       sale: {
         basis: decision.basis === "same" ? "same" : decision.basis === "predicted" ? "band" : "none",
         price: decision.price,
-        label: decision.basis === "unknown" && !matches.length ? `${decision.basisLabel} · 아직 시장가 대조 전` : decision.basisLabel,
+        label: saleLabel,
       },
       marginUnit: mk ? mk.margin : null,
       marginRate: mk ? mk.marginRate : null,
@@ -146,13 +140,14 @@ export async function GET(req: NextRequest) {
       verdictReason: verdict.reason,
       judge,
       matches,
+      marketEvidence: skuMarketEvidence({ no, picked, decision, basisLabel: saleLabel }),
       legal,
       difficulty: it.difficulty ? { level: it.difficulty.label, reasons: it.difficulty.factors.map((f) => f.reason) } : null,
       certReason: it.certReason,
       // 등록 준비 = S8 초안 만들기(/review/new, 앱 안 경로). 🔴 비추천·보류·재고·이미지 사용권으로는 막지 않는다(대표님 2026-09-24) — 경고로만.
       //    법무 차단·규칙표 못 읽음만 주소를 비운다. 화면은 우회할 수 있다 — 초안 만들기(POST /api/v2/drafts/from-sku → lib/sourcingRun.ts draftOne)가
       //    같은 판정으로 다시 막고, 쿠팡 등록(app/api/products/create)이 법무·재판매가·재고·이미지 사용권을 마지막으로 막는다.
-      registerHref: legalStop ? null : registerHrefOf(origin, no, keyword ?? same?.keyword ?? null, judge),
+      registerHref: legalStop ? null : registerHrefOf(origin, no, keyword ?? sameKeyword, judge),
       registerDisabledReason: legalStop,
       blockReason,
     };

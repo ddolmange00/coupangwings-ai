@@ -1,5 +1,6 @@
 import { env } from "./env.ts";
 import { llmChat } from "./llm.ts";
+import { keepOverseasProducts } from "./supplyOptions.ts";
 
 /**
  * Exa 검색 — 해외 소싱(알리·테무·1688) **참고** 채널.
@@ -295,10 +296,14 @@ export async function searchGlobal(
   if (!enTrack.ok) trackNotes.push(`해외몰 트랙 실패 — ${enTrack.reason}`);
   if (zhTrack && !zhTrack.ok) trackNotes.push(`중국 도매 트랙 실패 — ${zhTrack.reason}`);
 
-  const items = [
+  // 🔴 상품 상세 주소만 남긴다 — 카테고리·검색 페이지의 가격은 그 상품을 그 값에 산다는 근거가 아니다(lib/supplyOptions.ts isOverseasProductUrl).
+  //    버린 수는 사유로 남긴다(trackNotes → 화면의 검색어 설명).
+  const products = keepOverseasProducts([
     ...(enTrack.ok ? enTrack.items : []),
     ...(zhTrack?.ok ? zhTrack.items : []),
-  ];
+  ]);
+  if (products.note) trackNotes.push(products.note);
+  const items = products.kept;
   if (!items.length) {
     return { ok: false, reason: trackNotes.join(" · ") || "해외 후보를 찾지 못했습니다" };
   }

@@ -77,9 +77,14 @@ export function minAbsProfitKrw(): number {
   return Number.isFinite(v) && v >= 0 ? v : PRODUCT_MARGIN_POLICY.minimumUnitProfitKrw;
 }
 
-/** 초안 가격(mid)에서의 개당 이익 — 판정기가 낸 값을 우선하고, 없으면 같은 산식(lib/margin.ts)으로 낸다. */
+/**
+ * 개당 이익 — **판정(judgeSale)이 고른 판매가**로 낸 마진(saleDecision.margin)을 쓰고, 없으면 초안 가격(mid)으로 같은 산식(lib/margin.ts)을 쓴다.
+ * 🔴 detail.margin 은 쓰지 않는다 — 짝의 가격(판매 흔적 없는 등록가일 수 있다)으로 낸 값이다. 실측 모양(도매매 24218943):
+ *    리뷰 0 등록가 10,200원 짝 · 판정 판매가 = 판매 흔적 있는 같은 종류 중앙값 → 등록가 마진으로 이익 하한을 넘기면 없는 이익이다.
+ */
 export function unitProfit(detail: ProductDetail, draft: ProductDraft): number {
-  if (detail.margin && Number.isFinite(detail.margin.amount)) return detail.margin.amount;
+  const decided = detail.saleDecision.margin;
+  if (decided && Number.isFinite(decided.margin)) return decided.margin;
   // supplyCost 는 셀러 부담 배송비를 이미 더한 값이다(lib/productDraft.ts draftFrom) — 여기서 다시 더하지 않는다.
   return calcMargin({ sellPrice: draft.price.mid, costPrice: draft.supplyCost, shippingFee: 0, shippingBearer: "C" }).margin;
 }
@@ -441,7 +446,9 @@ export async function runSourcing(
     // 🔴 초안의 시각도 실행의 시계(deps.now)를 따른다 — 검수·시도 기록·승인 대기함 출력이 같은 "오늘"을 봐야 한다.
     const draft = draftFrom(detail.data, keyword, deps.now ?? (() => new Date()));
     if (!draft) {
+      // 판매가 미상(짝 유무 무관)은 최소마진가 임시 초안이 나오므로 여기 오지 않는다 — 남는 것은 매입처·원가가 없는 경우뿐이다
       step.note = "초안 불가 — 살 곳이나 팔 값이 없습니다";
+      failures.push(`${row.title.slice(0, 20)} — ${step.note}`);
       continue;
     }
 

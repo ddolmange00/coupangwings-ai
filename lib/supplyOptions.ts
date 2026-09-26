@@ -269,6 +269,74 @@ export function toSupplySource(site: string | null, url: string): SupplySource |
   return null;
 }
 
+/**
+ * 해외 주소가 **상품 한 건의 상세 페이지**인가. 허용 패턴만 통과한다 — 카테고리·검색·키워드 모음 페이지는 매입처가 아니다.
+ *
+ * 🔴 실측(2026-09-26, 초안 alternatives 289건): 상품 상세는 49건뿐이고 232건이 카테고리·검색 페이지였다
+ *    (alibaba /wholesale · /countrysearch · /discover · electronics.alibaba.com/product/{키워드} · wiki.1688 ·
+ *    s.1688.com/kq · taobao /list/product · aliexpress /w/wholesale-…). 그런 주소의 "가격"은 목록 한 칸의 값이라
+ *    그 상품을 그 값에 산다는 근거가 아니다.
+ * 허용(상품 번호가 주소에 박힌 것만):
+ *   aliexpress /item/{번호}.html · alibaba /product-detail/{이름}_{번호}.html · alibaba /product-introduction/{이름}_{번호}.html
+ *   temu …-g-{번호}.html · 1688 detail.1688.com/offer/{번호}.html · taobao item.taobao.com/item.htm?id={번호} · pcdetail.taobao.com/{식별자}.html
+ * 🔴 alibaba /product-introduction/ 은 상세로 본다 — 근거: 주소 끝이 /product-detail/ 과 같은 모양의 상품 번호(_1600…)라
+ *    한 상품을 가리킨다(실측 초안 46건 전부 `{이름}_{번호}.html`). 번호 없는 electronics.alibaba.com/product/{키워드} 는
+ *    키워드 모음 페이지라 뺀다. 페이지를 직접 열어 확인하지는 않았다(외부 호출 없이 주소 모양으로만 판정).
+ */
+export function isOverseasProductUrl(raw: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    // 절대 주소가 아니면 열 수 있는 상품 페이지가 아니다
+    return false;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return false;
+  const host = url.hostname.toLowerCase();
+  const path = url.pathname;
+  const on = (domain: string) => host === domain || host.endsWith(`.${domain}`);
+  if (on("aliexpress.com")) return /^\/item\/\d+\.html$/.test(path);
+  if (on("alibaba.com")) return /^\/(?:product-detail|product-introduction)\/[^/]*_\d+\.html$/.test(path);
+  if (on("temu.com")) return /-g-\d+\.html$/.test(path);
+  if (on("1688.com")) return host === "detail.1688.com" && /^\/offer\/\d+\.html$/.test(path);
+  if (on("taobao.com")) {
+    if (host === "item.taobao.com") return path === "/item.htm" && /^\d+$/.test(url.searchParams.get("id") ?? "");
+    return host === "pcdetail.taobao.com" && /^\/[^/]+\.html$/.test(path);
+  }
+  return false;
+}
+
+/**
+ * 해외 검색 결과에서 상품 상세 주소만 남긴다. 버린 수를 매입처별로 세어 사유 문장으로 돌려준다(조용히 줄이지 않는다).
+ * 사유는 버린 것이 없으면 null.
+ */
+export function keepOverseasProducts<T extends { url: string | null; site: string | null }>(
+  items: readonly T[],
+): { kept: T[]; dropped: number; note: string | null } {
+  const kept: T[] = [];
+  const bySource = new Map<string, number>();
+  for (const item of items) {
+    if (item.url && isOverseasProductUrl(item.url)) {
+      kept.push(item);
+      continue;
+    }
+    const label = item.url ? (toSupplySource(item.site, item.url) ?? "기타") : "주소 없음";
+    bySource.set(label, (bySource.get(label) ?? 0) + 1);
+  }
+  const dropped = items.length - kept.length;
+  const note = dropped
+    ? `상품 상세가 아닌 주소(카테고리·검색 페이지) ${dropped}건 제외 — ${[...bySource].map(([k, n]) => `${k} ${n}`).join(" · ")}`
+    : null;
+  return { kept, dropped, note };
+}
+
+/** 최소 주문 수량 표기("1000件"·"2 pieces"·"MOQ: 1,000")에서 첫 수를 읽는다. 수가 없거나 0 이하면 null(모름) */
+export function parseMoq(text: string | null): number | null {
+  const token = /\d[\d,]*/.exec(text ?? "")?.[0];
+  const n = token ? Number(token.replace(/,/g, "")) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 /** 해외 후보를 비교 가능한 모양으로. 관세 반영 원가가 없으면 원가를 못 세운 것으로 둔다. */
 export function overseasOption(input: {
   title: string;

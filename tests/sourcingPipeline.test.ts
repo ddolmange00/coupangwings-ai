@@ -245,6 +245,77 @@ test("🔴 상품 대조의 원가 — 상세로 확정한 것만 detail, 상세
   }
 });
 
+test("🔴 배치 대조 — 판매 흔적 없는 동일상품(리뷰 0)은 판매가 근거가 아니고 판매 흔적 있는 같은 종류 예측으로 판정한다(도매매 24218943 모양)", async () => {
+  // 실측(2026-09-26): 동일상품 10,200원 리뷰 0 · 판매 흔적 있는 같은 종류 6건 1,580~4,180원(중앙 2,250)
+  const db = database();
+  seedKeyword(db, "good");
+  refreshWatchlist(db, DATE);
+  const soldPrices = [1_580, 1_900, 2_100, 2_400, 3_300, 4_180];
+  const deps: SourcingPipelineDeps = {
+    ...fakeDeps(),
+    shopItems: async (query) => ({
+      ok: true,
+      data: {
+        total: 7,
+        platformTotal: null,
+        source: "brightdata_naver",
+        attempts: [],
+        items: [
+          // 광고 클릭 주소가 온 동일상품 — 저장 링크는 상품명 검색 주소가 된다
+          { title: query, link: "https://ader.naver.com/v1/abc?c=naver.search.pc.npla", image: "", lowestPrice: 10_200, mallName: "등록만몰", productId: "n0", reviewCount: 0, rating: null, shippingFee: 3_000 },
+          ...soldPrices.map((price, i) => ({
+            title: `스텐 수저통 걸이형 ${i + 1}호`,
+            link: `https://smartstore.naver.com/main/products/${i + 10}`,
+            image: "",
+            lowestPrice: price,
+            mallName: `몰${i}`,
+            productId: `n${i + 1}`,
+            reviewCount: 10 + i,
+            rating: 4.5,
+            shippingFee: i % 2 ? 0 : 3_000,
+          })),
+        ],
+      },
+    }),
+    supplyDetail: async () => ({
+      ok: true,
+      data: { priceSupply: 1_000, priceDome: 1_000, priceSupplyTiers: [], priceDomeTiers: [], domeMoq: 1, supplyUnit: 1, domeUnit: 1, shippingFee: 0, shippingBearer: "C" } as never,
+    }),
+  };
+  await collectSupplyStage(db, DATE, deps);
+  await collectMatchStage(db, DATE, deps);
+  const row = db.prepare(
+    `SELECT verdict, verdict_note, margin, market_price, market_link, market_mall, market_shipping_fee, market_review_count,
+            predicted_price, predicted_n, predicted_sold_n, predicted_samples
+       FROM product_match WHERE dome_no='good-1'`,
+  ).get() as {
+    verdict: string; verdict_note: string; margin: number | null; market_price: number; market_link: string; market_mall: string;
+    market_shipping_fee: number; market_review_count: number; predicted_price: number; predicted_n: number; predicted_sold_n: number; predicted_samples: string;
+  };
+  db.close();
+  assert.equal(row.verdict, "matched", "같은 상품이라는 대조 결과는 그대로 남는다");
+  assert.equal(row.market_price, 10_200);
+  assert.equal(row.margin, null, "판매 흔적 없는 동일상품가로 낸 마진은 싣지 않는다");
+  assert.ok(row.verdict_note.includes("판매가 예측 · 같은 종류 상품 6건 중앙값"), row.verdict_note);
+  assert.ok(row.verdict_note.includes("판매 흔적 없음(리뷰 0건) — 등록가일 뿐이라 판매가 근거가 아닙니다"), row.verdict_note);
+  assert.ok(row.verdict_note.includes("추천 — 예측가 2,250원 ≥ 최소마진가"), row.verdict_note);
+  assert.ok(row.verdict_note.includes("배송비를 아는 표본"), "배송비 합계는 근거 문구에 함께 적는다");
+  assert.equal(row.market_review_count, 0);
+  assert.equal(row.market_mall, "등록만몰");
+  assert.equal(row.market_shipping_fee, 3_000);
+  assert.ok(row.market_link.startsWith("https://search.shopping.naver.com/search/all?query="), row.market_link);
+  assert.equal(row.predicted_price, 2_250);
+  assert.equal(row.predicted_n, 6);
+  assert.equal(row.predicted_sold_n, 6);
+  const samples = JSON.parse(row.predicted_samples) as { url: string; linkKind: string; reviewCount: number; mall: string; shippingFee: number | null }[];
+  assert.equal(samples.length, 3);
+  for (const x of samples) {
+    assert.equal(x.linkKind, "product");
+    assert.ok(x.url.startsWith("https://smartstore.naver.com/"));
+    assert.ok(x.reviewCount > 0 && x.mall.startsWith("몰"));
+  }
+});
+
 test("이전 스냅샷에서만 통과한 미판정 후보는 다음 공급 수집에서 제외한다", async () => {
   const db = database();
   seedKeyword(db, "stale", { date: "2026-08-08" });
@@ -364,6 +435,12 @@ test("단건 상품 대조 결과를 저장하고 그대로 되읽는다", () =>
     predictedPrice: 14_000,
     predictedN: 5,
     predictedSamples: JSON.stringify([{ title: "비슷한 수저통", price: 14_000 }]),
+    // 2026-09-26 가산 — 시장 짝의 링크·판매처·배송비·리뷰 수, 예측 표본 중 판매 흔적 수
+    predictedSoldN: 4,
+    marketLink: "https://smartstore.naver.com/main/products/1",
+    marketMall: "좋은몰",
+    marketShippingFee: 3_000,
+    marketReviewCount: 12,
   };
   persistProductMatchRow(db, full);
 
@@ -388,7 +465,17 @@ test("단건 상품 대조 결과를 저장하고 그대로 되읽는다", () =>
     predicted_price: number;
     predicted_n: number;
     predicted_samples: string;
+    predicted_sold_n: number;
+    market_link: string;
+    market_mall: string;
+    market_shipping_fee: number;
+    market_review_count: number;
   };
+  assert.equal(saved.predicted_sold_n, 4);
+  assert.equal(saved.market_link, "https://smartstore.naver.com/main/products/1");
+  assert.equal(saved.market_mall, "좋은몰");
+  assert.equal(saved.market_shipping_fee, 3_000);
+  assert.equal(saved.market_review_count, 12);
   assert.equal(saved.matched_date, DATE);
   assert.equal(saved.keyword, "good");
   assert.equal(saved.dome_market, "supply");
@@ -447,6 +534,11 @@ test("🔴 같은 날 재대조 — 예측은 새 값이 없으면 보존, 목�
     predictedPrice: 14_000,
     predictedN: 5,
     predictedSamples: JSON.stringify([{ title: "비슷한 수저통", price: 14_000 }]),
+    predictedSoldN: 5,
+    marketLink: null,
+    marketMall: null,
+    marketShippingFee: null,
+    marketReviewCount: 12,
   };
   type Saved = { dome_price: number; cost_source: string; market_price: number | null; verdict_note: string; margin: number | null; margin_rate: number | null; breakeven: number | null; predicted_price: number | null; predicted_n: number | null; predicted_samples: string | null };
   const read = (no = "good-1") => ({ ...(db.prepare("SELECT * FROM product_match WHERE dome_no=?").get(no) as unknown as Saved) });

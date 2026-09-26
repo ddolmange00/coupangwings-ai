@@ -288,14 +288,14 @@ const SKU_KEYWORD = "스텐수저통";
   const match = db.prepare(
     `INSERT INTO product_match(matched_date, keyword, dome_no, dome_market, dome_name, dome_price, deli_fee, deli_who,
        market_source, market_name, market_price, similarity, verdict, verdict_note, breakeven, margin, margin_rate,
-       cost_source, predicted_price, predicted_n, predicted_samples)
-     VALUES(?, ?, ?, 'supply', ?, ?, 0, 'C', 'serpapi_naver', ?, ?, ?, ?, ?, NULL, ?, ?, 'detail', ?, ?, ?)`,
+       cost_source, predicted_price, predicted_n, predicted_samples, market_review_count)
+     VALUES(?, ?, ?, 'supply', ?, ?, 0, 'C', 'serpapi_naver', ?, ?, ?, ?, ?, NULL, ?, ?, 'detail', ?, ?, ?, ?)`,
   );
   const five = JSON.stringify([{ title: "수저통 걸이 A", price: 9_000 }, { title: "수저통 걸이 B", price: 9_900 }]);
-  match.run(DAY, SKU_KEYWORD, "1001", "스텐 수저통 원형", 5_000, "스텐 수저통 원형", 12_000, 0.92, "matched", "확정 짝", 3_000, 0.25, null, null, null);
-  match.run(DAY, SKU_KEYWORD, "1002", "스텐 수저통 사각", 9_000, "스텐 수저통 사각", 11_000, 0.9, "matched", "확정 짝", 500, 0.05, null, null, null);
-  match.run(DAY, SKU_KEYWORD, "1003", "수저통 걸이형", 4_000, null, null, 0.5, "ambiguous", "비슷한 5건", null, null, 9_900, 5, five);
-  match.run(DAY, SKU_KEYWORD, "1004", "사시미칼 꽂이 수저통", 4_500, null, null, 0, "no_match", "못 찾음", null, null, null, null, null);
+  match.run(DAY, SKU_KEYWORD, "1001", "스텐 수저통 원형", 5_000, "스텐 수저통 원형", 12_000, 0.92, "matched", "확정 짝", 3_000, 0.25, null, null, null, 40);
+  match.run(DAY, SKU_KEYWORD, "1002", "스텐 수저통 사각", 9_000, "스텐 수저통 사각", 11_000, 0.9, "matched", "확정 짝", 500, 0.05, null, null, null, 40);
+  match.run(DAY, SKU_KEYWORD, "1003", "수저통 걸이형", 4_000, null, null, 0.5, "ambiguous", "비슷한 5건", null, null, 9_900, 5, five, null);
+  match.run(DAY, SKU_KEYWORD, "1004", "사시미칼 꽂이 수저통", 4_500, null, null, 0, "no_match", "못 찾음", null, null, null, null, null, null);
   const item = db.prepare(
     `INSERT INTO market_item(snapshot_date, keyword, source, name, price, review_count) VALUES(?, ?, 'serpapi_naver', ?, ?, ?)`,
   );
@@ -441,6 +441,35 @@ test("#14 — 조회 전 키워드는 not-looked-up + 사유, 상세 확인 결�
   }
 });
 
+test("🔴 #14 — 판매 흔적 없는 짝(matched · 리뷰 0) + 예측 판정은 신규등록 경로(unknown 아님) · 배치 문구의 근거 문장을 두 번 싣지 않는다", async () => {
+  const KW = "회전컵홀더판매흔적";
+  const samples = JSON.stringify([{ title: "컵홀더 A", price: 1_580, reviewCount: 12 }, { title: "컵홀더 B", price: 2_250, reviewCount: 5 }]);
+  // 배치 대조(lib/sourcingPipeline.ts summarizeAutoMatch)가 남기는 모양 그대로 — "사실 · 근거 문구 · 판정 — 사유"
+  const note =
+    "확정 짝(유사도 0.90) — 브랜드·제목이 일치합니다 · 판매가 예측 · 같은 종류 상품 6건 중앙값 · 동일상품 brightdata_naver 회전 컵홀더 10,200원은 판매 흔적 없음(리뷰 0건) — 등록가일 뿐이라 판매가 근거가 아닙니다 · 추천 — 예측가 2,250원 ≥ 최소마진가 1,338원(최소마진 10%)";
+  const w = new DatabaseSync(DB_PATH);
+  w.prepare(
+    `INSERT INTO product_match(matched_date, keyword, dome_no, dome_market, dome_name, dome_price, deli_fee, deli_who,
+       market_source, market_name, market_price, similarity, verdict, verdict_note, breakeven, margin, margin_rate,
+       cost_source, predicted_price, predicted_n, predicted_samples, market_review_count, predicted_sold_n)
+     VALUES(?, ?, '3001', 'supply', '회전 컵홀더', 1000, 0, 'C', 'brightdata_naver', '회전 컵홀더', 10200, 0.9, 'matched', ?, NULL, NULL, NULL,
+       'detail', 2250, 6, ?, 0, 6)`,
+  ).run(DAY, KW, note, samples);
+  w.close();
+  const db = readOnly();
+  try {
+    const { body } = await buildSkus(db, KW, null, NOW);
+    const row = body.rows.find((r) => r.id === "supply:3001")!;
+    assert.equal(row.sale.basis, "band");
+    assert.equal(row.sale.price, 2_250);
+    assert.equal(row.route, "신규등록", "예측 판정이면 짝이 있어도 신규등록 경로");
+    assert.equal(row.sale.label.split("판매 흔적 없음(리뷰 0건)").length - 1, 1, row.sale.label);
+    assert.ok(row.sale.label.endsWith(" — 확정 짝(유사도 0.90) — 브랜드·제목이 일치합니다"), row.sale.label);
+  } finally {
+    db.close();
+  }
+});
+
 test("skuVerdict — 판정 단일 규칙(추천·비추천·판단 보류)을 네 등급으로 옮긴다", () => {
   const legalOk = { hits: [], worst: null, reason: null, blocked: false, needsAck: false, summary: "규칙표 해당 없음" };
   const base = {
@@ -479,7 +508,7 @@ test("skuVerdict — 판정 단일 규칙(추천·비추천·판단 보류)을 �
   assert.equal(at1338.verdict, "S급");
   assert.equal(at1338.reason, "추천(동일상품) — 동일상품가 1,338원 ≥ 최소마진가 1,338원(위탁 10.0%)");
   // 같은 입력의 judgeSale 과 같은 결론
-  assert.equal(judgeSale({ cost: 1_000, shippingFee: 0, shippingBearer: "C", minMarginRate: 0.1, same: { price: 1_337, label: "x" }, predicted: null }).judgement, "비추천");
+  assert.equal(judgeSale({ cost: 1_000, shippingFee: 0, shippingBearer: "C", minMarginRate: 0.1, same: { price: 1_337, label: "x", reviewCount: 10 }, predicted: null }).judgement, "비추천");
 });
 
 // ── #4 상태 ────────────────────────────────────────────────────────────────

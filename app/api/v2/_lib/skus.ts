@@ -106,6 +106,9 @@ interface MatchRow {
   predicted_price: number | null;
   predicted_n: number | null;
   predicted_samples: string | null;
+  /** 2026-09-26 가산 — 동일상품 리뷰 수·예측 표본 중 판매 흔적 수(판정 입력). NULL = 모름 */
+  market_review_count: number | null;
+  predicted_sold_n: number | null;
 }
 
 /** 이 키워드의 최신 대조 회차 전량 — productMatches(lib/db.ts:1215)와 같은 회차 규칙(읽기 핸들 하나로 읽으려고 같은 SQL) */
@@ -113,7 +116,7 @@ function readMatches(db: DatabaseSync, keyword: string): MatchRow[] {
   if (!tableExists(db, "product_match")) return [];
   // 2026-09-24 가산 열 — 아직 없는 옛 DB(읽기 전용)는 NULL = 원가 미확인·예측 없음으로 읽는다
   const cols = new Set((db.prepare("PRAGMA table_info(product_match)").all() as { name: string }[]).map((c) => c.name));
-  const extra = ["cost_source", "predicted_price", "predicted_n", "predicted_samples"].map((c) => (cols.has(c) ? c : `NULL AS ${c}`)).join(", ");
+  const extra = ["cost_source", "predicted_price", "predicted_n", "predicted_samples", "market_review_count", "predicted_sold_n"].map((c) => (cols.has(c) ? c : `NULL AS ${c}`)).join(", ");
   return db
     .prepare(
       `SELECT dome_no, dome_market, dome_name, dome_price, deli_fee, deli_who, market_source, market_name, market_price,
@@ -262,6 +265,9 @@ function fromCandidate(c: ProductCandidate, image: string | null, checkedAt: str
   };
 }
 
+/** 배치 대조 verdict_note 의 머리 — matched · ambiguous · no_match 세 모양(lib/sourcingPipeline.ts summarizeAutoMatch) */
+const BATCH_NOTE = /^(확정 짝\(|같은 상품은 못 찾았고|시장에서 비슷한 상품조차)/;
+
 /**
  * 상품단위 대조 결과를 겹친다 — 원가(cost_source)·동일상품가·판매가 예측을 판정 단일 규칙(judgeSale)에 넣는다.
  * 목록(#17)·SKU 상세(#18)와 같은 입력·같은 함수다.
@@ -278,15 +284,20 @@ function applyMatch(row: Draftless, m: MatchRow): Draftless {
     minMarginRate: row.minMarginRate,
     same:
       m.verdict === "matched" && m.market_price != null
-        ? { price: m.market_price, label: `${m.market_source ?? "시장"} ${m.market_name ?? ""}${m.similarity != null ? ` · 유사도 ${m.similarity.toFixed(2)}` : ""}`.trim() }
+        ? { price: m.market_price, label: `${m.market_source ?? "시장"} ${m.market_name ?? ""}${m.similarity != null ? ` · 유사도 ${m.similarity.toFixed(2)}` : ""}`.trim(), reviewCount: m.market_review_count }
         : null,
     predicted:
       m.predicted_price != null && m.predicted_price > 0
-        ? { price: m.predicted_price, sampleN: m.predicted_n ?? samples.length, samples, label: `같은 종류 상품 ${m.predicted_n ?? samples.length}건 중앙값(${samples.map((x) => `${x.title.slice(0, 16)} ${won(x.price)}`).join(" · ")})` }
+        ? { price: m.predicted_price, sampleN: m.predicted_n ?? samples.length, soldN: m.predicted_sold_n, samples, label: `같은 종류 상품 ${m.predicted_n ?? samples.length}건 중앙값(${samples.map((x) => `${x.title.slice(0, 16)} ${won(x.price)}`).join(" · ")})` }
         : null,
   });
   const exact = decision.basis === "same";
-  const quadrant: Quadrant = exact ? "confirmed" : m.verdict === "ambiguous" ? "band" : "unknown";
+  // 판매가가 같은 종류 예측이면 짝(matched)이 있어도 신규등록 경로다 — 판매 흔적 없는 짝 + 예측 판정이 "unknown"으로 떨어지지 않게
+  const quadrant: Quadrant = exact ? "confirmed" : decision.basis === "predicted" || m.verdict === "ambiguous" ? "band" : "unknown";
+  // 배치 대조의 verdict_note(lib/sourcingPipeline.ts summarizeAutoMatch)는 "사실 · [근거 문구 · ]판정 — 사유" 모양이다 —
+  // 뒤쪽은 저장 당시의 판정 문구라 지금 판정(decision — 같은 저장 행으로 다시 낸다)과 겹친다. 첫 토막(짝·표본 사실)만 붙인다.
+  // 단건 대조(app/api/product-match) 문구는 판정을 싣지 않으므로 그대로 둔다.
+  const noteRest = BATCH_NOTE.test(note) ? note.split(" · ")[0]! : note;
   return {
     ...row,
     quadrant,
@@ -302,7 +313,7 @@ function applyMatch(row: Draftless, m: MatchRow): Draftless {
     sale: {
       basis: exact ? "same" : decision.basis === "predicted" ? "band" : "none",
       price: decision.price,
-      label: `${decision.basisLabel}${note ? ` — ${note}` : ""}`,
+      label: `${decision.basisLabel}${noteRest ? ` — ${noteRest}` : ""}`,
       matchTitle: exact ? m.market_name : null,
       matchUrl: null,
       similarity: exact ? m.similarity : null,

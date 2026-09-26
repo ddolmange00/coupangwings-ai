@@ -10,6 +10,7 @@
  */
 import type { Res } from "./common";
 import type { DraftStatus, LegalJudgement, SaleBasis, SkuVerdict } from "./keywordDetail";
+import type { MarketEvidence, MarketSupply } from "./market";
 
 /** 레인 = 판정. pass 추천 · below 비추천 · unpriced 판단 보류(원가 미확인 또는 판매가 미상) */
 export type SkuLane = "pass" | "below" | "unpriced";
@@ -162,6 +163,11 @@ export interface SkuDetail {
   judge: SaleJudgementView;
   /** 저장된 대조(새것 먼저) */
   matches: SkuMatch[];
+  /**
+   * 시장 근거 패널(app/api/v2/_lib/marketEvidence.ts skuMarketEvidence) — 저장된 대조로 만든 국내 판매처 표·판매가 근거 한 줄.
+   * supply(위탁·사입·묶음)는 #18c 가, overseas 는 #20 [해외 교차 확인]이 화면에서 채운다(여기서는 null).
+   */
+  marketEvidence: MarketEvidence;
   legal: LegalJudgement;
   difficulty: { level: string; reasons: string[] } | null;
   certReason: string;
@@ -192,35 +198,16 @@ export type SkuMatchRes = Res<{
 // #20  POST /api/v2/sourcing/skus/{origin}/{no}/overseas — 해외 교차 확인(상품명 기준, 참고 채널 · 1일 캐시)
 // ─────────────────────────────────────────────────────────────────────────
 
-/** 같은 판매가에 비춘 한 매입 경로 */
-export interface CompareRow {
-  via: "위탁" | "사입";
-  origin: "supply" | "dome";
-  /** 이 시장에 없거나 조회 실패면 false + reason */
-  available: boolean;
-  reason: string | null;
-  cost: number | null;
-  moq: number | null;
-  initialCapital: number | null;
-  tiers: SkuTier[];
-  shippingFee: number | null;
-  shippingBearer: string | null;
-  inventory: number | null;
-  breakEven: number | null;
-  marginUnit: number | null;
-  marginRate: number | null;
-  minMarginRate: number;
-  /** 최소마진 이상인가. 판매가를 모르면 null */
-  pass: boolean | null;
-  /** 지금 보고 있는 SKU 인가 */
-  current: boolean;
-}
-
+/**
+ * #18c — 같은 상품번호를 위탁(도매매)·사입(도매꾹) 두 시장에서 도매꾹 상세(lib/domeggook.ts supplyDetail)로 직접 읽는다(조회 2건).
+ * 판매가 = 저장된 대조의 판매가 근거(lib/margin.ts judgeSale — SKU 상세와 같은 입력). 없으면 null(손익분기만).
+ * supply = 시장 근거 패널의 위탁·사입 두 칸 + 묶음 원가표(app/api/v2/_lib/marketEvidence.ts supplySection).
+ */
 export type SkuCompareRes = Res<{
-  /** 비교에 쓴 판매가 — 저장된 같은 상품 대조가. 없으면 null(손익분기만 비교) */
+  /** 비교에 쓴 판매가 — 판매가 근거가(동일상품가·예측가). 없으면 null */
   salePrice: number | null;
   saleLabel: string;
-  rows: CompareRow[];
+  supply: MarketSupply;
 }>;
 
 export interface OverseasAlt {

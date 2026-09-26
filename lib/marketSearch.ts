@@ -5,6 +5,7 @@ import { env } from "./env.ts";
 import { dataPath } from "./paths.ts";
 import type { MarketSource } from "./marketSources.ts";
 import { classifyShopChannel, type ShopChannel } from "./priceCompare.ts";
+import { pickMarketLink } from "./marketLinks.ts";
 
 const BRIGHTDATA_ENDPOINT = "https://api.brightdata.com/request";
 const SERPAPI_ENDPOINT = "https://serpapi.com/search.json";
@@ -147,7 +148,14 @@ function naverCategoryCid(value: Record<string, unknown>, link: string): string 
     .map((candidate) => String(candidate ?? "").trim())
     .find((candidate) => /^\d{5,12}$/.test(candidate));
   if (direct) return direct;
-  const decoded = decodeURIComponent(link.replace(/&amp;/g, "&"));
+  const raw = link.replace(/&amp;/g, "&");
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    // 이 링크에 잘못된 % 인코딩이 있다(URIError) — 이 후보만 디코드 없이 원문에서 cat_id 를 찾는다(cat_id 값은 숫자라 인코딩과 무관).
+    decoded = raw;
+  }
   return /(?:[?&])cat_id=(\d{5,12})/i.exec(decoded)?.[1] ?? null;
 }
 
@@ -312,18 +320,30 @@ function normalizeNaverProduct(value: Record<string, unknown>): ShopItem | null 
     .map(parsePrice)
     .find((price) => price > 0) ?? 0;
   if (!title || lowestPrice <= 0) return null;
-  const link =
-    nestedString(value.productClickUrl, "pcUrl") ||
-    nestedString(value.productUrl, "pcUrl") ||
-    String(value.mallProductUrl ?? value.link ?? value.url ?? "");
+  // 응답이 준 주소 후보(판매몰 주소 → 상품 주소 → 클릭 주소 → 기타 순).
+  const linkCandidates = [
+    typeof value.mallProductUrl === "string" ? value.mallProductUrl : "",
+    nestedString(value.productUrl, "pcUrl"),
+    nestedString(value.productClickUrl, "pcUrl"),
+    typeof value.link === "string" ? value.link : "",
+    typeof value.url === "string" ? value.url : "",
+  ];
+  // 후보 전부를 이은 원문 — 카테고리 cid(cr3 중계 주소의 cat_id)·상품번호(nv_mid)·판매처 추정에만 쓴다. 저장·표시하지 않는다.
+  const rawLink = linkCandidates.filter(Boolean).join("\n");
+  // 🔴 저장·표시 링크 = 판매몰 실제 상품 주소 우선 · 광고(ader)·중계(cr3) 주소는 버리고 없으면 상품명 검색 주소(lib/marketLinks.ts).
+  //    예전 순서(productClickUrl → productUrl → mallProductUrl)는 광고 클릭 주소를 먼저 잡아 74%가 열리지 않는 링크였다.
+  const link = pickMarketLink(linkCandidates, title)?.url ?? "";
   const images = Array.isArray(value.images) ? value.images : [];
   const image =
     nestedString(images[0], "imageUrl") ||
     String(value.thumbnail ?? value.image ?? value.imageUrl ?? "");
-  const productId = String(value.nvMid ?? value.productId ?? value.product_id ?? "");
+  // 상품번호가 필드에 없으면 응답 원래 주소(중계 주소의 nv_mid)에서 읽는다 — 저장 링크는 더 이상 그 주소가 아니다.
+  const productId =
+    String(value.nvMid ?? value.productId ?? value.product_id ?? "") ||
+    (/[?&]nv_mid=([0-9A-Za-z_-]+)/i.exec(rawLink)?.[1] ?? "");
   const categoryParts=[value.category1Name,value.category2Name,value.category3Name,value.category4Name].map(cleanText).filter(Boolean);
   const categoryPath=categoryParts.length?categoryParts.join(" / "):typeof value.category==="string"&&cleanText(value.category)?cleanText(value.category):null;
-  const categoryCid=naverCategoryCid(value,link);
+  const categoryCid=naverCategoryCid(value,rawLink);
   // 🔴 `??` 를 쓰면 안 된다. nestedString 은 못 찾을 때 **빈 문자열**을 주는데 그건 nullish 가
   //    아니라서 체인이 거기서 끊긴다 — 그래서 SerpApi 의 `stores`(판매처명)가 한 번도
   //    읽히지 않았다(실측 2026-09-03: mallName 이 항상 ""). 빈 값은 건너뛰어야 한다.
@@ -338,7 +358,7 @@ function normalizeNaverProduct(value: Record<string, unknown>): ShopItem | null 
       .map((c) => (typeof c === "string" ? c.trim() : c))
       .find((c) => c != null && c !== ""),
   );
-  const channelHint = [link, String(value.mallProductUrl ?? ""), mallName].filter(Boolean).join("\n");
+  const channelHint = [rawLink, link, String(value.mallProductUrl ?? ""), mallName].filter(Boolean).join("\n");
   const inferredChannel = classifyShopChannel({ mallName, link: channelHint });
   const num = (...candidates: unknown[]): number | null =>
     candidates

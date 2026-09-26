@@ -1,4 +1,5 @@
 import { env } from "./env.ts";
+import type { ShippingRule } from "./supplyCompare.ts";
 
 const URL_BASE = "https://domeggook.com/ssl/api/";
 
@@ -28,9 +29,15 @@ export interface SupplyDetail {
   no: string;
   /** 상세의 basis.title — 리스트 검색 없이 제목을 얻는다 */
   title: string;
-  /** 상세의 deli — 리스트 없이 배송비/부담주체를 얻는다 */
+  /**
+   * 상세의 deli — 리스트 없이 배송비/부담주체를 얻는다. **늘 deli.supply 칸**의 1건 주문 배송비(사입 조회여도 같다).
+   * 🔴 사입 고객 배송 모델은 아직 정하지 않았다 — 쿠팡 deliveryCharge·원가 장부·judgeSale·등록 마진이 이 값을 쓰므로 예전 칸 그대로 둔다.
+   *    시장별 칸(deli.dome)은 shippingRule 에만 담는다(출고 택배비 설정은 시장 근거 패널의 사입 계산에서만 쓴다).
+   */
   shippingFee: number;
   shippingBearer: string;
+  /** **조회한 시장 칸**(위탁 deli.supply · 사입 deli.dome)의 배송비 규칙 원본(수량별 계산용 — lib/supplyCompare.ts shippingForUnits). 칸이 없거나 수량별로 못 셀 때는 rule.unknown 에 사유 */
+  shippingRule: ShippingRule;
   /** 개당 매입가 — **최소 수량 구간** 기준(가장 비싼 쪽). 소량 시작을 전제로 보수적으로 잡는다 */
   priceDome: number;
   priceSupply: number;
@@ -337,7 +344,7 @@ export async function supplyDetail(
   //    실측 2026-08-02: 이 상품의 리스트 who = "C" 였는데 초기 파싱이 P 로 오판해
   //    배송비 3,000원을 마진에서 잘못 차감했다(마진 -1,958 → 실제 +1,042).
   const deli = (g.deli ?? {}) as Record<string, unknown>;
-  const shipping = shippingFromDeli(deli);
+  const shipping = shippingFromDeli(deli, market);
   // 🔴 배송비를 못 읽으면 0 으로 두지 않는다 — 0 은 "무료"라는 주장이고, 그 위에서 계산한 마진은 거짓 흑자다.
   if (shipping.fee == null) {
     return {
@@ -357,6 +364,7 @@ export async function supplyDetail(
       title: String(basis.title ?? ""),
       shippingFee: fee,
       shippingBearer: bearer,
+      shippingRule: shipping.rule,
       // 🔴 계단가 형식이 올 수 있다 — num() 을 직접 쓰면 숫자가 이어붙는다(parsePrice 주석 참조)
       priceDome: parsePrice(price.dome).price,
       priceSupply: parsePrice(price.supply).price,
@@ -393,13 +401,55 @@ export async function supplyDetail(
  *    `supply` 칸은 **null** 이거나 `{type:"고정배송비"}` 에 fee 가 없다 — 칸만 보면 "형식 모름"으로 떨어져 탈모샴푸 6/6·철제선반 5/6 이
  *    상세 조회 실패로 버려졌다(목록 API 는 같은 상품을 fee 0·who S 로 준다). "무료"가 있으면 셀 모양과 무관하게 0원·S 다.
  *    부담 주체: 판매자(무료배송)→S · 구매자(선불,착불)선택→C · 선결제→P(주문 때 셀러가 낸다) · 그 밖은 P(보수적).
+ * 🔴 fee·bearer 는 시장과 무관하게 **늘 deli.supply 칸**이다(예전과 같다). 사입 고객 배송 모델은 아직 정하지 않았다 —
+ *    app/api/products/create 가 이 값을 쿠팡 deliveryCharge 로 쓰고 원가 장부·judgeSale·등록 마진도 이 값을 쓴다(tests/domeggook.test.ts 고정).
+ *    출고 택배비 설정은 시장 근거 패널의 사입 계산(lib/supplyCompare.ts bundleTable)에서만 쓴다.
+ * rule = **조회한 시장 칸**(위탁 deli.supply · 사입 deli.dome)의 수량별 계산용 규칙 원본(lib/supplyCompare.ts ShippingRule · 해석과 가설은 그 주석).
+ *    fee(1건 배송비)와 따로 둔다 — 수량별차등처럼 1건 값은 읽지만 수량별 뜻은 모르는 형식이 있다.
+ *    그 칸이 비었거나 모르는 형식이면 rule.unknown 에 사유를 싣고 상세 조회 자체는 실패시키지 않는다(1건 배송비는 supply 칸으로 이미 안다).
  */
-export function shippingFromDeli(deli: Record<string, unknown>): { fee: number | null; bearer: "S" | "P" | "C" } {
+export function shippingFromDeli(
+  deli: Record<string, unknown>,
+  market: Market,
+): { fee: number | null; bearer: "S" | "P" | "C"; rule: ShippingRule } {
   const payText = String(deli.pay ?? "");
-  if (/무료/.test(payText)) return { fee: 0, bearer: "S" };
+  const cellRaw = deli[market];
+  const raw = `pay=${JSON.stringify(deli.pay ?? null)} · deli.${market}=${JSON.stringify(cellRaw ?? null)}`.slice(0, 240);
+  if (/무료/.test(payText)) return { fee: 0, bearer: "S", rule: { type: "무료배송", bearer: "S", fee: 0, perUnits: null, raw, unknown: null } };
   const bearer: "P" | "C" = payText.includes("판매자") ? "P" : payText.includes("구매자") || /^착불$/.test(payText.trim()) ? "C" : "P";
-  const cell = (deli.supply ?? {}) as Record<string, unknown>;
-  return { fee: parseDeliFee(cell), bearer };
+  const supplyCell = (deli.supply ?? {}) as Record<string, unknown>;
+  const rule: ShippingRule =
+    cellRaw == null || typeof cellRaw !== "object"
+      ? { type: "", bearer, fee: null, perUnits: null, raw, unknown: `도매꾹 상세에 deli.${market} 칸이 없습니다 — 이 시장의 수량별 배송비를 모릅니다` }
+      : { ...parseShippingRule(cellRaw as Record<string, unknown>), bearer, raw };
+  return { fee: parseDeliFee(supplyCell), bearer, rule };
+}
+
+/**
+ * 배송비 한 칸 → 수량별 계산 규칙(부담 주체·원문은 shippingFromDeli 가 채운다).
+ * 계산할 수 있는 형식은 무료·고정배송비·**모든 구간이 같은** 수량별비례뿐이다. 나머지는 unknown 사유 — 첫 금액으로 때우지 않는다.
+ */
+function parseShippingRule(cell: Record<string, unknown>): Omit<ShippingRule, "bearer" | "raw"> {
+  const type = String(cell.type ?? "");
+  const unknown = (why: string) => ({ type, fee: null, perUnits: null, unknown: why });
+  if (/무료/.test(type)) return { type, fee: 0, perUnits: null, unknown: null };
+  const hasFee = cell.fee != null && String(cell.fee).trim() !== "";
+  if (type === "고정배송비") {
+    return hasFee ? { type, fee: num(cell.fee), perUnits: null, unknown: null } : unknown("고정배송비인데 금액(fee)이 없습니다");
+  }
+  if (type === "수량별비례") {
+    const tbl = String(cell.tbl ?? "").trim();
+    const segs = tbl.split("|").map((s) => /^\s*(\d+)\s*\+\s*([\d,]+)\s*$/.exec(s));
+    if (!tbl || segs.some((m) => m == null)) return unknown(`수량별비례 구간표(tbl) 형식을 모릅니다 — ${JSON.stringify(cell.tbl ?? null)}`);
+    const pairs = segs.map((m) => ({ per: parseInt(m![1], 10), fee: parseInt(m![2].replace(/,/g, ""), 10) }));
+    if (pairs.some((p) => p.per !== pairs[0].per || p.fee !== pairs[0].fee)) {
+      return unknown(`수량별비례 구간이 서로 다릅니다(${tbl}) — "|" 로 나뉜 구간의 뜻을 확인하지 못했습니다`);
+    }
+    if (!(pairs[0].per > 0)) return unknown(`수량별비례 개수가 0 입니다(${tbl})`);
+    return { type, fee: pairs[0].fee, perUnits: pairs[0].per, unknown: null };
+  }
+  if (type === "수량별차등") return unknown("수량별차등 — 구간의 뜻(몇 개 이상일 때 주문당 금액인지)을 확인하지 못했습니다. 1개 기준 배송비만 씁니다");
+  return unknown(`모르는 배송비 형식 type=${JSON.stringify(cell.type ?? null)}`);
 }
 
 /**

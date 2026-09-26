@@ -1,6 +1,7 @@
 -- 생성물: scratchpad gen_fixture.mjs 가 TS 스키마(ensureSourcingDb)로 만든 임시 DB 를 옮겼다.
 -- 그 뒤 TS 쪽 변경을 손으로 맞췄다(2026-09-25): product_match 원가·예측 4열·category_rank_crawl·keyword_field 표(lib/sourcingSchema.ts),
 -- keyword_score 소속 열(top/mid_category·category_source)을 새 생산자 규칙(lib/sourcingCollector.ts storeKeywordScores = lib/db.ts keywordLineageSql)으로.
+-- 2026-09-26: market_item.shipping_fee · product_match 시장 근거 5열(market_link·market_mall·market_shipping_fee·market_review_count·predicted_sold_n).
 -- 스키마는 TS 스키마와 표·열·색인이 같아야 한다 — 바꿀 때 ensureSourcingDb 로 만든 DB 와 대조한다.
 BEGIN;
 CREATE TABLE keyword_daily (
@@ -154,6 +155,7 @@ CREATE TABLE market_item (
       rating REAL,
       category_path TEXT,
       category_cid TEXT,
+      shipping_fee INTEGER,
       PRIMARY KEY (snapshot_date, keyword, source, name)
     );
 CREATE TABLE market_segment (
@@ -187,6 +189,7 @@ CREATE TABLE product_match (
       breakeven INTEGER,
       margin INTEGER,
       margin_rate REAL, cost_source TEXT, predicted_price INTEGER, predicted_n INTEGER, predicted_samples TEXT,
+      market_link TEXT, market_mall TEXT, market_shipping_fee INTEGER, market_review_count INTEGER, predicted_sold_n INTEGER,
       UNIQUE(matched_date, keyword, dome_no, market_source)
     );
 CREATE TABLE signal_daily (

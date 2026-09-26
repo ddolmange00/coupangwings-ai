@@ -160,3 +160,15 @@ test("#28·#29·#34 — 읽기 전용 핸들로 목록·상세·앞뒤·미리�
     ro.close();
   }
 });
+
+test("🔴 검수 화면 근거 문구 — 초안 가격이 임시값(floor)·옛 표본가(pool)일 때만 그 문구, 옛 confirmed 초안의 리뷰 0 등록가는 judgeSale 사유 그대로", async () => {
+  const { draftSaleOf } = await import("../app/api/v2/_lib/drafts.ts");
+  const matched = { title: "같은 수저통", price: 10_000, url: null, basis: "title" as const, priceEvidence: "listed" as const, reviewCount: 0 };
+  const listed = draftSaleOf(draft("supply:9@x", { priceBasis: "confirmed", evidence: { ...draft("supply:9@x").evidence, matched } }));
+  assert.equal(listed.basis, "unknown");
+  assert.match(listed.basisLabel, /^판매가 미상 — 동일상품 같은 수저통 10,000원은 판매 흔적 없음\(리뷰 0건\) — 등록가일 뿐/);
+  const floor = draftSaleOf(draft("supply:9@x", { priceBasis: "floor" }));
+  assert.equal(floor.basisLabel, "판매가 미상 — 이 초안 가격은 최소마진가를 임시로 적은 값입니다(판매가 근거 아님)");
+  const pool = draftSaleOf(draft("supply:9@x", { priceBasis: "pool" }));
+  assert.match(pool.basisLabel, /옛 규칙의 키워드 전체 표본가/);
+});

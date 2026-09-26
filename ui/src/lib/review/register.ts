@@ -84,6 +84,20 @@ export function unitsPerSale(p: RegisterPrepare, f: RegisterForm): number | null
   return m && Number(m[1]) >= 1 ? Number(m[1]) : null;
 }
 
+/**
+ * 시장 근거 패널 [이 묶음으로 수량 설정] — 묶음 N개를 구매옵션 수량 값으로. unitsPerSale 이 N 으로 다시 읽는 값("N개")만 낸다.
+ * 카테고리에 수량 칸이 없으면 1개만 된다(판매 한 건 = 1개). 규격(단위·고르는 값)에 안 맞으면 사유 — 억지로 넣지 않는다.
+ */
+export function bundleQtyValue(p: RegisterPrepare, units: number): { ok: true; attr: string | null; value: string } | { ok: false; reason: string } {
+  if (!p.meta) return { ok: false, reason: "쿠팡 카테고리 메타가 없어 수량 칸을 모릅니다 — 카테고리를 정해 다시 불러오십시오" };
+  const a = p.meta.mandatoryAttributes.find((x) => x.name === "수량");
+  if (!a) return units === 1 ? { ok: true, attr: null, value: "" } : { ok: false, reason: "이 카테고리에는 필수 구매옵션 '수량' 칸이 없어 묶음 수량을 넣을 수 없습니다" };
+  const n = normalizeAttr(`${units}개`, a);
+  if (!n.ok) return { ok: false, reason: n.reason };
+  if (n.value !== `${units}개`) return { ok: false, reason: `수량 값이 '${n.value}'로 바뀌어 개수(${units}개)로 셀 수 없습니다` };
+  return { ok: true, attr: a.name, value: n.value };
+}
+
 /** 등록 재료로 폼 시작값 — 필수옵션은 라벨이 정확히 같은 사양 칸만 미리 채운다(추측하지 않는다) */
 const ATTR_PREFILL: Readonly<Record<string, SpecKey>> = { 모델명: "modelNo", "모델명/품번": "modelNo", 브랜드: "brand", 색상: "color", 재질: "material", 크기: "size", 무게: "weight" };
 

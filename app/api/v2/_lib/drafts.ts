@@ -15,6 +15,8 @@ import { applyDraftEdit, draftImagePool, draftSpecValues, type DraftEdit } from 
 import { renderDraft, searchTags } from "../../../../lib/draftRender.ts";
 import { draftCounts, draftNeighbors, judgeDraftSale, readDraft, searchDrafts, type ProductDraft } from "../../../../lib/productDraft.ts";
 import { lastAccessByTarget } from "../../../../lib/worker.ts";
+import type { SaleDecision } from "../../../../lib/margin.ts";
+import { draftMarketEvidence } from "./marketEvidence.ts";
 
 /**
  * S7·S8 어댑터 모양(#28·#29·#34) — 순수 변환 + 읽기 전용 질의. 쓰기는 라우트가 한다.
@@ -149,22 +151,30 @@ export function withEdit(draft: ProductDraft, edit: DraftEdit): { ok: true; draf
   return { ok: true, draft: { ...draft, sections: r.sections }, changed: r.changed };
 }
 
+/** 검수 화면의 판정 — 초안의 실질원가(supplyCost, 배송비 포함 · 배송 0)로 judgeDraftSale */
+function draftDecision(d: ProductDraft): SaleDecision {
+  return judgeDraftSale(d, { cost: d.supplyCost, costNote: null, shippingFee: 0, shippingBearer: "C" });
+}
+
 /**
  * 초안의 원가·판매가·판정 — 초안의 실질원가(supplyCost = 원가 + 셀러 부담 배송비)로 judgeSale(lib/productDraft.ts judgeDraftSale).
  * 원가 분해는 2026-09-24 이후 초안에만 있다(evidence.cost) — 옛 초안은 실질원가만 보인다.
  */
-export function draftSaleOf(d: ProductDraft): DraftSaleView {
-  const decision = judgeDraftSale(d, { cost: d.supplyCost, costNote: null, shippingFee: 0, shippingBearer: "C" });
-  const unknownWhy =
+export function draftSaleOf(d: ProductDraft, decision: SaleDecision = draftDecision(d)): DraftSaleView {
+  // 초안 가격 자체가 판매가 근거가 아닌 경우(floor 최소마진가 임시 기입 · pool 옛 키워드 표본가)만 그 사실을 말한다.
+  // 그 밖의 판매가 미상(예: 옛 confirmed 초안의 리뷰 0 등록가)은 judgeSale 의 근거 문구가 정확한 사유다 — 덮지 않는다.
+  const draftPriceWhy =
     d.priceBasis === "pool"
       ? "판매가 미상 — 이 초안 가격은 옛 규칙의 키워드 전체 표본가입니다(같은 종류 판매가 예측 아님)"
-      : "판매가 미상 — 이 초안 가격은 최소마진가를 임시로 적은 값입니다(판매가 근거 아님)";
+      : d.priceBasis === "floor"
+        ? "판매가 미상 — 이 초안 가격은 최소마진가를 임시로 적은 값입니다(판매가 근거 아님)"
+        : null;
   return {
     costUnit: d.evidence.cost?.unit ?? null,
     shipBorne: d.evidence.cost?.shipBorne ?? null,
     realCost: d.supplyCost,
     basis: decision.basis,
-    basisLabel: decision.basis === "unknown" ? unknownWhy : decision.basisLabel,
+    basisLabel: decision.basis === "unknown" && draftPriceWhy ? draftPriceWhy : decision.basisLabel,
     price: d.price.mid,
     minMarginPrice: decision.minMarginPrice,
     judgement: decision.judgement,
@@ -173,6 +183,8 @@ export function draftSaleOf(d: ProductDraft): DraftSaleView {
 }
 
 export function detailOf(d: ProductDraft): DraftDetail {
+  const decision = draftDecision(d);
+  const sale = draftSaleOf(d, decision);
   return {
     id: d.id,
     keyword: d.keyword,
@@ -192,7 +204,18 @@ export function detailOf(d: ProductDraft): DraftDetail {
     review: reviewLines(d.reviewNotes),
     sections: (d.sections ?? []).map((s) => ({ kind: s.kind, heading: s.heading, body: s.body, from: s.from })),
     searchTags: searchTags(d),
-    sale: draftSaleOf(d),
+    sale,
+    // 시장 근거 — 초안에 저장된 근거만(읽기 전용 · 외부 조회 0). 판정 문구는 위 sale 과 같은 문장
+    marketEvidence: draftMarketEvidence({
+      no: d.supplyNo,
+      market: d.supplySource === "도매꾹" ? "dome" : "supply",
+      evidence: d.evidence,
+      decision,
+      basisLabel: sale.basisLabel,
+      myPrice: d.price.mid,
+      supply: null,
+      supplyNote: "위탁·사입 두 칸과 묶음 원가표는 도매꾹 조회가 필요해 등록 단계([등록 정보 불러오기])와 SKU 상세에서 봅니다",
+    }),
   };
 }
 

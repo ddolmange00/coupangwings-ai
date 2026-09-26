@@ -3,7 +3,8 @@ import { searchSupply, supplyDetail, type Result as DomeResult, type SupplyDetai
 import { shopItems, shopItemsForProduct, type MarketResult, type ShopItem, type ShopSearchData } from "./marketSearch.ts";
 import { classifyShopChannel } from "./priceCompare.ts";
 import { classifyMarket, type MarketRow, type ProductCandidate } from "./productResolve.ts";
-import { judgeSale, purchaseCost } from "./margin.ts";
+import { judgeSale, purchaseCost, shippedTotalMedian } from "./margin.ts";
+import { marketLink } from "./marketLinks.ts";
 import { KEYWORD_POLICY, keywordSupplyState, minMarginRateFor } from "./sourcingPolicy.ts";
 const SUPPLY_THROTTLE_MS = 400;
 const MARKET_BETWEEN_REQUESTS_MS = 120;
@@ -458,8 +459,8 @@ export async function collectMarketForKeyword(
   ).run(snapshotDate, keyword);
   const insertItem = db.prepare(
     `INSERT OR REPLACE INTO market_item(
-       snapshot_date,keyword,source,name,price,mall_name,link,product_id,channel,review_count,rating,category_path,category_cid
-     ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       snapshot_date,keyword,source,name,price,mall_name,link,product_id,channel,review_count,rating,category_path,category_cid,shipping_fee
+     ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   );
   const tagged = items.map((item) => {
     const inferred = item.channel ?? classifyShopChannel(item);
@@ -484,6 +485,7 @@ export async function collectMarketForKeyword(
       item.rating ?? null,
       item.categoryPath ?? null,
       item.categoryCid ?? null,
+      item.shippingFee ?? null,
     );
   }
   const platformTotal =
@@ -624,10 +626,22 @@ export interface ProductMatchRow {
   marginRate: number | null;
   /** domePrice 의 출처 — detail = 도매꾹 상세로 확정한 원가(purchaseCost) · list = 목록가/호출자 값(원가 미확인, 판정 안 함) */
   costSource: "detail" | "list";
-  /** 판매가 예측 — 같은 종류·용도 상품군(시세 밴드) 중앙값·표본 수·대표 표본(JSON [{title,price}] 최대 3). 없으면 null */
+  /**
+   * 판매가 예측 — 같은 종류·용도 상품군(시세 밴드) 중앙값·표본 수·대표 표본(JSON 최대 3 —
+   * [{title,price,mall,shippingFee,url,linkKind,reviewCount}], 2026-09-26 이전 행은 [{title,price}])·판매 흔적(리뷰 1건 이상) 표본 수. 없으면 null
+   */
   predictedPrice: number | null;
   predictedN: number | null;
   predictedSamples: string | null;
+  predictedSoldN: number | null;
+  /**
+   * 대조한 시장 상품(확정 짝 · 단건 대조는 가장 닮은 후보)의 링크(광고·중계 주소 아님 — lib/marketLinks.ts)·판매처·배송비·리뷰 수.
+   * null = 짝이 없거나 공급자가 안 줬다(모름). 리뷰 수는 동일상품가를 판매가 근거로 쓸지 가르는 값이다(lib/margin.ts judgeSale).
+   */
+  marketLink: string | null;
+  marketMall: string | null;
+  marketShippingFee: number | null;
+  marketReviewCount: number | null;
 }
 
 /**
@@ -655,16 +669,19 @@ export function persistProductMatchRow(db: DatabaseSync, row: ProductMatchRow): 
     "dome_price", "deli_fee", "deli_who", "cost_source",
     "market_name", "market_price", "similarity", "verdict", "verdict_note",
     "breakeven", "margin", "margin_rate",
+    // 시장 짝의 근거(링크·판매처·배송비·리뷰 수)는 짝·판정과 한 묶음이다
+    "market_link", "market_mall", "market_shipping_fee", "market_review_count",
   ].map((c) => `${c}=CASE WHEN ${keep} THEN product_match.${c} ELSE excluded.${c} END`);
-  const predicted = ["predicted_price", "predicted_n", "predicted_samples"].map(
+  const predicted = ["predicted_price", "predicted_n", "predicted_samples", "predicted_sold_n"].map(
     (c) => `${c}=CASE WHEN excluded.predicted_price IS NULL THEN product_match.${c} ELSE excluded.${c} END`,
   );
   const saved = db.prepare(
     `INSERT INTO product_match(
        matched_date,keyword,dome_no,dome_market,dome_name,dome_price,deli_fee,deli_who,
        market_source,market_name,market_price,similarity,verdict,verdict_note,
-       breakeven,margin,margin_rate,cost_source,predicted_price,predicted_n,predicted_samples
-     ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+       breakeven,margin,margin_rate,cost_source,predicted_price,predicted_n,predicted_samples,predicted_sold_n,
+       market_link,market_mall,market_shipping_fee,market_review_count
+     ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(matched_date,keyword,dome_no,market_source) DO UPDATE SET
        dome_market=excluded.dome_market,
        dome_name=excluded.dome_name,
@@ -692,6 +709,11 @@ export function persistProductMatchRow(db: DatabaseSync, row: ProductMatchRow): 
     row.predictedPrice,
     row.predictedN,
     row.predictedSamples,
+    row.predictedSoldN,
+    row.marketLink,
+    row.marketMall,
+    row.marketShippingFee,
+    row.marketReviewCount,
   ) as { cost_source: string | null } | undefined;
   return { keptConfirmedCost: listCost && saved?.cost_source === "detail" };
 }
@@ -831,6 +853,8 @@ async function runMatchStage(
             //    (대표님 지시: "과정 정밀화 되는거도 자동화할때 적용해야해").
             rating: x.rating ?? null,
             reviewCount: x.reviewCount ?? null,
+            mallName: x.mallName || null,
+            shippingFee: x.shippingFee ?? null,
           }));
         const split = classifyMarket(item.title, rows, item.price, target.keyword);
         let confirmed = split.confirmed;
@@ -883,6 +907,7 @@ async function runMatchStage(
         }
 
         const evaluation = summarizeAutoMatch(confirmed, band, cost);
+        const pairLink = confirmed ? marketLink(confirmed.row.link, confirmed.row.name) : null;
         persistProductMatchRow(db, {
           matchedDate: snapshotDate,
           keyword: target.keyword,
@@ -904,7 +929,24 @@ async function runMatchStage(
           costSource: cost.source,
           predictedPrice: band ? band.median : null,
           predictedN: band ? (band.sampleN ?? band.samples.length) : null,
-          predictedSamples: band ? JSON.stringify(band.samples.slice(0, 3).map((x) => ({ title: x.title, price: x.price }))) : null,
+          predictedSamples: band
+            ? JSON.stringify(
+                band.samples.slice(0, 3).map((x) => ({
+                  title: x.title,
+                  price: x.price,
+                  mall: x.mall ?? null,
+                  shippingFee: x.shippingFee ?? null,
+                  url: x.link,
+                  linkKind: x.linkKind ?? null,
+                  reviewCount: x.reviewCount ?? null,
+                })),
+              )
+            : null,
+          predictedSoldN: band ? band.soldSamples : null,
+          marketLink: pairLink?.url ?? null,
+          marketMall: confirmed?.row.mallName ?? null,
+          marketShippingFee: confirmed?.row.shippingFee ?? null,
+          marketReviewCount: confirmed?.row.reviewCount ?? null,
         });
         rowsWritten += 1;
         if (detailBlocked) break;
@@ -951,13 +993,23 @@ function summarizeAutoMatch(
     shippingFee: cost.shippingFee,
     shippingBearer: cost.shippingBearer,
     minMarginRate: minMarginRateFor("supply"),
-    same: confirmed ? { price: confirmed.row.price, label: `${confirmed.row.source} ${confirmed.row.name}` } : null,
+    // 🔴 동일상품가는 판매 흔적(리뷰 1건 이상)이 있을 때만 판매가 근거 — 화면(buildCandidate)·초안과 같은 규칙(judgeSale)
+    same: confirmed
+      ? {
+          price: confirmed.row.price,
+          label: `${confirmed.row.source} ${confirmed.row.name}`,
+          reviewCount: confirmed.row.reviewCount ?? null,
+          shippingFee: confirmed.row.shippingFee ?? null,
+        }
+      : null,
     predicted: band
       ? {
           price: band.median,
           sampleN: band.sampleN ?? band.samples.length,
+          soldN: band.soldSamples,
           samples: band.samples.slice(0, 3).map((x) => ({ title: x.title, price: x.price })),
           label: `같은 종류 상품 ${band.sampleN ?? band.samples.length}건 중앙값`,
+          shipped: shippedTotalMedian(band.samples),
         }
       : null,
   });
@@ -973,7 +1025,8 @@ function summarizeAutoMatch(
       margin: m ? m.margin : null,
       marginRate: m ? m.marginRate : null,
       breakeven: m ? m.breakEvenPrice : null,
-      note: `확정 짝(유사도 ${confirmed.similarity.toFixed(2)}) — 브랜드·제목이 일치합니다 · ${judged}`,
+      // 짝의 가격이 판매가 근거가 아니면(판매 흔적 없음·미확인) 그 사유와 대신 쓴 근거를 함께 남긴다
+      note: `확정 짝(유사도 ${confirmed.similarity.toFixed(2)}) — 브랜드·제목이 일치합니다 · ${decision.basis === "same" ? "" : `${decision.basisLabel} · `}${judged}`,
     };
   }
   if (band) {

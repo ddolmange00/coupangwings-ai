@@ -159,7 +159,7 @@
         {#if s.blockReason && s.blockReason !== s.registerDisabledReason}<p class="bad">등록 전 확인: {s.blockReason}</p>{/if}
       </section>
     </div>
-    <BuyCompare origin={s.origin} no={s.no} title={s.title} salePrice={s.sale.price} />
+    <BuyCompare origin={s.origin} no={s.no} title={s.title} market={s.marketEvidence} onrematch={() => void runMatch()} rematching={matching} />
     <p class="fine">확인 {formatAsOf(ok!.asOf).text} · 광고 집행 시 마진은 싣지 않습니다(입찰가는 수익성 증거일 뿐 — C-8)</p>
   </div>
 {/if}

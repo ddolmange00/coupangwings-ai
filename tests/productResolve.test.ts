@@ -1150,3 +1150,75 @@ test("리뷰 0 동일상품이고 팔린 동종 밴드도 없으면 등급은 �
     searchMarket:async()=>({ok:true,data:{source:"brightdata_naver",items:[{title:"브랜드X 스텐 칼꽂이",price:20000,link:null,productId:"n1",reviewCount:0}]}}),searchMarketByKeyword:undefined
   }));assert.equal(result.ok,true);if(!result.ok)return;assert.equal(result.data.sale?.priceEvidence,"listed");assert.ok(result.data.margin!=null);assert.equal(result.data.band,null);assert.equal(result.data.grade,null);database.close();
 });
+
+test("🔴 판매 흔적 없는 동일상품가(리뷰 0)는 판매가 근거가 아니다 — 판매 흔적 있는 같은 종류 중앙값으로 판정한다(도매매 24218943 모양)", async () => {
+  // 실측(2026-09-26): 동일상품 10,200원 리뷰 0 · 판매 흔적 있는 같은 종류 6건 1,580~4,180원(중앙 2,250)
+  const soldPrices = [1_580, 1_900, 2_100, 2_400, 3_300, 4_180];
+  const detailOf = (resaleMinimum = 0) => async () => ({ ok: true as const, data: { title: "브랜드X 스텐 칼꽂이", thumbOriginal: "", imageReusable: true, optionCount: 1, categoryPath: ["주방"], countryName: "중국", manufacturer: "브랜드X", model: "", inventory: 100, domeMoq: 1, returnShippingFee: 3000, resaleMinimum, priceSupply: 1_000, priceDome: 900, priceSupplyTiers: [], priceDomeTiers: [], supplyUnit: 1, domeUnit: 1, shippingFee: 0, shippingBearer: "C" } });
+  const database = db();
+  const result = await resolveProductDetail(database, { keyword: "칼꽂이", origin: "supply", no: "24218943", supplyPreference: { maxMoq: null, maxInitialCapital: null, allow: { consign: true, purchase: true, overseas: false } } }, detailDeps({
+    supplyDetail: detailOf(),
+    searchMarket: async () => ({ ok: true, data: { source: "brightdata_naver", items: [
+      { title: "브랜드X 스텐 칼꽂이", price: 10_200, link: "https://cr3.shopping.naver.com/v2/bridge/searchGate?nv_mid=1&cat_id=2", productId: "n0", reviewCount: 0, mallName: "등록만몰", shippingFee: 3_000 },
+      ...soldPrices.map((price, i) => ({ title: `스텐 칼꽂이 꽂이형 ${i + 1}호`, price, link: `https://smartstore.naver.com/main/products/${i + 10}`, productId: `n${i + 1}`, reviewCount: 10 + i, mallName: `몰${i}`, shippingFee: i % 2 ? 0 : 3_000 })),
+    ] } }),
+    searchMarketByKeyword: undefined,
+  }));
+  database.close();
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  const d = result.data;
+  assert.equal(d.sale?.priceEvidence, "listed", "짝은 그대로 보인다");
+  assert.equal(d.sale?.price, 10_200);
+  assert.equal(d.sale?.mall, "등록만몰");
+  assert.equal(d.sale?.shippingFee, 3_000);
+  assert.equal(d.sale?.linkKind, "search", "중계 주소(cr3)는 상품명 검색 주소로 바뀐다");
+  assert.ok(d.sale?.url?.startsWith("https://search.shopping.naver.com/search/all?query="));
+  assert.equal(d.band?.soldSamples, 6);
+  assert.equal(d.band?.samples[0]?.linkKind, "product");
+  assert.equal(d.saleDecision.basis, "predicted", "판매가 = 판매 흔적 있는 같은 종류 중앙값");
+  assert.equal(d.saleDecision.price, 2_250);
+  assert.ok(d.saleDecision.basisLabel.includes("판매 흔적 없음(리뷰 0건) — 등록가일 뿐"), d.saleDecision.basisLabel);
+  assert.equal(d.suggested?.price, 2_250, "초안이 쓸 예측가가 함께 나온다");
+  assert.equal(d.suggested?.saleBasis, "predicted");
+
+  // 같은 종류 표본도 판매 흔적이 없으면 판단 보류 — 동일상품 등록가를 판매가로 쓰지 않는다
+  const database2 = db();
+  const held = await resolveProductDetail(database2, { keyword: "칼꽂이", origin: "supply", no: "24218943", supplyPreference: { maxMoq: null, maxInitialCapital: null, allow: { consign: true, purchase: true, overseas: false } } }, detailDeps({
+    supplyDetail: detailOf(),
+    searchMarket: async () => ({ ok: true, data: { source: "brightdata_naver", items: [
+      { title: "브랜드X 스텐 칼꽂이", price: 10_200, link: null, productId: "n0", reviewCount: 0 },
+      ...soldPrices.map((price, i) => ({ title: `스텐 칼꽂이 꽂이형 ${i + 1}호`, price, link: null, productId: `n${i + 1}`, reviewCount: 0 })),
+    ] } }),
+    searchMarketByKeyword: undefined,
+  }));
+  database2.close();
+  assert.equal(held.ok, true);
+  if (!held.ok) return;
+  assert.equal(held.data.saleDecision.basis, "unknown");
+  assert.equal(held.data.saleDecision.price, null);
+  assert.equal(held.data.saleDecision.judgement, "판단 보류");
+  assert.ok(held.data.saleDecision.reason.startsWith("판매 흔적 없음 — 동일상품가는 등록가일 뿐"), held.data.saleDecision.reason);
+  // 짝 없는 판매가 미상과 같은 경로 — 최소마진가 임시 기입(판매가 근거 아님 · 판단 보류) + 짝이 근거가 아닌 이유
+  assert.equal(held.data.suggested?.saleBasis, "unknown");
+  assert.equal(held.data.suggested?.price, held.data.saleDecision.minMarginPrice, "최소마진가를 임시로 적는다");
+  assert.equal(held.data.suggested?.viability, "floor_only");
+  assert.match(held.data.suggested?.basis ?? "", /^판매가 미상 — 동일상품 등록가는 판매 흔적 없음\(리뷰 0건\)이고 판매 흔적 있는 같은 종류 상품군도 없어 최소마진가 [\d,]+원\(최소마진 10%\)을 임시로 적었습니다/);
+  assert.equal(held.data.grade, null, "등급은 여전히 모름 — 임시 기입가로 채점하지 않는다");
+});
+
+test("판매 흔적 있는 동일상품가는 그대로 판매가 근거다 — 배송비는 합계로 근거 문구에만 적는다", async () => {
+  const database = db();
+  const result = await resolveProductDetail(database, { keyword: "칼꽂이", origin: "supply", no: "9", supplyPreference: { maxMoq: null, maxInitialCapital: null, allow: { consign: true, purchase: true, overseas: false } } }, detailDeps({
+    supplyDetail: async () => ({ ok: true, data: { title: "브랜드X 스텐 칼꽂이", thumbOriginal: "", imageReusable: true, optionCount: 1, categoryPath: ["주방"], countryName: "중국", manufacturer: "브랜드X", model: "", inventory: 100, domeMoq: 1, returnShippingFee: 3000, resaleMinimum: 0, priceSupply: 3_000, priceDome: 2_800, priceSupplyTiers: [], priceDomeTiers: [], supplyUnit: 1, domeUnit: 1, shippingFee: 0, shippingBearer: "C" } }),
+    searchMarket: async () => ({ ok: true, data: { source: "brightdata_naver", items: [{ title: "브랜드X 스텐 칼꽂이", price: 12_000, link: "https://smartstore.naver.com/main/products/7", productId: "n1", reviewCount: 40, mallName: "팔리는몰", shippingFee: 2_500 }] } }),
+    searchMarketByKeyword: undefined,
+  }));
+  database.close();
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.data.saleDecision.basis, "same");
+  assert.equal(result.data.saleDecision.price, 12_000, "판정 문턱은 상품가 기준(배송비 별도)");
+  assert.equal(result.data.sale?.linkKind, "product");
+  assert.ok(result.data.saleDecision.reason.includes("배송비 포함 합계 14,500원(시장 배송비 2,500원)"), result.data.saleDecision.reason);
+});

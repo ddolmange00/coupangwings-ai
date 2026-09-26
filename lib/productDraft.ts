@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { ProductDetail } from "./productResolve.ts";
-import { judgeSale, type SaleDecision } from "./margin.ts";
+import { judgeSale, priceEvidenceOf, shippedTotalMedian, type PriceEvidence, type SaleDecision } from "./margin.ts";
+import type { MarketLinkKind } from "./marketLinks.ts";
 import { minMarginRateFor } from "./sourcingPolicy.ts";
 import { supplyPageUrl } from "./sourcingLinks.ts";
 
@@ -72,15 +73,24 @@ export interface DraftSection {
 
 /** 판정 당시의 근거. 나중에 지금과 대조해 "아직 타당한가"를 본다. */
 export interface DraftEvidence {
-  /** 같은 상품으로 확인된 시장 상품(있을 때만) */
+  /**
+   * 같은 상품으로 확인된 시장 상품(있을 때만). 🔴 판매 흔적(priceEvidence sold)이 없으면 이 가격은 판매가 근거가 아니다(lib/margin.ts judgeSale).
+   * mall·shippingFee·linkKind 는 2026-09-26 이후 초안부터 있다(옛 초안은 undefined = 기록 없음).
+   */
   matched: {
     title: string;
     price: number;
+    /** 광고·중계 주소가 아닌 링크(lib/marketLinks.ts). linkKind search 면 상품명 검색 주소다 */
     url: string | null;
     basis: "image" | "title";
     /** 이 가격에 실제로 팔린 흔적이 있나. listed = 올라와 있을 뿐 아무도 안 샀다. */
-    priceEvidence: "sold" | "listed" | "unknown";
+    priceEvidence: PriceEvidence;
     reviewCount: number | null;
+    /** 판매처(몰). null = 모름 */
+    mall?: string | null;
+    /** 그 시장 상품의 배송비. 0 = 무료 · null = 모름 */
+    shippingFee?: number | null;
+    linkKind?: MarketLinkKind | null;
   } | null;
   /** 비슷한 상품들이 팔리던 값 */
   band: {
@@ -94,15 +104,27 @@ export interface DraftEvidence {
      */
     soldSamples: number;
     /**
-     * 밴드를 이룬 상품들. 🔴 개수만 저장하면 검수가 **무엇 때문에 이 값이 나왔는지** 못 본다 —
+     * 밴드를 이룬 상품들(화면용 상위 8건 — 전체 수는 sampleN). 🔴 개수만 저장하면 검수가 **무엇 때문에 이 값이 나왔는지** 못 본다 —
      * "시세 12,815원"만 남으면 그 안에 서랍용 칸막이가 섞였는지 알 길이 없다.
+     * mall·shippingFee·url·linkKind·reviewCount 는 2026-09-26 이후 초안부터 있다(옛 초안은 undefined = 기록 없음 · null = 모름).
      */
-    samples: { title: string; price: number }[];
+    samples: {
+      title: string;
+      price: number;
+      mall?: string | null;
+      shippingFee?: number | null;
+      url?: string | null;
+      linkKind?: MarketLinkKind | null;
+      reviewCount?: number | null;
+    }[];
   } | null;
   /** 경쟁 — 그때 판매처가 몇 곳이었나 */
   competition: { sellerCount: number; coupangLowest: number | null } | null;
-  /** 매입처 비교에서 진 후보들. 최선이 품절나면 여기서 고른다. */
-  alternatives: { source: string; landedCost: number; url: string }[];
+  /**
+   * 매입처 비교에서 진 후보들. 최선이 품절나면 여기서 고른다.
+   * moq = 최소 주문 수량(null = 모름) — 2026-09-26 이후 초안부터 있다(옛 초안은 undefined = 기록 없음).
+   */
+  alternatives: { source: string; landedCost: number; url: string; moq?: number | null }[];
   /** **매입처**의 품질 신호(없으면 null). 해외 매입 별점은 아직 소스가 없다(실측 2026-09-03). */
   quality: { rating: number | null; reviewCount: number | null } | null;
   /**
@@ -169,14 +191,29 @@ export function judgeDraftSale(
     ...cost,
     resaleMinimum: cost.resaleMinimum !== undefined ? cost.resaleMinimum : (draft.evidence.resaleMinimum ?? null),
     minMarginRate: minMarginRateFor(origin),
-    same: draft.priceBasis === "confirmed" ? { price: mid, label: matched ? matched.title : "초안의 동일상품가" } : null,
+    // 🔴 동일상품가는 판매 흔적(리뷰 1건 이상)이 있을 때만 판매가 근거 — 옛 confirmed 초안의 리뷰 0 등록가도 판단 보류로 다시 판다.
+    //    floor 초안에 판매 흔적 없는(미확인) 짝이 기록돼 있으면 그 짝을 넣어 판정 사유가 "등록가일 뿐"을 말하게 한다(판매가는 여전히 미상 —
+    //    판매 흔적 있는 짝은 넣지 않는다: floor 초안의 판매가를 짝 가격으로 바꾸지 않는다).
+    same:
+      draft.priceBasis === "confirmed"
+        ? {
+            price: mid,
+            label: matched ? matched.title : "초안의 동일상품가",
+            reviewCount: matched ? matched.reviewCount : null,
+            shippingFee: matched?.shippingFee ?? null,
+          }
+        : draft.priceBasis === "floor" && matched && priceEvidenceOf(matched.reviewCount) !== "sold"
+          ? { price: matched.price, label: matched.title, reviewCount: matched.reviewCount, shippingFee: matched.shippingFee ?? null }
+          : null,
     predicted:
       draft.priceBasis === "band"
         ? {
             price: mid,
             sampleN: band?.sampleN ?? 0,
-            samples: (band?.samples ?? []).slice(0, 3),
+            soldN: band ? band.soldSamples : null,
+            samples: (band?.samples ?? []).slice(0, 3).map((x) => ({ title: x.title, price: x.price })),
             label: band ? `같은 종류 상품 ${band.sampleN}건 중앙값 ${band.median.toLocaleString("ko-KR")}원` : "초안의 판매가 예측(표본 기록 없음)",
+            shipped: shippedTotalMedian(band?.samples ?? []),
           }
         : null,
   });
@@ -224,10 +261,14 @@ export function draftFrom(
   //    묶으면 검수도 사람도 "이 값이 얼마나 믿을 만한가"를 구별할 수 없다.
   //    판매가 규칙(2026-09-24): 동일상품 → confirmed · 같은 종류 상품군 예측 → band · 판매가 미상(최소마진가 임시 기입) → floor.
   //    키워드 전체 표본(pool)은 더 이상 판매가 근거로 만들지 않는다(옛 초안 표기용으로만 남는다).
-  const basis: PriceBasis = detail.sale ? "confirmed" : detail.suggested?.saleBasis === "predicted" ? "band" : "floor";
+  // 🔴 근거는 판정(saleDecision, lib/margin.ts judgeSale)을 그대로 따른다 — 판매 흔적 없는 동일상품가(리뷰 0 등록가)를
+  //    확정가(confirmed)로 쓰지 않는다(2026-09-26). 그때는 판매 흔적 있는 같은 종류 예측(band)이거나, 그것도 없으면
+  //    짝 없는 판매가 미상과 같이 최소마진가 임시 기입(floor — lib/productResolve.ts suggested saleBasis unknown · 판정 판단 보류)이다.
+  const decided = detail.saleDecision.basis;
+  const basis: PriceBasis = decided === "same" ? "confirmed" : decided === "predicted" ? "band" : "floor";
 
-  // 동일 상품이 확인되면 그 가격이 기준이다 — 경쟁 상대가 정확히 그 값이기 때문이다.
-  const price = detail.sale
+  // 판매 흔적 있는 동일 상품이 확인되면 그 가격이 기준이다 — 경쟁 상대가 정확히 그 값에 팔고 있다.
+  const price = detail.sale && decided === "same"
     ? {
         low: detail.sale.price,
         mid: detail.sale.price,
@@ -254,7 +295,8 @@ export function draftFrom(
     supplyCost: Math.round(cost),
     priceBasis: basis,
     price,
-    marginRate: detail.margin?.rate ?? detail.suggested?.marginRate ?? null,
+    // 마진율도 초안 판매가와 같은 근거에서 — 판매 흔적 없는 동일상품가로 낸 마진(detail.margin)을 예측 초안에 싣지 않는다
+    marginRate: decided === "same" ? (detail.margin?.rate ?? null) : (detail.suggested?.marginRate ?? null),
     evidence: {
       matched: detail.sale
         ? {
@@ -264,6 +306,9 @@ export function draftFrom(
             basis: detail.sale.basis,
             priceEvidence: detail.sale.priceEvidence,
             reviewCount: detail.sale.reviewCount,
+            mall: detail.sale.mall,
+            shippingFee: detail.sale.shippingFee,
+            linkKind: detail.sale.linkKind,
           }
         : null,
       band: detail.band
@@ -271,9 +316,18 @@ export function draftFrom(
             low: detail.band.low,
             median: detail.band.median,
             high: detail.band.high,
-            sampleN: detail.band.samples.length,
+            // 🔴 통계에 쓴 전체 표본 수(samples 는 화면용 상위 8건이라 더 작다)
+            sampleN: detail.band.sampleN ?? detail.band.samples.length,
             soldSamples: detail.band.soldSamples,
-            samples: detail.band.samples.map((s) => ({ title: s.title, price: s.price })),
+            samples: detail.band.samples.map((s) => ({
+              title: s.title,
+              price: s.price,
+              mall: s.mall ?? null,
+              shippingFee: s.shippingFee ?? null,
+              url: s.link,
+              linkKind: s.linkKind ?? null,
+              reviewCount: s.reviewCount ?? null,
+            })),
           }
         : null,
       competition: detail.competition
@@ -284,7 +338,7 @@ export function draftFrom(
       alternatives: (detail.supplyComparison?.options ?? [])
         .filter((o) => o.landedCost < cost)
         .slice(0, 5)
-        .map((o) => ({ source: o.source, landedCost: o.landedCost, url: o.url })),
+        .map((o) => ({ source: o.source, landedCost: o.landedCost, url: o.url, moq: o.moq })),
       quality: best ? { rating: best.rating, reviewCount: best.reviewCount } : null,
       // 🔴 별점·리뷰가 **둘 다 없으면** 담지 않는다. 빈 껍데기를 담으면 검수가
       //    "품질 확인함"으로 오해한다 — 없는 것은 없다고 남긴다.

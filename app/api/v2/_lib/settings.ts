@@ -1,5 +1,6 @@
 import type { KeyGroup, KeysReq } from "@/ui/src/lib/api/contract/settings";
 import { EDITABLE_ENV_KEYS, type EditableEnvKey } from "../../../../lib/env.ts";
+import { OUTBOUND_SHIPPING_FEE_MAX } from "../../../../lib/settings.ts";
 
 /**
  * S14 연결·키 #58·#59 모양 — 순수 함수(시험 대상). 🔴 값은 받기만 하고 돌려주지 않는다 — 상태는 masked(key)("설정됨 · N자")만.
@@ -103,6 +104,16 @@ export function parseKeys(body: unknown): { ok: true; values: Partial<Record<Edi
   }
   if (Object.keys(values).length === 0 && clear.length === 0) return { ok: false, reason: "바꿀 값이 없습니다 — 빈칸은 지금 값을 그대로 둡니다" };
   return { ok: true, values, clear };
+}
+
+/** 사입 출고 택배비 — 0 ~ OUTBOUND_SHIPPING_FEE_MAX 정수(lib/settings.ts 와 같은 한도). "3,000원" 표기도 받는다 */
+export function parseOutboundShippingFee(raw: unknown): { ok: true; value: number } | { ok: false; reason: string } {
+  const n = typeof raw === "string" ? Number(raw.replace(/[,\s원]/g, "")) : typeof raw === "number" ? raw : Number.NaN;
+  if (typeof raw === "string" && !raw.trim()) return { ok: false, reason: "숫자를 입력하십시오" };
+  if (!Number.isFinite(n)) return { ok: false, reason: "숫자를 입력하십시오" };
+  if (!Number.isInteger(n)) return { ok: false, reason: "원 단위 정수로 입력하십시오" };
+  if (n < 0 || n > OUTBOUND_SHIPPING_FEE_MAX) return { ok: false, reason: `0원 ~ ${OUTBOUND_SHIPPING_FEE_MAX.toLocaleString("ko-KR")}원 사이여야 합니다` };
+  return { ok: true, value: n };
 }
 
 export const TARGET_MIN = 100_000;

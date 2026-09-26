@@ -1,74 +1,15 @@
-import type { CompareRow, OverseasAlt, OverseasPlatform, OverseasSku } from "@/ui/src/lib/api/contract/skus";
+import type { OverseasAlt, OverseasPlatform, OverseasSku } from "@/ui/src/lib/api/contract/skus";
 import { calcMargin } from "../../../../lib/margin.ts";
 import { SOURCE_LABEL, type MultiSourcePayload, type SourceItem } from "../../../../lib/multiSource.ts";
 import { assessOverseasOpportunity } from "../../../../lib/overseasOpportunity.ts";
-import { minMarginRateFor, PRODUCT_MARGIN_POLICY } from "../../../../lib/sourcingPolicy.ts";
+import { PRODUCT_MARGIN_POLICY } from "../../../../lib/sourcingPolicy.ts";
 import { legalJudgement } from "./keywordDetail.ts";
 
 /**
- * S5 #18b·#18c·#20 모양 — 순수 함수(시험 대상). I/O(도매꾹·크롤·Exa)는 라우트가 한다.
+ * S5 #18b·#20 모양 — 순수 함수(시험 대상). I/O(크롤·Exa)는 라우트가 한다.
+ * #18c(위탁·사입 비교)는 시장 근거 패널로 옮겼다 — app/api/v2/_lib/marketEvidence.ts supplySection.
  * 🔴 같은 판매가에 비춘다 — 경로마다 판매가를 따로 잡으면 비교가 아니다. 판매가를 모르면 손익분기만 비교한다.
  */
-
-/** 옛 app/api/item 응답(쓰는 칸만) */
-export interface LegacyItem {
-  ok: boolean;
-  reason?: string;
-  name: string;
-  /** lib/margin.ts purchaseCost 원가. 0 이면 costReason(원가 미확인) */
-  cost: number;
-  costReason?: string | null;
-  tiers: { qty: number; price: number }[];
-  shippingFee: number;
-  shippingBearer: string;
-  inventory: number;
-  domeMoq: number;
-  initialCapital: number;
-  resaleMinimum: number;
-  returnShippingFee: number;
-  country: string | null;
-  optionCount: number;
-  imageReusable: boolean;
-  model: string;
-  modelUsable: boolean;
-  certReason: string;
-  categoryPath: string[];
-  thumbOriginal: string;
-  breakEven: number | null;
-  difficulty: { label: string; factors: { reason: string }[] } | null;
-}
-
-export function compareRowOf(origin: "supply" | "dome", current: boolean, got: LegacyItem | { error: string }, salePrice: number | null): CompareRow {
-  const via = origin === "dome" ? "사입" : "위탁";
-  const minMarginRate = minMarginRateFor(origin);
-  if ("error" in got || !got.ok || !(got.cost > 0)) {
-    const reason = "error" in got ? got.error : (got.reason ?? got.costReason ?? "이 시장에 없는 상품입니다");
-    return { via, origin, available: false, reason, cost: null, moq: null, initialCapital: null, tiers: [], shippingFee: null, shippingBearer: null, inventory: null, breakEven: null, marginUnit: null, marginRate: null, minMarginRate, pass: null, current };
-  }
-  const m =
-    salePrice && salePrice > 0
-      ? calcMargin({ sellPrice: salePrice, costPrice: got.cost, shippingFee: got.shippingFee, shippingBearer: got.shippingBearer === "P" ? "P" : "C", returnFee: got.returnShippingFee, returnRate: 0 })
-      : null;
-  return {
-    via,
-    origin,
-    available: true,
-    reason: got.inventory <= 0 ? `재고 ${got.inventory} — 품절` : null,
-    cost: got.cost,
-    moq: origin === "dome" ? got.domeMoq : null,
-    initialCapital: origin === "dome" ? got.initialCapital : null,
-    tiers: got.tiers ?? [],
-    shippingFee: got.shippingFee,
-    shippingBearer: got.shippingBearer,
-    inventory: got.inventory,
-    breakEven: got.breakEven,
-    marginUnit: m ? m.margin : null,
-    marginRate: m ? m.marginRate : null,
-    minMarginRate,
-    pass: m ? m.marginRate >= minMarginRate : null,
-    current,
-  };
-}
 
 /** 옛 global-sourcing EnrichedItem(쓰는 칸만) */
 export interface GlobalAltRaw {

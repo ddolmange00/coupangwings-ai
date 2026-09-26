@@ -14,6 +14,7 @@
  * 원본 타입: lib/productDraft.ts(ProductDraft·DraftEvidence) · lib/detailPage.ts(ProductSpec) — 바뀌면 여기와 app/api/v2/_lib/drafts.ts 를 같이 고친다.
  */
 import type { Res } from "./common";
+import type { MarketEvidence, MarketLinkKind } from "./market";
 import type { SaleBasisKind, SaleJudgement } from "./skus";
 
 /** lib/productDraft.ts DraftStatus — 화면 말: 검수 전 · 사람이 볼 차례 · 승인됨 · 등록됨 · 접음 */
@@ -98,10 +99,22 @@ export interface DraftEvidence {
     basis: "image" | "title";
     priceEvidence: "sold" | "listed" | "unknown";
     reviewCount: number | null;
+    /** 2026-09-26 이후 초안부터(옛 초안은 없음 = 기록 없음) */
+    mall?: string | null;
+    shippingFee?: number | null;
+    linkKind?: MarketLinkKind | null;
   } | null;
-  band: { low: number; median: number; high: number; sampleN: number; soldSamples: number; samples: { title: string; price: number }[] } | null;
+  band: {
+    low: number;
+    median: number;
+    high: number;
+    sampleN: number;
+    soldSamples: number;
+    /** 선택 칸은 2026-09-26 이후 초안부터(옛 초안은 없음 = 기록 없음) */
+    samples: { title: string; price: number; mall?: string | null; shippingFee?: number | null; url?: string | null; linkKind?: MarketLinkKind | null; reviewCount?: number | null }[];
+  } | null;
   competition: { sellerCount: number; coupangLowest: number | null } | null;
-  alternatives: { source: string; landedCost: number; url: string }[];
+  alternatives: { source: string; landedCost: number; url: string; moq?: number | null }[];
   quality: { rating: number | null; reviewCount: number | null } | null;
   marketQuality: { rating: number | null; reviewCount: number | null } | null;
   collectedAt: string;
@@ -172,6 +185,11 @@ export interface DraftDetail {
   /** 검색태그(seo 조각) — 상세페이지 본문에는 싣지 않는다 */
   searchTags: string[];
   sale: DraftSaleView;
+  /**
+   * 시장 근거 패널(읽기 전용 — app/api/v2/_lib/marketEvidence.ts draftMarketEvidence). 초안에 저장된 근거만 쓴다(외부 조회 0) —
+   * 위탁·사입 두 칸·묶음 원가표는 도매꾹 조회가 필요해 null(supplyNote 가 이유 · 등록 단계에서 채운다).
+   */
+  marketEvidence: MarketEvidence;
 }
 
 /** 편집 칸의 지금 값 — 사진은 고를 수 있는 전체(pool)와 지금 고른 것 */
@@ -327,6 +345,11 @@ export interface RegisterPrepare {
   options: SupplyOptions | null;
   /** 옵션 원본을 읽지 못한 사유 — 이때 옵션 등록은 막고(서버도 막는다) 사유를 보인다. 읽었거나 옵션이 없으면 null */
   optionsError: string | null;
+  /**
+   * 시장 근거 패널 — 초안 근거(국내 판매처·해외 후보) + 지금 도매꾹 두 시장 상세(위탁·사입 칸 · 묶음 원가표).
+   * 판매가 판정은 sale 과 같은 결정(judgeDraftSale)이다. 묶음 원가표의 [이 묶음으로 수량 설정]은 초안의 매입 시장(market) 줄에만.
+   */
+  marketEvidence: MarketEvidence;
 }
 
 /** 매입처 옵션 조합 한 줄 — 도매꾹 selectOpt.data 한 칸 */

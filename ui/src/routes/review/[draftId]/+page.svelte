@@ -25,10 +25,11 @@
   import Button from "$lib/ui/Button.svelte";
   import EmptyState from "$lib/ui/EmptyState.svelte";
   import RegisterPanel from "$lib/review/RegisterPanel.svelte";
+  import MarketEvidence from "$lib/market/MarketEvidence.svelte";
   import Icon from "$lib/ui/Icon.svelte";
   import { onEscape } from "$lib/ui/keys";
   import VerdictBadge from "$lib/ui/VerdictBadge.svelte";
-  import { saleJudgeView } from "$lib/sourcing/format";
+  import { saleJudgeView, skuSpaPath } from "$lib/sourcing/format";
   import type { PageProps } from "./$types";
 
   /**
@@ -324,24 +325,14 @@
           </ul>
           <p class="links">
             <a href={d.supplyUrl} target="_blank" rel="noopener noreferrer">매입 원문 열기</a>
-            {#if d.evidence.matched?.url}· <a href={d.evidence.matched.url} target="_blank" rel="noopener noreferrer">같은 상품(시장) 열기</a>{/if}
           </p>
-          {#if d.evidence.band && d.evidence.band.samples.length > 0}
-            <details class="fold disclosure">
-              <summary><Icon name="chevron-right" size={16} />시세 표본 {d.evidence.band.samples.length}건</summary>
-              <ul class="samples">
-                {#each d.evidence.band.samples as s, i (i)}<li><span class="num">{won(s.price)}</span> {s.title}</li>{/each}
-              </ul>
-            </details>
-          {/if}
-          {#if d.evidence.alternatives.length > 0}
-            <details class="fold disclosure">
-              <summary><Icon name="chevron-right" size={16} />더 싼 매입 후보 {d.evidence.alternatives.length}건(같은 물건인지 미확인)</summary>
-              <ul class="samples">
-                {#each d.evidence.alternatives as a, i (i)}<li><span class="num">{won(a.landedCost)}</span> {a.source} · <a href={a.url} target="_blank" rel="noopener noreferrer">열기</a></li>{/each}
-              </ul>
-            </details>
-          {/if}
+          <!-- 시장 근거 패널(읽기 전용) — 판매처 링크는 광고·중계 주소를 거른 것, 표본은 저장된 전부(SKU 상세·등록 화면과 같은 컴포넌트) -->
+          <MarketEvidence
+            evidence={d.marketEvidence}
+            rematchHref={d.supplySource === "도매꾹" || d.supplySource === "도매매"
+              ? `${resolve("/")}${skuSpaPath({ origin: d.supplySource === "도매꾹" ? "dome" : "supply", no: d.supplyNo }, d.keyword).slice(1)}`
+              : null}
+          />
         </section>
 
         {#if editable && d.status === "approved"}
@@ -594,7 +585,6 @@
   }
   .lines,
   .ev,
-  .samples,
   .hist,
   .missing,
   .pool {
@@ -637,14 +627,12 @@
     color: var(--ink);
   }
   .ev li,
-  .samples li,
   .hist li {
     padding: 4px 0;
     border-top: var(--line);
     font-size: 13px;
   }
   .ev li:first-child,
-  .samples li:first-child,
   .hist li:first-child {
     border-top: 0;
   }

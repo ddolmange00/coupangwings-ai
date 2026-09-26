@@ -3,6 +3,7 @@
  *   #58  GET  /api/v2/settings           연결 키 상태("설정됨 · N자"만) · 로컬 AI · 시장가 공급자 · 기준값 · 목표 · 선행 조건 부족 · 데이터 경로(C-9)
  *   #59  PUT  /api/v2/settings/keys      새 키 값 저장(허용 키만 · 빈칸은 그대로 둠) → #58 모양. 🔴 값은 응답·기록 어디에도 없다(키 이름만 기록)
  *   #59b PUT  /api/v2/settings/target    이번 달 목표 매출
+ *   #59c PUT  /api/v2/settings/outbound-shipping  사입 출고 택배비(사입 상품을 고객에게 보내는 택배비 — 사입·위탁 비교·묶음 원가)
  *   #60  POST /api/v2/settings/check     연결 진단(쿠팡 · 네이버 검색광고 · 시장가 체인 · AI — 사유 원문). 외부 호출이라 버튼으로만
  *
  * 원본: app/settings/page.tsx(KEYS · MARKET_FIELDS · LOCAL_FIELDS · 기준값 표) · lib/env.ts masked · app/api/config · app/api/settings.
@@ -34,6 +35,8 @@ export interface SettingsBody {
   brightData: { configured: boolean; remaining: number; perDay: number; daysLeft: number };
   rates: { categoryFee: number; paymentFee: number; vat: number; effective: number; monthlyServiceFee: number };
   target: { monthlyTarget: number; isSet: boolean; updatedAt: string | null; min: number; max: number };
+  /** 사입 출고 택배비(원) — 사입 상품을 내가 고객에게 보낼 때 드는 택배비. 저장값이 없으면 defaultFee(3,000). min~max 정수 */
+  outboundShipping: { fee: number; defaultFee: number; min: number; max: number };
   /** 선행 조건 부족 — 없는 키와 그 때문에 막힌 화면 */
   missing: { key: string; label: string; pages: string[] }[];
   /** 주인에게만 — 데이터 폴더·설정 파일 경로 */
@@ -51,6 +54,10 @@ export interface KeysReq {
 
 export interface TargetReq {
   monthlyTarget: number;
+}
+
+export interface OutboundShippingReq {
+  outboundShippingFee: number;
 }
 
 export interface CheckRow {

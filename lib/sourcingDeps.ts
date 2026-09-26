@@ -8,6 +8,7 @@ import { llmChat } from "./llm.ts";
 import { productOffers, shopItems, shopItemsForProduct } from "./marketSearch.ts";
 import { doubtBand } from "./matchAdjudicator.ts";
 import { extractSpec } from "./vision.ts";
+import { parseMoq } from "./supplyOptions.ts";
 import type { ProductDetailDeps } from "./productResolve.ts";
 import type { RunDeps } from "./sourcingRun.ts";
 import type { DailySourcingDeps } from "./dailySourcing.ts";
@@ -65,6 +66,9 @@ export function realProductDeps(): ProductDetailDeps {
             productId: i.productId ?? null,
             rating: i.rating ?? null,
             reviewCount: i.reviewCount ?? null,
+            // 판매처·배송비 — 판정 근거 문구(배송비 합계)와 초안 근거에 남긴다(버리지 않는다)
+            mallName: i.mallName || null,
+            shippingFee: i.shippingFee ?? null,
           })),
         },
       };
@@ -88,6 +92,8 @@ export function realProductDeps(): ProductDetailDeps {
             // 별점·리뷰는 네이버 공급자만 준다. 없으면 null(모름)로 그대로 넘긴다.
             rating: i.rating ?? null,
             reviewCount: i.reviewCount ?? null,
+            mallName: i.mallName || null,
+            shippingFee: i.shippingFee ?? null,
           })),
         },
       };
@@ -128,6 +134,8 @@ export function realProductDeps(): ProductDetailDeps {
               // 품질 신호 — 값이 비슷할 때 이걸로 고른다.
               rating: item.rating ?? null,
               reviewCount: item.reviewCount ?? null,
+              // 최소 주문 수량 — 페이지 표기("1000件"·"2 pieces")에서 수만 읽는다. 초기 자금(발주금) 계산에 쓴다
+              moq: parseMoq(item.moq),
             };
           }),
         },

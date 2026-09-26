@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { isNaverRelayUrl, marketLink, naverSearchUrl, pickMarketLink } from "../lib/marketLinks.ts";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -434,3 +435,61 @@ test("네이버 상품이 실제로 준 category1~4를 categoryPath로 보존한
 test("네이버 상품 링크의 cat_id를 categoryCid로 보존한다",()=>{const items=parseSerpApiResponse({shopping_results:[{title:"세탁기",price:10000,link:"https://cr3.shopping.naver.com/v2/bridge/searchGate?nv_mid=1&cat_id=50002344&query=x"}]});assert.equal(items[0].categoryCid,"50002344");});
 test("다나와 상품 상세 meta Description에서 실제 카테고리 경로를 읽는다",()=>{const html='<meta name="Description" content="생활/주방/건강,냄비/팬/조리도구,도마,도마세트, 상품명, 요약정보 : 주방용품 / 칼/도마 / 도마" />';assert.equal(parseDanawaCategoryPath(html),"주방용품 / 칼 / 도마 / 도마");});
 test("다나와 검색결과 한 번에서 category·rating·review를 같이 읽는다",()=>{const html=`<li id="productItem303" class="prod_item"><input id="productItem_categoryInfo_303" value="생활/주방_냄비/프라이팬/조리도구"><input id="min_price_303" value="12900"><p class="prod_name"><a href="https://prod.danawa.com/info/?pcode=303&cate=1">테스트 도마</a></p><span class="text__score">4.8</span><span class="text__number">123</span><dl class="prod_category_location"><dd><a><span>냄비/팬/조리도구</span> &gt; <span>도마</span></a></dd></dl></li>`;const [x]=parseDanawaHtml(html);assert.equal(x.categoryPath,"생활/주방 / 냄비/프라이팬/조리도구 / 냄비/팬/조리도구 / 도마");assert.equal(x.rating,4.8);assert.equal(x.reviewCount,123);});
+
+test("🔴 네이버 링크 — 판매몰 상품 주소가 먼저, 광고(ader)·중계(cr3) 주소는 버리고 없으면 상품명 검색 주소", () => {
+  // 실측(2026-09-26): market_item 네이버 표본 10,528건 중 74%가 ader·cr3 — 광고 클릭은 1회용, 중계 주소는 HTTP 400
+  const html = `<script>x._INITIAL_STATE={"initProps":{"products":[
+    {"productName":"몰 주소 있는 상품","discountedSalePrice":9900,"nvMid":1,
+     "productClickUrl":{"pcUrl":"https://ader.naver.com/v1/abc?c=naver.search.pc.npla"},
+     "productUrl":{"pcUrl":"https://cr3.shopping.naver.com/v2/bridge/searchGate?nv_mid=1&cat_id=50000123"},
+     "mallProductUrl":"https://smartstore.naver.com/main/products/111"},
+    {"productName":"광고 주소뿐인 상품 A/B","discountedSalePrice":5000,"nvMid":2,
+     "productClickUrl":{"pcUrl":"https://ader.naver.com/v1/def"}},
+    {"productName":"중계 주소뿐인 상품","discountedSalePrice":7000,
+     "productUrl":{"pcUrl":"https://cr3.shopping.naver.com/v2/bridge/searchGate?nv_mid=333&cat_id=50000456"}}
+  ]}};</script>`;
+  const items = parseBrightDataResponse(html);
+  const byTitle = new Map(items.map((x) => [x.title, x]));
+  const mall = byTitle.get("몰 주소 있는 상품")!;
+  assert.equal(mall.link, "https://smartstore.naver.com/main/products/111", "판매몰 실제 상품 주소 우선");
+  assert.equal(mall.categoryCid, "50000123", "cid 는 응답 원래 주소(중계)에서 계속 읽는다");
+  const ad = byTitle.get("광고 주소뿐인 상품 A/B")!;
+  assert.equal(ad.link, `https://search.shopping.naver.com/search/all?query=${encodeURIComponent("광고 주소뿐인 상품 A/B")}`);
+  const relay = byTitle.get("중계 주소뿐인 상품")!;
+  assert.ok(relay.link.startsWith("https://search.shopping.naver.com/search/all?query="));
+  assert.equal(relay.productId, "333", "상품번호는 중계 주소의 nv_mid 에서 읽는다");
+  assert.equal(relay.categoryCid, "50000456");
+  for (const x of items) assert.ok(!isNaverRelayUrl(x.link), x.link);
+});
+
+test("시장 링크 규칙 함수 — 저장된 옛 링크도 같은 규칙으로 읽는다", () => {
+  assert.equal(isNaverRelayUrl("https://ader.naver.com/v1/x"), true);
+  assert.equal(isNaverRelayUrl("https://cr3.shopping.naver.com/v2/bridge/searchGate?nv_mid=1"), true);
+  assert.equal(isNaverRelayUrl("https://cr.shopping.naver.com/bridge"), true);
+  assert.equal(isNaverRelayUrl("https://smartstore.naver.com/main/products/1"), false);
+  assert.equal(isNaverRelayUrl("not a url"), false);
+  assert.deepEqual(marketLink("https://smartstore.naver.com/main/products/1", "상품"), { url: "https://smartstore.naver.com/main/products/1", linkKind: "product" });
+  assert.deepEqual(marketLink("https://prod.danawa.com/info/?pcode=1", "상품"), { url: "https://prod.danawa.com/info/?pcode=1", linkKind: "product" });
+  assert.deepEqual(marketLink("https://ader.naver.com/v1/x", " 스텐 수저통 "), { url: naverSearchUrl("스텐 수저통"), linkKind: "search" });
+  assert.deepEqual(marketLink(null, "스텐 수저통"), { url: "https://search.shopping.naver.com/search/all?query=%EC%8A%A4%ED%85%90%20%EC%88%98%EC%A0%80%ED%86%B5", linkKind: "search" });
+  assert.deepEqual(marketLink("/relative/path", "수저통"), { url: naverSearchUrl("수저통"), linkKind: "search" }, "절대 주소가 아니면 열 수 없다");
+  assert.deepEqual(marketLink(naverSearchUrl("수저통"), "다른 이름"), { url: naverSearchUrl("수저통"), linkKind: "search" }, "이미 검색 주소면 종류를 search 로 안다");
+  assert.equal(marketLink("", "  "), null, "상품명도 없으면 열 곳이 없다");
+  assert.deepEqual(pickMarketLink(["https://cr3.shopping.naver.com/x", "", "https://m.smartstore.naver.com/a/products/2"], "상품"), { url: "https://m.smartstore.naver.com/a/products/2", linkKind: "product" });
+  // 광고 클릭(adcr·m.ader)·이동(gate) 주소도 버린다 — Rust 수집기(naver.rs is_relay_link)와 같은 규칙
+  for (const relay of ["https://adcr.naver.com/adcr?x=1", "https://m.ader.naver.com/v1/abc", "https://search.shopping.naver.com/gate.nhn?id=1", "https://search.shopping.naver.com/gate?id=1"]) {
+    assert.equal(isNaverRelayUrl(relay), true, relay);
+    assert.deepEqual(marketLink(relay, "수저통"), { url: naverSearchUrl("수저통"), linkKind: "search" }, relay);
+  }
+  // 공급자가 준 catalog(가격비교) 주소는 두되 판매몰 상품 페이지가 아니라 search 종류 — 열리는지 검증 못 했다
+  assert.equal(isNaverRelayUrl("https://search.shopping.naver.com/catalog/1234"), false);
+  assert.deepEqual(marketLink("https://search.shopping.naver.com/catalog/1234", "수저통"), { url: "https://search.shopping.naver.com/catalog/1234", linkKind: "search" });
+});
+
+test("🔴 링크의 잘못된 % 인코딩은 그 후보만 원문으로 읽는다 — 목록 전체가 URIError 로 죽지 않는다", () => {
+  const items = parseSerpApiResponse({ shopping_results: [
+    { title: "세탁기 A", price: 10000, link: "https://cr3.shopping.naver.com/v2/bridge/searchGate?nv_mid=1&cat_id=50002344&query=%E0%A4%A" },
+    { title: "세탁기 B", price: 12000, link: "https://cr3.shopping.naver.com/v2/bridge/searchGate?nv_mid=2&cat_id=50002345&query=%EC%84%B8" },
+  ] });
+  assert.deepEqual(items.map((x) => x.categoryCid), ["50002344", "50002345"]);
+});

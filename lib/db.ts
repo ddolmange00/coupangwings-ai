@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { dataPath } from "./paths.ts";
 import { LINEAGE_SOURCE_LABEL } from "./lineageLabel.ts";
 import { KEYWORD_POLICY } from "./sourcingPolicy.ts";
+import { marketLink } from "./marketLinks.ts";
 
 // ⚠️ 파이프라인(scripts/pipeline.py)이 쓰는 저장소와 **반드시 같아야 한다.**
 //    2026-08-03 까지 이 화면은 구 `keywords.db`(5,664개·1일치)를 읽고 있었고
@@ -1228,6 +1229,16 @@ export interface ProductMatch {
   predicted_price?: number | null;
   predicted_n?: number | null;
   predicted_samples?: string | null;
+  /** 예측 표본 중 판매 흔적(리뷰 1건 이상) 수. NULL = 모름(2026-09-26 이전 행) */
+  predicted_sold_n?: number | null;
+  /**
+   * 대조한 시장 상품의 링크(광고·중계 주소 아님 — lib/marketLinks.ts marketLink 로 읽는다)·판매처·배송비(0 = 무료)·리뷰 수.
+   * NULL = 모름(2026-09-26 이전 행 · 공급자 미제공). 리뷰 수 NULL 이면 동일상품가는 판매가 근거가 아니다(lib/margin.ts judgeSale).
+   */
+  market_link?: string | null;
+  market_mall?: string | null;
+  market_shipping_fee?: number | null;
+  market_review_count?: number | null;
 }
 
 /**
@@ -1236,7 +1247,10 @@ export interface ProductMatch {
  */
 function matchJudgeCols(db: DB): string {
   const col = (name: string) => (columnExists(db, "product_match", name) ? name : `NULL AS ${name}`);
-  return ["cost_source", "predicted_price", "predicted_n", "predicted_samples"].map(col).join(", ");
+  return [
+    "cost_source", "predicted_price", "predicted_n", "predicted_samples", "predicted_sold_n",
+    "market_link", "market_mall", "market_shipping_fee", "market_review_count",
+  ].map(col).join(", ");
 }
 
 /** 키워드 1개의 최신 매칭 회차 전량 — verdict 가 matched 가 아닌 것도 사유와 함께 보여준다. */
@@ -1544,7 +1558,8 @@ export function latestMarketItems(keyword: string): DbResult<StoredMarketItem[]>
           product_id: "",
           channel: "",
         }));
-    return rows;
+    // 🔴 옛 행의 광고·중계 링크(ader·cr3)는 읽을 때 상품명 검색 주소로 바꾼다(lib/marketLinks.ts) — 열리지 않는 링크를 내보내지 않는다
+    return rows.map((row) => ({ ...row, link: marketLink(row.link, row.name)?.url ?? "" }));
   });
 }
 
@@ -1587,7 +1602,7 @@ export function latestSnapshotMarketItems(limit = 5_000): DbResult<{
           product_id: "",
           channel: "",
         }));
-    return { snapshot_date: latest.d, items };
+    return { snapshot_date: latest.d, items: items.map((row) => ({ ...row, link: marketLink(row.link, row.name)?.url ?? "" })) };
   });
 }
 
@@ -1708,6 +1723,12 @@ export interface KeywordProduct {
   predicted_price?: number | null;
   predicted_n?: number | null;
   predicted_samples?: string | null;
+  /** ProductMatch 의 같은 열 설명 참고(2026-09-26 가산 — 옛 행 NULL = 모름) */
+  predicted_sold_n?: number | null;
+  market_link?: string | null;
+  market_mall?: string | null;
+  market_shipping_fee?: number | null;
+  market_review_count?: number | null;
 }
 
 /** 상품 상세용 — 상품번호로 저장된 매칭 이력 전량(최신순). */

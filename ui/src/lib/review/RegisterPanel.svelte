@@ -6,10 +6,12 @@
   import Icon from "../ui/Icon.svelte";
   import InlineConfirm from "../ui/InlineConfirm.svelte";
   import VerdictBadge from "../ui/VerdictBadge.svelte";
+  import MarketEvidence from "../market/MarketEvidence.svelte";
   import { costWarning, saleJudgeView } from "../sourcing/format";
   import {
     COUPANG_MAX_ITEMS,
     NOT_REQUIRED,
+    bundleQtyValue,
     canRegister,
     formFromPrepare,
     marginLines,
@@ -165,6 +167,26 @@
     const n = qty ?? 1;
     form.options.prices = Object.fromEntries(p.options.items.map((it) => [it.key, base + it.addPrice * n]));
   }
+
+  /**
+   * 시장 근거 [이 묶음으로 수량 설정] — 구매옵션 수량을 "N개"로, 판매가를 그 줄의 제안가(최소마진가 이상 · 시장가 × N 근처)로 채운다.
+   * 채울 뿐이다 — 사람이 판매가·수량을 고칠 수 있고, 마진·판정은 입력값으로 다시 계산된다(위 marginReq).
+   * 옵션 상품은 옵션 판매가도 새 기본 판매가 + 추가금 × N 으로 다시 채운다(추가금은 1개당).
+   */
+  function applyBundle(units: number, price: number) {
+    const cur = p;
+    if (!cur || !form) return;
+    const q = bundleQtyValue(cur, units);
+    if (!q.ok) return;
+    if (q.attr) form.attrs[q.attr] = q.value;
+    form.sellPrice = price;
+    if (form.options && cur.options) form.options.prices = Object.fromEntries(cur.options.items.map((it) => [it.key, price + it.addPrice * units]));
+  }
+  const bundleBlocked = (units: number) => {
+    if (!p) return "등록 정보가 없습니다";
+    const q = bundleQtyValue(p, units);
+    return q.ok ? null : q.reason;
+  };
 
   async function load(category: string | null) {
     loading = true;
@@ -339,6 +361,10 @@
       <p class="fine">
         {p.source.costNote ?? ""}{p.market === "supply" && p.source.priceDome > 0 ? ` · 참고: 도매꾹 사입은 ${won(p.source.priceDome)}${p.source.domeMoq ? ` · 최소 ${p.source.domeMoq}개` : ""} — 이 초안은 위탁(도매매)이라 쓰지 않습니다` : ""}{p.market === "dome" && p.source.priceSupply > 0 ? ` · 참고: 도매매 위탁은 ${won(p.source.priceSupply)}` : ""}
       </p>
+      {#if p.market === "dome"}
+        <!-- 사입 고객 배송 모델은 아직 정하지 않았다 — 등록 마진은 공급사 배송비(도매꾹 상세 supply 칸) 기준, 출고 택배비 모델은 시장 근거 묶음표에만 있다 -->
+        <p class="fine">사입 원가 모델(출고 택배비)은 시장 근거 묶음표 기준 — 이 마진 줄은 공급사 배송비 기준</p>
+      {/if}
       {#if qty === null}
         <p class="warnline" role="note"><Icon name="alert" size={16} />수량을 개수(예: 1개)로 넣어야 원가(공급가 × 수량)를 셀 수 있습니다 — 박스·세트는 몇 개인지 "N개"로</p>
       {:else if liveFail}
@@ -351,9 +377,16 @@
         <p class="fine">초안 권장가 기준 마진 {won(p.margin.margin)} · {pct(p.margin.marginRate)} · 손익분기 {won(p.margin.breakEvenPrice)}(1개 기준 · 다시 계산 중)</p>
       {/if}
       {#if qty !== null && qty > 1}
-        <p class="warnline" role="note"><Icon name="alert" size={16} />수량 {qty}개 묶음 — 한 주문에 {qty}개를 보냅니다. 시장 판매가 근거는 1개 기준이라 묶음 판매가는 직접 확인하십시오</p>
+        <p class="warnline" role="note"><Icon name="alert" size={16} />수량 {qty}개 묶음 — 한 주문에 {qty}개를 보냅니다. 시장 판매가 근거는 1개 기준이라 묶음 판매가는 아래 시장 근거의 묶음 원가표(시장 개당가 × N)와 비교하십시오</p>
       {/if}
     {/if}
+
+    <MarketEvidence
+      evidence={p.marketEvidence}
+      myPrice={f.sellPrice > 0 ? f.sellPrice : null}
+      bundle={{ market: p.market, blocked: bundleBlocked, apply: applyBundle }}
+      googleTitle={p.title}
+    />
 
     {#if p.options && f.options}
       {@const o = f.options}

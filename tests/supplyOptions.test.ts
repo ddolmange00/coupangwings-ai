@@ -5,7 +5,10 @@ import {
   compareSupply,
   describeQuality,
   domesticOption,
+  isOverseasProductUrl,
+  keepOverseasProducts,
   overseasOption,
+  parseMoq,
   qualityScore,
   toSupplySource,
   type SupplyOption,
@@ -176,4 +179,61 @@ test("리뷰 하한도 측정된 것만 건다", () => {
   const { excluded } = compareSupply([thin], { ...loose, minReviews: 50 });
   assert.equal(excluded.length, 1);
   assert.match(excluded[0].why, /리뷰 3건 — 하한 50건 미만이라 별점을 믿기 어렵습니다/);
+});
+
+test("🔴 해외 주소 — 상품 상세만 통과, 카테고리·검색 페이지는 버린다(초안 alternatives 실측 모양)", () => {
+  // 상품 상세 — 주소에 상품 번호가 박혀 있다
+  for (const url of [
+    "https://www.aliexpress.com/item/1005009554283085.html",
+    "https://he.aliexpress.com/item/3256812392860619.html",
+    "https://www.alibaba.com/product-detail/Wholesale-Direct-Sales-Marble-Glaze-Ceramic_1600441630540.html",
+    "https://germany.alibaba.com/product-detail/Factory-Direct-Supply-Custom-Golf-Shoes_1601774024561.html",
+    "https://www.alibaba.com/product-introduction/Narrow-Slim-Floor-Storage-Cabinet-Two_1601177679922.html",
+    "https://www.temu.com/ae/adorable-small--pouch-featuring-a-keychain-and-card-holder-g-601100267732951.html",
+    "https://detail.1688.com/offer/672013495316.html",
+    "https://item.taobao.com/item.htm?id=123456789",
+    "https://pcdetail.taobao.com/a291QUlVYjRrL1NwRnhVSmV3dXlRQT09.html",
+  ]) assert.equal(isOverseasProductUrl(url), true, url);
+  // 카테고리·검색·키워드 모음 — 목록 한 칸의 값이라 그 상품을 그 값에 산다는 근거가 아니다
+  for (const url of [
+    "https://www.alibaba.com/wholesale/knife-block.html",
+    "https://www.alibaba.com/countrysearch/CN/knife-block.html",
+    "https://www.alibaba.com/discover/knife-block",
+    "https://electronics.alibaba.com/product/cheap-cell-phone-stand",
+    "https://wiki.1688.com/en/knife-block.html",
+    "https://s.1688.com/kq/-B3F6BFDAD7D4B6AFD5CAC5F1.html",
+    "https://www.1688.com/market/-B1A3CEC2B4FC.html",
+    "https://air.1688.com/app/1688-global/dpa-page/dpa.html?offerId=672013495316",
+    "https://www.taobao.com/list/product/%E5%BC%80%E4%B8%9A%E8%8A%B1%E7%9B%86.htm",
+    "https://world.taobao.com/product/%E6%8B%BC%E8%A3%85.htm",
+    "https://www.aliexpress.com/w/wholesale-tin-foil.html",
+    "https://www.aliexpress.com/store/1103620871",
+    "https://www.temu.com/cervical-neck-pillow-ergonomic-contour-neck-pillows",
+    "https://seller.alibaba.com/blogs/x",
+    "",
+    "not a url",
+  ]) assert.equal(isOverseasProductUrl(url), false, url);
+});
+
+test("해외 검색 결과 거르기 — 버린 수를 매입처별 사유로 남긴다", () => {
+  const { kept, dropped, note } = keepOverseasProducts([
+    { url: "https://www.aliexpress.com/item/1.html", site: "AliExpress" },
+    { url: "https://www.alibaba.com/wholesale/x.html", site: "Alibaba" },
+    { url: "https://www.alibaba.com/countrysearch/CN/x.html", site: "Alibaba" },
+    { url: "https://wiki.1688.com/en/x.html", site: "1688" },
+    { url: null, site: null },
+  ]);
+  assert.deepEqual(kept.map((x) => x.url), ["https://www.aliexpress.com/item/1.html"]);
+  assert.equal(dropped, 4);
+  assert.equal(note, "상품 상세가 아닌 주소(카테고리·검색 페이지) 4건 제외 — 알리바바 2 · 1688 1 · 주소 없음 1");
+  assert.equal(keepOverseasProducts([{ url: "https://detail.1688.com/offer/9.html", site: "1688" }]).note, null, "버린 것이 없으면 사유도 없다");
+});
+
+test("해외 MOQ 표기에서 수를 읽는다 — 없으면 모름(null)", () => {
+  assert.equal(parseMoq("1000件"), 1000);
+  assert.equal(parseMoq("MOQ: 1,000 pieces"), 1000);
+  assert.equal(parseMoq("2 pieces"), 2);
+  assert.equal(parseMoq("Min. order"), null);
+  assert.equal(parseMoq("0件"), null);
+  assert.equal(parseMoq(null), null);
 });

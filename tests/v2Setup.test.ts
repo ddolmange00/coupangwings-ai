@@ -16,7 +16,7 @@ function candidate(over: Partial<ProductCandidate> = {}): ProductCandidate {
       source: "danawa_live", title: "시장 상품", price: 15_000, url: null,
       similarity: 0.95, basis: "image", confidence: "same", via: "live", ratio: 3,
       imageMatch: { distance: 1, verdict: "same", reason: null },
-      rating: null, reviewCount: null, priceEvidence: "unknown" as const,
+      rating: null, reviewCount: null, mall: null, shippingFee: null, linkKind: null, priceEvidence: "unknown" as const,
     },
     band: null, competition: null, suggested: null, overseas: [],
     margin: { rate: 0.4, amount: 6_000, breakEven: 9_000, effectiveFeeRate: 0.1518 },

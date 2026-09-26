@@ -34,7 +34,7 @@ test("근거 줄 — 같은 상품·밴드가 없으면 그렇다고 말한다",
 });
 
 import type { RegisterPrepare } from "../src/lib/api/contract/drafts.ts";
-import { canRegister, formFromPrepare, normalizeAttr, registerGate, unitsPerSale } from "../src/lib/review/register.ts";
+import { bundleQtyValue, canRegister, formFromPrepare, normalizeAttr, registerGate, unitsPerSale } from "../src/lib/review/register.ts";
 
 const prep: RegisterPrepare = {
   draftId: "d", no: "1", market: "supply", title: "t", categoryCode: "100", predictedCategory: { id: "100", name: "의자" }, categoryPredictionError: null,
@@ -84,6 +84,19 @@ test("판매 한 건 개수 — 수량 N개면 N, 박스·세트는 셀 수 없�
   assert.equal(unitsPerSale(prep, { ...f, attrs: { ...f.attrs, 수량: "5" } }), 5);
   assert.equal(unitsPerSale(prep, { ...f, attrs: { ...f.attrs, 수량: "1박스" } }), null);
   assert.equal(unitsPerSale({ ...prep, meta: { ...prep.meta!, mandatoryAttributes: [] } }, f), 1);
+});
+
+test("시장 근거 [이 묶음으로 수량 설정] — 수량 칸에 'N개'(unitsPerSale 이 N 으로 다시 읽는 값) · 못 넣으면 사유", () => {
+  assert.deepEqual(bundleQtyValue(prep, 3), { ok: true, attr: "수량", value: "3개" });
+  const f = formFromPrepare(prep);
+  assert.equal(unitsPerSale(prep, { ...f, attrs: { ...f.attrs, 수량: "3개" } }), 3);
+  const noQty = { ...prep, meta: { ...prep.meta!, mandatoryAttributes: prep.meta!.mandatoryAttributes.filter((a) => a.name !== "수량") } };
+  assert.deepEqual(bundleQtyValue(noQty, 1), { ok: true, attr: null, value: "" }, "수량 칸이 없으면 1개만");
+  const two = bundleQtyValue(noQty, 2);
+  assert.match(two.ok ? "" : two.reason, /'수량' 칸이 없어/);
+  const boxOnly = { ...prep, meta: { ...prep.meta!, mandatoryAttributes: [{ name: "수량", hint: null, dataType: "NUMBER", basicUnit: "박스", usableUnits: ["박스"], inputValues: [] }] } };
+  assert.equal(bundleQtyValue(boxOnly, 2).ok, false, "개 단위를 못 쓰면 억지로 넣지 않는다");
+  assert.equal(bundleQtyValue({ ...prep, meta: null }, 2).ok, false, "메타가 없으면 수량 칸을 모른다");
 });
 
 test("모델명 — 비었을 때만 '확보 실패'로 막고, 넣으면 통과", () => {

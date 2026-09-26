@@ -1,34 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { altRowOf, compareRowOf, overseasFromPath, overseasSkuOf, siteLabel, type LegacyItem } from "../app/api/v2/_lib/skuCompare.ts";
+import { altRowOf, overseasFromPath, overseasSkuOf, siteLabel } from "../app/api/v2/_lib/skuCompare.ts";
 import type { SourceItem } from "../lib/multiSource.ts";
-
-const item = (over: Partial<LegacyItem> = {}): LegacyItem => ({
-  ok: true, name: "스텐 수저통", cost: 5000, tiers: [{ qty: 10, price: 4500 }], shippingFee: 3000, shippingBearer: "C", inventory: 40,
-  domeMoq: 20, initialCapital: 100000, resaleMinimum: 0, returnShippingFee: 3000, country: "중국", optionCount: 1, imageReusable: true,
-  model: "", modelUsable: false, certReason: "", categoryPath: [], thumbOriginal: "", breakEven: 7000, difficulty: null, ...over,
-});
-
-test("비교표 — 같은 판매가에 비추고, 없는 시장은 사유만", () => {
-  const sup = compareRowOf("supply", true, item(), 15000);
-  assert.equal(sup.via, "위탁");
-  assert.equal(sup.available, true);
-  assert.equal(sup.moq, null, "위탁은 MOQ 없음");
-  assert.ok(sup.marginRate !== null && sup.marginRate > 0.1);
-  assert.equal(sup.pass, true);
-  const dome = compareRowOf("dome", false, item({ cost: 12000 }), 15000);
-  assert.equal(dome.moq, 20);
-  assert.equal(dome.initialCapital, 100000);
-  assert.equal(dome.pass, false, "사입 15% 미달");
-  const none = compareRowOf("dome", false, { ok: false, reason: "상품이 없습니다" } as LegacyItem, 15000);
-  assert.equal(none.available, false);
-  assert.equal(none.reason, "상품이 없습니다");
-  const noSale = compareRowOf("supply", true, item(), null);
-  assert.equal(noSale.marginRate, null);
-  assert.equal(noSale.pass, null);
-  assert.equal(compareRowOf("supply", true, item({ inventory: 0 }), 15000).reason, "재고 0 — 품절");
-});
 
 test("해외 대안 — 수입원가로 해외 최소마진 판정, 원가 모르면 null", () => {
   const base = { name: "spoon holder", priceValue: 2, currency: "USD", url: "https://www.aliexpress.com/item/1", site: null, moq: null, krw: 2700, vatPrepay: 300, dutyLabel: "관세 8%", shippingMissing: true, landedReason: null };

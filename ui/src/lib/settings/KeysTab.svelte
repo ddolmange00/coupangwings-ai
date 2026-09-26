@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { CheckRes, KeyGroup, SettingsBody } from "$lib/api/contract/settings";
   import type { CallFail } from "$lib/api/client";
-  import { checkConnections, saveKeys, saveTarget } from "$lib/api/settings";
+  import { checkConnections, saveKeys, saveOutboundShipping, saveTarget } from "$lib/api/settings";
   import Button from "$lib/ui/Button.svelte";
 
   /**
@@ -66,6 +66,23 @@
     fresh = r;
     target = "";
     targetMsg = { tone: "ok", text: "이번 달 목표를 저장했습니다 — 오늘 화면 목표 줄이 이 값을 씁니다" };
+  }
+
+  let outbound = $state("");
+  let outboundMsg = $state<{ tone: "ok" | "danger"; text: string } | null>(null);
+  async function saveOutbound() {
+    busy = "outbound";
+    outboundMsg = null;
+    const n = Number(outbound.replace(/[,\s원]/g, ""));
+    const r = await saveOutboundShipping({ outboundShippingFee: n });
+    busy = null;
+    if (!r.ok) {
+      outboundMsg = { tone: "danger", text: r.reason };
+      return;
+    }
+    fresh = r;
+    outbound = "";
+    outboundMsg = { tone: "ok", text: `사입 출고 택배비를 ${won(r.outboundShipping.fee)}으로 저장했습니다` };
   }
   const won = (n: number) => `${Math.round(n).toLocaleString("ko-KR")}원`;
   const pct = (r: number) => `${(r * 100).toFixed(1)}%`;
@@ -146,6 +163,17 @@
       <Button kind="secondary" type="submit" disabled={!target.trim()} busy={busy === "target"} busyLabel="저장하는 중…">목표 저장</Button>
     </form>
     {#if targetMsg}<p class="msg {targetMsg.tone}" role="status">{targetMsg.text}</p>{/if}
+  </section>
+
+  <section class="block" aria-labelledby="outbound-title">
+    <h3 id="outbound-title">사입 출고 택배비</h3>
+    <p class="fine">사입 상품을 고객에게 보낼 때 드는 택배비 — 사입·위탁 비교와 묶음 원가에 씁니다.</p>
+    <p class="fine">지금 {won(s.outboundShipping.fee)} · 기본 {won(s.outboundShipping.defaultFee)} · {won(s.outboundShipping.min)} ~ {won(s.outboundShipping.max)}</p>
+    <form class="row left" onsubmit={(e) => { e.preventDefault(); void saveOutbound(); }}>
+      <input class="goal" inputmode="numeric" placeholder="예: 3,000" bind:value={outbound} aria-label="사입 출고 택배비" />
+      <Button kind="secondary" type="submit" disabled={!outbound.trim()} busy={busy === "outbound"} busyLabel="저장하는 중…">택배비 저장</Button>
+    </form>
+    {#if outboundMsg}<p class="msg {outboundMsg.tone}" role="status">{outboundMsg.text}</p>{/if}
   </section>
 
   <section class="block" aria-labelledby="rate-title">

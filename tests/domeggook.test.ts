@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { imageUrlsFromHtml, parseDeliFee, parsePrice, parseSupplyOptions, shippingFromDeli } from "../lib/domeggook.ts";
+import { imageUrlsFromHtml, parseDeliFee, parsePrice, parseSupplyOptions, shippingFromDeli, supplyDetail } from "../lib/domeggook.ts";
+import { shippingForUnits } from "../lib/supplyCompare.ts";
 
 test("도매꾹 계단가는 숫자를 이어 붙이지 않고 최소 수량 단가를 쓴다", () => {
   const result = parsePrice("1+9700|20+9650|40+9500");
@@ -34,13 +35,99 @@ test("🔴 상세 이미지 추출은 따옴표 종류를 가리지 않는다 �
   ]);
 });
 
+/** 1건 배송비·부담 주체만 — 위탁 칸(예전 shippingFromDeli 가 늘 읽던 칸) */
+const oneOrder = (deli: Record<string, unknown>) => {
+  const r = shippingFromDeli(deli, "supply");
+  return { fee: r.fee, bearer: r.bearer };
+};
+
 test("🔴 무료배송은 셀이 null 이거나 fee 없는 고정배송비여도 0원·S 다 — 실상품 12건 원문(2026-09-06), 옛 파서는 '형식 모름'으로 버렸다", () => {
-  assert.deepEqual(shippingFromDeli({ method: "택배", pay: "무료배송", supply: null }), { fee: 0, bearer: "S" });
-  assert.deepEqual(shippingFromDeli({ pay: "무료배송", supply: { type: "고정배송비" } }), { fee: 0, bearer: "S" });
-  assert.deepEqual(shippingFromDeli({ pay: "판매자(무료배송)", supply: { type: "고정배송비", fee: 3000 } }), { fee: 0, bearer: "S" });
-  assert.deepEqual(shippingFromDeli({ pay: "선결제", supply: { type: "고정배송비", fee: "3000" } }), { fee: 3_000, bearer: "P" });
-  assert.deepEqual(shippingFromDeli({ pay: "구매자(선불,착불)선택", supply: { type: "수량별비례", tbl: "30+3000|30+3000" } }), { fee: 3_000, bearer: "C" });
-  assert.deepEqual(shippingFromDeli({ pay: "선결제", supply: { type: "고정배송비" } }), { fee: null, bearer: "P" }, "유료인데 액수가 없으면 여전히 모름이다");
+  assert.deepEqual(oneOrder({ method: "택배", pay: "무료배송", supply: null }), { fee: 0, bearer: "S" });
+  assert.deepEqual(oneOrder({ pay: "무료배송", supply: { type: "고정배송비" } }), { fee: 0, bearer: "S" });
+  assert.deepEqual(oneOrder({ pay: "판매자(무료배송)", supply: { type: "고정배송비", fee: 3000 } }), { fee: 0, bearer: "S" });
+  assert.deepEqual(oneOrder({ pay: "선결제", supply: { type: "고정배송비", fee: "3000" } }), { fee: 3_000, bearer: "P" });
+  assert.deepEqual(oneOrder({ pay: "구매자(선불,착불)선택", supply: { type: "수량별비례", tbl: "30+3000|30+3000" } }), { fee: 3_000, bearer: "C" });
+  assert.deepEqual(oneOrder({ pay: "선결제", supply: { type: "고정배송비" } }), { fee: null, bearer: "P" }, "유료인데 액수가 없으면 여전히 모름이다");
+});
+
+test("🔴 1건 배송비(fee)는 위탁·사입 모두 deli.supply 칸(예전 그대로) · 수량별 규칙(rule)만 조회한 시장 칸 — 사입 고객 배송 모델 미정", () => {
+  const deli = { pay: "선결제", dome: { type: "고정배송비", fee: "4000" }, supply: { type: "고정배송비", fee: "2500" } };
+  assert.equal(shippingFromDeli(deli, "supply").fee, 2_500);
+  assert.equal(shippingFromDeli(deli, "dome").fee, 2_500, "사입 조회도 쿠팡 deliveryCharge·원가 장부가 쓰는 supply 칸");
+  assert.equal(shippingFromDeli(deli, "supply").rule.fee, 2_500);
+  assert.equal(shippingFromDeli(deli, "dome").rule.fee, 4_000, "시장 근거 패널의 사입 계산은 dome 칸 규칙");
+  // dome 칸이 없어도 실패가 아니다 — 1건 배송비는 supply 칸으로 알고, 사입 규칙만 모름(사유)
+  const noDome = shippingFromDeli({ pay: "선결제", supply: { type: "고정배송비", fee: "3000" } }, "dome");
+  assert.equal(noDome.fee, 3_000);
+  assert.equal(noDome.rule.fee, null);
+  assert.match(noDome.rule.unknown ?? "", /deli\.dome 칸이 없습니다/);
+  // 두 시장 모두 결과 불변 — 예전 식(parseDeliFee(deli.supply))과 표본 전부에서 같다
+  const samples: Record<string, unknown>[] = [
+    { pay: "선결제", supply: { type: "수량별비례", tbl: "20+3000|20+3000" }, dome: { type: "고정배송비", fee: 9000 } },
+    { pay: "선결제", supply: { type: "수량별차등", tbl: "1+3000|100+3000" }, dome: null },
+    { pay: "구매자(선불,착불)선택", supply: { type: "고정배송비", fee: 3000 }, dome: { type: "고정배송비", fee: 5000 } },
+    { pay: "선결제", supply: { type: "착불", tbl: "??" }, dome: { type: "고정배송비", fee: 3000 } },
+  ];
+  for (const d of samples) {
+    for (const market of ["supply", "dome"] as const) assert.equal(shippingFromDeli(d, market).fee, parseDeliFee((d.supply ?? {}) as Record<string, unknown>));
+  }
+});
+
+test("배송비 규칙 — 수량별비례(24218943 실측 20+3000|20+3000)·고정(49959915)·무료, 모르는 형식은 unknown 사유", () => {
+  const cup = shippingFromDeli({ pay: "선결제", dome: { type: "수량별비례", tbl: "20+3000|20+3000" }, supply: { type: "수량별비례", tbl: "20+3000|20+3000" } }, "dome").rule;
+  assert.deepEqual([cup.type, cup.bearer, cup.fee, cup.perUnits, cup.unknown], ["수량별비례", "P", 3_000, 20, null]);
+  assert.match(cup.raw, /deli\.dome=.*20\+3000/);
+  assert.deepEqual([1, 20, 21, 40, 41].map((n) => shippingForUnits(cup, n)), [3_000, 3_000, 6_000, 6_000, 9_000], "20개마다 한 번");
+  const clip = shippingFromDeli({ pay: "선결제", supply: { type: "고정배송비", fee: "3000" } }, "supply").rule;
+  assert.deepEqual([clip.fee, clip.perUnits, clip.unknown], [3_000, null, null]);
+  assert.deepEqual([1, 5, 100].map((n) => shippingForUnits(clip, n)), [3_000, 3_000, 3_000], "고정 = 주문 1건에 한 번");
+  const free = shippingFromDeli({ pay: "무료배송", supply: null }, "supply").rule;
+  assert.equal(shippingForUnits(free, 7), 0);
+  // 모르는 형식 — 1건 값은 있어도(수량별차등) 수량별로는 null + 사유
+  const tiered = shippingFromDeli({ pay: "선결제", supply: { type: "수량별차등", tbl: "1+3000|100+3000" } }, "supply");
+  assert.equal(tiered.fee, 3_000);
+  assert.equal(shippingForUnits(tiered.rule, 2), null);
+  assert.match(tiered.rule.unknown ?? "", /수량별차등/);
+  const uneven = shippingFromDeli({ pay: "선결제", supply: { type: "수량별비례", tbl: "20+3000|10+5000" } }, "supply").rule;
+  assert.equal(shippingForUnits(uneven, 1), null);
+  assert.match(uneven.unknown ?? "", /구간이 서로 다릅니다/);
+  const odd = shippingFromDeli({ pay: "선결제", supply: { type: "지역별", fee: 3000 } }, "supply").rule;
+  assert.match(odd.unknown ?? "", /모르는 배송비 형식 type="지역별"/);
+  assert.equal(shippingForUnits(odd, 1), null);
+});
+
+test("🔴 supplyDetail — 1건 배송비는 두 시장 모두 supply 칸(쿠팡 deliveryCharge 가 이 값) · 규칙만 시장 칸 · dome 칸이 없어도 실패 아님", async () => {
+  const realFetch = globalThis.fetch;
+  const realKey = process.env.DOMEGGOOK_API_KEY;
+  process.env.DOMEGGOOK_API_KEY = "test-key";
+  const body = {
+    domeggook: {
+      basis: { title: "컵홀더" },
+      price: { dome: "1860", supply: "1960" },
+      qty: { domeMoq: "3", inventory: "500", supplyUnit: "1", domeUnit: "1" },
+      deli: { pay: "선결제", dome: { type: "고정배송비", fee: "4000" }, supply: { type: "수량별비례", tbl: "20+3000|20+3000" } },
+    },
+  };
+  globalThis.fetch = (async () => new Response(JSON.stringify(body), { status: 200 })) as typeof fetch;
+  try {
+    const supply = await supplyDetail("24218943", "supply");
+    const dome = await supplyDetail("24218943", "dome");
+    assert.ok(supply.ok && dome.ok);
+    if (!supply.ok || !dome.ok) return;
+    assert.deepEqual([supply.data.shippingFee, supply.data.shippingBearer, supply.data.shippingRule.perUnits], [3_000, "P", 20]);
+    assert.deepEqual([dome.data.shippingFee, dome.data.shippingBearer, dome.data.shippingRule.type, dome.data.shippingRule.fee, dome.data.shippingRule.perUnits], [3_000, "P", "고정배송비", 4_000, null]);
+    // dome 칸 없음 — 조회는 성공, 사입 규칙만 unknown 사유
+    body.domeggook.deli = { pay: "선결제", supply: { type: "수량별비례", tbl: "20+3000|20+3000" } } as typeof body.domeggook.deli;
+    const bare = await supplyDetail("24218943", "dome");
+    assert.ok(bare.ok, bare.ok ? "" : bare.reason);
+    if (!bare.ok) return;
+    assert.equal(bare.data.shippingFee, 3_000);
+    assert.match(bare.data.shippingRule.unknown ?? "", /deli\.dome 칸이 없습니다/);
+  } finally {
+    globalThis.fetch = realFetch;
+    if (realKey === undefined) delete process.env.DOMEGGOOK_API_KEY;
+    else process.env.DOMEGGOOK_API_KEY = realKey;
+  }
 });
 
 // 실측(2026-09-26) getItemView selectOpt 원문 모양 — 49959915 클립보드(단일 단계) · 44642098 티셔츠(두 단계)

@@ -87,10 +87,10 @@ export function buildSkuList(input: SkuListInput): { rows: SkuListRow[]; exclude
       shippingBearer: shipWho,
       minMarginRate: minRate,
       // 동일상품은 같은 상품으로 확인된 대조(verdict matched)만 — skus.ts applyMatch 와 같은 규칙. ambiguous 행은 판매가 예측만 있다
-      same: m.verdict === "matched" && sell > 0 && cmp.ok ? { price: sell, label: `${m.market_source ?? "시장"} ${m.market_name ?? ""}`.trim() } : null,
+      same: m.verdict === "matched" && sell > 0 && cmp.ok ? { price: sell, label: `${m.market_source ?? "시장"} ${m.market_name ?? ""}`.trim(), reviewCount: m.market_review_count ?? null } : null,
       predicted:
         !samplesBroken && m.predicted_price != null && m.predicted_price > 0
-          ? { price: m.predicted_price, sampleN: m.predicted_n ?? samples.length, samples, label: `같은 종류 상품 ${m.predicted_n ?? samples.length}건 중앙값` }
+          ? { price: m.predicted_price, sampleN: m.predicted_n ?? samples.length, soldN: m.predicted_sold_n ?? null, samples, label: `같은 종류 상품 ${m.predicted_n ?? samples.length}건 중앙값` }
           : null,
     });
     const decision = samplesBroken
@@ -143,15 +143,54 @@ export function buildSkuList(input: SkuListInput): { rows: SkuListRow[]; exclude
   return { rows, excluded };
 }
 
-/** product_match.predicted_samples(JSON [{title,price}]) — 모양이 틀리면 버리지 않고 오류로 올린다 */
-export function parseSamples(raw: string | null): { title: string; price: number }[] {
+/**
+ * product_match.predicted_samples 표본 한 건. 2026-09-26 이후 행은 판매처·배송비·링크·리뷰 수를 함께 싣는다(lib/sourcingPipeline.ts).
+ * 옛 행({title,price})에는 그 키가 **없다**(undefined = 기록 없음) — null(모름)과 구별해 그대로 둔다.
+ */
+export interface StoredSample {
+  title: string;
+  price: number;
+  mall?: string | null;
+  shippingFee?: number | null;
+  url?: string | null;
+  linkKind?: "product" | "search" | null;
+  reviewCount?: number | null;
+}
+
+const isNullableString = (v: unknown) => v === null || typeof v === "string";
+const isNullableNumber = (v: unknown) => v === null || typeof v === "number";
+
+/** product_match.predicted_samples(JSON 배열) — 모양이 틀리면 버리지 않고 오류로 올린다. 없는 선택 키는 싣지 않는다(기록 없음) */
+export function parseSamples(raw: string | null): StoredSample[] {
   if (!raw) return [];
   const v = JSON.parse(raw) as unknown;
   if (!Array.isArray(v)) throw new Error(`predicted_samples 가 배열이 아닙니다 — ${raw.slice(0, 80)}`);
   return v.map((x) => {
-    const o = x as { title?: unknown; price?: unknown };
-    if (typeof o.title !== "string" || typeof o.price !== "number") throw new Error(`predicted_samples 항목 모양이 틀립니다 — ${JSON.stringify(x).slice(0, 80)}`);
-    return { title: o.title, price: o.price };
+    const o = x as Record<string, unknown>;
+    const bad = () => new Error(`predicted_samples 항목 모양이 틀립니다 — ${JSON.stringify(x).slice(0, 80)}`);
+    if (typeof o.title !== "string" || typeof o.price !== "number") throw bad();
+    const out: StoredSample = { title: o.title, price: o.price };
+    if ("mall" in o) {
+      if (!isNullableString(o.mall)) throw bad();
+      out.mall = o.mall as string | null;
+    }
+    if ("shippingFee" in o) {
+      if (!isNullableNumber(o.shippingFee)) throw bad();
+      out.shippingFee = o.shippingFee as number | null;
+    }
+    if ("url" in o) {
+      if (!isNullableString(o.url)) throw bad();
+      out.url = o.url as string | null;
+    }
+    if ("linkKind" in o) {
+      if (o.linkKind !== null && o.linkKind !== "product" && o.linkKind !== "search") throw bad();
+      out.linkKind = o.linkKind as "product" | "search" | null;
+    }
+    if ("reviewCount" in o) {
+      if (!isNullableNumber(o.reviewCount)) throw bad();
+      out.reviewCount = o.reviewCount as number | null;
+    }
+    return out;
   });
 }
 

@@ -14,7 +14,8 @@ import type {
   RegisterRes,
 } from "../src/lib/api/contract/drafts.ts";
 import type { DraftEditReq, DraftEvidence, DraftSaleView, DraftSectionView, PriceBasis, RegisterPrepare, SpecKey } from "../src/lib/api/contract/drafts.ts";
-import { judgeOf } from "./mock-skus.ts";
+import type { MarketEvidence } from "../src/lib/api/contract/market.ts";
+import { judgeOf, mockMarket, mockSupply } from "./mock-skus.ts";
 
 /**
  * 가짜 S7·S8 응답(dev:mock 전용) — 초안 6건. 판정·편집은 메모리에만 남는다. 사진은 /api/img 가짜(색 네모 SVG).
@@ -220,6 +221,22 @@ function draftSale(d: ProductDraft): DraftSaleView {
   };
 }
 
+/**
+ * 시장 근거 흉내(서버 app/api/v2/_lib/marketEvidence.ts draftMarketEvidence 모양) — 판정은 draftSale 과 같은 것.
+ * 초안 2 = 옛 초안(판매처·배송비 기록 없음 · 리뷰 수 모름 → "SKU 상세에서 다시 대조" 안내). withSupply = 등록 준비(#33 — 두 시장 상세를 읽은 뒤)
+ */
+function draftMarket(d: ProductDraft, withSupply: boolean): MarketEvidence {
+  const sale = draftSale(d);
+  const m = mockMarket(
+    d.supplyNo,
+    { basis: sale.basis, basisLabel: sale.basisLabel, price: sale.basis === "unknown" ? null : d.price.mid, sampleN: null, samples: [], minMarginPrice: sale.minMarginPrice, judgement: sale.judgement, reason: sale.reason },
+    { myPrice: d.price.mid, old: d.supplyNo === "5002", where: "draft" },
+  );
+  if (!withSupply) return m;
+  const market = d.supplySource === "도매꾹" ? "dome" : "supply";
+  return { ...m, supply: mockSupply(d.supplyNo, market, d.evidence.cost?.unit ?? d.supplyCost, 10_900, { salePrice: null }), supplyNote: null };
+}
+
 /** 공급사 최소 재판매가 흉내 — 판매가 예측(band) 초안만 권장가의 90%(100원 단위)로 설정돼 있다고 본다. 나머지는 미설정(null) */
 const resaleOf = (d: ProductDraft): number | null => (d.priceBasis === "band" ? Math.round((d.price.mid * 0.9) / 100) * 100 : null);
 
@@ -317,6 +334,7 @@ function detail(d: ProductDraft): DraftRes {
       sections: (d.sections ?? []).map((s) => ({ kind: s.kind, heading: s.heading, body: s.body, from: s.from })),
       searchTags: searchTags(d),
       sale: draftSale(d),
+      marketEvidence: draftMarket(d, false),
     },
     preview: preview(d),
     edit: {
@@ -397,6 +415,7 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
         sale: cost.sale,
         blockers: [],
         ...prepareOptions(d),
+        marketEvidence: draftMarket(d, true),
       },
     };
     return { status: 200, body: res };

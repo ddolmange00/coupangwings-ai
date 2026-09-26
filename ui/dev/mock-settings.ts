@@ -4,6 +4,7 @@ import type { CheckRes, SettingsRes } from "../src/lib/api/contract/settings.ts"
 const now = () => new Date().toISOString();
 const store = new Map<string, string>([["COUPANG_ACCESS_KEY", "a".repeat(36)], ["COUPANG_SECRET_KEY", "s".repeat(40)], ["NAVER_AD_API_KEY", "n".repeat(64)], ["NAVER_AD_SECRET_KEY", "x".repeat(40)], ["NAVER_AD_CUSTOMER_ID", "1234567"], ["DOMEGGOOK_API_KEY", "d".repeat(32)], ["OLLAMA_BASE_URL", "http://127.0.0.1:11434"], ["OLLAMA_MODEL", "qwen3:14b"]]);
 let target = { monthlyTarget: 10_000_000, updatedAt: null as string | null };
+let outboundShippingFee = 3000;
 const G: { id: "coupang" | "naver" | "supply" | "market" | "ai"; title: string; note: string; fields: [string, string, boolean][] }[] = [
   { id: "coupang", title: "쿠팡 Open API", note: "업체코드가 없으면 주문·문의·내 상품·성과가 비어 있습니다.", fields: [["COUPANG_ACCESS_KEY", "Access Key", true], ["COUPANG_SECRET_KEY", "Secret Key", true], ["COUPANG_VENDOR_ID", "업체코드(vendorId)", false], ["COUPANG_VENDOR_USER_ID", "사용자 ID", false]] },
   { id: "naver", title: "네이버", note: "검색광고 = 검색량·광고 깊이 · API HUB = 검색·유행·쇼핑인사이트 · 파파고 = 번역.", fields: [["NAVER_AD_CUSTOMER_ID", "검색광고 CUSTOMER_ID", false], ["NAVER_AD_API_KEY", "검색광고 API Key", true], ["NAVER_AD_SECRET_KEY", "검색광고 Secret Key", true], ["NAVER_SEARCH_CLIENT_ID", "API HUB Client ID", false], ["NAVER_SEARCH_CLIENT_SECRET", "API HUB Client Secret", true]] },
@@ -20,6 +21,7 @@ function body(): SettingsRes {
     brightData: { configured: store.has("BRIGHTDATA_API_KEY"), remaining: 4210, perDay: 140, daysLeft: 7 },
     rates: { categoryFee: 0.109, paymentFee: 0.029, vat: 0.1, effective: 0.1518, monthlyServiceFee: 55000 },
     target: { ...target, isSet: target.updatedAt !== null, min: 100000, max: 10_000_000_000 },
+    outboundShipping: { fee: outboundShippingFee, defaultFee: 3000, min: 0, max: 100_000 },
     missing: store.has("COUPANG_VENDOR_ID") ? [] : [{ key: "COUPANG_VENDOR_ID", label: "쿠팡 Open API 업체코드(vendorId)", pages: ["주문·배송", "문의·반품", "내 상품", "수익·정산", "세금", "운영 원장"] }],
     paths: { dataDir: "C:/Users/ddolm/AppData/Roaming/kaibra/data", configFile: "C:/Users/ddolm/AppData/Roaming/kaibra/.env" },
   };
@@ -65,6 +67,12 @@ export function handleSettings(method: string, url: URL, raw: string, role: stri
     const n = Number((JSON.parse(raw) as { monthlyTarget: number }).monthlyTarget);
     if (!Number.isFinite(n) || n < 100000) return { status: 400, body: { ok: false, reason: "100,000원 ~ 10,000,000,000원 사이여야 합니다" } };
     target = { monthlyTarget: n, updatedAt: now() };
+    return { status: 200, body: body() };
+  }
+  if (method === "PUT" && p === "/api/v2/settings/outbound-shipping") {
+    const n = Number((JSON.parse(raw) as { outboundShippingFee: number }).outboundShippingFee);
+    if (!Number.isInteger(n) || n < 0 || n > 100_000) return { status: 400, body: { ok: false, reason: "0원 ~ 100,000원 사이여야 합니다" } };
+    outboundShippingFee = n;
     return { status: 200, body: body() };
   }
   if (method === "POST" && p === "/api/v2/settings/check") {

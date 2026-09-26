@@ -2,7 +2,10 @@ import { NextRequest } from "next/server";
 import type { RegisterPrepareRes } from "@/ui/src/lib/api/contract/drafts";
 import { GET as legacyPrepare } from "@/app/api/products/prepare/route";
 import { readDraft, type ProductDraft } from "@/lib/productDraft";
+import { supplyDetail } from "@/lib/domeggook";
+import { readSettings } from "@/lib/settings";
 import { NO_DB_REASON, fail, message, openReadOnly } from "../../_lib/http";
+import type { SideDetail, SideInput } from "../../_lib/marketEvidence";
 import { reshapePrepare } from "../../_lib/register";
 
 export const dynamic = "force-dynamic";
@@ -11,6 +14,8 @@ export const maxDuration = 300;
 /**
  * #33 등록 재료 — 초안 id 로 옛 prepare 라우트를 그대로 부른다(같은 재료·같은 차단 사유).
  * 외부 호출이 있다(도매꾹·쿠팡 카테고리 추천·메타) — 화면은 버튼으로만 부른다(진입 = 읽기만, C-4).
+ * 시장 근거 패널의 위탁·사입 두 칸을 위해 **다른 시장 도매꾹 상세를 1회 더** 조회한다(배송 규칙이 시장 칸마다 다르다).
+ * 그 조회가 실패하면 그 칸에 사유가 실린다(등록 재료는 그대로 낸다).
  */
 export async function GET(req: NextRequest) {
   const draftId = req.nextUrl.searchParams.get("draftId")?.trim() ?? "";
@@ -38,10 +43,18 @@ export async function GET(req: NextRequest) {
     const res = await legacyPrepare(new NextRequest(url, { headers: req.headers }));
     const j = (await res.json()) as Record<string, unknown>;
     if (!res.ok) return fail(typeof j.error === "string" ? j.error : `등록 재료를 모으지 못했습니다 — HTTP ${res.status}`, res.status);
+    const other = market === "supply" ? "dome" : "supply";
+    const read = await supplyDetail(no, other);
+    const otherSide: SideInput = read.ok ? { ok: true, detail: read.data } : { ok: false, reason: `도매꾹 ${other === "dome" ? "사입" : "위탁"} 상세 조회 실패 — ${read.reason}` };
+    const mine = j.supplySide as SideDetail | undefined;
+    const mineSide: SideInput = mine ? { ok: true, detail: mine } : { ok: false, reason: "옛 prepare 응답에 매입 상세(supplySide)가 없습니다" };
     return Response.json({
       ok: true,
       asOf: new Date().toISOString(),
-      prepare: reshapePrepare(draftId, j as unknown as Parameters<typeof reshapePrepare>[1], draftRow),
+      prepare: reshapePrepare(draftId, j as unknown as Parameters<typeof reshapePrepare>[1], draftRow, {
+        got: market === "supply" ? { supply: mineSide, dome: otherSide } : { supply: otherSide, dome: mineSide },
+        outboundShippingFee: readSettings().outboundShippingFee,
+      }),
     } satisfies RegisterPrepareRes);
   } catch (error) {
     return fail(`등록 재료를 모으지 못했습니다 — ${message(error)}`, 500);

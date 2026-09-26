@@ -1,5 +1,5 @@
+import type { MarketBundleRow, MarketEvidence, MarketSellerRow, MarketSupply, MarketSupplySide } from "../src/lib/api/contract/market.ts";
 import type {
-  CompareRow,
   OverseasAltRes,
   OverseasSku,
   OverseasSkuRes,
@@ -139,6 +139,8 @@ export function handleSkus(method: string, url: URL): { status: number; body: un
       verdictReason: legal.blocked ? "법무 차단 품목" : verdictReasonOf(judge),
       judge,
       matches: r.sellPrice ? [{ source: "naver", title: "스텐 수저통 동일", price: r.sellPrice, similarity: 0.91, verdict: "matched", note: "사진 일치", date: "2026-09-23", keyword: r.keyword }] : [],
+      // 5010 = 옛 대조(리뷰 수 NULL) — 판매 흔적 미확인 안내([시장가 대조])가 보이는 자리 · 판매가 없는 SKU = 대조 전(빈 표)
+      marketEvidence: r.sellPrice ? mockMarket(no, judge, { myPrice: judge.price, old: no === "5010", where: "sku" }) : mockUnmatched(no, judge),
       legal,
       difficulty: { level: "보통", reasons: ["옵션 3가지 — 품절 감시 부담"] }, certReason: "자동 확인 불가 — 도매꾹 API 에 인증 데이터가 없습니다(실측). 공급사에 KC·전파인증 번호를 확인한 뒤 등록하십시오.",
       registerHref: legal.blocked ? null : registerHrefOf(r.origin, no, url.searchParams.get("keyword") ?? r.keyword, judge),
@@ -151,16 +153,142 @@ export function handleSkus(method: string, url: URL): { status: number; body: un
 
 // ── #18c 비교표 · #20 해외 교차 확인 · #18b 해외 SKU
 function compare(origin: string, no: string): { status: number; body: SkuCompareRes } {
-  const cost = rows.find((x) => x.no === no)?.cost ?? 6000;
-  const row = (o: "supply" | "dome"): CompareRow =>
-    o === "dome" && no.endsWith("1")
-      ? { via: "사입", origin: "dome", available: false, reason: "도매꾹에 없는 상품번호입니다", cost: null, moq: null, initialCapital: null, tiers: [], shippingFee: null, shippingBearer: null, inventory: null, breakEven: null, marginUnit: null, marginRate: null, minMarginRate: 0.15, pass: null, current: origin === "dome" }
-      : {
-          via: o === "dome" ? "사입" : "위탁", origin: o, available: true, reason: null, cost: o === "dome" ? Math.round(cost * 0.82) : cost, moq: o === "dome" ? 30 : null, initialCapital: o === "dome" ? Math.round(cost * 0.82) * 30 : null,
-          tiers: o === "dome" ? [{ qty: 1, price: Math.round(cost * 0.82) }, { qty: 100, price: Math.round(cost * 0.76) }] : [], shippingFee: 3000, shippingBearer: "C", inventory: 120,
-          breakEven: Math.round(cost * (o === "dome" ? 1.05 : 1.28)), marginUnit: o === "dome" ? 3100 : 1900, marginRate: o === "dome" ? 0.26 : 0.16, minMarginRate: o === "dome" ? 0.15 : 0.1, pass: true, current: origin === o,
-        };
-  return { status: 200, body: { ok: true, asOf: now(), salePrice: 11900, saleLabel: "같은 상품 대조가 · naver 스텐 수저통 동일", rows: [row("supply"), row("dome")] } };
+  const r = rows.find((x) => x.no === no);
+  const cost = r?.cost ?? 6000;
+  const sale = r?.sellPrice ?? null;
+  return {
+    status: 200,
+    body: {
+      ok: true, asOf: now(), salePrice: sale,
+      saleLabel: sale !== null ? "동일상품 · naver 스텐 수저통 동일 · 유사도 0.91" : "판매가 미상 — 국내에 같은 상품도 같은 종류 상품군도 확인하지 못했습니다 — 손익분기만 비교합니다([시장가 대조] 뒤 마진이 채워집니다)",
+      // 상품번호 끝자리 1 = 사입(도매꾹) 조회 실패 — 그 칸에 사유
+      supply: mockSupply(no, origin === "dome" ? "dome" : "supply", cost, sale !== null ? 10_900 : null, { salePrice: sale, domeFails: no.endsWith("1") }),
+    },
+  };
+}
+
+// ── 시장 근거 패널 흉내(서버 app/api/v2/_lib/marketEvidence.ts 모양만) — 새 행(판매처·배송비·리뷰)과 옛 행(기록 없음)을 섞는다
+const MOCK_FEE = 0.152;
+const mockFloor = (cost: number, min: number) => Math.ceil(cost / (1 - MOCK_FEE - min));
+const SUPPLY_NOTE_SKU = "위탁·사입 두 칸과 묶음 원가표는 매입 방식 비교(도매꾹 조회 2건)로 채웁니다";
+
+/** 국내 판매처·판매가 근거·해외(초안 후보) — where sku 면 해외는 [해외 교차 확인] 전(null). old = 옛 대조·옛 초안(리뷰 수 모름·기록 없음) */
+export function mockMarket(no: string, judge: SaleJudgementView, opt: { myPrice: number | null; old?: boolean; where: "sku" | "draft" }): MarketEvidence {
+  const samePrice = judge.price ?? 11_900;
+  const same: MarketSellerRow = opt.old
+    ? { role: "same", title: "스텐 수저통 3구 물빠짐(옛 대조)", price: samePrice, mall: null, shippingFee: null, total: null, reviewCount: null, sold: "unknown", link: { url: "https://search.shopping.naver.com/search/all?query=%EC%8A%A4%ED%85%90", linkKind: "search" }, usedForPrice: false, unrecorded: opt.where === "draft" ? ["mall", "shippingFee"] : [] }
+    : { role: "same", title: "스텐 수저통 3구 물빠짐 걸이형", price: samePrice, mall: "스마트스토어 ○○리빙", shippingFee: 3000, total: samePrice + 3000, reviewCount: 128, sold: "sold", link: { url: "https://smartstore.naver.com/example/products/1", linkKind: "product" }, usedForPrice: judge.basis === "same", unrecorded: [] };
+  const usedSample = judge.basis === "predicted";
+  const sellers: MarketSellerRow[] = [
+    same,
+    { role: "sample", title: "욕실 수저꽂이 스텐", price: 10_900, mall: "쿠팡", shippingFee: 0, total: 10_900, reviewCount: 42, sold: "sold", link: { url: "https://www.coupang.com/vp/products/2", linkKind: "product" }, usedForPrice: usedSample, unrecorded: [] },
+    { role: "sample", title: "수저통 물빠짐 2구", price: 12_300, mall: null, shippingFee: null, total: null, reviewCount: 0, sold: "listed", link: { url: "https://search.shopping.naver.com/search/all?query=%EC%88%98%EC%A0%80%ED%86%B5", linkKind: "search" }, usedForPrice: usedSample, unrecorded: [] },
+    { role: "sample", title: "스텐 수저통(옛 표본)", price: 9_900, mall: null, shippingFee: null, total: null, reviewCount: null, sold: "unknown", link: { url: "https://search.shopping.naver.com/search/all?query=%EC%8A%A4%ED%85%90%20%EC%88%98%EC%A0%80%ED%86%B5", linkKind: "search" }, usedForPrice: usedSample, unrecorded: ["mall", "shippingFee", "reviewCount"] },
+  ];
+  return {
+    sellers,
+    sellersNote: opt.where === "sku" ? "같은 종류 표본 7건 중 대조 때 저장한 상위 3건만 보입니다(중앙값은 전체 기준)" : null,
+    sale: {
+      basis: judge.basis, basisLabel: judge.basisLabel, judgement: judge.judgement, reason: judge.reason, price: judge.price, myPrice: opt.myPrice,
+      range: { low: 9_900, high: Math.max(12_300, samePrice), n: sellers.length, label: `아래 표 ${sellers.length}건` },
+      rematch: !opt.old
+        ? null
+        : opt.where === "sku"
+          ? { text: "같은 상품의 리뷰 수가 없습니다(리뷰 수를 저장하기 전의 옛 대조이거나 판매처가 리뷰 수를 주지 않음) — 판매 흔적 미확인이라 판매가 근거가 아닙니다. 옛 대조라면 [시장가 대조]를 다시 하면 리뷰 수를 읽습니다", action: true }
+          : { text: "같은 상품의 리뷰 수를 모릅니다(리뷰 수를 저장하기 전의 옛 초안이거나 리뷰 수를 주지 않는 판매처) — 판매 흔적 미확인이라 판매가 근거가 아닙니다. 초안 판정은 만들 때 모은 근거로 합니다 — SKU 상세의 대조 결과는 새로 만드는 초안부터 반영됩니다", action: true },
+    },
+    overseas:
+      opt.where === "sku"
+        ? null
+        : {
+            origin: "draft",
+            rows: [
+              { platform: "알리익스프레스", title: null, landedCost: 1_500, priceNote: "수입원가(관세·부가세 반영) — 국제배송비 미공표면 하한", moq: "1개", moqRecorded: true, url: "https://www.aliexpress.com/item/1005001.html" },
+              { platform: "1688", title: null, landedCost: 2_100, priceNote: "수입원가(관세·부가세 반영) — 국제배송비 미공표면 하한", moq: null, moqRecorded: false, url: "https://detail.1688.com/offer/6001.html" },
+            ],
+            note: "상품 상세가 아닌 주소(카테고리·검색 페이지) 2건 제외 — 옛 초안에 남아 있던 후보",
+          },
+    supplyLinks: { supply: `https://domeme.domeggook.com/s/${no}`, dome: `https://domeggook.com/${no}` },
+    supply: null,
+    supplyNote: opt.where === "sku" ? SUPPLY_NOTE_SKU : "위탁·사입 두 칸과 묶음 원가표는 도매꾹 조회가 필요해 등록 단계([등록 정보 불러오기])와 SKU 상세에서 봅니다",
+  };
+}
+
+/** 아직 시장가 대조 전인 SKU — 빈 표 + 사유 */
+function mockUnmatched(no: string, judge: SaleJudgementView): MarketEvidence {
+  return {
+    sellers: [],
+    sellersNote: "아직 시장가 대조 전입니다 — [시장가 대조]를 누르면 채워집니다",
+    sale: { basis: judge.basis, basisLabel: judge.basisLabel, judgement: judge.judgement, reason: judge.reason, price: null, myPrice: null, range: null, rematch: null },
+    overseas: null,
+    supplyLinks: { supply: `https://domeme.domeggook.com/s/${no}`, dome: `https://domeggook.com/${no}` },
+    supply: null,
+    supplyNote: SUPPLY_NOTE_SKU,
+  };
+}
+
+/** 위탁·사입 두 칸 + 묶음 원가표 — 위탁 = 개당가 × N + 배송 3,000원 한 번 · 사입 = 최소 3개 매입 · 입고 배송비 몫 + 출고 3,000원 */
+export function mockSupply(no: string, current: "supply" | "dome", cost: number, marketUnit: number | null, opt: { salePrice: number | null; domeFails?: boolean }): MarketSupply {
+  const domeCost = Math.round(cost * 0.9);
+  const side = (market: "supply" | "dome"): MarketSupplySide => {
+    const min = market === "dome" ? 0.15 : 0.1;
+    const unit = market === "dome" ? domeCost : cost;
+    const failed = market === "dome" && opt.domeFails === true;
+    const atSale = opt.salePrice !== null && !failed ? Math.round(opt.salePrice * (1 - MOCK_FEE) - unit - (market === "supply" ? 3000 : 1000 + 3000)) : null;
+    return {
+      market,
+      label: market === "dome" ? "사입(도매꾹)" : "위탁(도매매)",
+      url: market === "dome" ? `https://domeggook.com/${no}` : `https://domeme.domeggook.com/s/${no}`,
+      current: current === market,
+      available: !failed,
+      reason: failed ? "도매꾹 조회 실패 — 상품이 없습니다(도매꾹 사입 미등록)" : null,
+      unitPrice: failed ? null : unit,
+      moq: failed ? null : market === "dome" ? 3 : 1,
+      tiers: [],
+      shipping: failed ? null : { text: "20개까지 3,000원 · 넘으면 20개마다 3,000원 더(초과 구간은 미실측 가설) · 선결제 — 셀러가 주문 때 냄", unknown: null, raw: `pay="선결제" · deli.${market}={"type":"수량별비례","tbl":"20+3000|20+3000"}` },
+      minMarginRate: min,
+      // 사입 = 묶음 원가표 1개 행과 같은 원가(개당가 + 입고 배송비 몫 1,000 + 출고 3,000)
+      breakEven: failed ? null : Math.ceil((unit + (market === "supply" ? 3000 : 1000 + 3000)) / (1 - MOCK_FEE)),
+      initialCapital: market === "dome" && !failed ? unit * 3 : null,
+      atSale: atSale !== null && opt.salePrice !== null ? { price: opt.salePrice, marginUnit: atSale, marginRate: atSale / opt.salePrice, pass: atSale / opt.salePrice >= min } : null,
+    };
+  };
+  const bundles = (s: MarketSupplySide): MarketBundleRow[] =>
+    [1, 2, 3, 5].map((n) => {
+      const buyQty = s.market === "dome" ? Math.max(3, n) : n;
+      if (s.unitPrice === null) {
+        return { units: n, buyQty, goodsCost: null, shipping: null, totalCost: null, perUnit: null, minMarginPrice: null, note: s.reason ?? "원가 미확인", marketPrice: null, recommended: null, vsMarket: "최소마진가 계산 불가 — 비교 불가", suggestedPrice: null };
+      }
+      const goods = s.unitPrice * n;
+      const shipping = s.market === "dome" ? Math.round((3000 * n) / buyQty) + 3000 : 3000;
+      const total = goods + shipping;
+      const floor = mockFloor(total, s.minMarginRate);
+      const mp = marketUnit === null ? null : marketUnit * n;
+      return {
+        units: n,
+        buyQty,
+        goodsCost: goods,
+        shipping,
+        totalCost: total,
+        perUnit: Math.round(total / n),
+        minMarginPrice: floor,
+        note: s.market === "dome" ? `개당 ${krw(s.unitPrice)} × ${n} + 입고 배송비 몫 + 출고 택배비 3,000원` : `개당 ${krw(s.unitPrice)} × ${n} + 공급사 배송비 3,000원(한 주문에 한 번 · 선결제)`,
+        marketPrice: mp,
+        recommended: mp === null ? null : floor <= mp,
+        vsMarket: mp === null ? "시장 개당가 모름 — 비교 불가" : floor <= mp ? `최소마진가가 시장 ${n}개 ${krw(mp)}보다 ${krw(mp - floor)} 쌈` : `최소마진가가 시장 ${n}개 ${krw(mp)}보다 ${krw(floor - mp)} 비쌈`,
+        suggestedPrice: mp === null ? null : Math.ceil(Math.max(floor, mp) / 10) * 10,
+      };
+    });
+  const supply = side("supply");
+  const dome = side("dome");
+  return {
+    supply,
+    dome,
+    bundles: { supply: bundles(supply), dome: bundles(dome) },
+    outboundShippingFee: 3000,
+    marketUnit: marketUnit === null ? null : { price: marketUnit, n: 7, label: "판매가 판정의 예측가(같은 종류 7건 중앙값)" },
+    marketUnitReason: marketUnit === null ? "판매가 미상 — 시장 판매가 근거가 없어 시장가와 비교하지 않고 판매가도 채우지 않습니다(직접 정하십시오)" : null,
+  };
 }
 function alts(method: string): { status: number; body: OverseasAltRes } | null {
   if (method !== "POST") return null;

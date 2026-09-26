@@ -1,4 +1,5 @@
 import { calcMargin } from "./margin.ts";
+import { marketLink } from "./marketLinks.ts";
 import type { ShopItem } from "./marketSearch.ts";
 
 export type MatchVerdict = "matched" | "ambiguous" | "no_match";
@@ -12,6 +13,14 @@ export interface ProductMatchEvaluation {
   marginRate: number | null;
   breakeven: number | null;
   note: string;
+  /**
+   * 가장 닮은 후보(marketName 의 그 상품)의 링크(광고·중계 주소 아님 — lib/marketLinks.ts)·판매처·배송비(0 = 무료)·리뷰 수.
+   * 후보가 없거나 공급자가 안 줬으면 null(모름). product_match 에 그대로 남는다 — 리뷰 수가 판매 흔적 판정의 근거다.
+   */
+  marketLink: string | null;
+  marketMall: string | null;
+  marketShippingFee: number | null;
+  marketReviewCount: number | null;
 }
 
 function normalized(value: string): string {
@@ -187,6 +196,10 @@ export function evaluateProductMatch(
       marginRate: null,
       breakeven: null,
       note: "시장가 검색 결과에 가격이 있는 상품이 없습니다",
+      marketLink: null,
+      marketMall: null,
+      marketShippingFee: null,
+      marketReviewCount: null,
     };
   }
 
@@ -223,6 +236,10 @@ export function evaluateProductMatch(
     verdict,
     marketName: best.item.title,
     marketPrice: best.item.lowestPrice,
+    marketLink: marketLink(best.item.link, best.item.title)?.url ?? null,
+    marketMall: best.item.mallName || null,
+    marketShippingFee: best.item.shippingFee ?? null,
+    marketReviewCount: best.item.reviewCount ?? null,
     similarity,
     margin: margin?.margin ?? null,
     marginRate: margin?.marginRate ?? null,

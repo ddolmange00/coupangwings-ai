@@ -1,6 +1,7 @@
 import type { RegisterPrepare, RegisterReq, SpecKey, SupplyOptions } from "@/ui/src/lib/api/contract/drafts";
 import { judgeDraftSale, type ProductDraft } from "../../../../lib/productDraft.ts";
 import { isUsableModel } from "../../../../lib/domeggook.ts";
+import { draftMarketEvidence, type SideInput } from "./marketEvidence.ts";
 
 /**
  * #33·#35 어댑터 — 옛 등록 라우트(app/api/products/prepare · create)의 응답을 v2 계약 모양으로 옮긴다. 순수 함수(시험 대상).
@@ -63,10 +64,23 @@ interface LegacyPrepare {
   optionsError: string | null;
 }
 
+/** 시장 근거 패널의 위탁·사입 두 칸 재료 — 라우트가 도매꾹 두 시장 상세를 읽어 넘긴다(한 시장은 옛 prepare 가 이미 읽은 것) */
+export interface PrepareMarketInput {
+  got: { supply: SideInput; dome: SideInput };
+  /** 사입 출고 택배비(설정 lib/settings.ts outboundShippingFee) */
+  outboundShippingFee: number;
+}
+
 /**
  * @param draft 등록할 초안(v2 라우트가 읽은 것) — 판매가 근거·판정을 지금 도매꾹 원가로 다시 낸다(lib/productDraft.ts judgeDraftSale).
+ * @param market 시장 근거 패널의 두 시장 상세·출고 택배비(app/api/v2/_lib/marketEvidence.ts draftMarketEvidence)
  */
-export function reshapePrepare(draftId: string, j: LegacyPrepare, draft: Pick<ProductDraft, "supplySource" | "priceBasis" | "price" | "evidence">): RegisterPrepare {
+export function reshapePrepare(
+  draftId: string,
+  j: LegacyPrepare,
+  draft: Pick<ProductDraft, "supplySource" | "priceBasis" | "price" | "evidence">,
+  market: PrepareMarketInput,
+): RegisterPrepare {
   // 공급사 최소 재판매가는 지금 도매꾹 값으로 판정에 넣는다(0 = 미설정 → null). 등록(create)이 같은 값으로 판매가를 거절한다.
   const resaleMinimum = j.source.resaleMinimum > 0 ? j.source.resaleMinimum : null;
   const decision = judgeDraftSale(draft, {
@@ -76,6 +90,12 @@ export function reshapePrepare(draftId: string, j: LegacyPrepare, draft: Pick<Pr
     shippingBearer: j.source.shippingBearer,
     resaleMinimum,
   });
+  // 초안 가격 자체가 판매가 근거가 아닐 때(floor 최소마진가 임시값 · pool 옛 키워드 표본가)만 그 문구 — 그 밖의 판매가 미상은
+  // judgeSale 근거 문구가 정확한 사유다(예: "동일상품 …원은 판매 흔적 없음 — 등록가일 뿐"). 시장 근거 패널도 같은 문구를 받는다.
+  const basisLabel =
+    decision.basis === "unknown" && (draft.priceBasis === "floor" || draft.priceBasis === "pool")
+      ? `판매가 미상 — 초안 가격은 판매가 근거가 아닙니다(${draft.priceBasis === "floor" ? "최소마진가 임시값" : "옛 키워드 표본가"}) · 판매가를 직접 정하십시오`
+      : decision.basisLabel;
   const hint = (a: NonNullable<LegacyPrepare["meta"]>["mandatoryAttributes"][number]) =>
     [a.exposureStandard, a.dataType, a.basicUnit && `단위 ${a.basicUnit}`].filter(Boolean).join(" · ") || null;
   return {
@@ -121,10 +141,7 @@ export function reshapePrepare(draftId: string, j: LegacyPrepare, draft: Pick<Pr
     sellPrice: j.draft?.price.mid ?? 0,
     sale: {
       basis: decision.basis,
-      basisLabel:
-        decision.basis === "unknown"
-          ? "판매가 미상 — 초안 가격은 판매가 근거가 아닙니다(최소마진가 임시값 또는 옛 키워드 표본가) · 판매가를 직접 정하십시오"
-          : decision.basisLabel,
+      basisLabel,
       minMarginPrice: decision.minMarginPrice,
       minMarginRate: decision.minMarginRate,
       // 공급사 최소 재판매가 — 판매가 하한(이 아래는 등록 거절). 미설정·0 이면 null
@@ -136,6 +153,17 @@ export function reshapePrepare(draftId: string, j: LegacyPrepare, draft: Pick<Pr
     // 옵션은 옛 prepare 가 도매꾹 상세에서 읽은 것 그대로 — 여기서 거르거나 고치지 않는다(판매 가능·숨김·재고 판정은 create 가 다시 본다)
     options: j.options,
     optionsError: j.optionsError,
+    // 시장 근거 — 판정은 위 sale 과 같은 결정. 위탁·사입 칸은 라우트가 읽은 두 시장 상세로
+    marketEvidence: draftMarketEvidence({
+      no: j.no,
+      market: j.market,
+      evidence: draft.evidence,
+      decision,
+      basisLabel,
+      myPrice: j.draft?.price.mid ?? null,
+      supply: market,
+      supplyNote: null,
+    }),
   };
 }
 
