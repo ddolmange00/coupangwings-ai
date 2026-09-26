@@ -1,10 +1,14 @@
 ﻿# DDOL X 윙스 — 새 코드 반영: 받기 → 빌드(서버 켠 채) → 짧은 교체 창에서 Next 빌드·서버 교체 → 켜기.
 #   수동: powershell -ExecutionPolicy Bypass -File scripts\update-app.ps1            끝나면 바탕화면 바로가기·새 화면 열기
-#   자동: ... -Auto      작업 스케줄러 'DDOL X 윙스 자동 반영'이 5분마다 — origin/main 에 새 커밋이 있을 때만 반영.
-#                        실패한 커밋은 다시 시도하지 않는다(새 푸시가 오면 그때 다시).
+#   자동: ... -Auto      작업 스케줄러 'DDOL X 윙스 자동 반영'이 5분마다 — origin/main 에 새 커밋이 있거나,
+#                        받아 둔 코드(HEAD)가 아직 실행 중인 빌드가 아닐 때(이 PC 에서 커밋·푸시했거나 지난번에 미뤘을 때) 반영.
+#                        실행 중인 빌드의 커밋은 logs\update-app.deployed 에 적는다. 실패한 커밋은 다시 시도하지 않는다(새 커밋이 오면 그때 다시).
 #   등록: ... -Install   위 자동 작업을 등록(이미 있으면 교체). 끄기: Unregister-ScheduledTask 'DDOL X 윙스 자동 반영'
 #   🔴 관제 keepalive(serve.mjs --ensure)가 매시 3·8·13…58분에 돈다 — 서버를 끄는 교체 창은 그 직후인 4·9·14…59분에만 연다.
-#      교체(서버 멈춤 → Next 빌드 약 1분 → 켜기)가 다음 keepalive 전에 끝나야 반쯤 지어진 .next 로 서버가 뜨지 않는다.
+#      교체(서버 멈춤 → Next 빌드 약 1~2분 → 켜기)가 다음 keepalive 전에 끝나야 반쯤 지어진 .next 로 서버가 뜨지 않는다.
+#   🔴 서버 안에서 도는 작업(키워드 수집·매일 소싱·판매 적재·키워드 조회·대조 — GET :3001/api/v2/status)이 있으면 교체를 미룬다.
+#      교체 창에 서버를 멈추면 그 작업이 끊기고, 18:00 수집과 빌드가 겹치면 메모리가 모자라 빌드가 죽는다(2026-09-26 두 번).
+#      자동은 코드를 받기 전에 확인해 조용히 다음 5분으로, 수동은 끝날 때까지 기다린다(최대 4시간). 교체 창 직전에 한 번 더 본다.
 #   실패하면 이전 산출물(.next·ui/build)로 되돌려 서버를 다시 켠다 — 새 Rust 실행본은 교체가 다 끝난 뒤에만 stage 한다.
 #   로그: %APPDATA%\카이브라 AI\logs\update-app.log
 param([switch]$Auto, [switch]$Install)
@@ -34,6 +38,9 @@ $logDir = Join-Path $env:APPDATA '카이브라 AI\logs'
 New-Item -ItemType Directory -Force $logDir | Out-Null
 $logFile = Join-Path $logDir 'update-app.log'
 $failedFile = Join-Path $logDir 'update-app.failed'
+$deployedFile = Join-Path $logDir 'update-app.deployed'
+$deferFile = Join-Path $logDir 'update-app.deferred'
+$WAIT_MAX_MINUTES = 240
 function Log($m) {
   $line = "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] $m"
   Add-Content -LiteralPath $logFile -Value $line -Encoding UTF8
@@ -46,6 +53,36 @@ function Step($name, [scriptblock]$run) {
   if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "$name 실패 (종료 코드 $LASTEXITCODE)" }
 }
 
+# 서버 안에서 지금 도는 작업 — 없으면 빈 배열. 서버에 연결 자체가 안 되면(꺼짐·응답 없음) 끊길 작업도 없다.
+# 응답은 왔는데 오류면 모른다 — 모르는 채로 서버를 멈추지 않는다(던진다).
+function Get-BusyJobs {
+  try {
+    # Windows PowerShell 5.1 의 Invoke-RestMethod 는 charset 없는 응답을 Latin-1 로 읽어 한글이 깨진다 — 바이트를 UTF-8 로 직접 푼다
+    $resp = Invoke-WebRequest -Uri 'http://127.0.0.1:3001/api/v2/status' -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop
+    $r = [System.Text.Encoding]::UTF8.GetString($resp.RawContentStream.ToArray()) | ConvertFrom-Json
+  } catch {
+    if ($null -eq $_.Exception.Response) { return @() }
+    throw "상태 확인 실패(/api/v2/status) — $($_.Exception.Message)"
+  }
+  if (-not $r.ok) { throw "상태 확인 실패(/api/v2/status) — $($r.reason)" }
+  return @($r.jobs | Where-Object { $_.running } | ForEach-Object {
+    "$($_.label)$(if ($_.phase) { " · $($_.phase)" })$(if ($_.total) { " $($_.done)/$($_.total)" })"
+  })
+}
+
+# 도는 작업이 끝날 때까지 1분 간격으로 기다린다(로그는 30분에 한 번). 상한을 넘으면 DEFER — 실패가 아니라 다음에 다시 한다.
+function Wait-Idle([string]$why) {
+  $deadline = (Get-Date).AddMinutes($WAIT_MAX_MINUTES)
+  $lastLog = [datetime]::MinValue
+  while ($true) {
+    $busy = @(Get-BusyJobs)
+    if ($busy.Count -eq 0) { return }
+    if ((Get-Date) -ge $deadline) { throw "DEFER: $WAIT_MAX_MINUTES분 기다려도 끝나지 않음 — $($busy -join ', ')" }
+    if (((Get-Date) - $lastLog).TotalMinutes -ge 30) { Log "$why — 도는 작업이 끝날 때까지 미룹니다: $($busy -join ', ')"; $lastLog = Get-Date }
+    Start-Sleep -Seconds 60
+  }
+}
+
 # 수동·자동이 겹치지 않게.
 $mutex = New-Object System.Threading.Mutex($false, 'Local\DDOLX-update-app')
 if (-not $mutex.WaitOne(0)) { if (-not $Auto) { Write-Host '다른 반영이 진행 중입니다.' }; exit 0 }
@@ -56,10 +93,20 @@ $old = (git rev-parse HEAD).Trim()
 git fetch --quiet origin main 2>&1 | Out-Null
 if ($LASTEXITCODE -ne 0) { Log '멈춤 — git fetch 실패(네트워크·인증)'; exit 1 }
 $remote = (git rev-parse origin/main).Trim()
+$behind = (git rev-list --count "HEAD..origin/main").Trim()
+# 반영할 커밋 — origin 이 앞서 있으면 그것, 아니면 받아 둔 HEAD
+$target = if ($behind -ne '0') { $remote } else { $old }
+$deployed = if (Test-Path $deployedFile) { (Get-Content -LiteralPath $deployedFile -Raw).Trim() } else { '' }
 if ($Auto) {
-  $behind = (git rev-list --count "HEAD..origin/main").Trim()
-  if ($behind -eq '0') { exit 0 } # 새 커밋 없음 — 조용히 끝(로그도 남기지 않는다)
-  if ((Test-Path $failedFile) -and ((Get-Content -LiteralPath $failedFile -Raw).Trim() -eq $remote)) { exit 0 }
+  if ($behind -eq '0' -and $deployed -eq $old) { exit 0 } # 새 커밋 없고 실행 중인 빌드도 HEAD — 조용히 끝(로그도 남기지 않는다)
+  if ((Test-Path $failedFile) -and ((Get-Content -LiteralPath $failedFile -Raw).Trim() -eq $target)) { exit 0 }
+  # 도는 작업이 있으면 코드를 받기 전에 조용히 다음 5분으로 — 빌드 메모리도 아낀다. 미룸 로그는 한 시간에 한 번.
+  try { $busy = @(Get-BusyJobs) } catch { Log "미룸 — $($_.Exception.Message)"; exit 0 }
+  if ($busy.Count -gt 0) {
+    $quiet = (Test-Path $deferFile) -and (((Get-Date) - (Get-Item -LiteralPath $deferFile).LastWriteTime).TotalMinutes -lt 60)
+    if (-not $quiet) { Log "미룸 — 반영할 $($target.Substring(0,7)) · 도는 작업: $($busy -join ', ')"; Set-Content -LiteralPath $deferFile -Value $target }
+    exit 0
+  }
 }
 
 $next = Join-Path $root '.next'
@@ -70,11 +117,13 @@ $uiNext = Join-Path $root 'ui\build-next'
 $nextSwapped = $false
 $uiTouched = $false
 try {
-  Log "반영 시작: $($old.Substring(0,7)) → $($remote.Substring(0,7))$(if ($Auto) { ' (자동)' })"
+  Log "반영 시작: $(if ($deployed) { $deployed.Substring(0,7) } else { '기록 없음' }) → $($target.Substring(0,7))$(if ($Auto) { ' (자동)' })"
   Step '코드 받기(git merge --ff-only origin/main)' { git merge --ff-only origin/main }
   $changed = @(git diff --name-only $old HEAD)
   if ($changed -match '^package(-lock)?\.json$') { Step '패키지(루트)' { npm install --no-audit --no-fund } }
   if ($changed -match '^ui/package(-lock)?\.json$') { Step '패키지(새 화면)' { npm --prefix ui install --no-audit --no-fund } }
+  # 빌드도 메모리를 많이 쓴다 — 수동 실행은 도는 작업(18:00 수집 등)이 끝난 뒤에 짓는다(자동은 위에서 이미 확인)
+  if (-not $Auto) { Wait-Idle '빌드 전' }
 
   # 서버를 켠 채로 지을 수 있는 것부터. ui/build 는 게이트웨이가 바로 읽으므로 ui/build-next 에 지어 두고 교체 창에서 바꿔 끼운다
   #    (켜진 채 ui/build 를 새로 지으면 교체 창까지 새 화면이 옛 Node API 응답을 받아 깨진다 — ui/svelte.config.js UI_BUILD_DIR).
@@ -83,7 +132,17 @@ try {
   try { Step '새 화면 빌드(ui/build-next)' { npm --prefix ui run build } } finally { Remove-Item Env:UI_BUILD_DIR -ErrorAction SilentlyContinue }
   Step 'Rust 게이트웨이 빌드' { cargo build --release --manifest-path rust/server/Cargo.toml }
 
-  while ((Get-Date).Minute % 5 -ne 4) { Start-Sleep -Seconds 10 }
+  # 교체 창(…4·9분) — 그때 도는 작업이 있으면 끝날 때까지 다음 창으로 미룬다(서버를 멈추면 끊긴다)
+  $windowDeadline = (Get-Date).AddMinutes($WAIT_MAX_MINUTES)
+  $lastLog = [datetime]::MinValue
+  while ($true) {
+    while ((Get-Date).Minute % 5 -ne 4) { Start-Sleep -Seconds 10 }
+    $busy = @(Get-BusyJobs)
+    if ($busy.Count -eq 0) { break }
+    if ((Get-Date) -ge $windowDeadline) { throw "DEFER: 교체 창을 $WAIT_MAX_MINUTES분 기다려도 작업이 끝나지 않음 — $($busy -join ', ')" }
+    if (((Get-Date) - $lastLog).TotalMinutes -ge 30) { Log "교체 창 — 도는 작업이 있어 다음 창으로 미룹니다: $($busy -join ', ')"; $lastLog = Get-Date }
+    Start-Sleep -Seconds 60
+  }
   Log '교체 창 — 서버를 멈춥니다'
   Step '서버 멈춤' { node scripts/serve.mjs --stop }
   if (Test-Path $uiPrev) { Remove-Item -LiteralPath $uiPrev -Recurse -Force -ErrorAction Stop }
@@ -102,10 +161,19 @@ try {
   $uiTouched = $false
   Remove-Item -LiteralPath $nextPrev, $uiPrev -Recurse -Force -ErrorAction SilentlyContinue
   if (Test-Path $failedFile) { Remove-Item -LiteralPath $failedFile -Force }
+  if (Test-Path $deferFile) { Remove-Item -LiteralPath $deferFile -Force }
+  Set-Content -LiteralPath $deployedFile -Value (git rev-parse HEAD).Trim()
   Log "반영 끝: $((git rev-parse --short HEAD).Trim())"
 } catch {
-  Log "멈춤 — $($_.Exception.Message)"
-  if ($Auto) { Set-Content -LiteralPath $failedFile -Value $remote }
+  $msg = $_.Exception.Message
+  if ($msg.StartsWith('DEFER:')) {
+    # 미룸 — 실패가 아니다. 서버는 멈추지 않았고(교체 창 전) 지어 둔 새 화면만 치운다. 자동은 다음 5분에 다시(deployed ≠ HEAD).
+    Log "미룸 — $($msg.Substring(6).Trim())"
+    if (Test-Path $uiNext) { Remove-Item -LiteralPath $uiNext -Recurse -Force -ErrorAction SilentlyContinue }
+    exit 0
+  }
+  Log "멈춤 — $msg"
+  if ($Auto) { Set-Content -LiteralPath $failedFile -Value $target }
   if ($nextSwapped) {
     Log '되돌림: 이전 .next 로 복구'
     node scripts/serve.mjs --stop 2>&1 | Out-Null
