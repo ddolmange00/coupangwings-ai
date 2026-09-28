@@ -388,7 +388,8 @@ export async function classifyKeywords(keywords: string[]): Promise<KeywordClass
       "수식어가 붙어 상품군이 좁혀진 것은 true. " +
       "category와 subcategory는 짧은 한국어 명사로 답합니다.",
     [{ role: "user", content: `다음 키워드를 입력 순서대로 분류하십시오:\n${keywords.join("\n")}` }],
-    { schema: CLASSIFICATION_FORMAT, timeoutMs: 240_000, numPredict: 1200, maxTokens: 2_000, temperature: 0 },
+    // numPredict: 10개 묶음 출력은 약 500토큰(20개 묶음 960~1,020 실측 2026-09-27) — 잘리지 않게 넉넉히. 묶음 크기는 lib/sourcingCollector.ts CLASSIFY_BATCH
+    { schema: CLASSIFICATION_FORMAT, timeoutMs: 240_000, numPredict: 1600, maxTokens: 2_000, temperature: 0 },
   );
   const parsed = JSON.parse(res.text || "{}") as { items?: KeywordClassification[] };
   const items = (parsed.items ?? [])

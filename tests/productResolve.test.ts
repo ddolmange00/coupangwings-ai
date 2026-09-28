@@ -1222,3 +1222,19 @@ test("판매 흔적 있는 동일상품가는 그대로 판매가 근거다 — 
   assert.equal(result.data.sale?.linkKind, "product");
   assert.ok(result.data.saleDecision.reason.includes("배송비 포함 합계 14,500원(시장 배송비 2,500원)"), result.data.saleDecision.reason);
 });
+
+import { matchSignal as signalOf, specConflict } from "../lib/productMatch.ts";
+
+test("🔴 같은 상품 — 제목이 거의 같아도 크기·규격 수치가 다르면 같은 종류로만(정답지 400쌍 벤치 2026-09-27)", () => {
+  // 실제로 "같다"로 틀렸던 쌍(정답 담당 판정: 다른 상품)
+  const fry = ["튀김 받침대 튀김망 채반 돈까스 기름망 13.5x11.5cm", "튀김 받침대 튀김망 채반 돈까스 기름망 45.5x25.5cm"] as const;
+  const spam = ["[CJ 추석 명절 선물세트 ] 스팸 3호 네이버에디션, 1개", "[CJ 추석 명절 선물세트 ] 스팸 6호 네이버에디션, 1개"] as const;
+  assert.match(specConflict(...fry) ?? "", /크기 13.5x11.5 vs 45.5x25.5/);
+  assert.match(specConflict(...spam) ?? "", /호 3 vs 6/);
+  assert.equal(signalOf(...fry).confidence, "comparable");
+  assert.equal(signalOf(...spam).confidence, "comparable");
+  // 한쪽에만 수치가 있으면 어긋남이 아니다 · 같은 수치면 그대로
+  assert.equal(specConflict("데코지오 쉐도우 100% 거실 암막커튼 260x160", "데코지오 쉐도우 아일렛형 100% 암막커튼 260x160cm"), null);
+  assert.equal(specConflict("스텐 수저통 20cm", "스텐 수저통 원형"), null);
+  assert.equal(specConflict("무선 선풍기 20cm 5000mAh", "무선 선풍기 20cm 5000mah 저소음"), null);
+});

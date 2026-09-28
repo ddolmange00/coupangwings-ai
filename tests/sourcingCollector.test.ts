@@ -580,3 +580,39 @@ test("🔴 계보를 실제 카테고리로 갈아 끼우고, 큐레이션 밖·
   );
   database.close();
 });
+
+import { classifyInBatches } from "../lib/sourcingCollector.ts";
+
+test("🔴 LLM 분류 — 묶음 하나가 실패해도 나머지는 분류하고, 실패한 묶음은 한 번 다시 부른다(3일 연속 '분류 생략' 사고 2026-09-23~25)", async () => {
+  const keywords = Array.from({ length: 35 }, (_, i) => `k${i}`);
+  const calls: string[][] = [];
+  const done: string[] = [];
+  const result = (batch: readonly string[]) => ({ items: batch.map((keyword) => ({ keyword, isProduct: true, sourcingFit: true, category: "", subcategory: "", confidence: 1 })), provider: "ollama", model: "m" });
+  const run = await classifyInBatches(
+    keywords,
+    {
+      classify: async (batch) => {
+        calls.push([...batch]);
+        // 두 번째 묶음(k10~k19)은 늘 실패, 세 번째 묶음은 첫 시도만 실패
+        if (batch[0] === "k10") throw new Error("Expected ',' or '}' after property value in JSON");
+        if (batch[0] === "k20" && calls.filter((c) => c[0] === "k20").length === 1) throw new Error("Ollama 연결 실패 — fetch failed");
+        return result(batch);
+      },
+      sleep: async () => undefined,
+    },
+    (r) => done.push(...r.items.map((i) => i.keyword)),
+  );
+  assert.equal(calls[0]?.length, 10, "묶음은 10개");
+  assert.deepEqual(run, { failedBatches: 1, succeededBatches: 3, firstFailure: "Expected ',' or '}' after property value in JSON" });
+  assert.equal(done.length, 25, "실패한 묶음 10개만 빠진다");
+  assert.ok(!done.includes("k10") && done.includes("k20") && done.includes("k34"));
+});
+
+test("LLM 분류 — 처음 3묶음이 연달아 실패하면 남은 묶음을 부르지 않고 사유로 던진다", async () => {
+  let n = 0;
+  await assert.rejects(
+    classifyInBatches(Array.from({ length: 100 }, (_, i) => `k${i}`), { classify: async () => { n += 1; throw new Error("Ollama 연결 실패"); }, sleep: async () => undefined }, () => undefined),
+    /처음 3묶음 연속 실패 — Ollama 연결 실패/,
+  );
+  assert.equal(n, 6, "3묶음 × 2번 시도");
+});

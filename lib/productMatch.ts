@@ -163,6 +163,12 @@ export function matchSignal(
   if (quantityVerdict(source, candidate) === "different") {
     return { similarity, brandHit, confidence: null };
   }
+  // 🔴 제목이 거의 같아도 **크기·규격 수치가 다르면 다른 상품**이다 — 같은 종류(comparable)로만 쓴다.
+  //    벤치(2026-09-27, 정답지 400쌍): "같다"로 틀린 62건 중 52건이 유사도 0.7 이상이었다
+  //    (튀김망 13.5x11.5cm vs 45.5x25.5cm · 스팸 3호 vs 6호 · 포스용지 50롤 vs 24롤). 기준값을 올려도 거의 안 줄었다.
+  //    검증 표본(설계에 안 쓴 200쌍)에서 정확 83→85% · 정밀 73→76% · 재현 94% 그대로(잘못 막은 쌍 0).
+  //    모델 번호·"미니/플러스" 같은 변형어까지 보면 색상 코드·설명 수식어를 잘못 막아 재현이 떨어져 넣지 않았다.
+  const specDiff = specConflict(source, candidate);
   const raw =
     similarity >= SIMILARITY_SAME || (brandHit && similarity >= SIMILARITY_SAME_WITH_BRAND)
       ? "same"
@@ -172,8 +178,43 @@ export function matchSignal(
   // 🔴 제목이 짧고 **브랜드도 안 맞으면** "같은 상품"까지는 못 간다 — 근처 시세로만 쓴다(band).
   //    브랜드가 맞으면 짧아도 근거가 있다("모벵스턴 스텐레스 수저통" ↔ "모벵스턴 스텐 수저통 홀더").
   const confidence =
-    raw === "same" && !brandHit && tooGenericToConfirm(source) ? "comparable" : raw;
+    raw === "same" && ((!brandHit && tooGenericToConfirm(source)) || specDiff !== null) ? "comparable" : raw;
   return { similarity, brandHit, confidence };
+}
+
+/** "13.5x11.5cm"·"260×160" — 가로x세로(첫 두 수치) */
+const DIMS_RE = /(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)/g;
+/** 규격 수치 — 길이·호수·롤·단·구·전력·전압·배터리. 용량(g·ml)·개수는 quantityVerdict 가 본다 */
+const SPEC_UNIT_RE = /(\d+(?:\.\d+)?)\s*(cm|mm|인치|inch|호|롤|단|구|w|v|mah|kw)(?![a-z가-힣])/g;
+
+/**
+ * 두 제목의 **크기·규격 수치가 서로 어긋나는가** — 양쪽에 같은 종류 수치가 있는데 겹치는 값이 하나도 없으면 그 차이를 돌려준다.
+ * 한쪽에만 수치가 있으면 어긋남이 아니다(표기 생략일 수 있다). 어긋나지 않으면 null.
+ */
+export function specConflict(a: string, b: string): string | null {
+  const A = a.toLowerCase();
+  const B = b.toLowerCase();
+  const dims = (s: string) => new Set([...s.matchAll(DIMS_RE)].map((m) => `${Number(m[1])}x${Number(m[2])}`));
+  const da = dims(A);
+  const db = dims(B);
+  if (da.size > 0 && db.size > 0 && ![...da].some((d) => db.has(d))) return `크기 ${[...da][0]} vs ${[...db][0]}`;
+  const units = (s: string) => {
+    const byUnit = new Map<string, Set<number>>();
+    for (const m of s.matchAll(SPEC_UNIT_RE)) {
+      const unit = m[2] === "inch" ? "인치" : m[2];
+      const set = byUnit.get(unit) ?? new Set<number>();
+      set.add(Number(m[1]));
+      byUnit.set(unit, set);
+    }
+    return byUnit;
+  };
+  const ua = units(A);
+  const ub = units(B);
+  for (const [unit, va] of ua) {
+    const vb = ub.get(unit);
+    if (vb && ![...va].some((v) => vb.has(v))) return `${unit} ${[...va][0]} vs ${[...vb][0]}`;
+  }
+  return null;
 }
 
 export function evaluateProductMatch(

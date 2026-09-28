@@ -1218,10 +1218,15 @@ export async function collectBids(
   };
 }
 
+/** LLM 분류 한 묶음의 키워드 수 — 20개 묶음 출력이 960~1,020토큰으로 상한 1,200 에 붙어 잘렸다(벤치 2026-09-27, gemma4:12b, 10묶음 중 1개) */
+const CLASSIFY_BATCH = 10;
+
 export async function classifyTopKeywords(
   db: DatabaseSync,
   snapshotDate: string,
   onBatch?: (classified: number, total: number) => void,
+  /** 일부 묶음 실패 사유를 싣는 곳 — 수집 notes(collect_run 요약) */
+  notes?: string[],
 ): Promise<number> {
   const limit = readSettings().llmClassifyLimit ?? DEFAULT_LLM_CLASSIFY_LIMIT;
   const { NEWS_SHARE_LIMIT, keywordShape } = await import("./grade.ts");
@@ -1277,25 +1282,68 @@ export async function classifyTopKeywords(
     throw new Error(status.reason ?? "사용할 수 있는 LLM이 없습니다");
   }
 
-  for (let index = 0; index < unknown.length; index += 20) {
-    const batch = unknown.slice(index, index + 20).map((x) => x.keyword);
-    const classified = await classifyKeywords(batch);
-    count += persistClassifications(
-      db,
-      classified.items.map((item) => ({
-        keyword: item.keyword,
-        cat1: item.category,
-        cat2: item.subcategory || null,
-        // 출처는 실제로 답한 provider·model 그대로 — 폴백이 돌았는데 ollama 로 적지 않는다
-        source: `${classified.provider}:${classified.model}`,
-        confidence: item.confidence,
-        isProduct: item.isProduct,
-        sourcingFit: item.sourcingFit,
-      })),
-    );
-    onBatch?.(count, rows.length);
+  const run = await classifyInBatches(
+    unknown.map((x) => x.keyword),
+    { classify: classifyKeywords, sleep: delay },
+    (classified) => {
+      count += persistClassifications(
+        db,
+        classified.items.map((item) => ({
+          keyword: item.keyword,
+          cat1: item.category,
+          cat2: item.subcategory || null,
+          // 출처는 실제로 답한 provider·model 그대로 — 폴백이 돌았는데 ollama 로 적지 않는다
+          source: `${classified.provider}:${classified.model}`,
+          confidence: item.confidence,
+          isProduct: item.isProduct,
+          sourcingFit: item.sourcingFit,
+        })),
+      );
+      onBatch?.(count, rows.length);
+    },
+  );
+  if (run.failedBatches > 0) {
+    notes?.push(`LLM 분류 일부 실패 — ${run.failedBatches}묶음(${run.failedBatches * CLASSIFY_BATCH}개 이하) 건너뜀, 다음 수집에 다시: ${run.firstFailure}`);
   }
   return count;
+}
+
+/**
+ * LLM 분류를 CLASSIFY_BATCH 개씩 — 🔴 묶음 하나가 실패해도 나머지는 분류한다. 예전에는 한 묶음의 예외가 그날 분류 전체를 죽였다
+ * (실측 2026-09-23·24 "Ollama 연결 실패", 09-25 출력 상한에 잘린 JSON → 3일 연속 "LLM 분류 생략", 대기 8,654개 적체).
+ * 실패한 묶음은 3초 뒤 한 번 더 부르고, 그래도 실패하면 건너뛴다(sourcing_fit 이 NULL 로 남아 다음 수집이 다시 집는다).
+ * 처음 3묶음이 연달아 실패하면 LLM 이 죽은 것이라 남은 묶음을 부르지 않고 던진다(시간만 쓴다).
+ */
+export async function classifyInBatches(
+  keywords: readonly string[],
+  deps: { classify: typeof classifyKeywords; sleep: (ms: number) => Promise<unknown> },
+  onBatch: (result: Awaited<ReturnType<typeof classifyKeywords>>) => void,
+): Promise<{ failedBatches: number; succeededBatches: number; firstFailure: string | null }> {
+  let failedBatches = 0;
+  let succeededBatches = 0;
+  let firstFailure: string | null = null;
+  for (let index = 0; index < keywords.length; index += CLASSIFY_BATCH) {
+    const batch = keywords.slice(index, index + CLASSIFY_BATCH);
+    let classified: Awaited<ReturnType<typeof classifyKeywords>> | null = null;
+    for (let attempt = 0; attempt < 2 && !classified; attempt += 1) {
+      try {
+        classified = await deps.classify(batch);
+      } catch (error) {
+        if (attempt === 0) await deps.sleep(3_000);
+        else {
+          failedBatches += 1;
+          firstFailure ??= error instanceof Error ? error.message : String(error);
+        }
+      }
+    }
+    if (!classified) {
+      if (succeededBatches === 0 && failedBatches >= 3) throw new Error(`처음 ${failedBatches}묶음 연속 실패 — ${firstFailure}`);
+      continue;
+    }
+    succeededBatches += 1;
+    onBatch(classified);
+  }
+  return { failedBatches, succeededBatches, firstFailure };
 }
 
 export interface ClassificationRow {
@@ -1494,11 +1542,16 @@ export async function runSourcingCollection(onProgress?: ProgressListener): Prom
 
     try {
       emit("category");
-      classified = await classifyTopKeywords(db, snapshotDate, (done, total) => {
-        classified = done;
-        classificationTotal = total;
-        emit("category");
-      });
+      classified = await classifyTopKeywords(
+        db,
+        snapshotDate,
+        (done, total) => {
+          classified = done;
+          classificationTotal = total;
+          emit("category");
+        },
+        notes,
+      );
     } catch (error) {
       notes.push(`LLM 분류 생략: ${error instanceof Error ? error.message : String(error)}`);
     }
