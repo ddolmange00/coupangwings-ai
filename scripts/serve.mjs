@@ -34,6 +34,22 @@ const DATA_DIR = path.join(USER_DATA, "data");
 const LOG = path.join(USER_DATA, "logs", "카이브라-AI-serve.log");
 const RUST_LOG = path.join(USER_DATA, "logs", "카이브라-AI-serve-rs.log");
 const READY_TIMEOUT_MS = 60_000;
+/**
+ * 🔴 앱 갱신(scripts/update-app.ps1)이 교체 중이라는 표지 — 서버를 멈춘 뒤 Next 빌드(1~4분)가 도는 동안 .next 는 반쯤 지어져 있다.
+ *    관제 keepalive(--ensure)가 그 사이에 서버를 켜면 반쯤 지어진 빌드로 뜬다(실측 2026-09-28: 교체 중 Next 빌드 3분 20초 —
+ *    09:04 창에 시작해 09:08 keepalive 직후에야 끝났다). 표지가 있으면 --ensure 는 켜지 않는다.
+ *    갱신 스크립트가 교체 시작에 쓰고 켜기 직전(되돌림 포함)에 지운다. 20분 넘은 표지는 갱신이 죽은 것이라 무시한다(서버가 영영 꺼져 있지 않게).
+ */
+const SWAP_LOCK = path.join(USER_DATA, "logs", "update-app.swap");
+const SWAP_LOCK_MAX_MS = 20 * 60 * 1000;
+function swapInProgress() {
+  try {
+    return Date.now() - fs.statSync(SWAP_LOCK).mtimeMs < SWAP_LOCK_MAX_MS;
+  } catch (e) {
+    if (e && e.code === "ENOENT") return false;
+    throw e;
+  }
+}
 
 function request(port, urlPath, timeout) {
   return new Promise((resolve) => {
@@ -139,6 +155,10 @@ function launch(label, command, args, cwd, env, logFile, port) {
 }
 
 async function ensure() {
+  if (swapInProgress()) {
+    console.log(`앱 갱신 교체 중 — 켜지 않습니다(${SWAP_LOCK}, 갱신 스크립트가 끝나면 스스로 켭니다)`);
+    return 0;
+  }
   const [gw, node] = await Promise.all([gatewayUp(), nodeUp()]);
   if (gw && node) {
     console.log(`카이브라 AI 서버 already up on ${HOST}:${PORT} (Rust) → ${HOST}:${NODE_PORT} (Next)`);

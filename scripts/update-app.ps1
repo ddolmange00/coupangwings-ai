@@ -4,8 +4,9 @@
 #                        받아 둔 코드(HEAD)가 아직 실행 중인 빌드가 아닐 때(이 PC 에서 커밋·푸시했거나 지난번에 미뤘을 때) 반영.
 #                        실행 중인 빌드의 커밋은 logs\update-app.deployed 에 적는다. 실패한 커밋은 다시 시도하지 않는다(새 커밋이 오면 그때 다시).
 #   등록: ... -Install   위 자동 작업을 등록(이미 있으면 교체). 끄기: Unregister-ScheduledTask 'DDOL X 윙스 자동 반영'
-#   🔴 관제 keepalive(serve.mjs --ensure)가 매시 3·8·13…58분에 돈다 — 서버를 끄는 교체 창은 그 직후인 4·9·14…59분에만 연다.
-#      교체(서버 멈춤 → Next 빌드 약 1~2분 → 켜기)가 다음 keepalive 전에 끝나야 반쯤 지어진 .next 로 서버가 뜨지 않는다.
+#   🔴 관제 keepalive(serve.mjs --ensure)가 매시 3·8·13…58분에 돈다 — 서버를 끄는 교체 창은 그 직후인 4·9·14…59분에 연다.
+#      교체 중(서버 멈춤 → Next 빌드 1~4분 → 켜기)에는 logs\update-app.swap 표지를 둔다 — --ensure 는 표지가 있으면 켜지 않는다
+#      (반쯤 지어진 .next 로 뜨지 않게. 2026-09-28 교체 중 Next 빌드 3분 20초로 다음 keepalive 와 겹쳤다). 켜기 직전·되돌림에서 지운다.
 #   🔴 서버 안에서 도는 작업(키워드 수집·매일 소싱·판매 적재·키워드 조회·대조 — GET :3001/api/v2/status)이 있으면 교체를 미룬다.
 #      교체 창에 서버를 멈추면 그 작업이 끊기고, 18:00 수집과 빌드가 겹치면 메모리가 모자라 빌드가 죽는다(2026-09-26 두 번).
 #      자동은 코드를 받기 전에 확인해 조용히 다음 5분으로, 수동은 끝날 때까지 기다린다(최대 4시간). 교체 창 직전에 한 번 더 본다.
@@ -40,6 +41,7 @@ $logFile = Join-Path $logDir 'update-app.log'
 $failedFile = Join-Path $logDir 'update-app.failed'
 $deployedFile = Join-Path $logDir 'update-app.deployed'
 $deferFile = Join-Path $logDir 'update-app.deferred'
+$swapFile = Join-Path $logDir 'update-app.swap' # 교체 중 표지 — scripts/serve.mjs SWAP_LOCK 과 같은 경로
 $WAIT_MAX_MINUTES = 240
 function Log($m) {
   $line = "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] $m"
@@ -144,6 +146,7 @@ try {
     Start-Sleep -Seconds 60
   }
   Log '교체 창 — 서버를 멈춥니다'
+  Set-Content -LiteralPath $swapFile -Value $target
   Step '서버 멈춤' { node scripts/serve.mjs --stop }
   if (Test-Path $uiPrev) { Remove-Item -LiteralPath $uiPrev -Recurse -Force -ErrorAction Stop }
   if (Test-Path $uiBuild) { Rename-Item -LiteralPath $uiBuild -NewName 'build-prev' -ErrorAction Stop }
@@ -156,6 +159,7 @@ try {
   if (Test-Path (Join-Path $nextPrev 'cache')) { Move-Item -LiteralPath (Join-Path $nextPrev 'cache') -Destination (Join-Path $next 'cache') -ErrorAction Stop }
   Step 'Next 빌드(standalone)' { npm run build:app }
   Step '게이트웨이 교체(stage)' { node scripts/serve.mjs --stage }
+  Remove-Item -LiteralPath $swapFile -Force -ErrorAction Stop
   Step '서버 켜기' { node scripts/serve.mjs --ensure }
   $nextSwapped = $false
   $uiTouched = $false
@@ -174,6 +178,8 @@ try {
   }
   Log "멈춤 — $msg"
   if ($Auto) { Set-Content -LiteralPath $failedFile -Value $target }
+  # 되돌린 뒤 켜야 하므로 교체 중 표지를 먼저 지운다(남겨 두면 아래 --ensure 가 켜지 않는다)
+  if (Test-Path $swapFile) { Remove-Item -LiteralPath $swapFile -Force -ErrorAction SilentlyContinue }
   if ($nextSwapped) {
     Log '되돌림: 이전 .next 로 복구'
     node scripts/serve.mjs --stop 2>&1 | Out-Null
