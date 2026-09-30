@@ -1,4 +1,5 @@
 import type { RegisterPrepare, SpecKey, SupplyOptionItem } from "../api/contract/drafts";
+import { CERT_EXEMPT_MIN, titleProblems } from "../api/contract/listingRules.ts";
 
 /**
  * S8 등록 게이트 — 화면에서 먼저 막는 체크(ui/README.md S8 "등록 게이트 체크"). 순수 함수(시험 대상).
@@ -20,6 +21,14 @@ export interface RegisterForm {
   requestApproval: boolean;
   /** 옵션 등록 상태 — 매입처 옵션이 없거나(options null) 옵션 원본을 못 읽었으면(optionsError) null = 단일 상품 등록 */
   options: OptionForm | null;
+  /** 쿠팡 상품명 — 처음 값은 쿠팡 규칙으로 다듬은 제안(prepare.titleCheck.suggested) */
+  title: string;
+  /** 확인했다고 표시한 법무 항목 id(GATE·CERT·AGE) */
+  legalAck: string[];
+  /** 인증 대상인데 인증번호 없이 올릴 때 인증대상이 아닌 이유 */
+  certExemptReason: string;
+  /** 이미지 문구 검사에서 찾은 것을 확인했다 */
+  claimAck: boolean;
 }
 
 /** 쿠팡 한 상품에 올릴 옵션(아이템) — 고른 조합과 조합마다 판매가, 단계마다 쿠팡 구매옵션 이름 */
@@ -189,7 +198,83 @@ export function formFromPrepare(p: RegisterPrepare): RegisterForm {
           setAttributes,
         }
       : null,
+    title: p.titleCheck.suggested,
+    legalAck: [],
+    certExemptReason: "",
+    claimAck: false,
   };
+}
+
+/** 사람이 확인해야 등록되는 법무 항목 — create 와 같은 규칙(GATE·CERT·AGE) */
+export const ackableHits = (p: RegisterPrepare) => p.legal.hits.filter((h) => h.level === "GATE" || h.level === "CERT" || h.level === "AGE");
+
+/** 상품명·법무·인증 사유·대표이미지·이미지 문구 게이트 — create 라우트가 같은 것을 다시 막는다 */
+function listingGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
+  const titleIssues = titleProblems(f.title);
+  const blocked = p.legal.hits.filter((h) => h.level === "BLOCK");
+  const need = ackableHits(p);
+  const missingAck = need.filter((h) => !f.legalAck.includes(h.id));
+  const ip = p.legal.hits.filter((h) => h.level === "IP");
+  const noCertNumber = f.certType === NOT_REQUIRED && !filled(f.spec.kcCert);
+  const exemptShort = p.legal.certNeeded && noCertNumber && f.certExemptReason.trim().length < CERT_EXEMPT_MIN;
+  const scan = p.imageScan;
+  const scanCount = scan ? scan.findings.length : 0;
+  const items: GateItem[] = [
+    {
+      id: "title",
+      label: "상품명",
+      ok: titleIssues.length === 0,
+      why: titleIssues.length ? titleIssues.join(" / ") : `${f.title.trim().length}자 · 쿠팡 상품명 규칙 통과`,
+    },
+    {
+      id: "legalAck",
+      label: "법무 확인",
+      ok: blocked.length === 0 && missingAck.length === 0,
+      why: blocked.length
+        ? `법무 차단 — ${blocked.map((h) => `${h.label}(${h.matchedOn})`).join(", ")}`
+        : missingAck.length
+          ? `확인 필요 ${missingAck.length}건 — ${missingAck.map((h) => h.label).join(", ")}`
+          : need.length
+            ? `${need.length}건 확인함`
+            : "확인 대상 없음(규칙표에 안 걸렸다고 안전하다는 뜻은 아닙니다)",
+      warn: blocked.length === 0 && missingAck.length === 0 && ip.length > 0,
+    },
+  ];
+  if (ip.length) {
+    items.push({ id: "ip", label: "상표", ok: true, warn: true, why: `상표 확인 권고 — ${ip.map((h) => h.matchedOn).join(", ")} · 정품·호환 표기인지 확인하십시오` });
+  }
+  if (p.legal.certNeeded) {
+    items.push({
+      id: "certExempt",
+      label: "인증 대상",
+      ok: !exemptShort,
+      why: !noCertNumber
+        ? `인증번호 ${f.spec.kcCert?.trim()} 로 등록`
+        : exemptShort
+          ? `인증 확인 대상인데 인증번호가 없습니다 — 인증번호를 넣거나 인증대상이 아닌 이유를 ${CERT_EXEMPT_MIN}자 이상 적으십시오`
+          : `인증대상 아님 — 사유: ${f.certExemptReason.trim()}`,
+    });
+  }
+  items.push({
+    id: "hero",
+    label: "대표이미지",
+    ok: p.hero.problems.length === 0,
+    why: p.hero.problems.length ? p.hero.problems.join(" / ") : p.hero.warnings.length ? p.hero.warnings.join(" / ") : `${p.hero.width ?? "?"}×${p.hero.height ?? "?"}px · 쿠팡 규격 통과`,
+    warn: p.hero.problems.length === 0 && p.hero.warnings.length > 0,
+  });
+  items.push({
+    id: "imageScan",
+    label: "이미지 문구",
+    ok: scan !== null && ((scanCount === 0 && !scan.error) || f.claimAck),
+    why: !scan
+      ? "이미지 문구 검사를 하지 않았습니다 — [이미지 문구 검사]를 먼저 돌리십시오"
+      : scanCount === 0 && !scan.error
+        ? "사진 속 문구에서 확인할 것 없음"
+        : f.claimAck
+          ? `확인할 것 ${scanCount}건${scan.error ? " · 검사 못 한 부분" : ""} — 확인했다고 표시함`
+          : `확인할 것 ${scanCount}건${scan.error ? ` · 검사 못 한 부분: ${scan.error}` : ""} — 증빙 확인 또는 사진을 뺀 뒤 "확인했습니다"를 표시하십시오`,
+  });
+  return items;
 }
 
 /** 옵션 게이트 — 옵션 원본 실패(경고) · 고른 조합 · 쿠팡 이름·값 규격 · 옵션 판매가. 옵션 없는 상품은 빈 목록 */
@@ -376,6 +461,7 @@ export function registerGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
     { id: "inventory", label: "재고", ok: p.source.inventory > 0, why: `도매 재고 ${p.source.inventory.toLocaleString("ko-KR")}개${p.source.inventory > 0 ? "" : " — 품절 상품은 등록하지 않습니다"}` },
     { id: "images", label: "이미지 사용권", ok: p.source.imageReusable, why: p.source.imageReusable ? "공급사가 외부 마켓 사용 허용" : "공급사가 상세이미지 외부 사용을 허용하지 않았습니다 — 자체 이미지 필요" },
     ...optionGate(p, f),
+    ...listingGate(p, f),
   ];
   return items;
 }

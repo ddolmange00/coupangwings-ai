@@ -10,6 +10,7 @@ import type {
   DraftRes,
   DraftsRes,
   DraftStatus,
+  ImageScanRes,
   PreviewReq,
   PreviewRes,
   RebuildRes,
@@ -45,6 +46,11 @@ export function decideDraft(id: string, decision: Decision, note = ""): Promise<
 /** #31 — 수 분 걸린다 */
 export function rebuildDraft(id: string): Promise<RebuildRes | CallFail> {
   return sendJson<RebuildRes>("POST", `${draftPath(id)}/rebuild`, undefined);
+}
+
+/** 이미지 문구 검사 — 비전 모델로 사진 속 문구를 읽는다(수십 초~수 분). 쓰기는 검사 결과 한 행뿐 */
+export function scanDraftImages(id: string): Promise<ImageScanRes | CallFail> {
+  return sendJson<ImageScanRes>("POST", `${draftPath(id)}/image-scan`, undefined);
 }
 
 /** #32 */

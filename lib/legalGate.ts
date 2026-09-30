@@ -27,6 +27,8 @@ export interface GateRule {
   action: string;
   match: {
     keywords?: string[];
+    /** 부분일치 오탐 표현 — 판정 전에 상품명·키워드에서 지운다('미끄럼'의 '럼', '소주잔'의 '소주'). 카테고리·원산지에는 쓰지 않는다 */
+    except?: string[];
     categories?: string[];
     origin?: string[];
   };
@@ -57,6 +59,14 @@ function book(): GateBook | null {
 /** 공백·특수문자를 지우고 소문자로 — "러브 젤"·"러브-젤"도 잡는다 */
 function norm(s: string): string {
   return s.toLowerCase().replace(/[\s\-_/()[\]{}.,·]/g, "");
+}
+
+/** 규칙의 오탐 표현(match.except)을 정규화한 글 안에서 지운다 — 긴 표현부터(짧은 것이 긴 것의 일부를 먼저 지우지 않게) */
+export function withoutExceptions(normalized: string, except: string[] | undefined): string {
+  if (!except?.length) return normalized;
+  let out = normalized;
+  for (const e of [...except].map(norm).filter(Boolean).sort((a, b) => b.length - a.length)) out = out.split(e).join(" ");
+  return out;
 }
 
 const SEVERITY: Record<GateLevel, number> = { BLOCK: 5, GATE: 4, CERT: 3, AGE: 2, IP: 1 };
@@ -91,9 +101,10 @@ export function judge(input: GateInput): GateVerdict {
   const hits: GateHit[] = [];
   for (const r of b.rules) {
     let matchedOn: string | null = null;
+    const text = withoutExceptions(haystack, r.match.except);
 
     for (const k of r.match.keywords ?? []) {
-      if (k && haystack.includes(norm(k))) {
+      if (k && text.includes(norm(k))) {
         matchedOn = `"${k}"`;
         break;
       }

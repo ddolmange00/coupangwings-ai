@@ -10,6 +10,9 @@ import { buildOptionItems, commonAttributeValues, unitsPerSale, type AttributeMe
 import { env } from "@/lib/env";
 import { purchaseCost } from "@/lib/margin";
 import { isBlocked, judge as legalJudge } from "@/lib/legalGate";
+import { CERT_EXEMPT_MIN, suggestTitle, titleProblems } from "@/ui/src/lib/api/contract/listingRules";
+import { checkDetailImages, inspectHero } from "@/lib/heroImage";
+import { readScan, scanGate } from "@/lib/imageClaims";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -50,6 +53,14 @@ interface Body {
    *    검수의 의미는 "검수한 것이 나간다"에 있다.
    */
   draftId?: string;
+  /** 쿠팡 상품명 — 사람이 확인·수정한 것. 없으면 도매 원문을 쿠팡 규칙으로 다듬은 제안(listingRules suggestTitle). 어느 쪽이든 titleProblems 로 다시 본다 */
+  title?: string;
+  /** 사람이 확인했다고 표시한 법무 확인 항목 id(GATE·CERT·AGE) — 빠진 것이 있으면 거절 */
+  legalAck?: string[];
+  /** 인증(CERT) 대상으로 걸렸는데 인증번호 없이 올릴 때 인증대상이 아닌 이유 */
+  certExemptReason?: string;
+  /** 이미지 문구 검사에서 찾은 것(또는 수동 등록이라 검사를 못 한 것)을 사람이 확인했다 */
+  claimAck?: boolean;
 }
 
 interface Place {
@@ -117,6 +128,8 @@ export async function POST(req: Request) {
     overriddenSpec: string[];
     /** 초안의 발견 키워드 — 법무 판정 입력(draftOne 과 같은 입력) */
     keyword: string;
+    /** 쿠팡 상품명(renderDraft title — 사람이 고친 제목, 없으면 규칙 제안). 상세페이지 머리와 같은 값 */
+    title: string;
   } | null = null;
   const vendorId = e.COUPANG_VENDOR_ID;
   const vendorUserId = e.COUPANG_VENDOR_USER_ID;
@@ -151,15 +164,34 @@ export async function POST(req: Request) {
        *    예전에는 사양·사진·문구를 전부 버리고 초안 값만 써서, 화면에서 모델명을 채워도
        *    아래 modelNo 게이트가 400 을 냈고(실측 2026-09-15), 사진을 골라도 반영되지 않았다.
        */
-      const r = renderDraft(draft, {
-        spec: b.spec,
-        detailImages: b.images,
-        summary: b.summary,
-        highlights: b.highlights,
-      });
+      const override = { spec: b.spec, detailImages: b.images, summary: b.summary, highlights: b.highlights, title: b.title };
+      let r = renderDraft(draft, override);
       if (r.missing.length) {
         return Response.json({ error: `초안에 없는 것이 있습니다 — ${r.missing.join(" / ")}` }, { status: 409 });
       }
+      /**
+       * 🔴 상세 사진은 쿠팡이 가져가지 않고 **공급사 주소를 그대로** 띄운다(lib/heroImage.ts 머리말). 열리지 않는 사진은 빼고,
+       *    http 주소는 https 로 열리면 바꾼다 — 깨진 사진이 실린 상세페이지를 올리지 않는다. 바뀌면 HTML 도 그 목록으로 다시 만든다.
+       */
+      const imgCheck = await checkDetailImages(r.detailImages);
+      if (imgCheck.kept.length === 0) {
+        return Response.json(
+          { error: `상세 사진이 한 장도 열리지 않습니다 — ${imgCheck.dropped.map((d) => d.why).slice(0, 2).join(" / ")}`, field: "images" },
+          { status: 409 },
+        );
+      }
+      if (imgCheck.upgraded || imgCheck.dropped.length) {
+        r = renderDraft(draft, { ...override, detailImages: imgCheck.kept });
+        if (imgCheck.upgraded) notes.push(`상세 사진 ${imgCheck.upgraded}장을 https 주소로 바꿈`);
+        if (imgCheck.dropped.length) notes.push(`상세 사진 ${imgCheck.dropped.length}장 뺌 — ${imgCheck.dropped[0]!.why}`);
+      }
+      /**
+       * 🔴 이미지 문구 검사(lib/imageClaims.ts) — 사진 속 "특허·99.9%·1위·타 쇼핑몰 연락처"는 우리 광고다.
+       *    검사가 없거나 검사 뒤 사진이 바뀌었으면 막고, 찾은 것이 있으면 사람이 확인했다(claimAck)는 표시가 있어야 한다.
+       */
+      const scanned = scanGate(readScan(database, draft.id), [r.heroImage ?? "", ...r.detailImages].filter(Boolean), Boolean(b.claimAck));
+      if (!scanned.ok) return Response.json({ error: scanned.reason, field: "imageScan" }, { status: 409 });
+      if (scanned.note) notes.push(scanned.note);
       /**
        * 🔴 **승인 안 한 초안은 나가지 않는다(fail-closed).** 예전에는 경고 문구만 남기고 통과시켰다 —
        *    그 상태로 자동화를 더 붙이면 AI 가 만든 상세페이지가 사람 손을 거치지 않고 쿠팡에 올라간다
@@ -184,6 +216,7 @@ export async function POST(req: Request) {
         summary: r.summary,
         overriddenSpec: r.overriddenSpec,
         keyword: draft.keyword,
+        title: r.title,
       };
     } finally {
       database.close();
@@ -209,7 +242,16 @@ export async function POST(req: Request) {
   const market = b.market === "dome" ? ("dome" as const) : ("supply" as const);
   const detail = await supplyDetail(b.no, market);
   if (!detail.ok) return Response.json({ error: detail.reason }, { status: 502 });
-  const title = detail.data.title;
+  const supplierTitle = detail.data.title;
+  /**
+   * 🔴 쿠팡 상품명 — 도매 원문("[도매라인]최저가*…")을 그대로 보내지 않는다. 사람이 확인·수정한 제목, 없으면 규칙 제안.
+   *    어느 쪽이든 쿠팡 규칙(listingRules titleProblems)에 남은 문제가 있으면 거절한다 — 노출 중지 ~ 영구 이용 제한 사유다.
+   */
+  const title = fromDraft?.title ?? (b.title?.trim() || suggestTitle(supplierTitle).title);
+  const titleIssues = titleProblems(title);
+  if (titleIssues.length) {
+    return Response.json({ error: `상품명이 쿠팡 규칙에 맞지 않습니다 — ${titleIssues.join(" / ")}`, field: "title" }, { status: 400 });
+  }
   const shippingFee = detail.data.shippingFee;
   // 원가 = lib/margin.ts purchaseCost(해당 시장·최소 주문 수량의 상세 공급가) — 초안·SKU 화면·등록 준비와 같은 함수.
   //    원가 장부·감시 기준가에만 쓴다(쿠팡으로 보내는 본문에는 안 들어간다). 못 정하면 null — 장부에 틀린 원가를 쓰지 않고 사유를 남긴다.
@@ -255,7 +297,8 @@ export async function POST(req: Request) {
   // 🔴 법무 최종 관문 — 초안 만들기(lib/sourcingRun.ts draftOne)·SKU 상세와 같은 함수·같은 입력(상품명·분류 경로·원산지·키워드).
   //    초안 없이 오는 수동 등록·차단 전에 만든 옛 초안도 여기서 막힌다. 규칙표를 못 읽으면 판정을 못 한 것이라 막는다(fail-closed).
   const legal = legalJudge({
-    name: title,
+    // 법무 판정은 도매 원문으로 — 다듬은 제목에서 빠진 말에 걸리는 규칙을 놓치지 않게
+    name: supplierTitle,
     categoryPath: detail.data.categoryPath,
     origin: detail.data.countryName,
     keyword: fromDraft?.keyword ?? null,
@@ -267,6 +310,26 @@ export async function POST(req: Request) {
     const why = legal.hits.filter((h) => h.level === "BLOCK").map((h) => `${h.label}(${h.matchedOn}) — ${h.action}`).join(" / ");
     return Response.json({ error: `법무 차단 — ${why}`, field: "legal" }, { status: 400 });
   }
+  /**
+   * 🔴 확인 대상(인허가 GATE · 인증 CERT · 연령 AGE) — 예전에는 BLOCK 만 막고 나머지는 조용히 통과했다(2026-10-01 조사:
+   *    인증 대상 초안 115건 중 104건이 인증번호 없이 "인증대상 아님"으로 나갈 수 있었다). 항목마다 사람이 확인했다는 표시가 있어야 한다.
+   */
+  const ackable = legal.hits.filter((h) => h.level === "GATE" || h.level === "CERT" || h.level === "AGE");
+  const acked = new Set((Array.isArray(b.legalAck) ? b.legalAck : []).filter((x): x is string => typeof x === "string"));
+  const unacked = ackable.filter((h) => !acked.has(h.id));
+  if (unacked.length) {
+    return Response.json(
+      {
+        error: `법무 확인이 필요합니다 — ${unacked.map((h) => `${h.label}(${h.matchedOn}) — ${h.action}`).join(" / ")} · 항목마다 확인했다고 표시해야 등록합니다`,
+        field: "legalAck",
+        hits: unacked.map((h) => h.id),
+      },
+      { status: 400 },
+    );
+  }
+  if (ackable.length) notes.push(`법무 확인 ${ackable.length}건을 사람이 확인하고 등록: ${ackable.map((h) => h.label).join(", ")}`);
+  const certHit = legal.hits.some((h) => h.level === "CERT");
+  const adultHit = legal.hits.some((h) => h.level === "AGE");
 
   // 출고지 / 반품지
   const [ob, rc] = await Promise.all([
@@ -480,6 +543,20 @@ export async function POST(req: Request) {
     certType && certType !== "NOT_REQUIRED"
       ? [{ certificationType: certType, certificationCode: certCode }]
       : [{ certificationType: "NOT_REQUIRED", certificationCode: "" }];
+  // ④ 🔴 인증 대상(CERT)으로 걸렸는데 인증번호 없이 "인증대상 아님"으로 보내려면 이유가 있어야 한다 — 이유 없이 보내면 허위 신고가 될 수 있다
+  const certExemptReason = (b.certExemptReason ?? "").trim();
+  if (certHit && certifications[0]!.certificationType === "NOT_REQUIRED") {
+    if (certExemptReason.length < CERT_EXEMPT_MIN) {
+      return Response.json(
+        {
+          error: `인증 확인 대상(${legal.hits.filter((h) => h.level === "CERT").map((h) => `${h.label} ${h.matchedOn}`).join(", ")})인데 인증번호가 없습니다 — KC 인증번호와 유형을 넣거나, 인증대상이 아닌 이유를 ${CERT_EXEMPT_MIN}자 이상 적으십시오(예: "USB 5V 전원 — 전기용품 안전관리 대상 아님, 공급사 확인")`,
+          field: "certExemptReason",
+        },
+        { status: 400 },
+      );
+    }
+    notes.push(`인증대상 아님으로 등록 — 사유: ${certExemptReason}`);
+  }
 
   // ⚠️ `??` 가 아니라 `||` 다 — 화면에서 지운 필드는 ""(빈 문자열)로 오므로
   //    `??` 로는 폴백이 걸리지 않고 빈 고시가 그대로 전송된다.
@@ -540,6 +617,32 @@ export async function POST(req: Request) {
     );
   }
 
+  if (!fromDraft) {
+    // 수동 등록(초안 없음) — 사진 주소 점검은 같게, 이미지 문구 검사는 초안 id 가 없어 못 하므로 사람이 직접 봤다는 표시가 있어야 한다
+    const imgCheck = await checkDetailImages(gallery);
+    gallery = imgCheck.kept;
+    if (imgCheck.upgraded) notes.push(`상세 사진 ${imgCheck.upgraded}장을 https 주소로 바꿈`);
+    if (imgCheck.dropped.length) notes.push(`상세 사진 ${imgCheck.dropped.length}장 뺌 — ${imgCheck.dropped[0]!.why}`);
+    if (!b.claimAck) {
+      return Response.json(
+        { error: "초안 없이 올리는 수동 등록은 이미지 문구 검사를 할 수 없습니다 — 사진 속 문구(특허·인증·1위·타 쇼핑몰 연락처)를 직접 확인했다는 표시가 필요합니다", field: "imageScan" },
+        { status: 400 },
+      );
+    }
+  }
+
+  /**
+   * 🔴 대표이미지 — 쿠팡 문서 규격(정사각형 · 3MB 이하 · JPG·PNG · 500~5000px)에 안 맞으면 쿠팡이 받지 않는다 → 막는다.
+   *    흰 배경 아님 등 가이드 위반 소지는 note 로만(lib/heroImage.ts). 초안 경로는 검수에서 고른 대표이미지를 보낸다
+   *    (예전에는 초안의 대표이미지와 무관하게 도매꾹 썸네일을 보냈다).
+   */
+  const heroUrl = fromDraft?.heroImage ?? detail.data.thumbOriginal;
+  const heroCheck = await inspectHero(heroUrl);
+  if (heroCheck.problems.length) {
+    return Response.json({ error: `대표이미지를 쿠팡이 받지 않습니다 — ${heroCheck.problems.join(" / ")}`, field: "heroImage" }, { status: 400 });
+  }
+  for (const w of heroCheck.warnings) notes.push(`대표이미지: ${w}`);
+
   /**
    * 🔴 **초안이 있으면 초안이 만든 HTML 을 그대로 쓴다.** 여기서 다시 만들면
    *    검수한 것과 올라가는 것이 달라진다 — 검수의 의미가 사라진다.
@@ -549,7 +652,7 @@ export async function POST(req: Request) {
     fromDraft?.html ??
     buildDetailHtml({
       title,
-      heroImage: detail.data.thumbOriginal,
+      heroImage: heroUrl,
       detailImages: gallery,
       spec: specIn,
       summary: b.summary,
@@ -567,7 +670,8 @@ export async function POST(req: Request) {
     outboundShippingTimeDay: 2,
     // 단위가격(개당 가격) 표시용 구성 개수 — 구매옵션 수량과 같다(쿠팡 문서: 단일 단위면 1)
     unitCount: perSale,
-    adultOnly: "EVERYONE",
+    // 연령 확인 대상(AGE — 성인용품·레이저 등)은 19세 이상 판매로 올린다(쿠팡 문서 adultOnly: ADULT_ONLY · EVERYONE)
+    adultOnly: adultHit ? "ADULT_ONLY" : "EVERYONE",
     taxType: "TAX",
     parallelImported: "NOT_PARALLEL_IMPORTED",
     overseasPurchased: "NOT_OVERSEAS_PURCHASED",
@@ -579,7 +683,7 @@ export async function POST(req: Request) {
     certifications,
     // 🔴 반드시 thumb.original — 리스트 썸네일(150px)은 최소요건 미달로 반려된다
     images: [
-      { imageOrder: 0, imageType: "REPRESENTATION", vendorPath: detail.data.thumbOriginal },
+      { imageOrder: 0, imageType: "REPRESENTATION", vendorPath: heroUrl },
     ],
     contents: [
       { contentsType: "HTML", contentDetails: [{ content: html, detailType: "TEXT" }] },
@@ -620,8 +724,8 @@ export async function POST(req: Request) {
     saleStartedAt: new Date().toISOString().slice(0, 19),
     saleEndedAt: "2099-12-31T23:59:59",
     displayProductName: title.slice(0, 100),
-    // 브랜드는 화면에서 필수가 아니다 — 비어 오면 여기서 "노브랜드"로 채운다(`??` 는 ""를 못 잡는다)
-    brand: specIn.brand?.trim() || "노브랜드",
+    // 브랜드가 없으면 싣지 않는다(쿠팡 문서상 선택 항목). 예전 기본값 "노브랜드"는 실제 등록 상표(이마트 PB)와 같은 이름이었다.
+    ...(specIn.brand?.trim() ? { brand: specIn.brand.trim() } : {}),
     deliveryMethod: "SEQUENCIAL",
     deliveryCompanyCode: "CJGLS",
     deliveryChargeType: "NOT_FREE",
@@ -651,7 +755,7 @@ export async function POST(req: Request) {
     worker,
     target: String(b.no),
     before: {
-      market, title, sellPrice: b.sellPrice, costPrice, unitsPerSale: perSale, shippingFee, categoryCode: b.categoryCode, draftId: b.draftId ?? null, requestApproval: Boolean(b.requestApproval),
+      market, title, supplierTitle, legalAck: [...acked], certExemptReason: certExemptReason || null, claimAck: Boolean(b.claimAck), sellPrice: b.sellPrice, costPrice, unitsPerSale: perSale, shippingFee, categoryCode: b.categoryCode, draftId: b.draftId ?? null, requestApproval: Boolean(b.requestApproval),
       itemCount: items.length,
       // 옵션 등록이면 고른 도매꾹 조합 키(아이템 순서) — 옵션 없이 올리면 null
       // 옵션마다 실제로 보낸 값(키·이름·판매가) — before.sellPrice(기본 판매가)는 옵션 등록에서 쿠팡에 가지 않는다

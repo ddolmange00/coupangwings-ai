@@ -5,6 +5,7 @@ import type {
   DraftRes,
   DraftStatus,
   DraftsRes,
+  ImageScanRes,
   PreviewRes,
   RebuildRes,
   RegisterMarginReq,
@@ -15,6 +16,7 @@ import type {
 } from "../src/lib/api/contract/drafts.ts";
 import type { DraftEditReq, DraftEvidence, DraftSaleView, DraftSectionView, PriceBasis, RegisterPrepare, SpecKey } from "../src/lib/api/contract/drafts.ts";
 import type { MarketEvidence } from "../src/lib/api/contract/market.ts";
+import { suggestTitle, titleProblems } from "../src/lib/api/contract/listingRules.ts";
 import { judgeOf, mockMarket, mockSupply } from "./mock-skus.ts";
 
 /**
@@ -416,7 +418,29 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
         blockers: [],
         ...prepareOptions(d),
         marketEvidence: draftMarket(d, true),
+        // 등록 게이트 재료 흉내 — 운영은 listingRules·legalGate·heroImage·imageClaims
+        titleCheck: { supplier: `[도매라인]최저가* ${d.title}`, suggested: suggestTitle(d.title).title, removed: ["[도매라인]", "*", "최저가"], problems: titleProblems(suggestTitle(d.title).title) },
+        legal: {
+          hits: [{ id: "cert-living", level: "CERT", label: "생활용품 — KC 안전확인·안전기준준수 대상 여부 확인", action: "KC 안전확인 신고번호 확인", matchedOn: "\"텐트\"" }],
+          certNeeded: true,
+        },
+        hero: { url: pool.hero ?? "", width: 760, height: 760, problems: [], warnings: ["배경이 흰색이 아닙니다(테두리 흰색 12%) — 쿠팡 대표이미지 가이드는 흰 배경입니다"] },
+        imageScan: null,
       },
+    };
+    return { status: 200, body: res };
+  }
+  if (method === "POST" && /^\/api\/v2\/drafts\/[^/]+\/image-scan$/.test(p)) {
+    const res: ImageScanRes = {
+      ok: true,
+      asOf: now(),
+      id: decodeURIComponent(p.split("/")[4] ?? ""),
+      scan: {
+        scannedAt: now(), model: "qwen3.5:9b(흉내)", urls: [], hero: { text: false, logo: false, watermark: false, words: "" },
+        findings: [{ kind: "claim", label: "시험·안전 주장은 시험성적서 등 증빙이 있어야 씁니다", text: "항균 99.9% 원단", url: "" }],
+        error: null,
+      },
+      logReason: null,
     };
     return { status: 200, body: res };
   }

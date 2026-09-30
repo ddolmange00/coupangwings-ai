@@ -437,6 +437,25 @@ async function ollamaAsk(
 }
 
 /**
+ * 이미지 한 장에 한 번 묻기 — 사양 판독 밖의 쓰임(이미지 문구 검사 lib/imageClaims.ts)용. 모델은 사양 판독과 같은 규칙으로 고른다.
+ * 실패는 사유로 돌려준다(빈 답을 "글자 없음"으로 읽지 않게).
+ */
+export async function visionAsk(
+  prompt: string,
+  imageB64: string,
+  options: { numPredict?: number; format?: unknown; timeoutMs?: number; model?: string } = {},
+): Promise<{ ok: true; text: string; model: string } | { ok: false; reason: string }> {
+  let model = options.model;
+  if (!model) {
+    const picked = await resolveVisionModel();
+    if (!picked.ok) return { ok: false, reason: picked.reason };
+    model = picked.model;
+  }
+  const text = await ollamaAsk(model, prompt, imageB64, options);
+  return text === null ? { ok: false, reason: `비전 모델(${model}) 응답 없음 — Ollama 가 멈췄거나 시간 초과` } : { ok: true, text, model };
+}
+
+/**
  * 표 조각을 크기 순으로 묻고 **표를 찾으면 멈춘다.** KC·브랜드는 표에서 못 얻었을 때만 한 번씩 더 묻는다.
  * 호출 수 = 표 ≤ MAX_TABLE_CALLS + KC ≤ 1 + 브랜드 ≤ 1.
  */

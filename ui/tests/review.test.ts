@@ -55,7 +55,33 @@ const prep: RegisterPrepare = {
   blockers: [],
   options: null,
   optionsError: null,
+  titleCheck: { supplier: "[도매라인] 접이식 의자", suggested: "접이식 캠핑 의자", removed: ["[도매라인]"], problems: [] },
+  legal: { hits: [], certNeeded: false },
+  hero: { url: "h", width: 760, height: 760, problems: [], warnings: [] },
+  imageScan: { scannedAt: "2026-10-01T00:00:00Z", model: "m", urls: ["h"], hero: null, findings: [], error: null },
 };
+
+test("등록 게이트 — 상품명·법무 확인·인증 사유·대표이미지·이미지 문구(create 가 같은 것을 다시 막는다)", () => {
+  const f = formFromPrepare(prep);
+  assert.equal(f.title, "접이식 캠핑 의자", "처음 값은 쿠팡 규칙으로 다듬은 제안");
+  const failed = (form: typeof f, p = prep) => registerGate(p, form).filter((i) => !i.ok).map((i) => i.id);
+  assert.deepEqual(failed(f), []);
+  assert.deepEqual(failed({ ...f, title: "[도매라인]최저가*의자" }), ["title"], "고친 제목도 쿠팡 규칙으로 다시 본다");
+
+  const cert = { ...prep, legal: { hits: [{ id: "cert-living", level: "CERT" as const, label: "생활용품", action: "KC 확인", matchedOn: "\"가구\"" }], certNeeded: true } };
+  assert.deepEqual(failed(f, cert), ["legalAck", "certExempt"], "확인 표시도 인증 사유도 없으면 막는다");
+  assert.deepEqual(failed({ ...f, legalAck: ["cert-living"], certExemptReason: "짧음" }, cert), ["certExempt"], "사유는 10자 이상");
+  assert.deepEqual(failed({ ...f, legalAck: ["cert-living"], certExemptReason: "USB 5V 전원 — 전기용품 안전관리 대상 아님" }, cert), []);
+  assert.deepEqual(failed({ ...f, legalAck: ["cert-living"], certType: "KC", spec: { ...f.spec, kcCert: "CB061R1234-5001" } }, cert), [], "인증번호가 있으면 사유가 필요 없다");
+  const block = { ...prep, legal: { hits: [{ id: "block-alcohol", level: "BLOCK" as const, label: "주류", action: "불가", matchedOn: "\"소주\"" }], certNeeded: false } };
+  assert.deepEqual(failed(f, block), ["legalAck"], "차단은 확인 표시로 풀 수 없다");
+
+  assert.deepEqual(failed(f, { ...prep, hero: { ...prep.hero, problems: ["719×760px — 정사각형이어야 합니다"] } }), ["hero"]);
+  assert.deepEqual(failed(f, { ...prep, imageScan: null }), ["imageScan"], "검사하지 않았으면 막는다");
+  const found = { ...prep, imageScan: { ...prep.imageScan!, findings: [{ kind: "claim" as const, label: "시험 주장", text: "항균 99.9%", url: "a" }] } };
+  assert.deepEqual(failed(f, found), ["imageScan"], "찾은 것이 있으면 확인 표시가 있어야 한다");
+  assert.deepEqual(failed({ ...f, claimAck: true }, found), []);
+});
 
 test("등록 게이트 — 필수옵션은 라벨이 같은 사양만 미리 채우고(수량은 1개 구성), 빈 것은 막는다", () => {
   const f = formFromPrepare(prep);

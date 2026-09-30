@@ -64,6 +64,9 @@ interface LegacyPrepare {
   optionsError: string | null;
 }
 
+/** 옛 prepare 에서 옮기는 몫 — 상품명·법무·대표이미지·이미지 문구 검사는 v2 prepare 라우트가 따로 채운다(외부 조회·DB 읽기) */
+export type PreparedCore = Omit<RegisterPrepare, "titleCheck" | "legal" | "hero" | "imageScan">;
+
 /** 시장 근거 패널의 위탁·사입 두 칸 재료 — 라우트가 도매꾹 두 시장 상세를 읽어 넘긴다(한 시장은 옛 prepare 가 이미 읽은 것) */
 export interface PrepareMarketInput {
   got: { supply: SideInput; dome: SideInput };
@@ -80,7 +83,7 @@ export function reshapePrepare(
   j: LegacyPrepare,
   draft: Pick<ProductDraft, "supplySource" | "priceBasis" | "price" | "evidence">,
   market: PrepareMarketInput,
-): RegisterPrepare {
+): PreparedCore {
   // 공급사 최소 재판매가는 지금 도매꾹 값으로 판정에 넣는다(0 = 미설정 → null). 등록(create)이 같은 값으로 판매가를 거절한다.
   const resaleMinimum = j.source.resaleMinimum > 0 ? j.source.resaleMinimum : null;
   const decision = judgeDraftSale(draft, {
@@ -191,6 +194,14 @@ export function parseRegister(body: unknown): { ok: true; req: RegisterReq } | {
   }
   const options = parseOptions(b.options);
   if (options !== undefined && !options.ok) return { ok: false, reason: options.reason };
+  // 상품명은 화면이 늘 보낸다(제안을 채운 입력 칸) — 쿠팡 규칙 검사는 create 가 한다
+  const title = typeof b.title === "string" ? b.title.trim() : "";
+  if (!title) return { ok: false, reason: "title(쿠팡 상품명)이 필요합니다 — 등록 화면의 상품명 칸을 확인하십시오" };
+  if (b.legalAck !== undefined && (!Array.isArray(b.legalAck) || b.legalAck.some((x) => typeof x !== "string"))) {
+    return { ok: false, reason: "legalAck 는 확인한 법무 항목 id 글자 배열이어야 합니다" };
+  }
+  if (b.certExemptReason !== undefined && typeof b.certExemptReason !== "string") return { ok: false, reason: "certExemptReason 은 글자여야 합니다" };
+  if (b.claimAck !== undefined && typeof b.claimAck !== "boolean") return { ok: false, reason: "claimAck 는 true·false 여야 합니다" };
   return {
     ok: true,
     req: {
@@ -203,6 +214,10 @@ export function parseRegister(body: unknown): { ok: true; req: RegisterReq } | {
       certificationType: b.certificationType.trim() || NOT_REQUIRED,
       noticeGroup: b.noticeGroup.trim(),
       requestApproval: b.requestApproval,
+      title,
+      legalAck: Array.isArray(b.legalAck) ? (b.legalAck as string[]) : [],
+      certExemptReason: typeof b.certExemptReason === "string" ? b.certExemptReason.trim() : "",
+      claimAck: b.claimAck === true,
     },
   };
 }

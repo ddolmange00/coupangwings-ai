@@ -350,7 +350,43 @@ export interface RegisterPrepare {
    * 판매가 판정은 sale 과 같은 결정(judgeDraftSale)이다. 묶음 원가표의 [이 묶음으로 수량 설정]은 초안의 매입 시장(market) 줄에만.
    */
   marketEvidence: MarketEvidence;
+  /**
+   * 쿠팡 상품명 — supplier = 도매 원문 · suggested = 쿠팡 규칙으로 다듬은 제안(listingRules suggestTitle) · removed = 뺀 것 ·
+   * problems = 제안에 남은 문제(listingRules titleProblems). 🔴 등록은 사람이 확인·수정한 제목(RegisterReq.title)으로 하고 서버가 다시 본다.
+   */
+  titleCheck: { supplier: string; suggested: string; removed: string[]; problems: string[] };
+  /**
+   * 법무 확인 대상(인허가 GATE · 인증 CERT · 연령 AGE) — 항목마다 사람이 확인했다고 표시해야(RegisterReq.legalAck) 등록된다.
+   * certNeeded = 인증(CERT) 대상인데 인증번호 없이 올리려면 인증대상이 아닌 이유(RegisterReq.certExemptReason)를 적어야 한다.
+   */
+  legal: { hits: LegalHit[]; certNeeded: boolean };
+  /** 대표이미지 검사(lib/heroImage.ts) — problems 는 쿠팡이 받지 않는 것(등록 거절), warnings 는 가이드 위반 소지 */
+  hero: { url: string; width: number | null; height: number | null; problems: string[]; warnings: string[] };
+  /** 이미지 문구 검사 결과(없으면 null — 등록 전에 돌려야 한다) */
+  imageScan: ImageScan | null;
 }
+
+export interface LegalHit {
+  id: string;
+  level: "BLOCK" | "GATE" | "CERT" | "AGE" | "IP";
+  label: string;
+  action: string;
+  matchedOn: string;
+}
+
+/** 이미지 문구 검사 한 건 — lib/imageClaims.ts StoredScan 과 같은 모양 */
+export interface ImageScan {
+  scannedAt: string;
+  model: string | null;
+  urls: string[];
+  hero: { text: boolean; logo: boolean; watermark: boolean; words: string } | null;
+  findings: { kind: "claim" | "rank" | "contact" | "shipping" | "hero"; label: string; text: string; url: string }[];
+  /** 검사를 끝까지 못 한 사유 — 있으면 사람이 직접 보고 확인해야 등록된다 */
+  error: string | null;
+}
+
+/** POST /api/v2/drafts/[id]/image-scan — 초안의 대표이미지·상세 사진을 읽어 문구를 검사한다(수십 초~수 분) */
+export type ImageScanRes = Res<{ id: string; scan: ImageScan; logReason: string | null }>;
 
 /** 매입처 옵션 조합 한 줄 — 도매꾹 selectOpt.data 한 칸 */
 export interface SupplyOptionItem {
@@ -423,6 +459,14 @@ export interface RegisterReq {
   noticeGroup: string;
   /** 🔴 true = 승인요청까지(실제 판매 노출) · false = 임시저장 */
   requestApproval: boolean;
+  /** 쿠팡 상품명 — 사람이 확인·수정한 것. 서버가 쿠팡 규칙(listingRules titleProblems)으로 다시 보고 남은 문제가 있으면 거절한다 */
+  title: string;
+  /** 사람이 확인했다고 표시한 법무 확인 항목 id(RegisterPrepare.legal.hits 중 GATE·CERT·AGE) */
+  legalAck: string[];
+  /** 인증(CERT) 대상으로 걸렸는데 인증번호 없이 올릴 때 — 인증대상이 아닌 이유(10자 이상). 아니면 빈 문자열 */
+  certExemptReason: string;
+  /** 이미지 문구 검사에서 찾은 것·검사 못 한 부분을 사람이 확인했다 */
+  claimAck: boolean;
 }
 
 /**

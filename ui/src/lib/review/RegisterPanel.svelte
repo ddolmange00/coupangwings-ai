@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { CallFail } from "../api/client";
   import type { RegisterMarginLine, RegisterMarginReq, RegisterMarginRes, RegisterPrepareRes, RegisterRes } from "../api/contract/drafts";
-  import { prepareRegister, registerDraft, registerMargin } from "../api/drafts";
+  import { imgSrc, prepareRegister, registerDraft, registerMargin, scanDraftImages } from "../api/drafts";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import InlineConfirm from "../ui/InlineConfirm.svelte";
@@ -11,6 +11,7 @@
   import {
     COUPANG_MAX_ITEMS,
     NOT_REQUIRED,
+    ackableHits,
     bundleQtyValue,
     canRegister,
     formFromPrepare,
@@ -94,7 +95,7 @@
   );
   /** 원가를 셀 시장 — 초안 매입처(도매매=위탁·도매꾹=사입) */
   const marketWord = $derived(p ? (p.market === "supply" ? "도매매 위탁" : "도매꾹 사입") : "");
-  const FIELD_WORD: Record<string, string> = { attributes: "구매옵션", sellPrice: "판매가", legal: "법무", modelNo: "모델명", madeIn: "원산지", kcCert: "인증", certificationType: "인증 유형", inventory: "재고", images: "이미지 사용권", draftStatus: "초안 상태" };
+  const FIELD_WORD: Record<string, string> = { attributes: "구매옵션", sellPrice: "판매가", legal: "법무", modelNo: "모델명", madeIn: "원산지", kcCert: "인증", certificationType: "인증 유형", inventory: "재고", images: "이미지 사용권", draftStatus: "초안 상태", title: "상품명", legalAck: "법무 확인", certExemptReason: "인증대상 아닌 이유", heroImage: "대표이미지", imageScan: "이미지 문구" };
   // 원가 미확인이면 판정 사유(sale.reason)가 곧 costNote 라 경고 줄에는 다시 싣지 않는다
   const costWarn = $derived(p ? costWarning(p.source.costPrice > 0) : null);
   /** 셀러 부담 배송비(선불이면 한 건에 한 번) */
@@ -195,15 +196,49 @@
     loading = false;
     if (prep.ok) {
       const keep = form;
-      form = formFromPrepare(prep.prepare);
+      const fresh = prep.prepare;
+      form = formFromPrepare(fresh);
       // 다시 불러와도 사람이 채운 값은 지킨다(카테고리 바꿔 재수집할 때)
       // 옵션은 고른 것·판매가를 지키고 쿠팡 이름은 새 카테고리 메타로 다시 정한다(같은 상품이라 조합 키가 같다)
       if (keep) {
         const options = form.options && keep.options ? { ...form.options, picked: keep.options.picked, prices: keep.options.prices } : form.options;
-        form = { ...form, sellPrice: keep.sellPrice, spec: { ...form.spec, ...keep.spec }, requestApproval: keep.requestApproval, options };
+        form = {
+          ...form,
+          sellPrice: keep.sellPrice,
+          spec: { ...form.spec, ...keep.spec },
+          requestApproval: keep.requestApproval,
+          options,
+          title: keep.title,
+          certExemptReason: keep.certExemptReason,
+          // 확인 표시는 새 판정에 있는 항목만 지킨다(카테고리를 바꾸면 걸리는 규칙이 달라질 수 있다)
+          legalAck: keep.legalAck.filter((id) => ackableHits(fresh).some((h) => h.id === id)),
+          claimAck: keep.claimAck,
+        };
       }
     }
   }
+
+  let scanning = $state(false);
+  let scanFail = $state<string | null>(null);
+  /** 이미지 문구 검사 — 끝나면 등록 재료의 검사 결과를 바꾼다(게이트가 다시 판정). 다시 검사하면 확인 표시는 지운다 */
+  async function runScan() {
+    if (!prep?.ok || !form) return;
+    scanning = true;
+    scanFail = null;
+    const res = await scanDraftImages(draftId);
+    scanning = false;
+    if (!res.ok) {
+      scanFail = res.reason;
+      return;
+    }
+    prep = { ...prep, prepare: { ...prep.prepare, imageScan: res.scan } };
+    form.claimAck = false;
+  }
+  function toggleAck(id: string, on: boolean) {
+    if (!form) return;
+    form.legalAck = on ? [...new Set([...form.legalAck, id])] : form.legalAck.filter((x) => x !== id);
+  }
+  const KIND_WORD: Record<string, string> = { claim: "주장·인증", rank: "순위·실적", contact: "타 판매처·연락처", shipping: "배송·혜택 약속", hero: "대표이미지" };
 
   async function register(): Promise<string | null> {
     if (!p || !form) return "등록 정보가 없습니다";
@@ -239,6 +274,10 @@
       certificationType: f.certType,
       noticeGroup: f.noticeGroup,
       requestApproval: f.requestApproval,
+      title: f.title.trim(),
+      legalAck: f.legalAck,
+      certExemptReason: f.certExemptReason.trim(),
+      claimAck: f.claimAck,
     });
     if (!result.ok) return result.reason;
     if (!result.created) return `등록되지 않았습니다 — ${result.reason}`;
@@ -262,6 +301,11 @@
   {:else if form}
     {@const f = form}
     <div class="grid">
+      <label class="f wide">
+        <span>쿠팡 상품명 <span class="opt">필수 · 도매 원문을 쿠팡 규칙으로 다듬은 제안입니다 — 확인하고 고치십시오</span></span>
+        <input bind:value={f.title} maxlength="100" />
+        <span class="opt">도매 원문: {p.titleCheck.supplier}{p.titleCheck.removed.length ? ` · 뺀 것: ${p.titleCheck.removed.join(" , ")}` : ""}</span>
+      </label>
       <label class="f wide">
         <span>카테고리 코드 {#if p.predictedCategory}<span class="opt">추천: {p.predictedCategory.name} ({p.predictedCategory.id})</span>{/if}</span>
         <span class="inline">
@@ -482,6 +526,60 @@
       </section>
     {/if}
 
+    {#if p.legal.hits.length > 0}
+      <fieldset class="checks">
+        <legend>법무 확인 <span class="opt">규칙표에 걸린 것 — 확인 대상은 항목마다 확인해야 등록됩니다</span></legend>
+        {#each p.legal.hits as h (h.id)}
+          {#if h.level === "GATE" || h.level === "CERT" || h.level === "AGE"}
+            <label class="check">
+              <input type="checkbox" checked={f.legalAck.includes(h.id)} onchange={(e) => toggleAck(h.id, e.currentTarget.checked)} />
+              <span><b>{h.label}</b> <span class="opt">{h.matchedOn}</span><br /><span class="sub">{h.action}</span></span>
+            </label>
+          {:else}
+            <p class={h.level === "BLOCK" ? "bad" : "fine"}><b>{h.level === "BLOCK" ? "차단" : "참고"} · {h.label}</b> {h.matchedOn} — {h.action}</p>
+          {/if}
+        {/each}
+        {#if p.legal.certNeeded && f.certType === NOT_REQUIRED && !(f.spec.kcCert ?? "").trim()}
+          <label class="f wide">
+            <span>인증대상이 아닌 이유 <span class="opt">인증 확인 대상인데 인증번호가 없습니다 — 인증번호를 넣거나 이유를 10자 이상(예: USB 5V 전원 — 전기용품 안전관리 대상 아님, 공급사 확인)</span></span>
+            <input bind:value={f.certExemptReason} maxlength="200" />
+          </label>
+        {/if}
+      </fieldset>
+    {/if}
+
+    <fieldset class="checks">
+      <legend>이미지 문구 검사 <span class="opt">사진 속 "특허·99.9%·1위·타 쇼핑몰 연락처"와 대표이미지 글자·로고 — 판매자가 광고주입니다</span></legend>
+      {#if p.hero.warnings.length || p.hero.problems.length}
+        <p class={p.hero.problems.length ? "bad" : "fine"}>
+          <a href={imgSrc(p.hero.url)} target="_blank" rel="noreferrer">대표이미지</a> · {[...p.hero.problems, ...p.hero.warnings].join(" / ")}
+        </p>
+      {/if}
+      <div class="row">
+        <Button kind="secondary" busy={scanning} busyLabel="사진을 읽는 중… (수십 초~수 분)" onclick={() => void runScan()}>{p.imageScan ? "이미지 문구 다시 검사" : "이미지 문구 검사"}</Button>
+        {#if p.imageScan}<span class="opt">{p.imageScan.scannedAt.slice(0, 16).replace("T", " ")} · {p.imageScan.model ?? "모델 없음"} · 사진 {p.imageScan.urls.length}장</span>{/if}
+      </div>
+      {#if scanFail}<p class="bad" role="alert">검사하지 못했습니다 — {scanFail}</p>{/if}
+      {#if p.imageScan}
+        {#if p.imageScan.error}<p class="bad">검사 못 한 부분 — {p.imageScan.error}</p>{/if}
+        {#if p.imageScan.findings.length}
+          <ul class="findings">
+            {#each p.imageScan.findings as x, i (i)}
+              <li><b>{KIND_WORD[x.kind] ?? x.kind}</b> “{x.text}” — <span class="sub">{x.label}</span> <a href={imgSrc(x.url)} target="_blank" rel="noreferrer">사진</a></li>
+            {/each}
+          </ul>
+        {:else if !p.imageScan.error}
+          <p class="fine">사진 속 문구에서 확인할 것을 찾지 못했습니다(모델이 옮겨 적은 글자 기준)</p>
+        {/if}
+        {#if p.imageScan.findings.length || p.imageScan.error}
+          <label class="check">
+            <input type="checkbox" bind:checked={f.claimAck} />
+            <span>확인했습니다 — 증빙(특허번호·시험성적서·인증서)이 있거나, 문제 사진을 검수 화면에서 뺐습니다</span>
+          </label>
+        {/if}
+      {/if}
+    </fieldset>
+
     <ul class="gate" aria-label="등록 게이트">
       {#each gate as g (g.id)}
         <li class:no={!g.ok} class:warn={g.ok && g.warn}>
@@ -529,6 +627,36 @@
 </section>
 
 <style>
+  .checks {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    margin: 0;
+    padding: var(--sp-1) var(--sp-2);
+    border: var(--line);
+    border-radius: var(--radius-sm);
+  }
+  .checks legend {
+    padding: 0 4px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .check {
+    display: flex;
+    gap: var(--sp-1);
+    align-items: flex-start;
+    font-size: 13px;
+    min-height: 32px;
+  }
+  .check input {
+    margin-top: 3px;
+  }
+  .findings {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 13px;
+    color: var(--ink-2);
+  }
   .reg {
     display: flex;
     flex-direction: column;

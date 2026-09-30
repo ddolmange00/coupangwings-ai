@@ -114,7 +114,7 @@ export const QUALITY_MIN_REVIEWS = 30;
  * 카피가 쓰면 안 되는 말. 🔴 확인되지 않은 표현은 표시광고법 문제이고 쿠팡에서는 제재다.
  * 사실 조각(from:supply)은 대상이 아니다 — 그건 원문 값이라 여기서 판단할 것이 아니다.
  */
-const FORBIDDEN: { pattern: RegExp; why: string }[] = [
+export const FORBIDDEN: { pattern: RegExp; why: string }[] = [
   { pattern: /(최고|최상|최강|국내\s*최|세계\s*최|업계\s*1위|판매\s*1위|1위)/, why: "순위·최상급은 근거가 있어야 씁니다" },
   { pattern: /(정품\s*인증|인증받은|특허|KC\s*인증|식약처)/, why: "인증·특허는 서류로 확인된 것만 씁니다" },
   { pattern: /(100%|완벽|절대|영구)/, why: "단정 표현은 분쟁이 됩니다" },

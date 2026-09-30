@@ -1,5 +1,6 @@
 import { buildDetailHtml, type DetailPageInput, type ProductSpec } from "./detailPage.ts";
 import type { ProductDraft } from "./productDraft.ts";
+import { suggestTitle } from "../ui/src/lib/api/contract/listingRules.ts";
 
 /**
  * 초안(조각) → **쿠팡 상세페이지**. 검수를 통과한 그 내용이 그대로 등록되게 하는 이음매다.
@@ -28,6 +29,8 @@ export interface RenderedDraft {
   missing: string[];
   /** 등록 화면이 채워 초안 값을 덮은 사양 라벨. 조용히 바꾸지 않는다 — 호출부가 기록한다. */
   overriddenSpec: string[];
+  /** 상세페이지 머리·쿠팡 상품명에 쓰는 제목 — 사람이 고친 제목, 없으면 도매 원문을 쿠팡 규칙으로 다듬은 제안(listingRules suggestTitle) */
+  title: string;
 }
 
 /**
@@ -43,6 +46,8 @@ export interface DraftOverride {
   detailImages?: string[] | null;
   summary?: string | null;
   highlights?: string[] | null;
+  /** 등록 화면에서 사람이 확인·수정한 상품명. 없으면 도매 원문 제목을 쿠팡 규칙으로 다듬은 제안을 쓴다 */
+  title?: string | null;
 }
 
 /** 조각의 구조 값(data)을 쿠팡 ProductSpec 자리에 놓는다. 이름이 다르면 extra 로 간다. */
@@ -140,8 +145,10 @@ export function renderDraft(draft: ProductDraft, override?: DraftOverride | null
    * 🔴 검색어(seo) 조각은 **상세페이지에 싣지 않는다.** 그건 등록 시 검색태그 필드로 가는 값이지
    *    본문에 나열할 것이 아니다 — 본문에 키워드를 늘어놓는 것은 쿠팡이 어뷰징으로 본다.
    */
+  // 🔴 도매 원문 제목("[도매라인]최저가*…")을 상세페이지 머리에 그대로 싣지 않는다 — 쿠팡 상품명 규칙과 같은 잣대(listingRules)
+  const title = override?.title?.trim() || suggestTitle(draft.title).title || draft.title;
   const input: DetailPageInput = {
-    title: draft.title,
+    title,
     heroImage: heroImage ?? "",
     detailImages,
     spec,
@@ -158,6 +165,7 @@ export function renderDraft(draft: ProductDraft, override?: DraftOverride | null
     highlights,
     missing,
     overriddenSpec,
+    title,
   };
 }
 

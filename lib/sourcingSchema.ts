@@ -290,6 +290,27 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
     );
 
     /**
+     * 초안 이미지 문구 검사(lib/imageClaims.ts) — 공급사 사진 속 "특허·항균 99.9%·1위·타 쇼핑몰 연락처" 같은 문구와
+     * 대표이미지의 글자·로고·워터마크를 비전 모델로 읽은 결과. 🔴 판매자가 광고주다 — 사진 속 문구도 우리 표시광고다.
+     * 등록(create)이 이 행을 본다: 검사한 주소(urls_json)에 없는 사진이 실리면 다시 검사해야 한다.
+     */
+    CREATE TABLE IF NOT EXISTS draft_image_scan (
+      draft_id TEXT PRIMARY KEY,
+      scanned_at TEXT NOT NULL,
+      model TEXT,
+      /** 검사한 주소 — 대표이미지 + 상세 사진 */
+      urls_json TEXT NOT NULL,
+      /** 대표이미지 판정 {text, logo, watermark, words} · 못 읽었으면 NULL */
+      hero_json TEXT,
+      /** 판정 [{kind, label, text, url}] — 사람이 확인할 것 */
+      findings_json TEXT NOT NULL,
+      /** 읽은 글자 원문 [{url, lines}] — 판정 근거 */
+      lines_json TEXT,
+      /** 검사 자체를 못 한 사유(모델 없음 등). 있으면 사람이 직접 보고 확인해야 등록된다 */
+      error TEXT
+    );
+
+    /**
      * 매일 소싱이 **열어 본 키워드** — 초안이 안 생긴 키워드도 여기 남는다.
      * 🔴 초안(product_draft)만으로 "최근에 봤다"를 판정하면 후보가 전부 막힌 키워드가 매일 다시 뽑힌다
      *    (실측 2026-09-05: 행거가 3회 연속). 시도 자체를 기록해 7일 동안 다른 키워드로 돈다.

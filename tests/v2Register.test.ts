@@ -112,13 +112,18 @@ test("🔴 등록 재료 — 초안 판매가(예측 12,000원)가 지금 공급
 });
 
 test("등록 본문 — 초안 id·카테고리·판매가·고시·승인요청 여부가 없으면 사유", () => {
-  const good = { draftId: "a", categoryCode: "7890", sellPrice: 12000, noticeGroup: "주방용품", certificationType: "", requestApproval: false, spec: { modelNo: "K" }, attributes: [{ attributeTypeName: "색상", attributeValueName: "흰색" }] };
+  const good = { draftId: "a", categoryCode: "7890", sellPrice: 12000, noticeGroup: "주방용품", certificationType: "", requestApproval: false, spec: { modelNo: "K" }, attributes: [{ attributeTypeName: "색상", attributeValueName: "흰색" }], title: "스테인리스 수저통" };
   const r = parseRegister(good);
   assert.ok(r.ok);
   if (r.ok) {
     assert.equal(r.req.categoryCode, 7890);
     assert.equal(r.req.certificationType, "NOT_REQUIRED");
+    // 확인 표시는 안 보내면 "확인 안 함"이다 — create 가 확인 대상이 있으면 거절한다
+    assert.deepEqual([r.req.legalAck, r.req.certExemptReason, r.req.claimAck], [[], "", false]);
   }
+  assert.equal(parseRegister({ ...good, title: " " }).ok, false, "상품명은 화면이 늘 보낸다");
+  assert.equal(parseRegister({ ...good, legalAck: "cert-living" }).ok, false);
+  assert.equal(parseRegister({ ...good, claimAck: "yes" }).ok, false);
   assert.equal(parseRegister({ ...good, draftId: "" }).ok, false);
   assert.equal(parseRegister({ ...good, sellPrice: 0 }).ok, false);
   assert.equal(parseRegister({ ...good, requestApproval: "yes" }).ok, false);
@@ -156,7 +161,7 @@ test("등록 재료 — 매입처 옵션·옵션 원본 오류를 그대로 옮�
 });
 
 test("🔴 등록 본문 options — 1~200개·키 글자·판매가 정수·키 중복 금지·setAttributes 비지 않은 글자 배열", () => {
-  const good = { draftId: "a", categoryCode: 7890, sellPrice: 12000, noticeGroup: "의류", certificationType: "", requestApproval: false, spec: {}, attributes: [] };
+  const good = { draftId: "a", categoryCode: 7890, sellPrice: 12000, noticeGroup: "의류", certificationType: "", requestApproval: false, spec: {}, attributes: [], title: "남성 반팔 티셔츠" };
   const opt = { items: [{ key: "00_00", label: "네이비/95", sellPrice: 12000 }, { key: "00_01", label: "네이비/100", sellPrice: 13000 }], setAttributes: ["색상", " 사이즈 "] };
   const r = parseRegister({ ...good, options: opt });
   assert.ok(r.ok);

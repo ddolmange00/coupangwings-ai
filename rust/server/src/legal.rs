@@ -14,6 +14,9 @@ use crate::curated::{CuratedMarket, under_path};
 pub struct RuleMatch {
     #[serde(default)]
     pub keywords: Vec<String>,
+    /// 부분일치 오탐 표현(legalGate.ts match.except) — 판정 전에 키워드에서 지운다
+    #[serde(default)]
+    pub except: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -27,6 +30,9 @@ pub struct GateRule {
     /// norm(keywords) — 읽을 때 한 번 만든다(빈 말은 뺀다 — TS 도 `k &&` 로 건너뛴다)
     #[serde(skip)]
     pub normalized: Vec<String>,
+    /// norm(except) — 긴 것부터(legalGate.ts withoutExceptions 와 같은 순서)
+    #[serde(skip)]
+    pub except_normalized: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -61,8 +67,21 @@ pub fn load_book(file: &Path) -> Result<GateBook, String> {
             .filter(|k| !k.is_empty())
             .map(|k| norm(k))
             .collect();
+        let mut except: Vec<String> = rule.matcher.except.iter().map(|e| norm(e)).filter(|e| !e.is_empty()).collect();
+        // 긴 것부터 — JS sort 는 안정 정렬이고 Rust sort_by 도 안정 정렬이라 같은 길이의 순서도 같다
+        except.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
+        rule.except_normalized = except;
     }
     Ok(book)
+}
+
+/// legalGate.ts withoutExceptions — 오탐 표현을 공백 하나로 바꾼다
+pub fn without_exceptions(normalized: &str, except: &[String]) -> String {
+    let mut out = normalized.to_string();
+    for e in except {
+        out = out.split(e.as_str()).collect::<Vec<_>>().join(" ");
+    }
+    out
 }
 
 /// legalGate.ts norm — 소문자 + 공백·`-_/()[]{}.,·` 제거
@@ -93,7 +112,10 @@ pub fn judge_keyword<'a>(book: &'a GateBook, keyword: &str) -> Vec<&'a GateRule>
     let mut hits: Vec<&GateRule> = book
         .rules
         .iter()
-        .filter(|r| r.normalized.iter().any(|k| haystack.contains(k.as_str())))
+        .filter(|r| {
+            let text = without_exceptions(&haystack, &r.except_normalized);
+            r.normalized.iter().any(|k| text.contains(k.as_str()))
+        })
         .collect();
     hits.sort_by_key(|r| std::cmp::Reverse(severity(&r.level)));
     hits
@@ -128,4 +150,29 @@ pub fn keyword_legal_block(
         .into_iter()
         .find(|h| matches!(h.level.as_str(), "BLOCK" | "GATE" | "CERT") && !ignored.contains(&h.id.as_str()))
         .map(|h| format!("{}: {}", h.label, h.action))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn book(json: &str) -> GateBook {
+        let dir = std::env::temp_dir().join(format!("ddolx-legal-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("legal_gates.json");
+        std::fs::write(&file, json).unwrap();
+        let b = load_book(&file).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        b
+    }
+
+    #[test]
+    fn except_removes_false_positive_but_keeps_real_hits() {
+        // legalGate.ts judge 와 같은 판정 — 오탐 표현만 지우고 진짜 단어는 남긴다
+        let b = book(r#"{"rules":[{"id":"block-alcohol","level":"BLOCK","label":"주류","action":"불가","match":{"keywords":["소주","럼"],"except":["미끄럼","소주잔"]}}]}"#);
+        assert!(judge_keyword(&b, "미끄럼방지 매트").is_empty());
+        assert!(judge_keyword(&b, "소주잔 4P").is_empty());
+        assert_eq!(judge_keyword(&b, "소주잔 소주 세트").len(), 1, "오탐 표현을 지운 뒤에도 진짜 단어가 있으면 걸린다");
+        assert_eq!(judge_keyword(&b, "럼주").len(), 1);
+    }
 }

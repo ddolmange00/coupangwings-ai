@@ -1,5 +1,10 @@
 import { NextRequest } from "next/server";
-import type { RegisterPrepareRes } from "@/ui/src/lib/api/contract/drafts";
+import type { ImageScan, LegalHit, RegisterPrepareRes } from "@/ui/src/lib/api/contract/drafts";
+import { suggestTitle, titleProblems } from "@/ui/src/lib/api/contract/listingRules";
+import { renderDraft } from "@/lib/draftRender";
+import { inspectHero } from "@/lib/heroImage";
+import { readScan } from "@/lib/imageClaims";
+import { judge as legalJudge } from "@/lib/legalGate";
 import { GET as legacyPrepare } from "@/app/api/products/prepare/route";
 import { readDraft, type ProductDraft } from "@/lib/productDraft";
 import { supplyDetail } from "@/lib/domeggook";
@@ -48,13 +53,36 @@ export async function GET(req: NextRequest) {
     const otherSide: SideInput = read.ok ? { ok: true, detail: read.data } : { ok: false, reason: `도매꾹 ${other === "dome" ? "사입" : "위탁"} 상세 조회 실패 — ${read.reason}` };
     const mine = j.supplySide as SideDetail | undefined;
     const mineSide: SideInput = mine ? { ok: true, detail: mine } : { ok: false, reason: "옛 prepare 응답에 매입 상세(supplySide)가 없습니다" };
+    const core = reshapePrepare(draftId, j as unknown as Parameters<typeof reshapePrepare>[1], draftRow, {
+      got: market === "supply" ? { supply: mineSide, dome: otherSide } : { supply: otherSide, dome: mineSide },
+      outboundShippingFee: readSettings().outboundShippingFee,
+    });
+    // 등록 게이트 재료 — create 가 같은 함수로 다시 본다(상품명 listingRules · 법무 legalGate · 대표이미지 heroImage · 이미지 문구 imageClaims)
+    const supplierTitle = typeof j.title === "string" ? j.title : draftRow.title;
+    const suggestion = suggestTitle(supplierTitle);
+    const verdict = legalJudge({ name: supplierTitle, categoryPath: core.source.categoryPath, keyword: draftRow.keyword });
+    // IP(상표) 는 확인 권고로 함께 보이되 등록 게이트(legalAck)는 GATE·CERT·AGE 만 요구한다 — create 와 같은 규칙
+    const hits: LegalHit[] = verdict.hits.map((h) => ({ id: h.id, level: h.level, label: h.label, action: h.action, matchedOn: h.matchedOn }));
+    const rendered = renderDraft(draftRow);
+    const hero = await inspectHero(rendered.heroImage ?? core.source.heroImage);
+    const ro = openReadOnly();
+    let imageScan: ImageScan | null = null;
+    try {
+      imageScan = ro ? readScan(ro, draftId) : null;
+    } finally {
+      ro?.close();
+    }
     return Response.json({
       ok: true,
       asOf: new Date().toISOString(),
-      prepare: reshapePrepare(draftId, j as unknown as Parameters<typeof reshapePrepare>[1], draftRow, {
-        got: market === "supply" ? { supply: mineSide, dome: otherSide } : { supply: otherSide, dome: mineSide },
-        outboundShippingFee: readSettings().outboundShippingFee,
-      }),
+      prepare: {
+        ...core,
+        blockers: verdict.reason ? [...core.blockers, `법무 판정 불가 — ${verdict.reason}`] : core.blockers,
+        titleCheck: { supplier: supplierTitle, suggested: suggestion.title, removed: suggestion.removed, problems: titleProblems(suggestion.title) },
+        legal: { hits, certNeeded: hits.some((h) => h.level === "CERT") },
+        hero: { url: hero.url, width: hero.facts?.width ?? null, height: hero.facts?.height ?? null, problems: hero.problems, warnings: hero.warnings },
+        imageScan,
+      },
     } satisfies RegisterPrepareRes);
   } catch (error) {
     return fail(`등록 재료를 모으지 못했습니다 — ${message(error)}`, 500);
