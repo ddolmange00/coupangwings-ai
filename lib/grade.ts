@@ -15,7 +15,7 @@
  *      아이템스카우트는 검색수·상품수·경쟁강도 외에 **광고 클릭 경쟁률(상품수÷클릭수)·클릭당 광고비·
  *      상위 40/80 상품의 6개월 매출·판매량·평균가**를, 쿠파일럿은 **예상 순마진율·메인 배송(로켓) 점유율·
  *      급등 키워드**를 판다. 그중 우리가 지금 가진 데이터로 계산 가능한 두 축을 더했다 —
- *      ① 진입 장벽(시장 상위 상품 리뷰 중앙값 — 리뷰 수천 건짜리가 1페이지를 잡고 있으면 신규 셀러는 못 뚫는다)
+ *      ① 시장 상위 상품 리뷰 중앙값(처음엔 진입 장벽 감점으로 넣었으나 2026-10-01 백테스트로 판매 흔적 가점으로 뒤집었다 — salesProofScore)
  *      ② 가격대(시세 중앙값 — 3천원짜리는 수수료·배송비를 먹고 남지 않는다).
  *      상품수·로켓 비율은 확보 경로가 없어(네이버 쇼핑 검색 API 부재 · 쿠팡 403) 여전히 null 이다.
  *
@@ -127,9 +127,11 @@ export function gradeByPercentile(
  *        공급 안정성 93 · 검색 가속도 458): 풀 안 백분위 컷이 신호 없이 10% 98 · 30% 97 · 60% 91 → 신호 포함 97 · 94 · 89(점수가 바뀐 키워드 450개).
  *        풀은 걸러진 모집단이라 이 컷 자체를 참조값으로 쓰지 않는다(풀이 20건 이상이면 gradeByPercentile 이 쓰인다).
  *     재료가 쌓이면(판매 속도·가격 여유 재료가 풀 대부분에 생기면) 같은 방식으로 다시 잰다.
+ *   2026-10-01 재설계(판매 흔적 가점·수요 25→10·매입 가능성 20→10 — WEIGHTS 머리말) 뒤 같은 2026-09-01 스냅샷(입찰가 있는 유효 4,727건) 재측정:
+ *     상위 10% ≥ 82 · 30% ≥ 71 · 60% ≥ 57 · 중앙 61 → a 81→82 · b 66→71 · c 53→57.
  * 모집단이 있으면 언제나 gradeByPercentile 이 우선이다.
  */
-export const REFERENCE_CUTOFFS = { a: 81, b: 66, c: 53 };
+export const REFERENCE_CUTOFFS = { a: 82, b: 71, c: 57 };
 
 export function gradeByReference(score: number): Grade {
   return score >= REFERENCE_CUTOFFS.a
@@ -292,14 +294,26 @@ export function adDensityScore(depth: number | null | undefined): number | null 
 }
 
 /**
- * 진입 장벽 — 시장 상위 상품들의 **리뷰 수 중앙값**. 리뷰가 쌓인 상품이 1페이지를 잡고 있을수록
- * 신규 셀러의 노출 자리가 없다(아이템스카우트가 "1페이지 리뷰수"를 파는 이유).
- *   0건 = 1 · 10건 = 0.75 · 100건 = 0.5 · 1,000건 = 0.25 · 10,000건 이상 = 0
+ * 판매 흔적(시장) — 시장 상위 상품들의 **리뷰 수 중앙값**이 실측 분포에서 차지하는 위치. 리뷰는 산 사람만 남긴다 —
+ * 리뷰가 쌓인 시장은 실제로 팔리는 시장이다.
+ *
+ * 🔴 예전에는 같은 값을 "진입 장벽"으로 읽어 **감점**했다(리뷰 많음 = 신규 셀러 자리 없음). 백테스트(2026-10-01, 읽기 전용)에서
+ *    그 방향이 판매와 정반대였다 — 정답 = 그 뒤 네이버 상위 상품의 주당 리뷰 증가:
+ *      · 09-27→30 추천 풀 359개: 리뷰 중앙값과 판매 증가의 순위상관 +0.73 · 리뷰 100건 이하 상품만 봐도 +0.26(p 0.02)
+ *      · 09-08→30(22일) 풀 밖 38개: +0.78
+ *    즉 리뷰가 쌓인 시장일수록 신규·소규모 상품도 더 팔렸다. 그래서 가점으로 뒤집는다.
+ *    독점(상위 3개가 리뷰를 쓸어가는지)은 따로 "경쟁 과열" 신호(lib/keywordSignals.ts)가 본다.
  * null 은 모름이다 — 다나와 표본은 리뷰를 안 주므로 네이버 공급자로 수집된 키워드에만 값이 있다.
  */
-export function entryBarrierScore(reviewMedian: number | null | undefined): number | null {
+export const SALES_PROOF_ANCHORS: Anchors = {
+  // 실측 2026-10-01 실 DB(읽기 전용) 네이버 공급자 최신 표본 603개 키워드의 상위 상품 리뷰 중앙값
+  p: [0, 0.1, 0.25, 0.5, 0.75, 0.9, 1],
+  v: [0, 227, 630, 1_461, 3_351, 6_304, 39_348],
+};
+
+export function salesProofScore(reviewMedian: number | null | undefined): number | null {
   if (typeof reviewMedian !== "number" || !Number.isFinite(reviewMedian) || reviewMedian < 0) return null;
-  return clamp01(1 - Math.log10(reviewMedian + 1) / 4);
+  return percentileOf(SALES_PROOF_ANCHORS, reviewMedian);
 }
 
 /**
@@ -427,11 +441,37 @@ function signalPart(signal: SignalInput | undefined, missing: string): { value: 
  * **5단계에서 판매 결과(주문·반품)로 조정 예정**. 정한 근거:
  *   판매 속도 10 — 실제로 팔린 증거(리뷰 증가)라 검색·광고 대리지표보다 직접적이다. 다만 표본이 상위 ~10개 상품뿐이라 입찰가(25)·수요(25)보다 낮게.
  *   가격 여유 8  — 가격대(8)와 같은 무게. 가격대는 "시세가 남는 자리인가", 여유는 "도매가로 사서 판매 흔적 가격에 팔면 남는가"다.
- *   경쟁 과열 4 · 공급 안정성 4 — 진입 장벽(10)·매입 가능성(20)과 일부 겹치는 보조 축이라 작게(같은 신호를 두 번 세지 않게).
+ *   경쟁 과열 4 · 공급 안정성 4 — 판매 흔적(20)·매입 가능성(10)과 일부 겹치는 보조 축이라 작게(같은 신호를 두 번 세지 않게).
  * 🔴 성분이 늘면 근거 비율(coverage)의 분모가 커진다 — 신호를 계산한(추천 풀) 키워드 중 재료가 아직 없는 것은 근거 비율이 내려간다
  *    (재료가 쌓이면 회복된다). 신호를 계산하지 않은 키워드(signals null)는 이 성분이 아예 없다(KeywordGradeInput.signals).
  */
-export const SIGNAL_WEIGHTS = { salesVelocity: 10, priceRoom: 8, overheat: 4, supplyStability: 4 } as const;
+export const SIGNAL_WEIGHTS = { salesVelocity: 20, priceRoom: 8, overheat: 4, supplyStability: 4 } as const;
+
+/**
+ * 키워드 성분 가중치 — 2026-10-01 재설계(대표님 승인 "추천 점수 재설계 진행").
+ *
+ * 근거 = 백테스트(읽기 전용 · 정답: 그 뒤 네이버 상위 상품 주당 리뷰 증가 · 순위상관):
+ *                    09-27→30 풀 359개   09-08→30 풀 밖 38개
+ *   예전 점수(저장)       +0.03(무작위)          —
+ *   수요(월 검색량)       −0.02               −0.07      → 25 에서 10 으로. 판매를 못 맞혔다(수요 하한 역할만)
+ *   광고 클릭단가         +0.29(n 76)         +0.43      → 25 유지. 돈이 도는 곳이라는 증언이 실제로 맞았다
+ *   시장 리뷰 누적        +0.73               +0.78      → 판매 흔적 20(예전 진입 장벽 10 은 감점이었다 — 방향이 반대)
+ *   도매 매물 수          +0.06               +0.11      → 20 에서 10 으로. 살 수 있는가의 조건이지 팔리는가의 증거가 아니다
+ *   가격대               +0.13               +0.16      → 8 유지
+ *   판매 속도 신호(리뷰 증가 자체)는 정답과 같은 종류의 직접 증거라 신호 가중치 10 → 20.
+ * 🔴 창이 짧다(풀 표본은 3일) — 판매 흔적 표본이 2~4주 쌓이면 같은 백테스트로 다시 잰다(측정 없이 손대지 말 것).
+ */
+export const WEIGHTS = {
+  adDensity: 5,
+  bidHeat: 25,
+  competition: 10,
+  demand: 10,
+  sourceability: 10,
+  commercial: 10,
+  trend: 5,
+  salesProof: 20,
+  priceLevel: 8,
+} as const;
 
 /**
  * 뉴스 비중 임계 — 이 위면 이슈성 검색어로 본다.
@@ -569,7 +609,7 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
         key: "adDensity",
         label: "광고 유입",
         value: adDensityScore(input.adDepth),
-        weight: 5,
+        weight: WEIGHTS.adDensity,
         raw:
           input.adDepth == null
             ? "광고 깊이 미수집"
@@ -586,7 +626,7 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
         //    이 값은 광고 클릭 1회 단가이지 상품 가격이 아니다. 라벨에 단위를 박는다.
         label: "광고 클릭단가",
         value: bidHeatScore(input.bid),
-        weight: 25,
+        weight: WEIGHTS.bidHeat,
         raw:
           input.bid == null
             ? "입찰가 미확인"
@@ -598,7 +638,7 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
         key: "competition",
         label: "경쟁강도",
         value: productSignal,
-        weight: 10,
+        weight: WEIGHTS.competition,
         raw:
           product == null
             ? "등록 상품수 미확보 — 수집 경로가 전부 막혀 있습니다"
@@ -610,7 +650,7 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
         key: "demand",
         label: "수요",
         value: demandScore(input.monthlyQc),
-        weight: 25,
+        weight: WEIGHTS.demand,
         raw: `월 ${input.monthlyQc.toLocaleString()}회`,
         source: "네이버 검색광고 키워드도구",
         formula: "실측 분포 백분위 (중앙 1,310회 · p95 13,502회 · 2026-09-01 5,917건)",
@@ -619,7 +659,7 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
         key: "sourceability",
         label: "매입 가능성",
         value: supply,
-        weight: 20,
+        weight: WEIGHTS.sourceability,
         raw: input.supplyCount == null ? "도매 조회 안 함" : `도매 매물 ${input.supplyCount.toLocaleString()}건`,
         source: "도매꾹 getItemList totalCount",
         formula: "log₁₀(매물수) ÷ log₁₀(50)",
@@ -628,7 +668,7 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
         key: "commercial",
         label: "상업성",
         value: commercial,
-        weight: 10,
+        weight: WEIGHTS.commercial,
         raw:
           clicks == null
             ? "클릭 미수집"
@@ -644,29 +684,29 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
         key: "trend",
         label: "유행",
         value: trend.value,
-        weight: 5,
+        weight: WEIGHTS.trend,
         raw: trend.raw,
         source: trend.source,
         formula: trend.formula,
       },
       ...signalComponents,
       {
-        key: "entryBarrier",
-        label: "진입 장벽",
-        value: entryBarrierScore(input.reviewMedian),
-        weight: 10,
+        key: "salesProof",
+        label: "판매 흔적",
+        value: salesProofScore(input.reviewMedian),
+        weight: WEIGHTS.salesProof,
         raw:
           input.reviewMedian == null
             ? "상위 상품 리뷰 미수집 — 네이버 공급자 표본이 있어야 잡힙니다"
-            : `상위 상품 리뷰 중앙 ${Math.round(input.reviewMedian).toLocaleString()}건`,
+            : `상위 상품 리뷰 중앙 ${Math.round(input.reviewMedian).toLocaleString()}건 — 실제로 사 간 사람이 남긴 수`,
         source: "시장 표본 리뷰 수(market_item.review_count)",
-        formula: "1 − log₁₀(리뷰 중앙값 + 1) ÷ 4  (0건=1 · 100건=0.5 · 1만건=0)",
+        formula: "실측 분포 백분위 (중앙 1,461건 · p90 6,304건 · 2026-10-01 603개 키워드)",
       },
       {
         key: "priceLevel",
         label: "가격대",
         value: priceLevelScore(input.marketMedianPrice),
-        weight: 8,
+        weight: WEIGHTS.priceLevel,
         raw:
           input.marketMedianPrice == null
             ? "시세 미수집"

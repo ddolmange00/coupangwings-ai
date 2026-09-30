@@ -7,7 +7,7 @@ import {
   bidHeatScore,
   combine,
   competitionScore,
-  entryBarrierScore,
+  salesProofScore,
   gradeByPercentile,
   gradeCategory,
   gradeKeyword,
@@ -87,8 +87,8 @@ test("경쟁·수익 축의 가중이 실측 변별력을 따른다", () => {
       .components.find((c) => c.key === key)!.weight;
   // 입찰가는 33배 폭 · 깊이는 1.3배 폭(82%가 두 값에 몰림) — 가중이 그 차이를 반영해야 한다.
   assert.ok(w("bidHeat") > w("adDensity") * 3, `입찰가 ${w("bidHeat")} vs 깊이 ${w("adDensity")}`);
-  // 깊이와 입찰가는 r=0.54 로 겹친다 — 둘을 합쳐도 수요를 압도하지 않아야 한다.
-  assert.ok(w("adDensity") + w("bidHeat") <= w("demand") + w("sourceability"));
+  // 백테스트(2026-10-01): 판매 증가와 검색량 −0.02 · 입찰가 +0.29~0.51 · 시장 리뷰 누적 +0.73 — 판매를 맞힌 축이 검색량보다 무겁다.
+  assert.ok(w("bidHeat") > w("demand") && w("salesProof") > w("demand"), `입찰가 ${w("bidHeat")} · 판매 흔적 ${w("salesProof")} vs 수요 ${w("demand")}`);
 });
 
 test("소싱 대상 아님으로 분류된 키워드는 채점 전에 차단된다", () => {
@@ -415,13 +415,13 @@ test("접미사 규칙이 진짜 상품을 잡아채지 않는다 — 과차단 
   }
 });
 
-test("진입 장벽 — 상위 상품 리뷰가 쌓일수록 낮아지고, 모르면 null 이다", () => {
-  assert.equal(entryBarrierScore(0), 1);
-  assert.ok(Math.abs(entryBarrierScore(99)! - 0.5) < 0.01);
-  assert.ok(Math.abs(entryBarrierScore(999)! - 0.25) < 0.01);
-  assert.equal(entryBarrierScore(20_000), 0);
-  assert.equal(entryBarrierScore(null), null);
-  assert.equal(entryBarrierScore(-1), null);
+test("판매 흔적 — 상위 상품 리뷰가 쌓인 시장일수록 높고(백테스트 2026-10-01: 판매 증가와 +0.73), 모르면 null 이다", () => {
+  assert.equal(salesProofScore(0), 0);
+  assert.ok(Math.abs(salesProofScore(1_461)! - 0.5) < 0.001, "실측 중앙값은 0.5");
+  assert.ok(salesProofScore(6_304)! >= 0.9);
+  assert.equal(salesProofScore(100_000), 1);
+  assert.equal(salesProofScore(null), null);
+  assert.equal(salesProofScore(-1), null);
 });
 
 test("가격대 — 3천원 미만은 남는 게 없고 1만~6만원이 만점, 30만원 위는 자본·반품 부담", () => {
@@ -438,10 +438,10 @@ test("새 축이 없으면 점수가 변하지 않는다 — 미확인은 분모
   const base = gradeKeyword({ keyword: "캠핑의자", monthlyQc: 20_000, adDepth: 8, bid: 2_000, monthlyClicks: 50 });
   const same = gradeKeyword({ keyword: "캠핑의자", monthlyQc: 20_000, adDepth: 8, bid: 2_000, monthlyClicks: 50, reviewMedian: null, marketMedianPrice: null });
   assert.equal(base.score, same.score);
-  const walled = gradeKeyword({ keyword: "캠핑의자", monthlyQc: 20_000, adDepth: 8, bid: 2_000, monthlyClicks: 50, reviewMedian: 5_000, marketMedianPrice: 25_000 });
-  const open = gradeKeyword({ keyword: "캠핑의자", monthlyQc: 20_000, adDepth: 8, bid: 2_000, monthlyClicks: 50, reviewMedian: 5, marketMedianPrice: 25_000 });
-  assert.ok(open.score > walled.score, "리뷰 장벽이 낮은 쪽이 높아야 한다");
-  assert.ok(walled.components.find((c) => c.key === "entryBarrier")!.raw.includes("5,000건"));
+  const selling = gradeKeyword({ keyword: "캠핑의자", monthlyQc: 20_000, adDepth: 8, bid: 2_000, monthlyClicks: 50, reviewMedian: 5_000, marketMedianPrice: 25_000 });
+  const unproven = gradeKeyword({ keyword: "캠핑의자", monthlyQc: 20_000, adDepth: 8, bid: 2_000, monthlyClicks: 50, reviewMedian: 5, marketMedianPrice: 25_000 });
+  assert.ok(selling.score > unproven.score, "리뷰가 쌓인(실제로 팔리는) 시장이 높아야 한다 — 예전 '진입 장벽' 감점은 판매와 반대 방향이었다");
+  assert.ok(selling.components.find((c) => c.key === "salesProof")!.raw.includes("5,000건"));
 });
 
 test("🔴 추천 신호 — 유행은 검색 가속도·계절성 평균(추이 배율이 있으면 그것), 판매 속도·가격 여유·공급 안정성·경쟁 과열은 성분 · 없으면 미확인", () => {

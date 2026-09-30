@@ -381,7 +381,12 @@ test("🔴 조건검색은 SQL 에서 건다 — 월검색량·공급·근거 �
   addKeyword(database, "수저통", { qc: 12_000, supply: 30 });
   addKeyword(database, "수저통대형", { qc: 40_000, supply: 5 });
   addKeyword(database, "캠핑의자", { qc: 12_000, supply: 30, seed: "캠핑" });
-  addKeyword(database, "입찰가없음", { bid: null }); // 68/144 = 0.47 → screen 기준 미만
+  addKeyword(database, "입찰가없음", { bid: null }); // 43/139 = 0.31 → screen 기준 미만
+  // 시장 리뷰 표본(판매 흔적)이 있어야 화면 기준(0.60)을 넘는다 — 88/139 = 0.63. 입찰가없음은 표본이 있어도 63/139
+  const review = database.prepare(
+    "INSERT INTO market_item(snapshot_date, keyword, source, name, price, product_id, review_count) VALUES('2026-09-01', ?, 'brightdata_naver', ?, 20000, ?, 900)",
+  );
+  for (const kw of ["수저통", "수저통대형", "캠핑의자", "입찰가없음"]) for (let i = 0; i < 3; i += 1) review.run(kw, `${kw} ${i}`, `${kw}${i}`);
   score(database);
 
   const only = (input: Parameters<typeof recommendKeywords>[1]) =>
@@ -436,9 +441,9 @@ test("🔴 카테고리가 맞아도 키워드 자체가 인증·판매금지 �
 
 test("신뢰도(근거 비율) 분리 — auto 0.75 · screen 0.60 미만은 '확인 대기'로 따로 나온다", () => {
   const database = withKeywordTables(db());
-  addKeyword(database, "근거충분"); // 134/144 = 0.93 — 신호 재료까지
+  addKeyword(database, "근거충분"); // 129/139 = 0.93 — 신호·시장 리뷰 재료까지(비는 것은 수집 경로가 없는 경쟁강도뿐)
   addSignalEvidence(database, "근거충분");
-  addKeyword(database, "신호없음"); // 93/144 = 0.65 — 신호 성분(판매 속도·가격 여유 등)이 미확인이라 auto 기준 미만
+  addKeyword(database, "신호없음"); // 68/139 = 0.49 — 판매 흔적(시장 리뷰)·판매 속도가 미확인이라 화면 기준(0.60)도 미만 — 팔리는지 모르는 키워드(2026-10-01 재설계)
   addKeyword(database, "입찰가없음", { bid: null }); // 68/144 = 0.47
   score(database);
 
@@ -450,14 +455,14 @@ test("신뢰도(근거 비율) 분리 — auto 0.75 · screen 0.60 미만은 '�
 
   const screen = recommendKeywords(database, { limit: 10, lane: "screen" });
   assert.equal(verdict(screen.rows, "근거충분"), "통과");
-  assert.equal(verdict(screen.rows, "신호없음"), "통과");
+  assert.equal(verdict(screen.rows, "신호없음"), "확인 대기");
   assert.equal(verdict(screen.rows, "입찰가없음"), "확인 대기");
   const full = screen.rows.find((row) => row.keyword === "근거충분")!;
-  assert.ok(Math.abs(full.coverage - 134 / 144) < 1e-9, String(full.coverage));
+  assert.ok(Math.abs(full.coverage - 129 / 139) < 1e-9, String(full.coverage));
   assert.match(recommendKeywords(database, { limit: 10, lane: "auto" }).rows.find((row) => row.keyword === "신호없음")!.reason, /판매 속도/, "무엇이 비어서 대기인지 말한다");
 
   const pending = screen.rows.find((row) => row.keyword === "입찰가없음")!;
-  assert.ok(Math.abs(pending.coverage - 68 / 144) < 1e-9, String(pending.coverage));
+  assert.ok(Math.abs(pending.coverage - 43 / 139) < 1e-9, String(pending.coverage));
   assert.match(pending.reason, /광고 클릭단가/, "무엇이 비어서 대기인지 한 줄로 말한다");
   assert.deepEqual([pending.top, pending.mid], ["주방용품", "조리용품"]);
   // 통과가 먼저, 확인 대기가 뒤에 온다.

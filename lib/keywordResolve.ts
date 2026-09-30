@@ -46,7 +46,7 @@ export interface KeywordEvidence {
   newsShare: number | null;
   adult: boolean | null;
   sourcingFit: boolean | null;
-  /** 시장 상위 상품 리뷰 중앙값 — 진입 장벽 축(lib/marketStats.ts). null = 모름 */
+  /** 시장 상위 상품 리뷰 중앙값 — 판매 흔적 축(lib/marketStats.ts). null = 모름 */
   reviewMedian: number | null;
   /** 시세 중앙값 — 가격대 축. null = 모름 */
   marketMedianPrice: number | null;

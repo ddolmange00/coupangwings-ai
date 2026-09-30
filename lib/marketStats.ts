@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 /**
- * 키워드별 **시장 통계 요약** — 등급 산식의 진입 장벽·가격대 축이 읽는 자리.
+ * 키워드별 **시장 통계 요약** — 등급 산식의 판매 흔적·가격대 축이 읽는 자리.
  *
  * 두 소비자(lib/keywordResolve.ts 화면 채점 · lib/sourcingRun.ts 자동 키워드 선택)가 같은 값을 봐야
  * "화면이 A 라 한 것"과 "자동화가 고른 것"이 어긋나지 않는다 — 그래서 SQL 은 여기 한 벌이다.

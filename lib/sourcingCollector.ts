@@ -1159,13 +1159,34 @@ export async function collectBids(
   limit = 500,
   onProgress?: (done: number, total: number) => void,
 ): Promise<{ collected: number; failed: number; note: string }> {
+  /**
+   * 🔴 추천 풀(lib/sourcingRun.ts readPoolRows 와 같은 조건 — 켜진 시드·상품·소싱 적합·월 검색 창) 키워드를 **먼저** 채운다.
+   *    예전에는 스냅샷 전체(약 9.5만 개)에서 검색량 상위 500개만 골랐는데, 풀은 월 6만 이하라 거의 빠졌다 —
+   *    실측(2026-10-01): 추천 풀 517개 중 입찰가가 있는 키워드 50개. 입찰가는 백테스트에서 판매와 +0.29~+0.51 로
+   *    맞힌 축(가중 25)이라, 비어 있으면 점수·근거 비율이 통째로 내려간다. 풀 밖은 남는 몫으로 예전 순서대로.
+   */
+  //    ① 직전 채점에서 추천 풀에 남은 키워드(법무·범위 제외 뒤) ② 풀 조건만 맞는 키워드 ③ 나머지.
+  //    ①이 없으면(첫 수집·옛 DB) ②부터 — 실측: ②만으로는 풀 517개 중 211개만 덮였다(범위 밖 시드가 앞을 차지).
+  const scored = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='keyword_score'").get());
+  const lastPool = scored
+    ? `LEFT JOIN (SELECT keyword FROM keyword_score
+                   WHERE snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_score) AND legal_blocked = 0 AND scope_blocked = 0) k
+              ON k.keyword = d.keyword`
+    : "";
   const rows = db
     .prepare(
-      `SELECT keyword FROM keyword_daily
-       WHERE snapshot_date=? AND total_qc>=500 AND bid_at IS NULL
-       ORDER BY total_qc DESC LIMIT ?`,
+      `SELECT d.keyword AS keyword FROM keyword_daily d
+         LEFT JOIN keyword_category c ON c.keyword = d.keyword
+         LEFT JOIN seed_universe su ON su.seed = d.seed AND su.active = 1
+         ${lastPool}
+       WHERE d.snapshot_date=? AND d.total_qc>=500 AND d.bid_at IS NULL
+       GROUP BY d.keyword
+       ORDER BY ${scored ? "MAX(k.keyword IS NOT NULL) DESC," : ""}
+                MAX(su.seed IS NOT NULL AND c.is_product = 1 AND c.sourcing_fit = 1 AND d.total_qc BETWEEN ? AND ?) DESC,
+                MAX(d.total_qc) DESC
+       LIMIT ?`,
     )
-    .all(snapshotDate, limit) as { keyword: string }[];
+    .all(snapshotDate, KEYWORD_POLICY.intakeMinMonthlyQc, KEYWORD_POLICY.maxMonthlyQc, limit) as { keyword: string }[];
   if (!rows.length) return { collected: 0, failed: 0, note: "입찰가를 채울 키워드가 없습니다" };
 
   const { averagePositionBid } = await import("./naver.ts");
@@ -1632,7 +1653,7 @@ export async function runSourcingCollection(onProgress?: ProgressListener): Prom
     }
     /**
      * 🔴 **마지막에 한 번 채점해 저장한다** — 화면은 읽기만 한다(대표님 지시 2026-09-22).
-     *    공급(supply_daily)·시세(market_price)가 채워진 **뒤**여야 매입 가능성·가격대·진입 장벽 성분이
+     *    공급(supply_daily)·시세(market_price)가 채워진 **뒤**여야 매입 가능성·가격대·판매 흔적 성분이
      *    근거 비율에 들어간다. 분류 직후에 돌리면 같은 키워드가 매일 "확인 대기"로 굳는다.
      *    실패해도 수집 결과를 깨지 않되 사유는 notes 에 그대로 남긴다 — 화면이 "아직 채점 전"이라고 말한다.
      */

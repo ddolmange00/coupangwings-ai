@@ -92,7 +92,7 @@ export interface KeywordEvidence {
   newsShare: number | null;
   adult: boolean | null;
   sourcingFit: boolean | null;
-  /** 시장 상위 상품 리뷰 중앙값 — 진입 장벽 축 */
+  /** 시장 상위 상품 리뷰 중앙값 — 판매 흔적 축(lib/grade.ts salesProofScore) */
   reviewMedian: number | null;
   /** 시세 중앙값 — 가격대 축(판매 쪽 시세. 매입가·마진이 아니다) */
   marketMedianPrice: number | null;
