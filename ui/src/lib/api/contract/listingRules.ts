@@ -137,3 +137,17 @@ export function titleProblems(title: string): string[] {
 
 /** 인증(CERT) 대상인데 인증번호 없이 올릴 때 적는 "인증대상이 아닌 이유"의 최소 길이 — "없음"·"해당없음" 한 단어로 넘기지 못하게(create 가 같은 값으로 거절) */
 export const CERT_EXEMPT_MIN = 10;
+
+/**
+ * 🔴 묶음 판매가(무료배송 상품) — 1개 판매가 × N − 셀러 부담 배송비 × (N−1), 100원 올림. 서버(create)·화면이 같이 쓴다.
+ *    무료배송이라 1개 가격에 배송비가 들어 있는데 공급사 배송비는 주문당 한 번이다(도매꾹 고정배송비 — 2026-10-01 실측 3건).
+ *    N개 묶음은 배송비를 한 번만 넣어 여러 개 사는 고객도 경쟁력이 있게 한다(대표님 2026-10-01 "(라) 무료배송 + 묶음 옵션").
+ *    이 식이면 묶음 이익 = N × 1개 이익 + 수수료율 × 배송비 × (N−1) ≥ N × 1개 이익 — 어떤 묶음도 1개보다 덜 남지 않는다.
+ */
+export function bundlePrice(unitPrice: number, units: number, shippingBorne: number): number {
+  if (units <= 1) return unitPrice;
+  return Math.ceil((unitPrice * units - shippingBorne * (units - 1)) / 100) * 100;
+}
+
+/** 묶음으로 고를 수 있는 개수 */
+export const BUNDLE_CHOICES = [1, 2, 3, 4, 5, 10] as const;

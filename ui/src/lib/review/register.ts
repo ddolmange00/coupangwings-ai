@@ -1,5 +1,5 @@
 import type { RegisterPrepare, SpecKey, SupplyOptionItem } from "../api/contract/drafts";
-import { CERT_EXEMPT_MIN, titleProblems } from "../api/contract/listingRules.ts";
+import { CERT_EXEMPT_MIN, bundlePrice, titleProblems } from "../api/contract/listingRules.ts";
 
 /**
  * S8 등록 게이트 — 화면에서 먼저 막는 체크(ui/README.md S8 "등록 게이트 체크"). 순수 함수(시험 대상).
@@ -29,6 +29,8 @@ export interface RegisterForm {
   certExemptReason: string;
   /** 이미지 문구 검사에서 찾은 것을 확인했다 */
   claimAck: boolean;
+  /** 묶음 판매 개수 — [1] 이면 묶음 없음. [1, 2, 3] 이면 1개·2개 세트·3개 세트를 옵션으로(무료배송 묶음 가격 — listingRules bundlePrice) */
+  bundleUnits: number[];
 }
 
 /** 쿠팡 한 상품에 올릴 옵션(아이템) — 고른 조합과 조합마다 판매가, 단계마다 쿠팡 구매옵션 이름 */
@@ -122,19 +124,53 @@ export function optionAttrNames(p: RegisterPrepare): string[] {
 }
 
 /** 옵션 단계 이름 → 쿠팡 구매옵션 이름 기본값: 필수 구매옵션과 같으면 그 이름, 동의어면 메타 이름, 아니면 단계 이름 그대로 */
-export function coupangOptionName(step: string, metaNames: readonly string[]): string {
+export function coupangOptionName(step: string, metaNames: readonly string[], values: readonly string[] = []): string {
   const name = step.trim();
   if (metaNames.includes(name)) return name;
   const lower = name.toLowerCase();
   for (const [meta, words] of Object.entries(OPTION_SYNONYMS)) if (metaNames.includes(meta) && words.includes(lower)) return meta;
+  /**
+   * 🔴 공급사가 단계 이름을 "색상선택"·"백팩 타입색상선택"·"컬러 선택"처럼 짓거나 그냥 "옵션"이라 하면, 쿠팡 '색상'과 이어지지 않아
+   *    '색상'이 모든 옵션 공통 칸 하나로 남았다 — 색상을 하나밖에 못 넣는 문제(대표님 2026-10-01 제보).
+   *    ① 단계 이름이 메타 이름·동의어를 **품고** 있으면 그 이름 ② 그래도 아니면 값의 절반 이상이 색 이름이면 '색상'.
+   */
+  for (const [meta, words] of Object.entries(OPTION_SYNONYMS)) {
+    if (!metaNames.includes(meta)) continue;
+    if (lower.includes(meta) || words.some((w) => w.length >= 2 && lower.includes(w))) return meta;
+  }
+  if (metaNames.includes("색상") && values.length > 0 && values.filter((v) => COLOR_WORD.test(v)).length * 2 >= values.length) return "색상";
   return name;
 }
 
+/** 색 이름 — 옵션 값이 색인지 알아보는 데만 쓴다(값을 바꾸지 않는다) */
+const COLOR_WORD =
+  /(블랙|화이트|아이보리|베이지|그레이|차콜|네이비|블루|스카이|민트|그린|카키|올리브|옐로우|머스타드|오렌지|레드|와인|버건디|핑크|퍼플|라벤더|브라운|카멜|실버|골드|로즈|투명|검정|검은|흰|하양|빨강|빨간|파랑|파란|노랑|노란|초록|분홍|보라|회색|갈색|남색|하늘|연두|black|white|gray|grey|navy|blue|green|red|pink|purple|brown|beige|ivory|silver|gold)/i;
+
 /** 옵션 단계가 채우는 필수 구매옵션 — 공통 입력 칸에서 빼고 서버가 아이템마다 옵션 값으로 싣는다 */
 export function optionCovered(p: RegisterPrepare, f: RegisterForm): Set<string> {
-  if (!f.options) return new Set();
+  // 묶음 판매면 구매옵션 수량은 아이템마다(1개·2개·3개) — 공통 칸에서 뺀다
+  const qty = isBundle(f) && (p.meta?.mandatoryAttributes ?? []).some((a) => a.name === "수량") ? ["수량"] : [];
+  if (!f.options) return new Set(qty);
   const names = optionAttrNames(p);
-  return new Set(f.options.setAttributes.map((s) => s.trim()).filter((n) => names.includes(n)));
+  return new Set([...f.options.setAttributes.map((s) => s.trim()).filter((n) => names.includes(n)), ...qty]);
+}
+
+/** 묶음 판매(2개·3개 세트)를 고른 상태인가 — 1개만이면 예전처럼 한 건 = 공통 수량 */
+export const isBundle = (f: RegisterForm) => f.bundleUnits.some((n) => n !== 1);
+
+/** 셀러 부담 배송비(선불이면 한 건에 한 번) — 묶음 가격 식(listingRules bundlePrice)이 한 번만 넣는다 */
+const borneOf = (p: RegisterPrepare) => (p.source.shippingBearer === "P" ? p.source.shippingFee : 0);
+
+/**
+ * 묶음 판매 아이템 — (고른 옵션 × 고른 개수) · 가격 = bundlePrice(옵션 1개 판매가, 개수, 배송비). 옵션 없는 상품은 key "" 한 줄.
+ * 등록 본문(options.items[].units · bundles)과 화면 가격표가 이 하나를 쓴다.
+ */
+export function bundleLines(p: RegisterPrepare, f: RegisterForm): { key: string; label: string; units: number; sellPrice: number }[] {
+  const units = [...new Set(f.bundleUnits)].sort((a, b) => a - b);
+  const base = f.options
+    ? f.options.picked.map((key) => ({ key, label: p.options?.items.find((it) => it.key === key)?.label ?? key, price: f.options!.prices[key] ?? 0 }))
+    : [{ key: "", label: "", price: f.sellPrice }];
+  return base.flatMap((b) => units.map((n) => ({ key: b.key, label: b.label, units: n, sellPrice: bundlePrice(b.price, n, borneOf(p)) })));
 }
 
 /** 이 조합을 고를 수 없는 이유(숨김·이 시장 불가·품절). 고를 수 있으면 null */
@@ -170,7 +206,7 @@ export function marginLines(p: RegisterPrepare, f: RegisterForm, qty: number | n
 export function formFromPrepare(p: RegisterPrepare): RegisterForm {
   const opts = p.options && p.optionsError === null ? p.options : null;
   const metaNames = optionAttrNames(p);
-  const setAttributes = opts ? opts.sets.map((s) => coupangOptionName(s.name, metaNames)) : [];
+  const setAttributes = opts ? opts.sets.map((s) => coupangOptionName(s.name, metaNames, s.values)) : [];
   const attrs: Record<string, string> = {};
   for (const a of p.meta?.mandatoryAttributes ?? []) {
     // 옵션 단계가 채우는 구매옵션(예: 색상)은 공통 값을 미리 채우지 않는다 — 아이템마다 옵션 값이 들어간다
@@ -202,6 +238,7 @@ export function formFromPrepare(p: RegisterPrepare): RegisterForm {
     legalAck: [],
     certExemptReason: "",
     claimAck: false,
+    bundleUnits: [1],
   };
 }
 
@@ -253,6 +290,25 @@ function listingGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
         : exemptShort
           ? `인증 확인 대상인데 인증번호가 없습니다 — 인증번호를 넣거나 인증대상이 아닌 이유를 ${CERT_EXEMPT_MIN}자 이상 적으십시오`
           : `인증대상 아님 — 사유: ${f.certExemptReason.trim()}`,
+    });
+  }
+  if (isBundle(f)) {
+    const lines = bundleLines(p, f);
+    const hasQty = (p.meta?.mandatoryAttributes ?? []).some((a) => a.name === "수량");
+    const resale = p.sale.resaleMinimum;
+    const under = resale === null ? [] : lines.filter((l) => l.sellPrice / l.units < resale);
+    const sample = lines.filter((l) => l.key === lines[0]?.key).map((l) => `${l.units}개 ${l.sellPrice.toLocaleString("ko-KR")}원`).join(" · ");
+    items.push({
+      id: "bundle",
+      label: "묶음 판매",
+      ok: hasQty && lines.length > 0 && lines.length <= COUPANG_MAX_ITEMS && under.length === 0,
+      why: !hasQty
+        ? "이 카테고리에는 구매옵션 '수량'이 없어 묶음을 옵션으로 올릴 수 없습니다 — 1개만 고르십시오"
+        : lines.length > COUPANG_MAX_ITEMS
+          ? `옵션 × 묶음 = ${lines.length}개 — 쿠팡은 한 상품에 아이템 ${COUPANG_MAX_ITEMS}개까지입니다`
+          : under.length && resale !== null
+            ? `개당 가격이 공급사 최소 재판매가 ${resale.toLocaleString("ko-KR")}원 아래 — ${under.map((l) => `${l.label || ""} ${l.units}개`.trim()).join(", ")}`
+            : `무료배송 · 배송비는 묶음당 한 번 — ${sample}${f.options ? ` (옵션마다 같은 식, 아이템 ${lines.length}개)` : ""}`,
     });
   }
   const sh = p.shipping;

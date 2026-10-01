@@ -66,6 +66,7 @@ export async function POST(req: NextRequest) {
           spec: r.spec,
           attributes: r.attributes,
           ...(r.options ? { options: r.options } : {}),
+          ...(r.bundles ? { bundles: r.bundles } : {}),
           certificationType: r.certificationType,
           noticeGroup: r.noticeGroup,
           requestApproval: r.requestApproval,
@@ -106,7 +107,7 @@ export async function POST(req: NextRequest) {
     let itemCount: number;
     if (typeof j.itemCount === "number") itemCount = j.itemCount;
     else {
-      itemCount = r.options ? r.options.items.length : 1;
+      itemCount = r.options ? r.options.items.length : r.bundles ? r.bundles.length : 1;
       warnings.push(`등록 응답에 아이템 수(itemCount)가 없어 요청한 수 ${itemCount}개로 보입니다 — Wing 에서 확인하십시오`);
     }
     invalidate("sourcing");

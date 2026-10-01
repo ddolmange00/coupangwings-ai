@@ -299,7 +299,8 @@ test("🔴 배치 대조 — 판매 흔적 없는 동일상품(리뷰 0)은 판�
   assert.equal(row.margin, null, "판매 흔적 없는 동일상품가로 낸 마진은 싣지 않는다");
   assert.ok(row.verdict_note.includes("판매가 예측 · 같은 종류 상품 6건 중앙값"), row.verdict_note);
   assert.ok(row.verdict_note.includes("판매 흔적 없음(리뷰 0건) — 등록가일 뿐이라 판매가 근거가 아닙니다"), row.verdict_note);
-  assert.ok(row.verdict_note.includes("추천 — 예측가 2,250원 ≥ 최소마진가"), row.verdict_note);
+  // 무료배송 비교(2026-10-01) — 판정은 배송비 포함 합계 중앙값 4,380원으로(아래 predicted_price 는 상품가 중앙값 원값 그대로 남는다)
+  assert.ok(row.verdict_note.includes("추천 — 예측가 4,380원 ≥ 최소마진가"), row.verdict_note);
   assert.ok(row.verdict_note.includes("배송비를 아는 표본"), "배송비 합계는 근거 문구에 함께 적는다");
   assert.equal(row.market_review_count, 0);
   assert.equal(row.market_mall, "등록만몰");

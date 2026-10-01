@@ -184,3 +184,14 @@ test("🔴 등록 본문 options — 1~200개·키 글자·판매가 정수·키
   assert.equal(bad({ ...opt, setAttributes: ["색상", " "] }).ok, false);
   assert.equal(bad({ ...opt, setAttributes: "색상" }).ok, false);
 });
+
+test("등록 본문 — 묶음: 옵션 상품은 options.items[].units(같은 키를 개수별로), 옵션 없는 상품은 bundles", () => {
+  const base = { draftId: "a", categoryCode: 7890, sellPrice: 6900, noticeGroup: "기타 재화", certificationType: "", requestApproval: false, spec: {}, attributes: [], title: "A4 클립보드" };
+  const withOpt = parseRegister({ ...base, options: { items: [{ key: "01", label: "화이트", sellPrice: 6900, units: 1 }, { key: "01", label: "화이트", sellPrice: 10800, units: 2 }], setAttributes: ["색상"] } });
+  assert.ok(withOpt.ok, withOpt.ok ? "" : withOpt.reason);
+  assert.equal(parseRegister({ ...base, options: { items: [{ key: "01", label: "화이트", sellPrice: 6900, units: 2 }, { key: "01", label: "화이트", sellPrice: 6900, units: 2 }], setAttributes: ["색상"] } }).ok, false, "같은 키·개수 두 번");
+  const bundles = parseRegister({ ...base, bundles: [{ units: 1, sellPrice: 6900 }, { units: 3, sellPrice: 14700 }] });
+  assert.ok(bundles.ok && bundles.req.bundles?.length === 2);
+  assert.equal(parseRegister({ ...base, bundles: [{ units: 0, sellPrice: 6900 }] }).ok, false);
+  assert.equal(parseRegister({ ...base, bundles: [{ units: 2, sellPrice: 1 }], options: { items: [{ key: "01", label: "x", sellPrice: 1 }], setAttributes: ["색상"] } }).ok, false, "둘을 같이 보내지 않는다");
+});

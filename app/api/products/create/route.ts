@@ -45,7 +45,12 @@ interface Body {
    * 🔴 키·재고·판매 가능·숨김은 여기서 다시 읽은 도매꾹 상세로 본다 — 화면 값은 고른 키와 가격만 믿는다.
    *    setAttributes = 옵션 단계(sets) 순서대로 쿠팡 구매옵션 이름. 그 이름은 공통 attributes 에서 빼고 아이템마다 옵션 값으로 싣는다.
    */
-  options?: { items: { key: string; label: string; sellPrice: number }[]; setAttributes: string[] };
+  options?: { items: { key: string; label: string; sellPrice: number; units?: number }[]; setAttributes: string[] };
+  /**
+   * 묶음 판매(옵션 없는 상품) — 개수별 판매가. 옵션 상품의 묶음은 options.items[].units 로 온다.
+   * 하나라도 오면 묶음 모드: 구매옵션 수량이 아이템마다 다르다(공통 수량 값은 쓰지 않는다 — lib/coupangAttributes.ts buildOptionItems).
+   */
+  bundles?: { units: number; sellPrice: number }[];
   /**
    * 검수를 거친 **초안 id**. 주면 상세페이지·사양·사진을 그 초안에서 가져온다.
    *
@@ -417,7 +422,7 @@ export async function POST(req: Request) {
     b.options !== undefined &&
     (!b.options ||
       !Array.isArray(b.options.items) ||
-      !b.options.items.every((it) => it && typeof it.key === "string" && typeof it.label === "string" && typeof it.sellPrice === "number") ||
+      !b.options.items.every((it) => it && typeof it.key === "string" && typeof it.label === "string" && typeof it.sellPrice === "number" && (it.units === undefined || typeof it.units === "number")) ||
       !Array.isArray(b.options.setAttributes) ||
       !b.options.setAttributes.every((n) => typeof n === "string"))
   ) {
@@ -426,8 +431,13 @@ export async function POST(req: Request) {
       { status: 400 },
     );
   }
+  if (b.bundles !== undefined && (!Array.isArray(b.bundles) || !b.bundles.every((x) => x && typeof x.units === "number" && typeof x.sellPrice === "number"))) {
+    return Response.json({ error: "bundles 는 { units 숫자, sellPrice 숫자 }[] 여야 합니다", field: "bundles" }, { status: 400 });
+  }
+  // 묶음 모드 — 2개·3개 세트를 아이템으로 올린다. 구매옵션 수량은 아이템마다(공통 값에서 뺀다)
+  const bundleMode = Boolean(b.bundles?.length) || Boolean(b.options?.items.some((it) => it.units !== undefined));
   // 옵션 단계에 매긴 쿠팡 구매옵션 이름 — 공통 값에서 빼고 아이템마다 옵션 값으로 싣는다
-  const optionSetNames = new Set((b.options?.setAttributes ?? []).map((n) => n.trim()).filter(Boolean));
+  const optionSetNames = new Set([...(b.options?.setAttributes ?? []).map((n) => n.trim()).filter(Boolean), ...(bundleMode ? ["수량"] : [])]);
   const mandatoryNames = (metaBody?.attributes ?? [])
     .filter((a) => a.required === "MANDATORY" && a.attributeTypeName)
     .map((a) => String(a.attributeTypeName));
@@ -478,16 +488,17 @@ export async function POST(req: Request) {
 
   // 🔴 옵션 등록 — 지금 읽은 도매꾹 옵션으로 고른 키·재고·판매 가능·숨김·재판매가·아이템 이름·값 규격을 본다(lib/coupangAttributes.ts buildOptionItems)
   let optionPlan: Extract<ReturnType<typeof buildOptionItems>, { ok: true }> | null = null;
-  if (b.options) {
+  if (b.options || b.bundles?.length) {
     const built = buildOptionItems({
       options: detail.data.options,
       optionsError: detail.data.optionsError,
-      picks: b.options.items,
-      setAttributes: b.options.setAttributes,
+      picks: b.options ? b.options.items : b.bundles!.map((x) => ({ key: "", label: "", sellPrice: x.sellPrice, units: x.units })),
+      setAttributes: b.options?.setAttributes ?? [],
       metaByName,
       perSale,
       resaleMinimum,
       baseCost: costPrice,
+      inventory: detail.data.inventory,
     });
     if (!built.ok) return Response.json({ error: built.reason, field: "options" }, { status: 400 });
     optionPlan = built;
@@ -713,8 +724,11 @@ export async function POST(req: Request) {
         // 옵션 재고를 한 건 개수로 나눈 만큼만 팔 수 있다
         maximumBuyCount: o.maximumBuyCount,
         ...sharedItem,
-        // 아이템마다 다른 판매자 상품코드 — 도매꾹 조합 키를 붙인다(같은 코드를 여러 아이템에 쓰면 쿠팡 동작 미확인 · 주문에서 옵션을 바로 잇는다)
-        externalVendorSku: `DOMEGGOOK-${b.no}-${o.key}`,
+        // 묶음이면 단위가격(개당 가격) 구성 개수도 그 묶음 수
+        unitCount: o.units,
+        // 아이템마다 다른 판매자 상품코드 — 도매꾹 조합 키(옵션 없는 묶음은 생략)와 묶음 개수(@N)를 붙인다.
+        //    주문 화면 발주 안내(app/api/v2/_lib/orders.ts purchaseOf)가 이 코드로 도매 상품·옵션·발주 개수를 안다.
+        externalVendorSku: `DOMEGGOOK-${b.no}${o.key ? `-${o.key}` : ""}${optionPlan.bundle ? `@${o.units}` : ""}`,
         attributes: [...attributes, ...o.attributes],
       }))
     : [
@@ -742,9 +756,13 @@ export async function POST(req: Request) {
     ...(specIn.brand?.trim() ? { brand: specIn.brand.trim() } : {}),
     deliveryMethod: "SEQUENCIAL",
     deliveryCompanyCode: "CJGLS",
-    deliveryChargeType: "NOT_FREE",
-    deliveryCharge: shippingFee,
-    freeShipOverAmount: 0,
+    // 🔴 무료배송(대표님 2026-10-01 "(라)") — 판매가에 공급사 배송비가 이미 들어 있다(lib/margin.ts 가 셀러 부담으로 뺀다).
+    //    예전에는 고객에게 배송비를 또 받았다(NOT_FREE) — 같은 배송비를 두 번 받아 가격이 3,000원 비싸 보였다.
+    //    공급사가 착불(구매자 부담)이면 쿠팡도 착불(CHARGE_RECEIVED)로 둔다.
+    ...(detail.data.shippingBearer === "C" && shippingFee > 0
+      ? { deliveryChargeType: "CHARGE_RECEIVED", deliveryCharge: shippingFee, freeShipOverAmount: 0 }
+      : { deliveryChargeType: "FREE", deliveryCharge: 0, freeShipOverAmount: 0 }),
+    // 무료배송 상품 반품 때 고객이 내는 첫 배송비 — 실제로 낸 공급사 배송비
     deliveryChargeOnReturn: shippingFee,
     remoteAreaDeliverable: "N",
     unionDeliveryType: "NOT_UNION_DELIVERY",
@@ -754,7 +772,8 @@ export async function POST(req: Request) {
     returnZipCode: addr.returnZipCode ?? "",
     returnAddress: addr.returnAddress ?? "",
     returnAddressDetail: addr.returnAddressDetail ?? "",
-    returnCharge: shippingFee,
+    // 반품 배송비(편도) — 공급사가 정한 반품비가 있으면 그것(예전에는 출고 배송비를 그대로 넣었다)
+    returnCharge: detail.data.returnShippingFee > 0 ? detail.data.returnShippingFee : shippingFee,
     outboundShippingPlaceCode: outbound.outboundShippingPlaceCode,
     vendorUserId,
     requested: Boolean(b.requestApproval),
@@ -773,7 +792,9 @@ export async function POST(req: Request) {
       itemCount: items.length,
       // 옵션 등록이면 고른 도매꾹 조합 키(아이템 순서) — 옵션 없이 올리면 null
       // 옵션마다 실제로 보낸 값(키·이름·판매가) — before.sellPrice(기본 판매가)는 옵션 등록에서 쿠팡에 가지 않는다
-      optionItems: optionPlan ? optionPlan.items.map((o) => ({ key: o.key, label: o.label, salePrice: o.salePrice })) : null,
+      optionItems: optionPlan ? optionPlan.items.map((o) => ({ key: o.key, label: o.label, salePrice: o.salePrice, units: o.units })) : null,
+      bundle: optionPlan?.bundle ?? false,
+      deliveryChargeType: payload.deliveryChargeType,
     },
   } as const;
   appendApprovalLog({ ...logBase, at: new Date().toISOString(), result: "attempt" });

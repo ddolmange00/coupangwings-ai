@@ -116,6 +116,8 @@ export interface OptionItemPlan {
   attributes: AttributeValue[];
   /** 등록 시점 옵션 추가금 — 감시(lib/watch.ts)가 옵션 추가금 인상을 잰다 */
   addPrice: number;
+  /** 이 아이템 한 건에 보내는 개수 — 묶음 판매(2개·3개 세트)면 그 수, 아니면 공통 한 건 개수(perSale) */
+  units: number;
 }
 
 /**
@@ -129,8 +131,12 @@ export interface OptionItemPlan {
 export function buildOptionItems(input: {
   options: SupplyOptions | null;
   optionsError: string | null;
-  /** label = 화면이 고를 때 본 조합 이름 — 그 사이 공급사가 옵션을 바꿔 키 번호가 다른 옵션을 가리키면 거절한다 */
-  picks: readonly { key: string; label: string; sellPrice: number }[];
+  /**
+   * label = 화면이 고를 때 본 조합 이름 — 그 사이 공급사가 옵션을 바꿔 키 번호가 다른 옵션을 가리키면 거절한다.
+   * units = 묶음 개수(2개·3개 세트). 하나라도 있으면 **묶음 모드** — 같은 조합을 개수별로 여러 아이템으로 올리고 아이템마다 구매옵션 수량을 단다.
+   * 묶음 모드에서 매입처 옵션이 없는 상품은 key "" · label "" 한 조합으로 본다(아래 options 가 null 이어도 된다).
+   */
+  picks: readonly { key: string; label: string; sellPrice: number; units?: number }[];
   setAttributes: readonly string[];
   metaByName: ReadonlyMap<string, Partial<AttributeMeta>>;
   /** 판매 한 건 개수(공통 구매옵션 수량 — unitsPerSale) */
@@ -139,12 +145,25 @@ export function buildOptionItems(input: {
   resaleMinimum: number | null;
   /** 기본 공급가(lib/margin.ts purchaseCost). 원가 미확인이면 null */
   baseCost: number | null;
+  /** 매입처 재고 — 옵션 없는 상품의 묶음 모드에서 한 조합의 재고로 쓴다 */
+  inventory?: number;
 }):
-  | { ok: true; items: OptionItemPlan[]; ledgerCost: number | null; costVaries: boolean }
+  | { ok: true; items: OptionItemPlan[]; ledgerCost: number | null; costVaries: boolean; bundle: boolean }
   | { ok: false; reason: string } {
-  const { options, picks, setAttributes, perSale } = input;
-  if (input.optionsError) return { ok: false, reason: `옵션 등록 불가 — ${input.optionsError}` };
+  const { picks, setAttributes, perSale } = input;
+  const bundle = picks.some((p) => p.units !== undefined);
+  if (input.optionsError && !(bundle && picks.every((p) => p.key === ""))) return { ok: false, reason: `옵션 등록 불가 — ${input.optionsError}` };
+  // 옵션 없는 상품의 묶음 — 한 조합(key "")으로 본다
+  const options: SupplyOptions | null =
+    input.options ?? (bundle && picks.every((p) => p.key === "")
+      ? { sets: [], items: [{ key: "", values: [], label: "", addPrice: 0, stock: input.inventory ?? 0, sellable: true, hidden: false }] }
+      : null);
   if (!options) return { ok: false, reason: "매입처 상품에 옵션(조합 2개 이상)이 없습니다 — 옵션 없이 한 아이템으로 등록하십시오" };
+  if (bundle) {
+    const bad = picks.filter((p) => !Number.isInteger(p.units) || (p.units ?? 0) < 1 || (p.units ?? 0) > 100);
+    if (bad.length) return { ok: false, reason: `묶음 개수는 1~100 정수여야 합니다 — ${bad.map((p) => `${p.label || "단일"} ${p.units}`).join(", ")}` };
+    if (!input.metaByName.has("수량")) return { ok: false, reason: "이 카테고리에는 구매옵션 '수량'이 없어 묶음(2개·3개 세트)을 옵션으로 올릴 수 없습니다" };
+  }
   if (picks.length === 0) return { ok: false, reason: "올릴 옵션을 하나 이상 고르십시오" };
   if (picks.length > MAX_OPTION_ITEMS) {
     return { ok: false, reason: `옵션 ${picks.length}개 — 쿠팡은 한 상품에 아이템 ${MAX_OPTION_ITEMS}개까지 받습니다` };
@@ -175,32 +194,39 @@ export function buildOptionItems(input: {
   const seenNames = new Set<string>();
   const seenValues = new Set<string>();
   for (const pick of picks) {
-    if (seenKeys.has(pick.key)) {
-      problems.push(`옵션 키 ${pick.key} 를 두 번 골랐습니다`);
+    const units = pick.units ?? perSale;
+    const pickId = bundle ? `${pick.key}@${units}` : pick.key;
+    if (seenKeys.has(pickId)) {
+      problems.push(bundle ? `옵션 ${pick.label || "단일"} ${units}개 묶음을 두 번 골랐습니다` : `옵션 키 ${pick.key} 를 두 번 골랐습니다`);
       continue;
     }
-    seenKeys.add(pick.key);
+    seenKeys.add(pickId);
     const opt = byKey.get(pick.key);
     if (!opt) {
       problems.push(`옵션 키 ${pick.key} — 지금 도매꾹 상세에 없는 옵션입니다`);
       continue;
     }
-    const who = `옵션 '${opt.label}'(${opt.key})`;
+    // 묶음 모드의 아이템 이름 — "블랙 3개" · 옵션 없는 상품은 "3개"(쿠팡 아이템 이름은 겹칠 수 없다)
+    const itemName = bundle ? [opt.label, `${units}개`].filter(Boolean).join(" ") : opt.label;
+    const who = bundle ? `'${itemName}'` : `옵션 '${opt.label}'(${opt.key})`;
     if (pick.label !== opt.label) {
       problems.push(`옵션 키 ${pick.key} — 고를 때는 '${pick.label}' 이었는데 지금 도매꾹에서는 '${opt.label}' 입니다(공급사가 옵션을 바꿨습니다 — 등록 정보를 다시 불러오십시오)`);
       continue;
     }
     if (!opt.sellable) problems.push(`${who} — 이 시장에서 팔지 않는 옵션입니다`);
     if (opt.hidden) problems.push(`${who} — 공급사가 숨긴 옵션입니다`);
-    if (opt.stock < perSale) problems.push(`${who} — 재고 ${opt.stock}개 < 한 건에 보내는 수량 ${perSale}개`);
+    if (opt.stock < units) problems.push(`${who} — 재고 ${opt.stock}개 < 한 건에 보내는 수량 ${units}개`);
     if (!Number.isInteger(pick.sellPrice) || pick.sellPrice < 1 || pick.sellPrice > 100_000_000) {
       problems.push(`${who} — 판매가 ${pick.sellPrice} 는 1~100,000,000 원 정수여야 합니다`);
-    } else if (input.resaleMinimum != null && pick.sellPrice < input.resaleMinimum) {
-      problems.push(`${who} — 판매가 ${pick.sellPrice.toLocaleString("ko-KR")}원 < 공급사 최소 재판매가 ${input.resaleMinimum.toLocaleString("ko-KR")}원(공급사 규정 위반)`);
+    } else if (input.resaleMinimum != null && pick.sellPrice / units < input.resaleMinimum) {
+      // 공급사 최소 재판매가는 개당 값이다 — 묶음은 개당 가격으로 본다
+      problems.push(
+        `${who} — ${units === 1 ? `판매가 ${pick.sellPrice.toLocaleString("ko-KR")}원` : `개당 ${Math.floor(pick.sellPrice / units).toLocaleString("ko-KR")}원(${units}개 ${pick.sellPrice.toLocaleString("ko-KR")}원)`} < 공급사 최소 재판매가 ${input.resaleMinimum.toLocaleString("ko-KR")}원(공급사 규정 위반)`,
+      );
     }
-    if (opt.label.length > MAX_ITEM_NAME) problems.push(`${who} — 이름이 ${opt.label.length}자로 쿠팡 아이템 이름 한도 ${MAX_ITEM_NAME}자를 넘습니다`);
-    if (seenNames.has(opt.label)) problems.push(`${who} — 같은 이름의 옵션이 이미 있습니다(쿠팡 아이템 이름은 겹칠 수 없습니다)`);
-    seenNames.add(opt.label);
+    if (itemName.length > MAX_ITEM_NAME) problems.push(`${who} — 이름이 ${itemName.length}자로 쿠팡 아이템 이름 한도 ${MAX_ITEM_NAME}자를 넘습니다`);
+    if (seenNames.has(itemName)) problems.push(`${who} — 같은 이름의 옵션이 이미 있습니다(쿠팡 아이템 이름은 겹칠 수 없습니다)`);
+    seenNames.add(itemName);
     if (input.baseCost != null) {
       const cost = input.baseCost + opt.addPrice;
       if (cost <= 0) problems.push(`${who} — 원가(기본 ${input.baseCost.toLocaleString("ko-KR")}원 + 추가금 ${opt.addPrice.toLocaleString("ko-KR")}원)가 0원 이하입니다`);
@@ -214,8 +240,15 @@ export function buildOptionItems(input: {
       if (norm.ok) attributes.push({ attributeTypeName: name, attributeValueName: norm.value });
       else problems.push(`${who} — ${norm.reason}`);
     }
+    // 묶음 모드 — 구매옵션 수량이 아이템마다 다르다("3개")
+    if (bundle) {
+      const m = input.metaByName.get("수량");
+      const norm = normalizeAttributeValue(`${units}개`, { ...(m ?? {}), attributeTypeName: "수량" });
+      if (norm.ok) attributes.push({ attributeTypeName: "수량", attributeValueName: norm.value });
+      else problems.push(`${who} — ${norm.reason}`);
+    }
     // 쿠팡: 노출 구매옵션 값이 모두 겹치는 아이템은 등록 불가 — 규격 맞추기로 두 값이 같아질 수 있다("5" · "5개")
-    if (attributes.length === attrNames.length) {
+    if (attributes.length === attrNames.length + (bundle ? 1 : 0)) {
       const tuple = JSON.stringify(attributes.map((a) => a.attributeValueName));
       if (seenValues.has(tuple)) problems.push(`${who} — 옵션 값(${attributes.map((a) => a.attributeValueName).join(" / ")})이 다른 옵션과 모두 같습니다`);
       seenValues.add(tuple);
@@ -223,11 +256,12 @@ export function buildOptionItems(input: {
     items.push({
       key: opt.key,
       label: opt.label,
-      itemName: opt.label,
+      itemName,
       salePrice: pick.sellPrice,
-      maximumBuyCount: Math.min(Math.floor(opt.stock / perSale), MAX_BUY_COUNT),
+      maximumBuyCount: Math.min(Math.floor(opt.stock / units), MAX_BUY_COUNT),
       attributes,
       addPrice: opt.addPrice,
+      units,
     });
   }
   if (problems.length > 0) return { ok: false, reason: `옵션 등록 불가 — ${problems.join(" / ")}` };
@@ -235,7 +269,9 @@ export function buildOptionItems(input: {
   return {
     ok: true,
     items,
-    ledgerCost: unitCost == null ? null : unitCost * perSale,
+    // 묶음 모드는 개수가 아이템마다 달라 장부에는 **1개 원가**를 쓴다(주문 쪽이 판매자 상품코드의 @개수로 곱한다 — app/api/v2/_lib/orders.ts)
+    ledgerCost: unitCost == null ? null : unitCost * (bundle ? 1 : perSale),
     costVaries: costs.some((c) => c !== costs[0]),
+    bundle,
   };
 }

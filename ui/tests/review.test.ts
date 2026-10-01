@@ -221,3 +221,29 @@ test("옵션 원본을 못 읽음 — 옵션 폼 없이 단일 등록 · 경고�
   assert.equal(g?.warn, true);
   assert.match(g?.why ?? "", /하나만/);
 });
+
+// ── 옵션 이름 연결 · 묶음 판매(대표님 2026-10-01 — "색상칸이 하나밖에 안 떠서 다 입력이 안 된다" · "(라) 무료배송 + 묶음") ──
+import { bundleLines, coupangOptionName, isBundle, optionCovered } from "../src/lib/review/register.ts";
+
+test("옵션 단계 이름 → 쿠팡 '색상' — 이름이 품고 있거나(색상선택·컬러 선택), 값이 색 이름이면('옵션': 블루·화이트…)", () => {
+  const meta = ["색상", "사이즈"];
+  assert.equal(coupangOptionName("컬러", meta), "색상");
+  assert.equal(coupangOptionName("색상선택", meta), "색상");
+  assert.equal(coupangOptionName("백팩 타입색상선택", meta), "색상");
+  assert.equal(coupangOptionName("옵션", meta, ["블루", "화이트", "핑크", "그린"]), "색상", "값이 색이면 색상");
+  assert.equal(coupangOptionName("옵션", meta, ["1단", "2단", "3단"]), "옵션", "색이 아니면 단계 이름 그대로(자유 옵션)");
+  assert.equal(coupangOptionName("옵션", ["사이즈"], ["블루"]), "옵션", "카테고리에 색상 구매옵션이 없으면 바꾸지 않는다");
+});
+
+test("🔴 묶음 판매 — 옵션 × 개수마다 한 줄 · 가격 = 1개 × N − 배송비 × (N−1) · 수량은 공통 칸에서 빠진다", () => {
+  const f = { ...formFromPrepare(prep), bundleUnits: [1, 2, 3] };
+  assert.equal(isBundle(f), true);
+  assert.deepEqual(bundleLines(prep, f).map((l) => [l.units, l.sellPrice]), [[1, 12_000], [2, 21_000], [3, 30_000]], "1개 12,000 · 배송비 3,000(선불)");
+  assert.ok(optionCovered(prep, f).has("수량"), "묶음이면 수량은 아이템마다");
+  const gate = registerGate(prep, f).find((i) => i.id === "bundle");
+  assert.equal(gate?.ok, true);
+  assert.match(gate?.why ?? "", /2개 21,000원/);
+  assert.equal(registerGate(prep, formFromPrepare(prep)).find((i) => i.id === "bundle"), undefined, "1개만이면 묶음 줄이 없다");
+  const resale = { ...prep, sale: { ...prep.sale, resaleMinimum: 10_600 } };
+  assert.equal(registerGate(resale, f).find((i) => i.id === "bundle")?.ok, false, "개당 10,500원(2개 21,000) < 재판매가 10,600원");
+});

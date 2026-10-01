@@ -59,3 +59,12 @@ test("위탁 발주 안내 — 판매자 상품코드로 도매 상품·옵션�
   assert.deepEqual(rc, { name: "홍길동", phone: "050-1234-5678", postCode: "07328", address: "서울 5층", message: "문 앞" });
   assert.ok(!JSON.stringify(rc).includes("010-9999-9999"), "실번호는 공급사 쪽으로 넘기지 않는다");
 });
+
+test("묶음 판매 발주 — 판매자 상품코드 @개수(DOMEGGOOK-번호[-조합]@N)로 발주 수량을 곱한다", () => {
+  const listings = [{ coupang_product_id: "1", dome_no: "49959915", market: "supply", unitsPerSale: 1, options: [{ key: "01", label: "화이트", itemName: "화이트 3개" }] }];
+  const p = purchaseOf({ externalVendorSkuCode: "DOMEGGOOK-49959915-01@3", shippingCount: 2 }, listings);
+  assert.deepEqual([p?.optionKey, p?.optionLabel, p?.qty], ["01", "화이트", 6], "주문 2건 × 3개 묶음");
+  assert.match(p?.qtyNote ?? "", /3개 묶음/);
+  const plain = purchaseOf({ externalVendorSkuCode: "DOMEGGOOK-49959915@2", shippingCount: 1 }, listings);
+  assert.deepEqual([plain?.optionKey, plain?.qty], [null, 2], "옵션 없는 상품의 2개 묶음");
+});

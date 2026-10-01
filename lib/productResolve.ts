@@ -1054,7 +1054,13 @@ function buildCandidate(
   });
   // 짝이 있는데 판정이 예측을 고르지 않았으면(판매 흔적 있는 짝 · 둘 다 판매 흔적 없음) 추천가를 내지 않는다 — 짝 없는 행만 예전 규칙.
   // hint 는 등급·가격 위치·사업성에 쓴다(판매 흔적 없는 짝의 판매가 미상 행은 등급 모름 그대로).
-  const hint = !paired || saleDecision.basis === "predicted" ? candidateHint : null;
+  const rawHint = !paired || saleDecision.basis === "predicted" ? candidateHint : null;
+  /**
+   * 🔴 무료배송 비교(2026-10-01) — 판정(judgeSale)은 시장 표본의 '가격 + 배송비' 합계 중앙값을 판매가로 쓰는데, 추천가는 밴드 상품가로 낸다.
+   *    둘이 다르면 초안 판매가와 판정이 서로를 부정한다 — 판정이 고른 판매가로 추천가 띠를 옮긴다(하한 floor 는 그대로).
+   */
+  const shift = rawHint && saleDecision.basis === "predicted" && saleDecision.price != null ? saleDecision.price - rawHint.price : 0;
+  const hint = rawHint && shift > 0 ? { ...rawHint, price: rawHint.price + shift, low: rawHint.low + shift, high: rawHint.high + shift } : rawHint;
   /**
    * 🔴 판매 흔적 없는(또는 미확인) 짝 + 판매 흔적 있는 같은 종류도 없음 = 판매가 미상 — **짝 없는 판매가 미상과 같은 경로**로 간다:
    *    최소마진가(또는 재판매가 하한) 임시 기입 · 판정 판단 보류 · 근거 문장에 짝이 판매가 근거가 아닌 이유.

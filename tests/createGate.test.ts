@@ -117,8 +117,8 @@ test("🔴 옵션 등록 — 아이템마다 이름 = 조합 이름, 판매가, 
   assert.ok(r.ok, r.ok ? "" : r.reason);
   if (!r.ok) return;
   assert.deepEqual(r.items, [
-    { key: "00_01", label: "네이비/100(120)", itemName: "네이비/100(120)", salePrice: 15_000, maximumBuyCount: 30, attributes: [{ attributeTypeName: "색상", attributeValueName: "네이비" }, { attributeTypeName: "사이즈", attributeValueName: "100(120)" }], addPrice: 0 },
-    { key: "01_00", label: "블랙/95(115)", itemName: "블랙/95(115)", salePrice: 16_000, maximumBuyCount: 5, attributes: [{ attributeTypeName: "색상", attributeValueName: "블랙" }, { attributeTypeName: "사이즈", attributeValueName: "95(115)" }], addPrice: 500 },
+    { key: "00_01", label: "네이비/100(120)", itemName: "네이비/100(120)", salePrice: 15_000, maximumBuyCount: 30, attributes: [{ attributeTypeName: "색상", attributeValueName: "네이비" }, { attributeTypeName: "사이즈", attributeValueName: "100(120)" }], addPrice: 0, units: 1 },
+    { key: "01_00", label: "블랙/95(115)", itemName: "블랙/95(115)", salePrice: 16_000, maximumBuyCount: 5, attributes: [{ attributeTypeName: "색상", attributeValueName: "블랙" }, { attributeTypeName: "사이즈", attributeValueName: "95(115)" }], addPrice: 500, units: 1 },
   ]);
   const two = plan({ perSale: 2, picks: [pk("00_01", 15_000)] });
   assert.ok(two.ok && two.items[0].maximumBuyCount === 15, "재고 30 ÷ 한 건 2개");
@@ -195,4 +195,56 @@ test("🔴 옵션 등록 — 고를 때 본 조합 이름과 지금 도매꾹 �
   const r = plan({ picks: [{ key: "00_01", label: "블루/100(120)", sellPrice: 15_000 }] });
   assert.equal(r.ok, false);
   assert.match(r.ok ? "" : r.reason, /고를 때는 '블루\/100\(120\)' 이었는데 지금 도매꾹에서는 '네이비\/100\(120\)'/);
+});
+
+// ── 묶음 판매(대표님 2026-10-01 "(라) 무료배송 + 묶음 옵션") ──
+import { bundlePrice } from "../ui/src/lib/api/contract/listingRules.ts";
+
+test("🔴 묶음 판매가 = 1개 가격 × N − 배송비 × (N−1), 100원 올림 — 어떤 묶음도 1개 이익의 N배보다 덜 남지 않는다", () => {
+  // A4 클립보드 실값: 1개 6,900원(무료배송, 공급사 고정배송비 3,000원) → 2개 10,800 · 3개 14,700
+  assert.equal(bundlePrice(6_900, 1, 3_000), 6_900);
+  assert.equal(bundlePrice(6_900, 2, 3_000), 10_800);
+  assert.equal(bundlePrice(6_900, 3, 3_000), 14_700);
+  const fee = 0.1518;
+  const profit = (price: number, units: number) => price * (1 - fee) - 1_500 * units - 3_000;
+  for (const n of [2, 3, 5, 10]) assert.ok(profit(bundlePrice(6_900, n, 3_000), n) >= n * profit(6_900, 1), `${n}개`);
+});
+
+test("🔴 묶음 모드 — 같은 옵션을 개수별 아이템으로(이름 '네이비/100(120) 2개' · 구매옵션 수량 · 재고 ÷ 개수) · 장부는 1개 원가", () => {
+  const r = plan({ picks: [{ ...pk("00_01", 15_000), units: 1 }, { ...pk("00_01", 27_000), units: 2 }] });
+  assert.ok(r.ok, r.ok ? "" : r.reason);
+  if (!r.ok) return;
+  assert.equal(r.bundle, true);
+  assert.deepEqual(r.items.map((it) => [it.itemName, it.units, it.maximumBuyCount, it.attributes.at(-1)?.attributeValueName]), [
+    ["네이비/100(120) 1개", 1, 30, "1개"],
+    ["네이비/100(120) 2개", 2, 15, "2개"],
+  ]);
+  assert.equal(r.ledgerCost, 5_000, "장부는 1개 원가 — 주문 쪽이 판매자 상품코드 @개수로 곱한다");
+  const dup = plan({ picks: [{ ...pk("00_01", 15_000), units: 2 }, { ...pk("00_01", 15_000), units: 2 }] });
+  assert.match(dup.ok ? "" : dup.reason, /2개 묶음을 두 번 골랐습니다/);
+  // 공급사 최소 재판매가는 개당 — 2개 27,000원(개당 13,500) < 14,000 이면 거절
+  const resale = plan({ resaleMinimum: 14_000, picks: [{ ...pk("00_01", 27_000), units: 2 }] });
+  assert.match(resale.ok ? "" : resale.reason, /개당 13,500원\(2개 27,000원\) < 공급사 최소 재판매가 14,000원/);
+  // 재고보다 큰 묶음
+  const big = plan({ picks: [{ ...pk("01_00", 50_000), units: 10 }] });
+  assert.match(big.ok ? "" : big.reason, /재고 5개 < 한 건에 보내는 수량 10개/);
+});
+
+test("묶음 모드 — 옵션 없는 상품은 한 조합('3개' 이름)으로, 수량 구매옵션이 없는 카테고리는 묶음 불가", () => {
+  const single = buildOptionItems({
+    options: null, optionsError: null,
+    picks: [1, 3].map((units) => ({ key: "", label: "", sellPrice: bundlePrice(6_900, units, 3_000), units })),
+    setAttributes: [], metaByName: META, perSale: 1, resaleMinimum: null, baseCost: 1_500, inventory: 59_146,
+  });
+  assert.ok(single.ok, single.ok ? "" : single.reason);
+  if (!single.ok) return;
+  assert.deepEqual(single.items.map((it) => [it.itemName, it.salePrice, it.attributes]), [
+    ["1개", 6_900, [{ attributeTypeName: "수량", attributeValueName: "1개" }]],
+    ["3개", 14_700, [{ attributeTypeName: "수량", attributeValueName: "3개" }]],
+  ]);
+  const noQty = buildOptionItems({
+    options: null, optionsError: null, picks: [{ key: "", label: "", sellPrice: 6_900, units: 2 }],
+    setAttributes: [], metaByName: new Map([["색상", { attributeTypeName: "색상" }]]), perSale: 1, resaleMinimum: null, baseCost: 1_500, inventory: 10,
+  });
+  assert.match(noQty.ok ? "" : noQty.reason, /구매옵션 '수량'이 없어/);
 });

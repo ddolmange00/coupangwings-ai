@@ -1177,9 +1177,10 @@ test("🔴 판매 흔적 없는 동일상품가(리뷰 0)는 판매가 근거가
   assert.equal(d.band?.soldSamples, 6);
   assert.equal(d.band?.samples[0]?.linkKind, "product");
   assert.equal(d.saleDecision.basis, "predicted", "판매가 = 판매 흔적 있는 같은 종류 중앙값");
-  assert.equal(d.saleDecision.price, 2_250);
+  // 무료배송 비교(2026-10-01) — 표본 6건 모두 배송비를 알아 '가격 + 배송비' 합계 중앙값(상품가 중앙값 2,250원이 아니다)
+  assert.equal(d.saleDecision.price, 4_380);
   assert.ok(d.saleDecision.basisLabel.includes("판매 흔적 없음(리뷰 0건) — 등록가일 뿐"), d.saleDecision.basisLabel);
-  assert.equal(d.suggested?.price, 2_250, "초안이 쓸 예측가가 함께 나온다");
+  assert.equal(d.suggested?.price, 4_380, "초안이 쓸 예측가가 함께 나온다(무료배송 판매가 = 시장 합계)");
   assert.equal(d.suggested?.saleBasis, "predicted");
 
   // 같은 종류 표본도 판매 흔적이 없으면 판단 보류 — 동일상품 등록가를 판매가로 쓰지 않는다
@@ -1207,7 +1208,7 @@ test("🔴 판매 흔적 없는 동일상품가(리뷰 0)는 판매가 근거가
   assert.equal(held.data.grade, null, "등급은 여전히 모름 — 임시 기입가로 채점하지 않는다");
 });
 
-test("판매 흔적 있는 동일상품가는 그대로 판매가 근거다 — 배송비는 합계로 근거 문구에만 적는다", async () => {
+test("판매 흔적 있는 동일상품가는 그대로 판매가 근거다 — 무료배송 비교라 '가격 + 배송비' 합계로 본다", async () => {
   const database = db();
   const result = await resolveProductDetail(database, { keyword: "칼꽂이", origin: "supply", no: "9", supplyPreference: { maxMoq: null, maxInitialCapital: null, allow: { consign: true, purchase: true, overseas: false } } }, detailDeps({
     supplyDetail: async () => ({ ok: true, data: { title: "브랜드X 스텐 칼꽂이", thumbOriginal: "", imageReusable: true, optionCount: 1, categoryPath: ["주방"], countryName: "중국", manufacturer: "브랜드X", model: "", inventory: 100, domeMoq: 1, returnShippingFee: 3000, resaleMinimum: 0, priceSupply: 3_000, priceDome: 2_800, priceSupplyTiers: [], priceDomeTiers: [], supplyUnit: 1, domeUnit: 1, shippingFee: 0, shippingBearer: "C" } }),
@@ -1218,9 +1219,9 @@ test("판매 흔적 있는 동일상품가는 그대로 판매가 근거다 — 
   assert.equal(result.ok, true);
   if (!result.ok) return;
   assert.equal(result.data.saleDecision.basis, "same");
-  assert.equal(result.data.saleDecision.price, 12_000, "판정 문턱은 상품가 기준(배송비 별도)");
+  assert.equal(result.data.saleDecision.price, 14_500, "시장 12,000 + 배송비 2,500 = 고객 부담 합계(무료배송인 우리 판매가와 비교)");
   assert.equal(result.data.sale?.linkKind, "product");
-  assert.ok(result.data.saleDecision.reason.includes("배송비 포함 합계 14,500원(시장 배송비 2,500원)"), result.data.saleDecision.reason);
+  assert.ok(result.data.saleDecision.reason.includes("시장 12,000원 + 배송비 2,500원 = 고객 부담 합계"), result.data.saleDecision.reason);
 });
 
 import { matchSignal as signalOf, specConflict } from "../lib/productMatch.ts";

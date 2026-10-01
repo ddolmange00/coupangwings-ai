@@ -303,7 +303,16 @@ export function judgeSale(input: SaleInput): SaleDecision {
   // 판매 흔적 없는 동일상품이 있으면 예측도 판매 흔적 있는 표본이어야 대신 선다. 동일상품이 없으면 예측 규칙 그대로(2026-09-24).
   const predictedUsable = predicted != null && (same == null || (predicted.soldN ?? 0) > 0);
   const basis: SaleBasisKind = same && sameEvidence === "sold" ? "same" : predictedUsable ? "predicted" : "unknown";
-  const price = basis === "same" ? same!.price : basis === "predicted" ? predicted!.price : null;
+  /**
+   * 🔴 2026-10-01 무료배송 등록(대표님 "(라)") — 우리 쿠팡 판매가는 공급사 배송비를 품는다(배송비를 따로 받지 않는다).
+   *    고객이 비교하는 값은 시장 상품의 **가격 + 배송비 합계**다. 배송비를 아는 시장 상품은 합계로, 모르면 상품가 그대로
+   *    (배송비 0 으로 본다 — 판매가를 높게 잡지 않는 쪽). 예측은 배송비를 아는 표본이 절반(최소 3건) 이상일 때만 합계 중앙값.
+   */
+  const sameShipKnown = same?.shippingFee != null && same.shippingFee >= 0 ? same.shippingFee : null;
+  const predictedTotal =
+    predicted?.shipped && predicted.shipped.n >= Math.max(3, Math.ceil(predicted.sampleN / 2)) ? predicted.shipped.median : null;
+  const price =
+    basis === "same" ? same!.price + (sameShipKnown ?? 0) : basis === "predicted" ? (predictedTotal ?? predicted!.price) : null;
   // 판매가 근거에서 뺀 동일상품 — 왜 뺐는지를 근거 문구에 남긴다(조용히 버리지 않는다)
   const unsoldSame =
     same && basis !== "same"
@@ -323,13 +332,12 @@ export function judgeSale(input: SaleInput): SaleDecision {
         : unsoldSame
           ? `${SALE_BASIS_WORD.unknown} — ${unsoldSame}${unsoldPredicted}`
           : `${SALE_BASIS_WORD.unknown} — 국내에 같은 상품도 같은 종류 상품군도 확인하지 못했습니다`;
-  // 배송비 합계 비교 — 근거 문구에만 싣는다(판정 문턱 식은 상품가 기준, 위 주석)
-  const sameShip = basis === "same" ? same!.shippingFee : null;
+  // 판매가가 시장 배송비를 더한 합계면 그 내역을 적는다(무료배송인 우리 판매가와 비교하는 값). 배송비를 모르면 상품가 그대로라 덧붙이지 않는다
   const shipNote =
-    sameShip != null && sameShip >= 0
-      ? ` · 배송비 포함 합계 ${krw(price! + sameShip)}(시장 배송비 ${krw(sameShip)})`
-      : basis === "predicted" && predicted!.shipped
-        ? ` · 배송비를 아는 표본 ${predicted!.shipped.n}건 합계 중앙값 ${krw(predicted!.shipped.median)}`
+    basis === "same" && sameShipKnown != null
+      ? ` · 시장 ${krw(same!.price)} + 배송비 ${krw(sameShipKnown)} = 고객 부담 합계(무료배송인 우리 판매가와 비교)`
+      : basis === "predicted" && predictedTotal != null
+        ? ` · 배송비 포함 합계 중앙값(배송비를 아는 표본 ${predicted!.shipped!.n}/${predicted!.sampleN}건 — 무료배송인 우리 판매가와 비교)`
         : "";
   const resaleMinimum = input.resaleMinimum != null && input.resaleMinimum > 0 ? input.resaleMinimum : null;
   const base = {

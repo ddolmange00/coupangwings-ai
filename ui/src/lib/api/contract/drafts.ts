@@ -465,7 +465,12 @@ export interface RegisterReq {
    * 🔴 서버(create)가 도매꾹 상세를 다시 읽어 키·재고·판매 가능 여부를 확인한다 — 화면 값은 고른 것과 가격만 믿는다.
    *    setAttributes 가 가리키는 구매옵션은 공통 attributes 에서 빼고 아이템마다 옵션 값으로 싣는다.
    */
-  options?: { items: { key: string; label: string; sellPrice: number }[]; setAttributes: string[] };
+  options?: { items: { key: string; label: string; sellPrice: number; units?: number }[]; setAttributes: string[] };
+  /**
+   * 묶음 판매(옵션 없는 상품) — 개수별 판매가(listingRules bundlePrice). 옵션 상품의 묶음은 options.items[].units(같은 key 를 개수별로 여러 번).
+   * 하나라도 있으면 구매옵션 수량은 아이템마다 실린다(공통 attributes 의 수량은 보내지 않는다).
+   */
+  bundles?: { units: number; sellPrice: number }[];
   /** 인증 유형. "NOT_REQUIRED" = 인증대상 아님 */
   certificationType: string;
   noticeGroup: string;

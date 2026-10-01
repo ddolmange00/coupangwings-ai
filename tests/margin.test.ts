@@ -253,13 +253,22 @@ test("🔴 judgeSale 판매 흔적 규칙 — 동일상품가는 리뷰 1건 이
   assert.equal(judgeSale({ ...base, same: { ...listedSame, reviewCount: 1 }, predicted: { price: 2_250, sampleN: 6, soldN: 6, samples: [], label: "x" } }).basis, "same");
 });
 
-test("judgeSale — 배송비를 아는 시장 가격은 합계를 근거 문구에만 적고 판정 문턱은 상품가 기준이다", () => {
+test("🔴 judgeSale — 우리는 무료배송(판매가에 배송비 포함)이라 시장 판매가는 '가격 + 배송비' 합계다(대표님 2026-10-01 \"(라)\")", () => {
+  // 고객이 비교하는 값은 합계 — 시장 6,683원 + 배송비 3,000원 = 9,683원이 무료배송인 우리 판매가와 맞서는 값
   const same = judgeSale({ ...base, same: { price: 6_683, label: "같은 것", reviewCount: 3, shippingFee: 3_000 } });
-  assert.equal(same.judgement, "추천", "배송비를 더해 문턱을 넘기거나 빼서 떨어뜨리지 않는다");
-  assert.equal(same.reason, "동일상품가 6,683원 ≥ 최소마진가 6,683원(최소마진 10%) · 배송비 포함 합계 9,683원(시장 배송비 3,000원)");
+  assert.equal(same.price, 9_683);
+  assert.equal(same.judgement, "추천");
+  assert.equal(same.reason, "동일상품가 9,683원 ≥ 최소마진가 6,683원(최소마진 10%) · 시장 6,683원 + 배송비 3,000원 = 고객 부담 합계(무료배송인 우리 판매가와 비교)");
+  // 배송비를 모르면 상품가 그대로(배송비 0 으로 본다 — 판매가를 높게 잡지 않는 쪽)
+  assert.equal(judgeSale({ ...base, same: { price: 6_683, label: "같은 것", reviewCount: 3, shippingFee: null } }).price, 6_683);
   const shipped = shippedTotalMedian([{ price: 1_000, shippingFee: 3_000 }, { price: 2_000, shippingFee: 0 }, { price: 9_000, shippingFee: null }, { price: 3_000 }]);
   assert.deepEqual(shipped, { n: 2, median: 3_000 }, "배송비를 모르는 표본은 합계에서 뺀다");
   assert.equal(shippedTotalMedian([{ price: 1_000, shippingFee: null }]), null);
-  const predicted = judgeSale({ ...base, predicted: { price: 9_000, sampleN: 5, soldN: 5, samples: [], label: "x", shipped } });
-  assert.equal(predicted.reason, "예측가 9,000원 ≥ 최소마진가 6,683원(최소마진 10%) · 배송비를 아는 표본 2건 합계 중앙값 3,000원");
+  // 예측은 배송비를 아는 표본이 절반(최소 3건) 이상일 때만 합계 중앙값 — 2/5건이면 상품가 중앙값 그대로
+  const few = judgeSale({ ...base, predicted: { price: 9_000, sampleN: 5, soldN: 5, samples: [], label: "x", shipped } });
+  assert.equal(few.price, 9_000);
+  assert.equal(few.reason, "예측가 9,000원 ≥ 최소마진가 6,683원(최소마진 10%)");
+  const enough = judgeSale({ ...base, predicted: { price: 9_000, sampleN: 5, soldN: 5, samples: [], label: "x", shipped: { n: 3, median: 11_500 } } });
+  assert.equal(enough.price, 11_500);
+  assert.match(enough.reason, /배송비 포함 합계 중앙값\(배송비를 아는 표본 3\/5건/);
 });

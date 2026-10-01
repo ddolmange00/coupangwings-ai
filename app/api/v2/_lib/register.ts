@@ -193,6 +193,24 @@ export function parseRegister(body: unknown): { ok: true; req: RegisterReq } | {
     }
   }
   const options = parseOptions(b.options);
+  // 묶음(옵션 없는 상품) — { units 1~100, sellPrice 정수 }[] · 개수가 겹치면 안 된다
+  let bundles: NonNullable<RegisterReq["bundles"]> | undefined;
+  if (b.bundles !== undefined) {
+    if (!Array.isArray(b.bundles) || b.bundles.length === 0 || b.bundles.length > MAX_ITEMS) return { ok: false, reason: `bundles 는 1~${MAX_ITEMS}개 배열이어야 합니다` };
+    const seenUnits = new Set<number>();
+    bundles = [];
+    for (const raw of b.bundles) {
+      const x = (raw ?? {}) as Record<string, unknown>;
+      const units = x.units;
+      const sellPrice = x.sellPrice;
+      if (typeof units !== "number" || !Number.isInteger(units) || units < 1 || units > 100) return { ok: false, reason: "bundles 의 units(묶음 개수)는 1~100 정수여야 합니다" };
+      if (typeof sellPrice !== "number" || !Number.isInteger(sellPrice) || sellPrice < 1 || sellPrice > 100_000_000) return { ok: false, reason: `${units}개 묶음 sellPrice 는 1~100,000,000 원 정수여야 합니다` };
+      if (seenUnits.has(units)) return { ok: false, reason: `bundles 에 ${units}개 묶음이 두 번 있습니다` };
+      seenUnits.add(units);
+      bundles.push({ units, sellPrice });
+    }
+    if (b.options !== undefined) return { ok: false, reason: "옵션 상품의 묶음은 options.items[].units 로 보냅니다(bundles 와 같이 보낼 수 없습니다)" };
+  }
   if (options !== undefined && !options.ok) return { ok: false, reason: options.reason };
   // 상품명은 화면이 늘 보낸다(제안을 채운 입력 칸) — 쿠팡 규칙 검사는 create 가 한다
   const title = typeof b.title === "string" ? b.title.trim() : "";
@@ -211,6 +229,7 @@ export function parseRegister(body: unknown): { ok: true; req: RegisterReq } | {
       spec: pickSpec(b.spec),
       attributes,
       ...(options ? { options: options.value } : {}),
+      ...(bundles ? { bundles } : {}),
       certificationType: b.certificationType.trim() || NOT_REQUIRED,
       noticeGroup: b.noticeGroup.trim(),
       requestApproval: b.requestApproval,
@@ -241,15 +260,21 @@ function parseOptions(raw: unknown): { ok: true; value: NonNullable<RegisterReq[
     const x = (it ?? {}) as Record<string, unknown>;
     const key = typeof x.key === "string" ? x.key.trim() : "";
     if (!key) return { ok: false, reason: "options.items 항목마다 key(도매꾹 조합 키) 글자가 필요합니다" };
-    if (seen.has(key)) return { ok: false, reason: `options.items 에 같은 옵션 키가 두 번 있습니다 — ${key}` };
-    seen.add(key);
+    // 묶음이면 같은 키가 개수별로 여러 번 온다 — 키·개수 쌍이 겹치면 안 된다
+    const units = x.units;
+    if (units !== undefined && (typeof units !== "number" || !Number.isInteger(units) || units < 1 || units > 100)) {
+      return { ok: false, reason: `옵션 ${key} 의 units(묶음 개수)는 1~100 정수여야 합니다` };
+    }
+    const id = units === undefined ? key : `${key}@${units}`;
+    if (seen.has(id)) return { ok: false, reason: `options.items 에 같은 옵션이 두 번 있습니다 — ${id}` };
+    seen.add(id);
     const sellPrice = x.sellPrice;
     if (typeof sellPrice !== "number" || !Number.isInteger(sellPrice) || sellPrice < 1 || sellPrice > 100_000_000) {
       return { ok: false, reason: `옵션 ${key} 의 sellPrice 는 1~100,000,000 원 정수여야 합니다` };
     }
     const label = typeof x.label === "string" ? x.label.trim() : "";
     if (!label) return { ok: false, reason: `옵션 ${key} 의 label(고를 때 본 조합 이름)이 필요합니다 — 서버가 지금 옵션과 대조합니다` };
-    items.push({ key, label, sellPrice });
+    items.push(units === undefined ? { key, label, sellPrice } : { key, label, sellPrice, units });
   }
   if (!Array.isArray(o.setAttributes) || o.setAttributes.length === 0) {
     return { ok: false, reason: "options.setAttributes(옵션 단계마다 쿠팡 구매옵션 이름)가 비어 있지 않은 배열이어야 합니다" };

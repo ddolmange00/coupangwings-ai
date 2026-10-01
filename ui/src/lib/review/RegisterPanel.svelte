@@ -12,6 +12,8 @@
     COUPANG_MAX_ITEMS,
     NOT_REQUIRED,
     ackableHits,
+    bundleLines,
+    isBundle,
     bundleQtyValue,
     canRegister,
     formFromPrepare,
@@ -25,6 +27,7 @@
     type RegisterForm,
   } from "./register";
   import { pct, won } from "./labels";
+  import { BUNDLE_CHOICES } from "../api/contract/listingRules";
 
   /**
    * S8 등록 단계(승인된 초안만) — [등록 정보 불러오기](#33, 외부 조회) → 카테고리·필수옵션·고시·인증·원산지·판매가 → 게이트 → [쿠팡에 등록](#35).
@@ -213,6 +216,7 @@
           // 확인 표시는 새 판정에 있는 항목만 지킨다(카테고리를 바꾸면 걸리는 규칙이 달라질 수 있다)
           legalAck: keep.legalAck.filter((id) => ackableHits(fresh).some((h) => h.id === id)),
           claimAck: keep.claimAck,
+          bundleUnits: keep.bundleUnits,
         };
       }
     }
@@ -262,15 +266,20 @@
         ? {
             options: {
               // label = 고를 때 본 조합 이름 — 서버가 지금 도매꾹 옵션과 대조한다(그 사이 공급사가 옵션을 바꾸면 거절)
-              items: o.picked.map((key) => ({
-                key,
-                label: p.options?.items.find((it) => it.key === key)?.label ?? key,
-                sellPrice: o.prices[key]! /* 게이트(optionPrices)가 고른 조합마다 판매가를 확인했다 */,
-              })),
+              // 묶음 판매면 (옵션 × 개수)마다 한 줄 — 가격은 bundleLines(무료배송 묶음 가격, 서버와 같은 식)
+              items: isBundle(f)
+                ? bundleLines(p, f).map((l) => ({ key: l.key, label: l.label, sellPrice: l.sellPrice, units: l.units }))
+                : o.picked.map((key) => ({
+                    key,
+                    label: p.options?.items.find((it) => it.key === key)?.label ?? key,
+                    sellPrice: o.prices[key]! /* 게이트(optionPrices)가 고른 조합마다 판매가를 확인했다 */,
+                  })),
               setAttributes: o.setAttributes.map((s) => s.trim()),
             },
           }
-        : {}),
+        : isBundle(f)
+          ? { bundles: bundleLines(p, f).map((l) => ({ units: l.units, sellPrice: l.sellPrice })) }
+          : {}),
       certificationType: f.certType,
       noticeGroup: f.noticeGroup,
       requestApproval: f.requestApproval,
@@ -346,9 +355,41 @@
         <label class="f">
           <span>{a.name} <span class="opt">필수 구매옵션{a.hint ? ` · ${a.hint}` : ""}</span></span>
           <input bind:value={f.attrs[a.name]} maxlength="100" />
+          {#if p.options && f.options && a.name !== "수량"}
+            <span class="opt">값 하나만 들어갑니다(모든 옵션 공통) — 옵션마다 다른 {a.name}이면 아래 옵션 표에서 단계 이름을 '{a.name}'(으)로 고르십시오</span>
+          {/if}
         </label>
       {/each}
     </div>
+
+    <!-- 묶음 판매(대표님 2026-10-01 "(라)") — 무료배송이라 1개 가격에 배송비가 들어 있다. N개 묶음은 배송비를 한 번만 넣는다(listingRules bundlePrice) -->
+    <fieldset class="checks">
+      <legend>묶음 판매 <span class="opt">무료배송 · 여러 개 사는 고객용 세트 — 배송비는 묶음당 한 번(묶음마다 이익은 1개 이익 × 개수 이상)</span></legend>
+      <div class="row">
+        {#each BUNDLE_CHOICES as n (n)}
+          <label class="check">
+            <input
+              type="checkbox"
+              checked={f.bundleUnits.includes(n)}
+              onchange={(e) => {
+                const on = e.currentTarget.checked;
+                const next = on ? [...new Set([...f.bundleUnits, n])] : f.bundleUnits.filter((x) => x !== n);
+                f.bundleUnits = next.length ? next.sort((a, b) => a - b) : [1];
+              }}
+            />
+            <span>{n}개</span>
+          </label>
+        {/each}
+      </div>
+      {#if isBundle(f)}
+        {@const lines = bundleLines(p, f)}
+        {@const firstKey = lines[0]?.key}
+        <p class="fine">
+          {lines.filter((l) => l.key === firstKey).map((l) => `${l.units}개 ${won(l.sellPrice)}(개당 ${won(Math.floor(l.sellPrice / l.units))})`).join(" · ")}
+          {f.options ? ` — 옵션 ${f.options.picked.length}개마다 같은 식 · 쿠팡 아이템 ${lines.length}개` : ""}
+        </p>
+      {/if}
+    </fieldset>
     {#if covered.size > 0 && p.options && f.options}
       {@const o = f.options}
       <p class="fine">
