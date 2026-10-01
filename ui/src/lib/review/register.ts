@@ -382,7 +382,7 @@ function optionGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
             ? `매입처에 없는 옵션 키(${unknown.join(", ")}) — 등록 정보를 다시 불러오십시오`
             : blocked.length
               ? `팔 수 없는 옵션을 골랐습니다 — ${labelList(blocked)}`
-              : `옵션 ${picked.length}개를 쿠팡 아이템 ${picked.length}개로 올립니다(매입처 ${o.items.length}개${excluded ? ` · 품절·숨김·이 시장 불가 ${excluded}개 제외` : ""})`,
+              : `옵션 ${picked.length}개를 ${isBundle(f) ? `묶음 ${f.bundleUnits.length}가지와 곱해 쿠팡 아이템 ${picked.length * f.bundleUnits.length}개로` : `쿠팡 아이템 ${picked.length}개로`} 올립니다(매입처 ${o.items.length}개${excluded ? ` · 품절·숨김·이 시장 불가 ${excluded}개 제외` : ""})`,
   };
 
   const names = of.setAttributes.map((s) => s.trim());
