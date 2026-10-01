@@ -90,6 +90,13 @@ export interface OrderSheet {
   ordererName?: string;
   status?: string;
   shippingPrice?: number;
+  /**
+   * 수취인 — 공식 발주서 응답(360033919573, 2026-10-01 확인): name · safeNumber(안심번호) · receiverNumber(실번호) · addr1 · addr2 · postCode.
+   * 위탁 발주(도매매에 고객 주소로 주문)의 재료다. 🔴 공급사에는 안심번호를 준다(실번호를 넘기지 않는다 — 처리 위탁 최소화).
+   */
+  receiver?: { name?: string; safeNumber?: string; receiverNumber?: string; addr1?: string; addr2?: string; postCode?: string };
+  /** 배송 메시지 */
+  parcelPrintMessage?: string;
   orderItems?: {
     sellerProductName?: string;
     vendorItemName?: string;
@@ -97,6 +104,10 @@ export interface OrderSheet {
     vendorItemId?: number;
     shippingCount?: number;
     salesPrice?: number;
+    /** 판매자 상품코드 — 등록(create)이 "DOMEGGOOK-{도매번호}[-{조합 키}]"로 넣는다. 발주할 도매 상품·옵션을 여기서 안다 */
+    externalVendorSkuCode?: string;
+    sellerProductId?: number;
+    sellerProductItemName?: string;
   }[];
 }
 

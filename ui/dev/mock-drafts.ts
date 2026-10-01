@@ -426,6 +426,7 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
         },
         hero: { url: pool.hero ?? "", width: 760, height: 760, problems: [], warnings: ["배경이 흰색이 아닙니다(테두리 흰색 12%) — 쿠팡 대표이미지 가이드는 흰 배경입니다"] },
         imageScan: null,
+        shipping: { outboundDays: 2, basis: "공급사 준비기간 즉시 · 평균 발송 0.3일 → 발송 1일 + 위탁 발주 1일 = 2일", warning: null, vacation: null, supplier: "주식회사 디에이치트레이딩(흉내)", extraFee: { jeju: 3000, islands: 7000 } },
       },
     };
     return { status: 200, body: res };

@@ -3,6 +3,7 @@ import { cachedCall, fetchedAtOf } from "@/lib/coupangCache";
 import { readCosts } from "@/lib/costs";
 import { COURIER_CODES, fetchInquiries, fetchOrders, fetchProducts, fetchReturns, unwrap, type Inquiry, type OrderSheet, type ReturnRequest, type SellerProduct } from "@/lib/coupangOps";
 import { env } from "@/lib/env";
+import { readListings } from "@/lib/listings";
 import { fail, message } from "../_lib/http";
 import { approveRows, inquiryRows, invoiceRows, returnRows } from "../_lib/orders";
 
@@ -38,7 +39,7 @@ export async function GET() {
     const inq = await call("cs:inquiries:NOANSWER", () => fetchInquiries("NOANSWER"));
     const ret = unwrap<ReturnRequest>(await call("cs:returns:7", () => fetchReturns()));
     const approve = accept.error ? { rows: [], reason: hint(accept.error) } : { rows: approveRows(accept.rows, products.rows, readCosts()), reason: null };
-    const invoice = instruct.error ? { rows: [], reason: hint(instruct.error) } : { rows: invoiceRows(instruct.rows), reason: null };
+    const invoice = instruct.error ? { rows: [], reason: hint(instruct.error) } : { rows: invoiceRows(instruct.rows, readListings()), reason: null };
     const inquiry = inq.ok
       ? { rows: inquiryRows((inq.data.data?.content ?? []) as Inquiry[]), reason: null }
       : { rows: [], reason: hint(`${inq.status ?? "-"} ${inq.reason}`) };

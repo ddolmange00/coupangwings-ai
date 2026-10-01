@@ -364,6 +364,18 @@ export interface RegisterPrepare {
   hero: { url: string; width: number | null; height: number | null; problems: string[]; warnings: string[] };
   /** 이미지 문구 검사 결과(없으면 null — 등록 전에 돌려야 한다) */
   imageScan: ImageScan | null;
+  /**
+   * 출고·공급사 — outboundDays = 쿠팡 출고 소요일(공급사 준비기간·평균 발송일 + 위탁 발주 하루, lib/shippingLead.ts — 등록이 같은 값을 보낸다) ·
+   * vacation = 공급사 휴가(block 이면 등록 거절) · supplier = 위탁 고지 수탁자(공급사 사업자명, 모르면 null) · extraFee = 제주·도서산간 추가 배송비
+   */
+  shipping: {
+    outboundDays: number;
+    basis: string;
+    warning: string | null;
+    vacation: { block: boolean; reason: string } | null;
+    supplier: string | null;
+    extraFee: { jeju: number | null; islands: number | null };
+  };
 }
 
 export interface LegalHit {

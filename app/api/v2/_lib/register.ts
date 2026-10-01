@@ -65,7 +65,7 @@ interface LegacyPrepare {
 }
 
 /** 옛 prepare 에서 옮기는 몫 — 상품명·법무·대표이미지·이미지 문구 검사는 v2 prepare 라우트가 따로 채운다(외부 조회·DB 읽기) */
-export type PreparedCore = Omit<RegisterPrepare, "titleCheck" | "legal" | "hero" | "imageScan">;
+export type PreparedCore = Omit<RegisterPrepare, "titleCheck" | "legal" | "hero" | "imageScan" | "shipping">;
 
 /** 시장 근거 패널의 위탁·사입 두 칸 재료 — 라우트가 도매꾹 두 시장 상세를 읽어 넘긴다(한 시장은 옛 prepare 가 이미 읽은 것) */
 export interface PrepareMarketInput {

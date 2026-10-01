@@ -158,6 +158,11 @@ export interface DraftEvidence {
    * 채점 행이 없거나 옛 행이면 빈 배열(그때 사유가 기록되지 않았다).
    */
   keywordReasons?: KeywordReason[];
+  /**
+   * 공급사 사업자명(도매꾹 seller.company.name) — 상세페이지 위탁·개인정보 처리 위탁 고지의 수탁자(lib/detailPage.ts consignmentNotice).
+   * 미리보기(외부 조회 0)가 등록과 같은 고지를 그리게 초안에 남긴다. 2026-10-01 이전 초안·개인 정회원 공급사는 없다(등록 때 상세로 채운다).
+   */
+  supplier?: string | null;
 }
 
 export interface ProductDraft {
@@ -365,6 +370,7 @@ export function draftFrom(
       },
       resaleMinimum: detail.operations?.resaleMinimum ?? null,
       ...(keywordReasons ? { keywordReasons } : {}),
+      ...(detail.listing?.supplier ? { supplier: detail.listing.supplier } : {}),
     },
     sections: null,
     status: "draft",

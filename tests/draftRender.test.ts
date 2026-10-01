@@ -93,9 +93,15 @@ test("옵션·주의 조각은 셀링포인트로 올라간다 — 사실이라 
   assert.ok(r.html.includes("5가지 옵션 중에서 고르실 수 있습니다."));
 });
 
-test("위탁판매 고지는 항상 붙는다 — 끌 수 없는 필수 문구다", () => {
-  assert.ok(renderDraft(draft(FULL)).html.includes("위탁판매 고지"));
-  assert.ok(renderDraft(draft(null)).html.includes("위탁판매 고지"));
+test("위탁판매 고지는 항상 붙는다 — 끌 수 없는 필수 문구다 · 수탁자(공급사)를 밝힌다(개인정보 보호법 §26)", () => {
+  assert.ok(renderDraft(draft(FULL)).html.includes("위탁판매 · 개인정보 처리 위탁 고지"));
+  assert.ok(renderDraft(draft(null)).html.includes("위탁판매 · 개인정보 처리 위탁 고지"));
+  // 등록 순간의 공급사 이름 > 초안에 남긴 이름 > 모르면 "공급사"
+  assert.match(renderDraft(draft(FULL), { supplier: "주식회사 디에이치트레이딩" }).html, /공급사 주식회사 디에이치트레이딩에 제공/);
+  const saved = { ...draft(FULL), evidence: { ...draft(FULL).evidence, supplier: "(주)한담컴퍼니" } };
+  assert.match(renderDraft(saved).html, /공급사 \(주\)한담컴퍼니에 제공/);
+  assert.match(renderDraft(draft(FULL)).html, /거쳐 공급사에 제공/);
+  assert.match(renderDraft(draft(FULL)).html, /도매매\(운영사 \(주\)지앤지커머스\)/);
 });
 
 // ── 등록 화면에서 사람이 채운 사양 ──────────────────────────────────────────

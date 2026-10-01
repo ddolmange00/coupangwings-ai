@@ -26,6 +26,32 @@
     <b>{row.productName}</b>
     <span class="sub">×{row.qty} · 주문 {row.orderId ?? "—"} · 박스 {row.shipmentBoxId}{row.orderedAt ? ` · ${formatAsOf(row.orderedAt).text}` : ""}</span>
   </div>
+  <!-- 위탁 발주 — 도매매(위탁)·도매꾹(사입)에서 고객 주소로 주문해야 공급사가 보낸다. 자동 발주(도매꾹 Private API)는 권한 승인 전 -->
+  {#if row.purchase}
+    {@const pu = row.purchase}
+    <div class="buy">
+      <p>
+        <b>발주</b> {pu.market === "supply" ? "도매매(위탁)" : "도매꾹(사입)"} <a href={pu.url} target="_blank" rel="noreferrer">상품 {pu.domeNo} 열기</a>
+        · {pu.optionKey ? `옵션 ${pu.optionLabel ?? "이름 모름"}(${pu.optionKey}) · ` : ""}<b>{pu.qty}개</b> <span class="sub">({pu.qtyNote})</span>
+      </p>
+      {#if row.receiver}
+        {@const rc = row.receiver}
+        <p>
+          <b>받는 분</b> {rc.name} · {rc.phone || "안심번호 없음"} · ({rc.postCode}) {rc.address}{rc.message ? ` · 메시지: ${rc.message}` : ""}
+          <button
+            type="button"
+            class="copy"
+            onclick={() => void navigator.clipboard?.writeText(`${rc.name}\t${rc.phone}\t${rc.postCode}\t${rc.address}\t${rc.message}`)}
+          >받는 분 복사</button>
+        </p>
+        <p class="sub">공급사에는 쿠팡 안심번호를 넘깁니다(실번호를 넘기지 않습니다). 도매매에서 주문한 뒤 송장번호가 뜨면 아래에 등록하십시오.</p>
+      {:else}
+        <p class="bad">발주서에 수취인 정보가 없습니다 — 쿠팡 Wing 에서 확인하십시오</p>
+      {/if}
+    </div>
+  {:else}
+    <p class="sub">도매 상품 코드(DOMEGGOOK-…)가 없는 주문입니다 — 이 앱 밖에서 등록한 상품이면 공급처에 직접 발주하십시오</p>
+  {/if}
   {#if row.vendorItemId === null || row.orderId === null}
     <p class="bad">발주서에 옵션ID·주문번호가 없어 송장을 올릴 수 없습니다 — 쿠팡 Wing 에서 처리하십시오</p>
   {:else}
@@ -51,6 +77,28 @@
 </li>
 
 <style>
+  .buy {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 12px;
+    border: var(--line);
+    border-radius: var(--radius-sm);
+    font-size: 13px;
+  }
+  .buy p {
+    margin: 0;
+  }
+  .copy {
+    margin-left: 6px;
+    min-height: 32px;
+    padding: 2px 10px;
+    border: var(--line);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    font: inherit;
+    cursor: pointer;
+  }
   .row {
     display: flex;
     flex-direction: column;

@@ -5,6 +5,8 @@ import { renderDraft } from "@/lib/draftRender";
 import { inspectHero } from "@/lib/heroImage";
 import { readScan } from "@/lib/imageClaims";
 import { judge as legalJudge } from "@/lib/legalGate";
+import { outboundDays, vacationStop } from "@/lib/shippingLead";
+import type { SupplyDetail } from "@/lib/domeggook";
 import { GET as legacyPrepare } from "@/app/api/products/prepare/route";
 import { readDraft, type ProductDraft } from "@/lib/productDraft";
 import { supplyDetail } from "@/lib/domeggook";
@@ -72,12 +74,33 @@ export async function GET(req: NextRequest) {
     } finally {
       ro?.close();
     }
+    // 출고 소요일·공급사 휴가·수탁자 — 등록(create)이 같은 함수로 같은 값을 쓴다
+    const ship = (j.supplierShip ?? null) as {
+      shipSpeed: SupplyDetail["shipSpeed"];
+      vacation: SupplyDetail["vacation"];
+      extraFee: SupplyDetail["extraFee"];
+      supplierCompany: SupplyDetail["supplierCompany"];
+    } | null;
+    const plan = outboundDays(ship?.shipSpeed);
+    const vacation = vacationStop(ship?.vacation);
+    const extraBlockers = [
+      ...(verdict.reason ? [`법무 판정 불가 — ${verdict.reason}`] : []),
+      ...(vacation?.block ? [vacation.reason] : []),
+    ];
     return Response.json({
       ok: true,
       asOf: new Date().toISOString(),
       prepare: {
         ...core,
-        blockers: verdict.reason ? [...core.blockers, `법무 판정 불가 — ${verdict.reason}`] : core.blockers,
+        blockers: [...core.blockers, ...extraBlockers],
+        shipping: {
+          outboundDays: plan.days,
+          basis: plan.basis,
+          warning: plan.warning,
+          vacation,
+          supplier: ship?.supplierCompany?.name ?? null,
+          extraFee: ship?.extraFee ?? { jeju: null, islands: null },
+        },
         titleCheck: { supplier: supplierTitle, suggested: suggestion.title, removed: suggestion.removed, problems: titleProblems(suggestion.title) },
         legal: { hits, certNeeded: hits.some((h) => h.level === "CERT") },
         hero: { url: hero.url, width: hero.facts?.width ?? null, height: hero.facts?.height ?? null, problems: hero.problems, warnings: hero.warnings },

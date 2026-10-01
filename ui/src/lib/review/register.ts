@@ -255,6 +255,17 @@ function listingGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
           : `인증대상 아님 — 사유: ${f.certExemptReason.trim()}`,
     });
   }
+  const sh = p.shipping;
+  const shipNotes = [sh.warning, sh.vacation?.reason, sh.supplier ? null : "공급사 사업자명을 받지 못해 위탁 고지에 '공급사'로만 적힙니다"].filter(Boolean);
+  items.push({
+    id: "shipping",
+    label: "출고·공급사",
+    ok: !sh.vacation?.block,
+    why: sh.vacation?.block
+      ? sh.vacation.reason
+      : `출고 소요일 ${sh.outboundDays}일(${sh.basis})${sh.supplier ? ` · 수탁자 ${sh.supplier}` : ""}${shipNotes.length ? ` · ${shipNotes.join(" · ")}` : ""}`,
+    warn: !sh.vacation?.block && shipNotes.length > 0,
+  });
   items.push({
     id: "hero",
     label: "대표이미지",

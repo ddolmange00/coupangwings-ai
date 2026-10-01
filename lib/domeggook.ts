@@ -84,6 +84,46 @@ export interface SupplyDetail {
   optionsError: string | null;
   sellerType: string;
   categoryCode: string;
+  /**
+   * 출고 속도 — 공식 getItemView(상품상세정보조회 문서, 2026-10-01 확인):
+   *   deli.periodDeli "상품준비기간 숫자값(0~30) 0은 즉시배송, 1은 내일배송" · deli.sendAvg "결제 후 평균 N일 내에 송장정보가 입력됨"(실측 평균)
+   *   deli.wating "즉시배송가능·1일 소요·2일이상 소요". null = 응답에 없음(모름 — 0 으로 메우지 않는다).
+   */
+  shipSpeed: { prepDays: number | null; sendAvgDays: number | null; waiting: string };
+  /** 제주·도서산간 추가 배송비(deli.feeExtra). null = 모름 */
+  extraFee: { jeju: number | null; islands: number | null };
+  /**
+   * 공급사(사업자회원) — seller.company. 위탁판매 개인정보 처리위탁 고지의 수탁자 이름(lib/detailPage.ts consignmentNotice).
+   * null = 개인 정회원(공식 문서: "본 항목이 없는 경우, 개인정회원")
+   */
+  supplierCompany: { name: string; cno: string; phone: string } | null;
+  /** 공급사 휴가기간(seller.vacation) — 이 기간 주문은 출고가 안 된다. 없으면 null */
+  vacation: { start: string; end: string; days: number | null } | null;
+}
+
+/** 숫자 칸 — 응답에 없거나 숫자가 아니면 null(0 으로 메우지 않는다) */
+function numOrNull(v: unknown): number | null {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(String(v).replace(/,/g, ""));
+  return Number.isFinite(n) ? n : null;
+}
+
+/** 상세의 seller·deli → 출고 속도·추가 배송비·공급사·휴가(순수 함수 — 시험 대상) */
+export function parseShipAndSeller(g: Record<string, unknown>): Pick<SupplyDetail, "shipSpeed" | "extraFee" | "supplierCompany" | "vacation"> {
+  const deli = (g.deli ?? {}) as Record<string, unknown>;
+  const extra = (deli.feeExtra ?? {}) as Record<string, unknown>;
+  const seller = (g.seller ?? {}) as Record<string, unknown>;
+  const company = seller.company as Record<string, unknown> | undefined;
+  const vac = seller.vacation as Record<string, unknown> | undefined;
+  const companyName = company ? String(company.name ?? "").trim() : "";
+  const vacStart = vac ? String(vac.startDate ?? "").trim() : "";
+  const vacEnd = vac ? String(vac.endDate ?? "").trim() : "";
+  return {
+    shipSpeed: { prepDays: numOrNull(deli.periodDeli), sendAvgDays: numOrNull(deli.sendAvg), waiting: String(deli.wating ?? "").trim() },
+    extraFee: { jeju: numOrNull(extra.jeju), islands: numOrNull(extra.islands) },
+    supplierCompany: companyName ? { name: companyName, cno: String(company!.cno ?? "").trim(), phone: String(company!.phone ?? "").trim() } : null,
+    vacation: vacStart || vacEnd ? { start: vacStart, end: vacEnd, days: numOrNull(vac!.days) } : null,
+  };
 }
 
 function num(v: unknown): number {
@@ -390,6 +430,7 @@ export async function supplyDetail(
       imageReusable: String(license?.usable) === "true",
       hasSafetyCert: hasCert,
       categoryPath: path,
+      ...parseShipAndSeller(g),
     },
   };
 }

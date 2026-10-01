@@ -1259,6 +1259,8 @@ export interface ProductDetail extends ProductCandidate {
     model: string | null;
     /** 등록 전에 사람이 확인해야 하는 것들. 비어 있으면 바로 갈 수 있다. */
     blockers: string[];
+    /** 공급사 사업자명(도매꾹 seller.company.name) — 위탁 개인정보 처리 위탁 고지의 수탁자. 모르면 null */
+    supplier?: string | null;
   } | null;
   /** 재고·운영 부담 — 위탁이냐 사입이냐로 갈린다. */
   operations: {
@@ -1318,6 +1320,8 @@ export interface ProductDetailDeps extends ResolveProductsDeps {
       domeUnit: number | null;
       shippingFee: number;
       shippingBearer: string;
+      /** 공급사 사업자명 — 실제 deps(lib/domeggook.ts supplyDetail)는 준다. 시험 대역은 생략 가능 */
+      supplierCompany?: { name: string } | null;
     }>
   >;
 }
@@ -1577,6 +1581,7 @@ export async function resolveProductDetail(
         // 도매꾹 model 은 대부분 '상세페이지 참조' 같은 자리표시자다 — 그런 값은 없는 것으로 둔다.
         model: d.model && !/참조|없음|해당없음/.test(d.model) ? d.model : null,
         blockers,
+        supplier: d.supplierCompany?.name ?? null,
       },
       operations: {
         model: input.origin === "supply" ? "위탁" : "사입",

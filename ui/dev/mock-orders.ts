@@ -8,7 +8,7 @@ const state = {
     { shipmentBoxId: 1001, orderId: 5001, orderedAt: ago(2), ordererName: "김**", productName: "스텐 수저통 3구, 화이트", qty: 2, salesPrice: 11500, productStatus: "승인완료", productId: "15000500", cost: 5200, margin: 6240, marginRate: 0.27, snapshot: {} },
     { shipmentBoxId: 1002, orderId: 5002, orderedAt: ago(5), ordererName: "이**", productName: "외부 등록 캠핑 랜턴", qty: 1, salesPrice: 19900, productStatus: null, productId: null, cost: null, margin: null, marginRate: null, snapshot: {} },
   ],
-  invoice: [{ shipmentBoxId: 2001, orderId: 6001, vendorItemId: 8800001, productName: "스텐 수저통 3구, 블랙", qty: 1, orderedAt: ago(30) }],
+  invoice: [{ shipmentBoxId: 2001, orderId: 6001, vendorItemId: 8800001, productName: "스텐 수저통 3구, 블랙", qty: 1, orderedAt: ago(30), purchase: { domeNo: "49959915", market: "supply" as const, url: "https://domeme.domeggook.com/s/49959915", optionKey: "01", optionLabel: "블랙", qty: 1, qtyNote: "쿠팡 주문 1개" }, receiver: { name: "홍길동(흉내)", phone: "050-0000-0000", postCode: "07328", address: "서울특별시 영등포구 국제금융로6길 30 5층", message: "문 앞" } }],
   inquiry: [{ inquiryId: 3001, productName: "TPE 요가매트 8mm", content: "두께가 8mm 맞나요? 내일까지 받을 수 있을까요?", inquiryAt: ago(3) }],
   return: [
     { receiptId: 4001, orderId: 7001, status: "RETURNS_UNCHECKED", statusLabel: "반품접수", type: "RETURN", reason: "단순변심", requester: "박**", createdAt: ago(20), count: 1, items: "경추베개 ×1", next: "confirm" as const },

@@ -13,6 +13,7 @@ import { isBlocked, judge as legalJudge } from "@/lib/legalGate";
 import { CERT_EXEMPT_MIN, suggestTitle, titleProblems } from "@/ui/src/lib/api/contract/listingRules";
 import { checkDetailImages, inspectHero } from "@/lib/heroImage";
 import { readScan, scanGate } from "@/lib/imageClaims";
+import { outboundDays, vacationStop } from "@/lib/shippingLead";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -144,6 +145,24 @@ export async function POST(req: Request) {
    *    상태가 dropped 면 검수가 "팔지 말라"고 한 것이므로 등록을 거부한다 —
    *    그걸 올리면 검수를 한 이유가 없어진다.
    */
+  // --- 재료 수집 -------------------------------------------------------------
+  // ⚠️ 자기 상품번호로 다시 검색(searchSupply)하지 않는다 — 제목·배송비는 상세가 이미 준다
+  //    (lib/domeggook.ts:264-265). 불필요한 단일 실패점이었다.
+  // 초안 렌더(위탁 고지의 공급사 이름)가 상세를 쓰므로 초안보다 먼저 읽는다.
+  const market = b.market === "dome" ? ("dome" as const) : ("supply" as const);
+  const detail = await supplyDetail(b.no, market);
+  if (!detail.ok) return Response.json({ error: detail.reason }, { status: 502 });
+  const supplierName = detail.data.supplierCompany?.name ?? null;
+  if (!supplierName) notes.push("공급사 사업자명을 받지 못해 위탁 고지에 '공급사'로만 적었습니다(개인 정회원 공급사)");
+  // 🔴 공급사 휴가 중 — 그 기간 주문은 출고되지 않는다(출고 지연 → 판매자 점수·직권 환불). 예정이면 경고만.
+  const vacation = vacationStop(detail.data.vacation);
+  if (vacation?.block) return Response.json({ error: vacation.reason, field: "vacation" }, { status: 409 });
+  if (vacation) notes.push(vacation.reason);
+  // 🔴 출고 소요일 — 공급사 실제 발송 속도(준비기간·평균 발송일) + 위탁 발주 하루(lib/shippingLead.ts). 예전에는 2일 고정이었다.
+  const outboundPlan = outboundDays(detail.data.shipSpeed);
+  notes.push(`출고 소요일 ${outboundPlan.days}일 — ${outboundPlan.basis}`);
+  if (outboundPlan.warning) notes.push(outboundPlan.warning);
+
   if (b.draftId) {
     const { DatabaseSync } = await import("node:sqlite");
     const { dataPath } = await import("@/lib/paths");
@@ -164,7 +183,7 @@ export async function POST(req: Request) {
        *    예전에는 사양·사진·문구를 전부 버리고 초안 값만 써서, 화면에서 모델명을 채워도
        *    아래 modelNo 게이트가 400 을 냈고(실측 2026-09-15), 사진을 골라도 반영되지 않았다.
        */
-      const override = { spec: b.spec, detailImages: b.images, summary: b.summary, highlights: b.highlights, title: b.title };
+      const override = { spec: b.spec, detailImages: b.images, summary: b.summary, highlights: b.highlights, title: b.title, supplier: supplierName };
       let r = renderDraft(draft, override);
       if (r.missing.length) {
         return Response.json({ error: `초안에 없는 것이 있습니다 — ${r.missing.join(" / ")}` }, { status: 409 });
@@ -236,12 +255,6 @@ export async function POST(req: Request) {
     );
   }
 
-  // --- 재료 수집 -------------------------------------------------------------
-  // ⚠️ 자기 상품번호로 다시 검색(searchSupply)하지 않는다 — 제목·배송비는 상세가 이미 준다
-  //    (lib/domeggook.ts:264-265). 불필요한 단일 실패점이었다.
-  const market = b.market === "dome" ? ("dome" as const) : ("supply" as const);
-  const detail = await supplyDetail(b.no, market);
-  if (!detail.ok) return Response.json({ error: detail.reason }, { status: 502 });
   const supplierTitle = detail.data.title;
   /**
    * 🔴 쿠팡 상품명 — 도매 원문("[도매라인]최저가*…")을 그대로 보내지 않는다. 사람이 확인·수정한 제목, 없으면 규칙 제안.
@@ -657,6 +670,7 @@ export async function POST(req: Request) {
       spec: specIn,
       summary: b.summary,
       highlights: b.highlights,
+      supplier: supplierName,
     });
 
   // 필수 구매옵션 — 화면에서 받은 값을 규격대로 맞춘 것(optionValues)을 전부 싣는다. 비면 MOTA_V2(노출제한)가 된다.
@@ -667,7 +681,7 @@ export async function POST(req: Request) {
   const sharedItem = {
     maximumBuyForPerson: 0,
     maximumBuyForPersonPeriod: 1,
-    outboundShippingTimeDay: 2,
+    outboundShippingTimeDay: outboundPlan.days,
     // 단위가격(개당 가격) 표시용 구성 개수 — 구매옵션 수량과 같다(쿠팡 문서: 단일 단위면 1)
     unitCount: perSale,
     // 연령 확인 대상(AGE — 성인용품·레이저 등)은 19세 이상 판매로 올린다(쿠팡 문서 adultOnly: ADULT_ONLY · EVERYONE)
@@ -802,6 +816,8 @@ export async function POST(req: Request) {
         //    기준가를 잰 원가 기준도 함께 — 감시가 같은 기준(purchaseCost)으로 현재 원가를 잰다
         ...(costPrice != null ? { supplyPrice: costPrice, supplyPriceBasis: "purchaseCost" as const } : {}),
         shipFee: shippingFee,
+        // 발주 수량 = 쿠팡 주문 수량 × 한 건에 보내는 개수(주문 화면 발주 안내 — app/api/v2/_lib/orders.ts purchaseOf)
+        unitsPerSale: perSale,
         // 옵션 등록이면 도매꾹 조합 키 ↔ 쿠팡 아이템 이름 연결(생성 응답에 vendorItemId 가 없어 itemName 으로 잇는다)
         ...(optionPlan ? { options: optionPlan.items.map((o) => ({ key: o.key, label: o.label, itemName: o.itemName, addPrice: o.addPrice })) } : {}),
       });

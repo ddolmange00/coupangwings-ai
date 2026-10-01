@@ -34,6 +34,8 @@ export interface Listing {
    * 🔴 쿠팡 vendorItemId 는 상품 생성 응답에 없다 — itemName(아이템마다 겹치지 않는다)으로 잇는다. 옵션 없이 올린 상품은 없다.
    */
   options?: { key: string; label: string; itemName: string; addPrice?: number }[];
+  /** 쿠팡 주문 1건에 보내는 개수(구매옵션 수량 — lib/coupangAttributes.ts unitsPerSale). 발주 수량 = 주문 수량 × 이 값. 2026-10-01 이전 등록분은 없다 */
+  unitsPerSale?: number;
   registered_at: string;
 }
 

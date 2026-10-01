@@ -59,6 +59,7 @@ const prep: RegisterPrepare = {
   legal: { hits: [], certNeeded: false },
   hero: { url: "h", width: 760, height: 760, problems: [], warnings: [] },
   imageScan: { scannedAt: "2026-10-01T00:00:00Z", model: "m", urls: ["h"], hero: null, findings: [], error: null },
+  shipping: { outboundDays: 2, basis: "공급사 준비기간 즉시 · 평균 발송 0.3일 → 발송 1일 + 위탁 발주 1일 = 2일", warning: null, vacation: null, supplier: "주식회사 디에이치트레이딩", extraFee: { jeju: 3000, islands: 7000 } },
 };
 
 test("등록 게이트 — 상품명·법무 확인·인증 사유·대표이미지·이미지 문구(create 가 같은 것을 다시 막는다)", () => {
@@ -81,6 +82,10 @@ test("등록 게이트 — 상품명·법무 확인·인증 사유·대표이미
   const found = { ...prep, imageScan: { ...prep.imageScan!, findings: [{ kind: "claim" as const, label: "시험 주장", text: "항균 99.9%", url: "a" }] } };
   assert.deepEqual(failed(f, found), ["imageScan"], "찾은 것이 있으면 확인 표시가 있어야 한다");
   assert.deepEqual(failed({ ...f, claimAck: true }, found), []);
+  // 공급사 휴가 중이면 막고(create 도 409), 공급사 이름을 모르면 경고만
+  assert.deepEqual(failed(f, { ...prep, shipping: { ...prep.shipping, vacation: { block: true, reason: "공급사 휴가 중" } } }), ["shipping"]);
+  const noName = registerGate({ ...prep, shipping: { ...prep.shipping, supplier: null } }, f).find((i) => i.id === "shipping");
+  assert.deepEqual([noName?.ok, noName?.warn], [true, true]);
 });
 
 test("등록 게이트 — 필수옵션은 라벨이 같은 사양만 미리 채우고(수량은 1개 구성), 빈 것은 막는다", () => {

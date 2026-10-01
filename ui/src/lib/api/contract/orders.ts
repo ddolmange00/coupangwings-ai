@@ -48,6 +48,14 @@ export interface InvoiceRow {
   productName: string;
   qty: number;
   orderedAt: string | null;
+  /**
+   * 위탁 발주 안내 — 도매매(위탁)·도매꾹(사입)에서 **고객 주소로** 주문할 상품·옵션·수량. 판매자 상품코드("DOMEGGOOK-번호[-조합 키]")와
+   * 등록 장부(listings.json)로 낸다. 도매 상품이 아니거나 코드를 못 읽으면 null(사유는 화면이 말한다).
+   * 🔴 발주 자동화(도매꾹 Private API setOrder)는 권한 승인 전이라 사람이 도매매에서 주문한다.
+   */
+  purchase: { domeNo: string; market: "supply" | "dome"; url: string; optionKey: string | null; optionLabel: string | null; qty: number; qtyNote: string } | null;
+  /** 수취인 — 공급사에 넘길 배송지. phone 은 쿠팡 안심번호(실번호를 넘기지 않는다) */
+  receiver: { name: string; phone: string; postCode: string; address: string; message: string } | null;
 }
 
 export interface InquiryRow {

@@ -31,6 +31,8 @@ export interface DetailPageInput {
   summary?: string;
   /** 핵심 셀링포인트 */
   highlights?: string[];
+  /** 공급사 사업자명 — 위탁판매·개인정보 처리 위탁 고지의 수탁자(consignmentNotice). 모르면 "공급사"로만 적는다 */
+  supplier?: string | null;
 }
 
 const SPEC_LABELS: [keyof ProductSpec, string][] = [
@@ -62,15 +64,32 @@ function esc(s: string): string {
  * 고지 없이 하면 개인정보보호법 위반이다. 합의금 50만원/건 실사례가 있고 이를 노린
  * 조직적 수법이 존재한다(민변 1차 신고 자료). 형사 리스크라 옵션으로 두지 않는다.
  */
-export const CONSIGNMENT_NOTICE =
-  "이 상품은 위탁판매 상품으로, 주문 정보(수령인·주소·연락처)가 배송을 위해 공급사에 제공됩니다.";
+/**
+ * 🔴 2026-10-01 보강 — 개인정보 보호법 제26조(업무위탁): 위탁하는 업무의 내용과 **수탁자**를 정보주체가 알 수 있게 공개해야 하고
+ *    알리지 않으면 과태료다(찾기쉬운 생활법령 '인터넷쇼핑몰 개인정보 관련 의무' · 도매매 공지 "위탁판매 시 구매자 개인정보를 동의 없이
+ *    다른 판매자에게 전달하는 것은 개인정보법 위반"). 예전 문구는 "공급사"라고만 해 수탁자가 누구인지 빠져 있었다.
+ *    도매매 주문은 도매매 운영사((주)지앤지커머스 — 도매매 공지의 통신판매중개자 표기)를 거쳐 공급사로 간다.
+ * @param supplier 공급사 사업자명(도매꾹 상세 seller.company.name). 모르면 "공급사"로만 적고 등록 화면이 경고한다.
+ */
+export function consignmentNotice(supplier?: string | null): string {
+  const who = supplier?.trim() ? `공급사 ${supplier.trim()}` : "공급사";
+  return (
+    `이 상품은 위탁판매 상품입니다. 상품 발송(배송 업무 위탁)을 위해 주문하신 분의 수령인 성명·연락처·배송지 주소가 ` +
+    `도매매(운영사 (주)지앤지커머스)를 거쳐 ${who}에 제공되며, 발송 목적 외에는 쓰이지 않습니다.`
+  );
+}
 
-export const CONSIGNMENT_NOTICE_HTML = `<div style="margin:0 20px 32px;padding:14px 16px;border:1px solid #e5e5e5;border-radius:8px;font-size:12px;color:#666;line-height:1.6">
-    <b style="color:#111">위탁판매 고지</b><br/>${CONSIGNMENT_NOTICE}
+/** 공급사 이름을 모를 때의 문구 — 테스트·옛 호출부 호환 */
+export const CONSIGNMENT_NOTICE = consignmentNotice(null);
+
+export function consignmentNoticeHtml(supplier?: string | null): string {
+  return `<div style="margin:0 20px 32px;padding:14px 16px;border:1px solid #e5e5e5;border-radius:8px;font-size:12px;color:#666;line-height:1.6">
+    <b style="color:#111">위탁판매 · 개인정보 처리 위탁 고지</b><br/>${esc(consignmentNotice(supplier))}
   </div>`;
+}
 
 export function buildDetailHtml(input: DetailPageInput): string {
-  const { title, heroImage, detailImages, spec, summary, highlights } = input;
+  const { title, heroImage, detailImages, spec, summary, highlights, supplier } = input;
 
   const rows = SPEC_LABELS.filter(([k]) => spec[k])
     .map(
@@ -125,10 +144,11 @@ export function buildDetailHtml(input: DetailPageInput): string {
   <div style="padding:0 20px 36px">
     <h2 style="margin:0 0 14px;font-size:19px;font-weight:700;padding-bottom:10px;border-bottom:2px solid #111">배송 · 교환 · 반품 안내</h2>
     <ul style="margin:0;padding-left:18px;font-size:14px;color:#444">
-      <li style="margin-bottom:8px">결제 확인 후 영업일 기준 1~2일 이내 출고됩니다.</li>
+      <li style="margin-bottom:8px">주문 확인 후 공급처에서 직접 출고되며, 도착 예정일은 쿠팡 주문 화면의 안내를 따릅니다.</li>
       <li style="margin-bottom:8px">단순 변심에 의한 교환·반품 시 왕복 배송비는 구매자 부담입니다.</li>
       <li style="margin-bottom:8px">상품 하자·오배송의 경우 배송비를 판매자가 부담합니다.</li>
-      <li style="margin-bottom:8px">상품 수령 후 7일 이내 신청 가능하며, 사용·훼손 시 교환·반품이 제한될 수 있습니다.</li>
+      <li style="margin-bottom:8px">단순 변심은 상품 수령 후 7일 이내 신청 가능하며, 사용·훼손 시 교환·반품이 제한될 수 있습니다.</li>
+      <li style="margin-bottom:8px">상품이 표시·광고 내용과 다르거나 계약과 다르게 이행된 경우 받은 날부터 3개월, 그 사실을 안 날부터 30일 이내에 반품할 수 있습니다.</li>
       <li>제품 색상은 모니터 설정에 따라 실물과 차이가 있을 수 있습니다.</li>
     </ul>
   </div>
@@ -140,7 +160,7 @@ export function buildDetailHtml(input: DetailPageInput): string {
   </div>`
       : ""
   }
-  ${CONSIGNMENT_NOTICE_HTML}
+  ${consignmentNoticeHtml(supplier)}
 </div>`;
 }
 

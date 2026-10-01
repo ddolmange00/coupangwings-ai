@@ -335,5 +335,12 @@ export async function GET(req: NextRequest) {
       shippingFee: detail.data.shippingFee,
       shippingBearer: detail.data.shippingBearer,
     } satisfies SideDetail,
+    /** 출고 속도·공급사·휴가·추가 배송비 원문(lib/domeggook.ts) — v2 등록 준비가 출고 소요일(lib/shippingLead.ts)과 위탁 고지 수탁자를 낸다 */
+    supplierShip: {
+      shipSpeed: detail.data.shipSpeed,
+      vacation: detail.data.vacation,
+      extraFee: detail.data.extraFee,
+      supplierCompany: detail.data.supplierCompany,
+    },
   });
 }

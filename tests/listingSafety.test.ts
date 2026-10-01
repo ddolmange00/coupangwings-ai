@@ -142,3 +142,43 @@ test("법무 규칙 — 보강 품목(가스용품·생활화학제품)은 걸�
   assert.ok(levels("차량용 워셔액 발수").includes("GATE:gate-chemical"));
   assert.ok(!levels("정품 브라운 체온계").includes("GATE:gate-medical-device"));
 });
+
+// ── 출고 소요일·공급사 휴가·공급사 이름 — 도매꾹 getItemView 원문(실측 2026-10-01 36144599) ──
+import { parseShipAndSeller } from "../lib/domeggook.ts";
+import { outboundDays, vacationStop, DEFAULT_OUTBOUND_DAYS } from "../lib/shippingLead.ts";
+
+test("공급사 발송 속도·추가 배송비·사업자명·휴가를 원문에서 읽고, 없는 칸은 null 이다", () => {
+  const g = {
+    deli: { wating: "즉시배송가능", periodDeli: "0", sendAvg: "0.3", feeExtra: { jeju: "3000", islands: "7000" } },
+    seller: { company: { name: "주식회사 디에이치트레이딩", cno: "648-86-01144", phone: "051-808-0928" } },
+  };
+  const r = parseShipAndSeller(g);
+  assert.deepEqual(r.shipSpeed, { prepDays: 0, sendAvgDays: 0.3, waiting: "즉시배송가능" });
+  assert.deepEqual(r.extraFee, { jeju: 3000, islands: 7000 });
+  assert.equal(r.supplierCompany?.name, "주식회사 디에이치트레이딩");
+  assert.equal(r.vacation, null);
+  const empty = parseShipAndSeller({});
+  assert.deepEqual(empty.shipSpeed, { prepDays: null, sendAvgDays: null, waiting: "" }, "모르는 것을 0(즉시)으로 메우지 않는다");
+  assert.equal(empty.supplierCompany, null, "개인 정회원 공급사");
+});
+
+test("쿠팡 출고 소요일 = 공급사 발송일(준비기간·평균 발송일 중 큰 쪽, 올림) + 위탁 발주 하루", () => {
+  assert.equal(outboundDays({ prepDays: 0, sendAvgDays: 0.3, waiting: "즉시배송가능" }).days, 2);
+  assert.equal(outboundDays({ prepDays: 2, sendAvgDays: 1.4, waiting: "2일이상 소요" }).days, 3);
+  const slow = outboundDays({ prepDays: 5, sendAvgDays: 2, waiting: "" });
+  assert.equal(slow.days, 6);
+  assert.match(slow.warning ?? "", /판매자 점수/);
+  const unknown = outboundDays(null);
+  assert.equal(unknown.days, DEFAULT_OUTBOUND_DAYS);
+  assert.match(unknown.warning ?? "", /받지 못했습니다/);
+});
+
+test("공급사 휴가 — 중이면 막고, 1주 안 예정이면 경고, 끝났거나 먼 일정·날짜 못 읽음은 막지 않는다", () => {
+  const now = new Date("2026-10-01T10:00:00+09:00");
+  assert.equal(vacationStop({ start: "2026-09-30", end: "2026-10-03", days: 4 }, now)?.block, true);
+  assert.equal(vacationStop({ start: "2026-10-05", end: "2026-10-07", days: 3 }, now)?.block, false);
+  assert.equal(vacationStop({ start: "2026-09-01", end: "2026-09-03", days: 3 }, now), null);
+  assert.equal(vacationStop({ start: "2026-12-01", end: "2026-12-03", days: 3 }, now), null);
+  assert.equal(vacationStop({ start: "언젠가", end: "", days: null }, now)?.block, false);
+  assert.equal(vacationStop(null, now), null);
+});

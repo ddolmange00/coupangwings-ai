@@ -48,6 +48,8 @@ export interface DraftOverride {
   highlights?: string[] | null;
   /** 등록 화면에서 사람이 확인·수정한 상품명. 없으면 도매 원문 제목을 쿠팡 규칙으로 다듬은 제안을 쓴다 */
   title?: string | null;
+  /** 공급사 사업자명(도매꾹 상세 seller.company.name) — 위탁판매·개인정보 처리 위탁 고지의 수탁자. 모르면 "공급사"로만 적힌다 */
+  supplier?: string | null;
 }
 
 /** 조각의 구조 값(data)을 쿠팡 ProductSpec 자리에 놓는다. 이름이 다르면 extra 로 간다. */
@@ -154,6 +156,8 @@ export function renderDraft(draft: ProductDraft, override?: DraftOverride | null
     spec,
     summary: summary ?? undefined,
     highlights,
+    // 등록(create)은 그 순간 도매꾹 상세의 공급사 이름을 넘긴다 — 없으면 초안을 만들 때 남긴 이름(미리보기도 같은 고지를 그린다)
+    supplier: override?.supplier ?? draft.evidence?.supplier ?? null,
   };
 
   return {

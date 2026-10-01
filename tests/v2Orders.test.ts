@@ -40,3 +40,22 @@ test("경로 id", () => {
   assert.equal(idAfter("/api/v2/orders/123/approve", "orders"), 123);
   assert.equal(idAfter("/api/v2/cs/returns/x/action", "returns"), null);
 });
+
+import { purchaseOf, receiverOf } from "../app/api/v2/_lib/orders.ts";
+
+test("위탁 발주 안내 — 판매자 상품코드로 도매 상품·옵션을, 등록 장부로 시장·한 건 개수를 안다 · 수취인은 안심번호", () => {
+  const listings = [{ coupang_product_id: "15000500", dome_no: "49959915", market: "supply", unitsPerSale: 2, options: [{ key: "01", label: "블랙", itemName: "블랙" }] }];
+  const p = purchaseOf({ externalVendorSkuCode: "DOMEGGOOK-49959915-01", sellerProductId: 15000500, shippingCount: 3 }, listings);
+  assert.deepEqual(
+    [p?.domeNo, p?.market, p?.url, p?.optionKey, p?.optionLabel, p?.qty],
+    ["49959915", "supply", "https://domeme.domeggook.com/s/49959915", "01", "블랙", 6],
+    "주문 3건 × 한 건 2개 = 6개",
+  );
+  const old = purchaseOf({ externalVendorSkuCode: "DOMEGGOOK-123", shippingCount: 1 }, []);
+  assert.equal(old?.qty, 1);
+  assert.match(old?.qtyNote ?? "", /구성 개수가 없습니다/, "장부에 개수가 없으면 그렇다고 말한다");
+  assert.equal(purchaseOf({ externalVendorSkuCode: "OTHER-1" }, listings), null);
+  const rc = receiverOf({ receiver: { name: "홍길동", safeNumber: "050-1234-5678", receiverNumber: "010-9999-9999", addr1: "서울", addr2: "5층", postCode: "07328" }, parcelPrintMessage: "문 앞" });
+  assert.deepEqual(rc, { name: "홍길동", phone: "050-1234-5678", postCode: "07328", address: "서울 5층", message: "문 앞" });
+  assert.ok(!JSON.stringify(rc).includes("010-9999-9999"), "실번호는 공급사 쪽으로 넘기지 않는다");
+});

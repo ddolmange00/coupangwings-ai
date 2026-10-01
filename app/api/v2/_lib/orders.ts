@@ -2,6 +2,8 @@ import type { ApproveRow, InquiryRow, InvoiceRow, ReturnRow } from "@/ui/src/lib
 import type { CostBook } from "../../../../lib/costs.ts";
 import type { Inquiry, OrderSheet, ReturnRequest, SellerProduct } from "../../../../lib/coupangOps.ts";
 import { calcMargin } from "../../../../lib/margin.ts";
+import type { Listing } from "../../../../lib/listings.ts";
+import { supplyPageUrl } from "../../../../lib/sourcingLinks.ts";
 
 /**
  * S11 #42 모양 — app/orders/page.tsx:26-108 · app/cs/page.tsx 조합을 순수 함수로(시험 대상).
@@ -46,7 +48,51 @@ export function approveRows(orders: readonly OrderSheet[], products: readonly Se
   });
 }
 
-export function invoiceRows(orders: readonly OrderSheet[]): InvoiceRow[] {
+/** 등록(create)이 넣는 판매자 상품코드 — "DOMEGGOOK-{도매번호}" 또는 옵션 등록 "DOMEGGOOK-{도매번호}-{조합 키}" */
+const SKU = /^DOMEGGOOK-(\d+)(?:-(.+))?$/;
+
+type ListingLike = Pick<Listing, "coupang_product_id" | "dome_no" | "market" | "options" | "unitsPerSale">;
+
+/** 발주 안내 한 건 — 판매자 상품코드 + 등록 장부(시장·한 건 개수·옵션 이름). 순수 함수(시험 대상) */
+export function purchaseOf(it: NonNullable<OrderSheet["orderItems"]>[number] | undefined, listings: readonly ListingLike[]): InvoiceRow["purchase"] {
+  const m = SKU.exec(it?.externalVendorSkuCode ?? "");
+  if (!m) return null;
+  const domeNo = m[1]!;
+  const optionKey = m[2] ?? null;
+  const listing = listings.find((l) => l.dome_no === domeNo && (it?.sellerProductId == null || l.coupang_product_id === String(it.sellerProductId)))
+    ?? listings.find((l) => l.dome_no === domeNo);
+  const market = listing?.market === "dome" ? "dome" : "supply";
+  const per = listing?.unitsPerSale ?? null;
+  const ordered = it?.shippingCount ?? 1;
+  return {
+    domeNo,
+    market,
+    url: supplyPageUrl(domeNo, market),
+    optionKey,
+    optionLabel: optionKey ? (listing?.options?.find((o) => o.key === optionKey)?.label ?? null) : null,
+    qty: ordered * (per ?? 1),
+    qtyNote: per == null
+      ? `쿠팡 주문 ${ordered}개 — 등록 장부에 한 건 구성 개수가 없습니다(2026-10-01 이전 등록) · 쿠팡 상품의 수량 옵션을 확인하십시오`
+      : per === 1
+        ? `쿠팡 주문 ${ordered}개`
+        : `쿠팡 주문 ${ordered}건 × 한 건 ${per}개`,
+  };
+}
+
+/** 수취인 — 공급사에는 안심번호를 준다(실번호 receiverNumber 는 쓰지 않는다) */
+export function receiverOf(o: OrderSheet): InvoiceRow["receiver"] {
+  const r = o.receiver;
+  if (!r?.name) return null;
+  return {
+    name: r.name,
+    phone: r.safeNumber ?? "",
+    postCode: r.postCode ?? "",
+    address: [r.addr1, r.addr2].filter(Boolean).join(" "),
+    message: o.parcelPrintMessage ?? "",
+  };
+}
+
+export function invoiceRows(orders: readonly OrderSheet[], listings: readonly ListingLike[] = []): InvoiceRow[] {
   return orders.map((o) => {
     const it = o.orderItems?.[0];
     return {
@@ -56,6 +102,8 @@ export function invoiceRows(orders: readonly OrderSheet[]): InvoiceRow[] {
       productName: it?.vendorItemName ?? it?.sellerProductName ?? "—",
       qty: it?.shippingCount ?? 1,
       orderedAt: o.orderedAt ?? null,
+      purchase: purchaseOf(it, listings),
+      receiver: receiverOf(o),
     };
   });
 }
