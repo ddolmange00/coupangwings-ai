@@ -212,7 +212,9 @@ export async function scanImages(hero: string | null, images: string[], deps: Sc
         break;
       }
       used++;
-      const r = await deps.ask(OCR_PROMPT, tile, { format: OCR_SCHEMA, numPredict: 1_200 });
+      // 한 번 실패하면 한 번 더 — 코인 봇과 모델을 교대하는 순간(10~20초)에 걸린 일시 실패가 대부분이다(실측 2026-10-01 11건 중 6건)
+      let r = await deps.ask(OCR_PROMPT, tile, { format: OCR_SCHEMA, numPredict: 1_200 });
+      if (!r.ok) r = await deps.ask(OCR_PROMPT, tile, { format: OCR_SCHEMA, numPredict: 1_200 });
       if (!r.ok) {
         problems.push(`사진 판독 실패(${url.slice(-40)}) — ${r.reason}`);
         continue;

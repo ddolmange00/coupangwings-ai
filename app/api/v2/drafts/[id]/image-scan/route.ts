@@ -6,7 +6,7 @@ import { renderDraft } from "@/lib/draftRender";
 import { readScan, saveScan, scanImages } from "@/lib/imageClaims";
 import { readDraft } from "@/lib/productDraft";
 import { ensureSourcingSchema } from "@/lib/sourcingSchema";
-import { visionAsk } from "@/lib/vision";
+import { resolveVisionModel, visionAsk } from "@/lib/vision";
 import { draftIdFromPath } from "../../../_lib/drafts";
 import { fail, logWrite, message, workerName } from "../../../_lib/http";
 
@@ -37,7 +37,10 @@ export async function POST(req: NextRequest) {
     const draft = readDraft(db, id);
     if (!draft) return fail(`초안을 찾지 못했습니다 — ${id}`, 404);
     const r = renderDraft(draft);
-    const result = await scanImages(r.heroImage, r.detailImages, { ask: visionAsk });
+    // 모델은 한 번만 고른다 — 호출마다 고르면 Ollama 가 바쁠 때 목록 조회(2초 제한)가 끊겨 사진이 "판독 실패"가 됐다(실측 2026-10-01)
+    const picked = await resolveVisionModel();
+    if (!picked.ok) return fail(`비전 모델을 고르지 못했습니다 — ${picked.reason}`, 503);
+    const result = await scanImages(r.heroImage, r.detailImages, { ask: (p, b, o) => visionAsk(p, b, { ...o, model: picked.model }) });
     saveScan(db, id, result);
     const scan = readScan(db, id);
     if (!scan) return fail("검사 결과를 저장했는데 다시 읽지 못했습니다", 500);
