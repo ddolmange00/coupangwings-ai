@@ -1,6 +1,8 @@
 import { buildDetailHtml, type DetailPageInput, type ProductSpec } from "./detailPage.ts";
 import type { ProductDraft } from "./productDraft.ts";
+import { createHash } from "node:crypto";
 import { suggestTitle } from "../ui/src/lib/api/contract/listingRules.ts";
+import type { SaleComposition } from "../ui/src/lib/api/contract/saleComposition.ts";
 
 /**
  * 초안(조각) → **쿠팡 상세페이지**. 검수를 통과한 그 내용이 그대로 등록되게 하는 이음매다.
@@ -14,6 +16,9 @@ import { suggestTitle } from "../ui/src/lib/api/contract/listingRules.ts";
 
 export interface RenderedDraft {
   html: string;
+  htmlDigest: string;
+  /** 최종 등록은 이 입력에 서버가 검증한 판매 구성만 더해 같은 렌더러를 쓴다. */
+  input: DetailPageInput;
   /** 쿠팡 대표이미지. 없으면 등록이 불가능하다 — 호출부가 막아야 한다. */
   heroImage: string | null;
   detailImages: string[];
@@ -50,6 +55,7 @@ export interface DraftOverride {
   title?: string | null;
   /** 공급사 사업자명(도매꾹 상세 seller.company.name) — 위탁판매·개인정보 처리 위탁 고지의 수탁자. 모르면 "공급사"로만 적힌다 */
   supplier?: string | null;
+  saleComposition?: SaleComposition;
 }
 
 /** 조각의 구조 값(data)을 쿠팡 ProductSpec 자리에 놓는다. 이름이 다르면 extra 로 간다. */
@@ -132,12 +138,13 @@ export function renderDraft(draft: ProductDraft, override?: DraftOverride | null
   const draftSummary = sections.find((x) => x.kind === "hero")?.body ?? null;
   const summary = override?.summary?.trim() || draftSummary;
 
-  // 사람이 검수 화면에서 쓴 강조 문구(highlight 조각)가 있으면 그것, 없으면 옵션·주의 조각의 첫 줄 — 사실이라 지어낸 것이 아니다.
+  // 공급처 전체 옵션 수는 실제 판매 선택과 다르므로 자동 생성한 개수 문구를 구매자용 강조로 올리지 않는다.
   const edited = sections.find((x) => x.kind === "highlight");
   const draftHighlights = edited
     ? edited.body.split("\n").map((l) => l.trim()).filter(Boolean)
     : sections
         .filter((x) => x.kind === "option" || x.kind === "caution")
+        .filter((x) => !(x.kind === "option" && x.from !== "human" && /^\d+가지 옵션 중에서 고르실 수 있습니다\.$/.test(x.body.trim())))
         .map((x) => x.body.split("\n")[0])
         .filter(Boolean);
   const givenHighlights = (override?.highlights ?? []).map((h) => h.trim()).filter(Boolean);
@@ -158,10 +165,14 @@ export function renderDraft(draft: ProductDraft, override?: DraftOverride | null
     highlights,
     // 등록(create)은 그 순간 도매꾹 상세의 공급사 이름을 넘긴다 — 없으면 초안을 만들 때 남긴 이름(미리보기도 같은 고지를 그린다)
     supplier: override?.supplier ?? draft.evidence?.supplier ?? null,
+    saleComposition: override?.saleComposition,
   };
 
+  const html = buildDetailHtml(input);
   return {
-    html: buildDetailHtml(input),
+    html,
+    htmlDigest: detailHtmlDigest(html),
+    input,
     heroImage,
     detailImages,
     spec,
@@ -171,6 +182,11 @@ export function renderDraft(draft: ProductDraft, override?: DraftOverride | null
     overriddenSpec,
     title,
   };
+}
+
+/** 화면에서 확인한 상세와 최종 전송본이 같은지 비교한다. */
+export function detailHtmlDigest(html: string): string {
+  return createHash("sha256").update(html, "utf8").digest("hex");
 }
 
 /** 등록 시 쓸 검색태그. seo 조각에서만 온다 — 없으면 빈 배열이다. */

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { KeywordReason, KeywordRow } from "../ui/src/lib/api/contract/keywords.ts";
 import { keywordReasonsOrThrow } from "./db.ts";
-import { DEFAULT_CUTOFFS, gradeByPercentile, gradeByReference, gradeKeyword } from "./grade.ts";
+import { gradeForPool, gradeKeyword, type Scored } from "./grade.ts";
 import type { KeywordCandidate } from "./keywordResolve.ts";
 import { gradeSignalsOf, readKeywordSignals, type KeywordSignal } from "./keywordSignals.ts";
 import { judge as legalJudge } from "./legalGate.ts";
@@ -105,6 +105,26 @@ export function readSearchRowContext(db: DatabaseSync, keyword: string): SearchR
 /** 분류 없음 — 제외가 아니다. 채점은 이 키워드를 풀에 넣지 않고 unclassified 로 센다(lib/sourcingRun.ts scoreKeywordSnapshot) */
 export const UNCLASSIFIED_REASON = "분류 대기 — 상품성 분류(비상품·소싱 적합) 전이라 추천 풀에 아직 들어가지 않았습니다";
 
+/** 직접 검색의 표 행과 상세 설명이 같은 입력·같은 성분을 사용한다. */
+export function scoreSearchCandidate(candidate: KeywordCandidate, ctx: SearchRowContext): Scored {
+  const e = candidate.evidence;
+  return gradeKeyword({
+    keyword: candidate.keyword,
+    monthlyQc: e.monthlyQc ?? 0,
+    adDepth: e.adDepth,
+    bid: e.bid3 ?? e.bid1,
+    supplyCount: e.supplyCount,
+    supplyNote: e.supplyNote,
+    monthlyClicks: e.monthlyClicks,
+    newsShare: e.newsShare,
+    adult: e.adult,
+    sourcingFit: true,
+    reviewMedian: e.reviewMedian,
+    marketMedianPrice: e.marketMedianPrice,
+    signals: gradeSignalsOf(ctx.signals),
+  });
+}
+
 /**
  * 검색 결과 → 공용 키워드 표 한 줄(ui/src/lib/api/contract/keywords.ts KeywordRow 그대로 — row_json 이 이것이다).
  *
@@ -156,20 +176,7 @@ export function searchTableRow(candidate: KeywordCandidate, ctx: SearchRowContex
   if (candidate.exclusion?.kind === "legal") return excluded("legal", candidate.exclusion.reason, null);
 
   // 채점(scoreKeywordSnapshot)과 같은 입력 — 12개월 추이 없음, sourcingFit true
-  const graded = gradeKeyword({
-    keyword: candidate.keyword,
-    monthlyQc: e.monthlyQc ?? 0,
-    adDepth: e.adDepth,
-    bid: e.bid3 ?? e.bid1,
-    supplyCount: e.supplyCount,
-    monthlyClicks: e.monthlyClicks,
-    newsShare: e.newsShare,
-    adult: e.adult,
-    sourcingFit: true,
-    reviewMedian: e.reviewMedian,
-    marketMedianPrice: e.marketMedianPrice,
-    signals: gradeSignalsOf(ctx.signals),
-  });
+  const graded = scoreSearchCandidate(candidate, ctx);
   const scored = { score: graded.score, coverage: graded.evidence.coverage };
   if (candidate.exclusion?.kind === "scope") return excluded("scope", candidate.exclusion.reason, scored);
 
@@ -183,7 +190,7 @@ export function searchTableRow(candidate: KeywordCandidate, ctx: SearchRowContex
       sourcingFit: ctx.category?.sourcingFit ?? null,
       productNote: ctx.category?.productNote ?? null,
       seedPath: ctx.seedPath ?? candidate.category?.path ?? null,
-      supplyCount: e.supplyCount,
+      supplyCount: e.supplyObservedCount === 0 ? 0 : e.supplyCount,
       hardGate: graded.blocked,
     },
     legalJudge,
@@ -196,10 +203,7 @@ export function searchTableRow(candidate: KeywordCandidate, ctx: SearchRowContex
 
   const unknown = graded.components.filter((c) => c.value === null).map((c) => c.label);
   const judged = judgeCoverage("screen", scored.coverage, unknown);
-  const grade =
-    ctx.poolScores.length >= 20
-      ? gradeByPercentile(ctx.poolScores, DEFAULT_CUTOFFS)(scored.score)
-      : gradeByReference(scored.score);
+  const grade = gradeForPool(scored.score, ctx.poolScores);
   return { ...base, ...scored, grade, lane: judged.verdict, excludedKind: null, reason: judged.reason };
 }
 

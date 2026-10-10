@@ -4,16 +4,15 @@ import type { Market as DomeMarket, PriceTier as DomePriceTier, SupplyDetail as 
 /**
  * 쿠팡 마진 계산.
  *
- * ⚠️ 흔한 오답: 판매수수료(4~10.9%)만 빼는 것. 실제 부담은 그보다 훨씬 크다.
- *   판매수수료(카테고리별) + 결제수수료 2.9% → 그 합계에 부가세 10%
- *   = 실부담 약 7.6% ~ 15.2% (업계 통설 "13~18%"와 정합)
- * 출처: https://oscsnm.com/coupang-seller-fee-2026/ , https://www.vizensoft.com/about/itinsight/read?no=742
- *
- * ⚠️ 미확인: 카테고리별 **정확한** 요율표. 아래 기본값은 상한(10.9%)이며 보수적으로 잡은 값이다.
- *   Phase 0에서 쿠팡 1차 자료로 확정해야 한다.
+ * 판매수수료 + 수수료 부가세. 결제수수료 2.9%를 별도로 가산하지 않는다.
+ * 2026-10-09 확인: https://cloud.mkt.coupang.com/Fee-Table (결제수수료 이중 부과 없음)
+ * https://marketplace.coupang.com/information-center/almyeon-alsurog-deo-joheun-kupang-susuryo-2
+ * https://marketplace.coupang.com/mba/fulfillment (판매수수료 VAT 별도)
+ * 개별 SKU의 현재 계약 요율은 미확인. 기본값은 공개 범위 상한 10.9%이며,
+ * 계산 결과는 광고/월 이용료/매출 부가세 정산/소득세 전 공헌이익이다.
  */
 
-export const PAYMENT_FEE_RATE = 0.029; // 결제수수료
+export const PAYMENT_FEE_RATE = 0; // 기존 응답 항목 호환. 쿠팡 판매수수료에 추가 결제수수료를 중복 가산하지 않는다.
 export const VAT_RATE = 0.1; // 수수료에 붙는 부가세
 export const DEFAULT_CATEGORY_FEE = 0.109; // 카테고리 요율 상한 (보수적 기본값)
 
@@ -28,7 +27,7 @@ export interface MarginInput {
   costPrice: number;
   /** 배송비 (원) */
   shippingFee: number;
-  /** 배송비 부담주체: 'P'=선불(셀러 부담) / 'C'=착불(구매자 부담) */
+  /** 공급처 결제 방식. 무료배송 판매이므로 P·C 모두 셀러 부담, S만 공급처 무료. */
   shippingBearer: string;
   /** 카테고리 판매수수료율 (0~1). 미지정 시 상한값 */
   categoryFeeRate?: number;
@@ -41,7 +40,7 @@ export interface MarginInput {
 export interface MarginResult {
   sellPrice: number;
   costPrice: number;
-  /** 셀러가 실제로 부담하는 배송비 (착불이면 0) */
+  /** 무료배송 판매에서 셀러가 부담하는 배송비. 공급처 무료(S)만 0. */
   shippingBorne: number;
   saleFee: number;
   paymentFee: number;
@@ -68,7 +67,7 @@ export function calcMargin(input: MarginInput): MarginResult {
     returnRate = 0,
   } = input;
 
-  const shippingBorne = shippingBearer === "P" ? shippingFee : 0;
+  const shippingBorne = shippingBearer === "S" ? 0 : shippingFee;
   const saleFee = Math.round(sellPrice * categoryFeeRate);
   const paymentFee = Math.round(sellPrice * PAYMENT_FEE_RATE);
   const vat = Math.round((saleFee + paymentFee) * VAT_RATE);
@@ -132,10 +131,12 @@ export type PurchaseCost =
 /** 수량 qty 에 걸리는 구간가 — qty 이하 구간 중 가장 큰 수량의 가격. 구간이 없으면 단일가 */
 export function priceAtQty(tiers: readonly DomePriceTier[], single: number, qty: number): number {
   if (!tiers.length) return single;
-  const sorted = [...tiers].sort((a, b) => a.qty - b.qty);
-  let hit = sorted[0];
-  for (const t of sorted) if (t.qty <= qty) hit = t;
-  return hit.price;
+  let hit: DomePriceTier | undefined;
+  for (const t of tiers) {
+    if (Number.isInteger(t.qty) && t.qty > 0 && t.qty <= qty && Number.isFinite(t.price) && t.price > 0 && (!hit || t.qty > hit.qty)) hit = t;
+  }
+  // 계단가의 대표 single 값도 첫 구간에서 왔으므로 미달 수량에 단일가처럼 사용할 수 없다.
+  return hit?.price ?? Number.NaN;
 }
 
 export function purchaseCost(
@@ -152,8 +153,12 @@ export function purchaseCost(
     return { ok: false, market, reason: `원가 미확인 — ${via} 구매 단위가 ${unit}개입니다(개당가×단위 여부 미확인)` };
   }
   const qty = market === "dome" ? Math.max(1, d.domeMoq) : 1;
+  const tiers = market === "dome" ? d.priceDomeTiers : d.priceSupplyTiers;
+  if (tiers.length && !tiers.some((t) => Number.isInteger(t.qty) && t.qty > 0 && t.qty <= qty && Number.isFinite(t.price) && t.price > 0)) {
+    return { ok: false, market, reason: `원가 미확인 — ${via} 주문 ${qty}개에 적용 가능한 가격 구간이 없습니다` };
+  }
   const cost = market === "dome" ? priceAtQty(d.priceDomeTiers, d.priceDome, qty) : priceAtQty(d.priceSupplyTiers, d.priceSupply, qty);
-  if (!(cost > 0)) return { ok: false, market, reason: `원가 미확인 — 도매꾹 상세에 ${via} 공급가가 없습니다` };
+  if (!Number.isFinite(cost) || !(cost > 0)) return { ok: false, market, reason: `원가 미확인 — 도매꾹 상세에 ${via} 공급가가 없습니다` };
   return { ok: true, cost, qty, market, basis: `${via} 상세 공급가 · 최소 주문 ${qty}개 기준 개당 ${cost.toLocaleString("ko-KR")}원` };
 }
 
@@ -175,7 +180,7 @@ export function minMarginPrice(
   minMarginRate: number,
   categoryFeeRate = DEFAULT_CATEGORY_FEE,
 ): number | null {
-  const borne = shippingBearer === "P" ? shippingFee : 0;
+  const borne = shippingBearer === "S" ? 0 : shippingFee;
   let p = minPriceForTargetMargin(cost, borne, minMarginRate, categoryFeeRate);
   if (!Number.isFinite(p)) return null;
   // 반올림 차이는 몇 원이다 — 상한 안에 못 닿으면 산식이 어긋난 것이라 던진다(틀린 문턱을 내지 않는다)
@@ -197,15 +202,15 @@ export const SALE_BASIS_WORD: Readonly<Record<SaleBasisKind, string>> = {
 };
 
 /**
- * 이 가격이 **실제로 팔린 값인가** — 리뷰 수로 가른다.
- *   sold    = 리뷰 1건 이상 → 누군가 그 값에 샀다
- *   listed  = 리뷰 0건 → 올라와 있을 뿐 아무도 안 샀다(그 셀러의 등록가)
+ * 등록 오퍼의 과거 구매 활동 신호. 리뷰만으로 현재 가격의 실제 거래를 입증하지 못한다.
+ *   sold    = 리뷰 1건 이상(기존 저장값 이름 유지). 현재 가격으로 팔렸다는 뜻은 아니다.
+ *   listed  = 리뷰 0건. 미판매 증거가 아니라 리뷰 없는 등록 오퍼다.
  *   unknown = 리뷰 수를 못 받았다(다나와 등 · 옛 행)
  */
 export type PriceEvidence = "sold" | "listed" | "unknown";
 
 export function priceEvidenceOf(reviewCount: number | null): PriceEvidence {
-  return reviewCount == null ? "unknown" : reviewCount > 0 ? "sold" : "listed";
+  return reviewCount == null || !Number.isFinite(reviewCount) || reviewCount < 0 ? "unknown" : reviewCount > 0 ? "sold" : "listed";
 }
 
 export interface SaleSample {
@@ -218,7 +223,7 @@ export function shippedTotalMedian(
   samples: readonly { price: number; shippingFee?: number | null }[],
 ): { n: number; median: number } | null {
   const totals = samples
-    .filter((s) => s.shippingFee != null && s.shippingFee >= 0)
+    .filter((s) => Number.isFinite(s.price) && s.price > 0 && s.shippingFee != null && Number.isFinite(s.shippingFee) && s.shippingFee >= 0)
     .map((s) => s.price + (s.shippingFee ?? 0))
     .sort((a, b) => a - b);
   if (!totals.length) return null;
@@ -238,13 +243,13 @@ export interface SaleInput {
   /**
    * 국내 시장의 **정확히 같은 상품** 가격(확정 짝).
    * reviewCount = 그 시장 상품의 리뷰 수(null = 모름). 🔴 판매 흔적(리뷰 1건 이상)이 있을 때만 판매가 근거가 된다.
-   * shippingFee = 그 시장 상품의 배송비(0 = 무료 · null·생략 = 모름) — 판정 문턱이 아니라 근거 문구의 합계 비교에만 쓴다.
+   * shippingFee = 그 시장 상품의 배송비(0 = 무료 · null·생략 = 모름) — 무료배송 판매가와 고객 부담 합계로 비교한다.
    */
   same: { price: number; label: string; reviewCount: number | null; shippingFee?: number | null } | null;
   /**
    * 같은 종류·용도 상품군(시세 밴드)의 대표값(중앙값)과 표본.
    * soldN = 표본 중 판매 흔적(리뷰 1건 이상)이 있는 수(null = 모름). 판매 흔적 없는 동일상품을 대신하려면 1 이상이어야 한다.
-   * shipped = 배송비를 아는 표본의 합계 중앙값(shippedTotalMedian · null·생략 = 배송비를 아는 표본 없음) — 근거 문구용.
+   * shipped = 배송비를 아는 표본의 합계 중앙값(shippedTotalMedian · null·생략 = 배송비를 아는 표본 없음) — 확인 표본이 절반(최소 3건) 이상일 때 예측 판매가로 사용한다.
    */
   predicted: {
     price: number;
@@ -277,6 +282,8 @@ export interface SaleDecision {
   resaleMinimum: number | null;
   judgement: SaleJudgement;
   reason: string;
+  /** 숫자에 포함되지 않은 비용과 가격 근거의 한계. 결과 설명에 함께 보인다. */
+  assumptions?: string[];
 }
 
 const krw = (n: number) => `${Math.round(n).toLocaleString("ko-KR")}원`;
@@ -291,8 +298,8 @@ const krw = (n: number) => `${Math.round(n).toLocaleString("ko-KR")}원`;
  * 🔴 판매 흔적 규칙의 근거(실측 2026-09-26): 동일상품 근거 초안 196건 중 170건이 리뷰 0 등록가였고 62건은 판매 흔적 표본
  *    중앙값의 1.5배를 넘었다(도매매 24218943: 동일상품 10,200원 리뷰 0 · 판매 흔적 있는 같은 종류 6건 1,580~4,180원).
  *    아무도 안 산 값을 판매가로 쓰면 없는 이익이 만들어진다.
- * 🔴 판정 문턱은 **상품가끼리** 비교한다 — 우리 쿠팡 판매가는 배송비를 따로 받는 값이고(calcMargin 의 sellPrice 도 상품가),
- *    시장 상품가도 상품가다. 배송비를 아는 시장 상품은 합계(가격+배송비)를 근거 문구에만 함께 적는다(소비자 체감가 참고).
+ * 무료배송 판매이므로 확인된 경쟁 오퍼의 상품가+배송비 합계와 비교한다.
+ * 배송비를 모르면 상품가를 보수적인 하한으로 사용하고 가정에 미확인을 표시한다.
  * 🔴 최소마진가로 판매가를 채우지 않는다. 판정과 근거는 따로 보인다 — 비추천이어도 등록은 사람이 할 수 있다
  *    (단 재판매가 미만 판매가는 쿠팡 등록(app/api/products/create)이 거절한다 — 공급사 규정이라 사람이 풀 수 없다).
  */
@@ -348,6 +355,16 @@ export function judgeSale(input: SaleInput): SaleDecision {
     samples: basis === "predicted" ? predicted!.samples.slice(0, 3) : [],
     minMarginRate: input.minMarginRate,
     resaleMinimum,
+    assumptions: [
+      "검색·판매처에 게시된 가격 기준입니다. 리뷰 수는 과거 구매 활동 신호이며 현재 가격의 실제 거래를 증명하지 않습니다.",
+      ...(input.shippingBearer === "C" && input.shippingFee > 0 ? ["무료배송 판매 기준으로 공급처 배송비를 셀러 비용에 포함했습니다. 발주 시 선불 결제를 선택하거나 배송비를 셀러가 별도 정산해야 합니다."] : []),
+      ...(basis === "same" && sameShipKnown == null ? ["비교 판매처 배송비는 미확인입니다. 게시 상품가를 보수적인 비교 하한으로 사용했습니다."] : []),
+      ...(basis === "predicted" ? [predictedTotal != null
+        ? `배송비 확인 표본 ${predicted!.shipped!.n}/${predicted!.sampleN}건의 고객 부담 합계 중앙값입니다.`
+        : "유사상품의 게시 상품가 중앙값입니다. 배송비 확인 표본이 부족해 배송비를 더한 시장가로 확정하지 않았습니다."] : []),
+      `카테고리 계약 요율 미확인: 공개 범위 상한 ${(DEFAULT_CATEGORY_FEE * 100).toFixed(1)}%와 수수료 부가세 ${(VAT_RATE * 100).toFixed(0)}%로 계산합니다. 별도 결제수수료 가산은 없습니다.`,
+      "광고비·반품충당·포장/작업비·월 서비스 이용료 배부·매출 부가세 정산·소득세는 포함하지 않은 공헌이익입니다.",
+    ],
   };
   const cost = input.cost != null && input.cost > 0 ? input.cost : null;
   const floor = cost != null ? minMarginPrice(cost, input.shippingFee, input.shippingBearer, input.minMarginRate) : null;
@@ -387,6 +404,8 @@ export function saleView(d: SaleDecision): {
   minMarginPrice: number | null;
   judgement: SaleJudgement;
   reason: string;
+  calculation: { lines: { label: string; amount: number }[]; effectiveFeeRate: number; margin: number; marginRate: number } | null;
+  assumptions: string[];
 } {
   return {
     basis: d.basis,
@@ -397,6 +416,20 @@ export function saleView(d: SaleDecision): {
     minMarginPrice: d.minMarginPrice,
     judgement: d.judgement,
     reason: d.reason,
+    calculation: d.margin ? {
+      lines: [
+        { label: "무료배송 판매가", amount: d.margin.sellPrice },
+        { label: "상품 매입가", amount: -d.margin.costPrice },
+        { label: "판매자 부담 배송비", amount: -d.margin.shippingBorne },
+        { label: "판매수수료", amount: -d.margin.saleFee },
+        { label: "수수료 부가세", amount: -d.margin.vat },
+        ...(d.margin.returnCost ? [{ label: "반품 비용", amount: -d.margin.returnCost }] : []),
+      ],
+      effectiveFeeRate: d.margin.effectiveFeeRate,
+      margin: d.margin.margin,
+      marginRate: d.margin.marginRate,
+    } : null,
+    assumptions: d.assumptions ?? [],
   };
 }
 

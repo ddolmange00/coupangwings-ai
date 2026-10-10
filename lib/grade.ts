@@ -28,6 +28,9 @@
  *    A 로 올리는 것을 막기 위해 절대 하한 게이트를 병행한다.
  */
 
+import keywordGradePolicy from "../ui/src/lib/api/contract/keywordPolicy.json" with { type: "json" };
+import { DEFAULT_CATEGORY_FEE, PAYMENT_FEE_RATE, VAT_RATE } from "./margin.ts";
+
 export type Grade = "A" | "B" | "C" | "D";
 
 export interface Component {
@@ -92,7 +95,8 @@ export interface GradeCutoffs {
   c: number;
 }
 
-export const DEFAULT_CUTOFFS: GradeCutoffs = { a: 0.1, b: 0.3, c: 0.6 };
+/** Node·Rust가 같은 자료를 읽는다. Rust는 빌드에 포함하므로 운영 중 파일 I/O가 없다. */
+export const DEFAULT_CUTOFFS: GradeCutoffs = keywordGradePolicy.percentileCutoffs;
 
 /**
  * 같은 모집단 안에서의 상대 등급. 모집단이 바뀌어도 각 등급의 **양**이 일정하게 유지된다.
@@ -103,7 +107,7 @@ export function gradeByPercentile(
   cutoffs: GradeCutoffs = DEFAULT_CUTOFFS,
 ): (score: number) => Grade | null {
   const sorted = [...scores].filter((s) => Number.isFinite(s)).sort((a, b) => b - a);
-  if (sorted.length < 20) return () => null;
+  if (sorted.length < keywordGradePolicy.minimumPopulation) return () => null;
   const at = (ratio: number) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * ratio))];
   const [ta, tb, tc] = [at(cutoffs.a), at(cutoffs.b), at(cutoffs.c)];
   return (score) => (score >= ta ? "A" : score >= tb ? "B" : score >= tc ? "C" : "D");
@@ -131,7 +135,7 @@ export function gradeByPercentile(
  *     상위 10% ≥ 82 · 30% ≥ 71 · 60% ≥ 57 · 중앙 61 → a 81→82 · b 66→71 · c 53→57.
  * 모집단이 있으면 언제나 gradeByPercentile 이 우선이다.
  */
-export const REFERENCE_CUTOFFS = { a: 82, b: 71, c: 57 };
+export const REFERENCE_CUTOFFS = keywordGradePolicy.referenceCutoffs;
 
 export function gradeByReference(score: number): Grade {
   return score >= REFERENCE_CUTOFFS.a
@@ -141,6 +145,11 @@ export function gradeByReference(score: number): Grade {
       : score >= REFERENCE_CUTOFFS.c
         ? "C"
         : "D";
+}
+
+/** 추천 표·검색·상세는 같은 추천 풀을 모집단으로 쓴다. */
+export function gradeForPool(score: number, poolScores: number[]): Grade {
+  return gradeByPercentile(poolScores)(score) ?? gradeByReference(score);
 }
 
 /** 등급별 접근 — 등급은 라벨이 아니라 다음 행동을 정한다(analyze §1 분기). */
@@ -319,7 +328,7 @@ export function salesProofScore(reviewMedian: number | null | undefined): number
 /**
  * 가격대 — 시세 중앙값이 **위탁 셀러가 남길 수 있는 자리**에 있는가.
  *
- * 🔴 [가정] 실측 분포가 아니라 사업 판단이다(§3-G): 실효 수수료 15.2% + 배송비 3,000원 안팎이면
+ * 🔴 [가정] 실측 분포가 아니라 사업 판단이다(§3-G): 판매수수료·수수료 부가세 + 배송비 3,000원 안팎이면
  *    3천원 미만은 팔수록 손해고, 1만~6만원이 위탁 소량 판매의 통상 구간이며, 30만원을 넘으면
  *    반품·자본 부담이 마진을 넘는다. 가중치를 낮게(8) 둔 이유가 이것이다 — 성과 표본이 쌓이면 재측정한다.
  */
@@ -368,6 +377,8 @@ export interface KeywordGradeInput {
   productCount?: number | null;
   /** 도매매·도매꾹 매물 수 */
   supplyCount?: number | null;
+  /** 관측일·신선도 판정. 오래된 공급 개수를 제외한 사유도 함께 남긴다. */
+  supplyNote?: string | null;
   /** 광고 클릭 발생 여부(상업성 신호) */
   monthlyClicks?: number | null;
   trendRatio?: number | null;
@@ -384,6 +395,8 @@ export interface KeywordGradeInput {
   reviewMedian?: number | null;
   /** 시세 중앙값(market_price). null = 모름 */
   marketMedianPrice?: number | null;
+  marketPriceNote?: string;
+  marketReviewNote?: string;
   /**
    * 수집 끝에 굳힌 추천 신호(lib/keywordSignals.ts → keyword_signal). 채점(scoreKeywordSnapshot)·검색 행(keywordLookup)이 넘긴다.
    * 🔴 두 가지 "없음"을 가른다(규칙은 여기 한 곳 — gradeKeyword):
@@ -641,10 +654,10 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
         weight: WEIGHTS.competition,
         raw:
           product == null
-            ? "등록 상품수 미확보 — 수집 경로가 전부 막혀 있습니다"
+            ? "등록 상품수 미확인 — 현재 채점 입력에 값이 없습니다"
             : `${product.toLocaleString()}개 ÷ 월 ${input.monthlyQc.toLocaleString()}회 = ${(product / Math.max(1, input.monthlyQc)).toFixed(2)}`,
         source: "네이버 등록 상품수 ÷ 검색광고 월 검색량",
-        formula: "1 − (log₁₀(상품수÷검색량) + 1) ÷ 3",
+        formula: "평균(경쟁강도: 1 − (log₁₀(상품수÷검색량) + 1) ÷ 3, 상품밀도: 1 − (log₁₀(max(100, 상품수)) − 2) ÷ 3), 각 값은 0~1로 제한",
       },
       {
         key: "demand",
@@ -660,7 +673,7 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
         label: "매입 가능성",
         value: supply,
         weight: WEIGHTS.sourceability,
-        raw: input.supplyCount == null ? "도매 조회 안 함" : `도매 매물 ${input.supplyCount.toLocaleString()}건`,
+        raw: input.supplyNote ?? (input.supplyCount == null ? "도매 조회 안 함" : `도매 매물 ${input.supplyCount.toLocaleString()}건`),
         source: "도매꾹 getItemList totalCount",
         formula: "log₁₀(매물수) ÷ log₁₀(50)",
       },
@@ -696,9 +709,9 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
         value: salesProofScore(input.reviewMedian),
         weight: WEIGHTS.salesProof,
         raw:
-          input.reviewMedian == null
+          (input.reviewMedian == null
             ? "상위 상품 리뷰 미수집 — 네이버 공급자 표본이 있어야 잡힙니다"
-            : `상위 상품 리뷰 중앙 ${Math.round(input.reviewMedian).toLocaleString()}건 — 실제로 사 간 사람이 남긴 수`,
+            : `상위 상품 리뷰 중앙 ${Math.round(input.reviewMedian).toLocaleString()}건 — 실제로 사 간 사람이 남긴 수`) + (input.marketReviewNote ? ` · ${input.marketReviewNote}` : ""),
         source: "시장 표본 리뷰 수(market_item.review_count)",
         formula: "실측 분포 백분위 (중앙 1,461건 · p90 6,304건 · 2026-10-01 603개 키워드)",
       },
@@ -708,9 +721,9 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
         value: priceLevelScore(input.marketMedianPrice),
         weight: WEIGHTS.priceLevel,
         raw:
-          input.marketMedianPrice == null
+          (input.marketMedianPrice == null
             ? "시세 미수집"
-            : `시세 중앙 ${Math.round(input.marketMedianPrice).toLocaleString()}원`,
+            : `시세 중앙 ${Math.round(input.marketMedianPrice).toLocaleString()}원`) + (input.marketPriceNote ? ` · ${input.marketPriceNote}` : ""),
         source: "시세 중앙값(market_price)",
         formula: "[가정] 3천원 미만 0 · 1만~6만원 1 · 30만원 초과 0.2 — 수수료·배송비를 먹고 남는 자리",
       },
@@ -929,7 +942,7 @@ export function gradeProduct(input: ProductGradeInput): Scored {
           input.marginRate == null
             ? "마진 계산 불가"
             : `${(input.marginRate * 100).toFixed(1)}%${input.marginAmount != null ? ` · 건당 ${Math.round(input.marginAmount).toLocaleString()}원` : ""}`,
-        source: "판매가 − 매입가 − 배송비 − 수수료(실효 15.2%)",
+        source: `판매가 − 매입가 − 배송비 − 수수료(기본 실효 ${((DEFAULT_CATEGORY_FEE + PAYMENT_FEE_RATE) * (1 + VAT_RATE) * 100).toFixed(2)}%, SKU 요율 우선)`,
         formula: `(마진율 − 최소 ${(input.minMarginRate * 100).toFixed(0)}%) ÷ (${(marginCeil * 100).toFixed(0)}% − ${(input.minMarginRate * 100).toFixed(0)}%)`,
       },
       {

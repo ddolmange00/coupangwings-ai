@@ -29,11 +29,7 @@ export interface SupplyDetail {
   no: string;
   /** 상세의 basis.title — 리스트 검색 없이 제목을 얻는다 */
   title: string;
-  /**
-   * 상세의 deli — 리스트 없이 배송비/부담주체를 얻는다. **늘 deli.supply 칸**의 1건 주문 배송비(사입 조회여도 같다).
-   * 🔴 사입 고객 배송 모델은 아직 정하지 않았다 — 쿠팡 deliveryCharge·원가 장부·judgeSale·등록 마진이 이 값을 쓰므로 예전 칸 그대로 둔다.
-   *    시장별 칸(deli.dome)은 shippingRule 에만 담는다(출고 택배비 설정은 시장 근거 패널의 사입 계산에서만 쓴다).
-   */
+  /** 조회한 시장(deli.supply/deli.dome)의 공급 배송비 원문. 고객 무료배송 원가는 shippingCostForSale로 계산한다. */
   shippingFee: number;
   shippingBearer: string;
   /** **조회한 시장 칸**(위탁 deli.supply · 사입 deli.dome)의 배송비 규칙 원본(수량별 계산용 — lib/supplyCompare.ts shippingForUnits). 칸이 없거나 수량별로 못 셀 때는 rule.unknown 에 사유 */
@@ -66,7 +62,7 @@ export interface SupplyDetail {
   /** 공급사가 이미지 외부 사용을 허용했는지.
    *  공식 getItemView 계약상 false면 다른 마켓·샵에서 사용할 수 없으므로 등록 게이트로 쓴다. */
   imageReusable: boolean;
-  /** ⚠️ 도매꾹 API 에 인증 데이터가 없다 — 항상 false 이므로 **판정에 쓰지 않는다**(실측 2026-08-04) */
+  /** 공급처 인증정보 제공 여부. 공식 상세 API safetyCert 근거이며 유효한 인증임을 뜻하지 않아 승인 판정에 쓰지 않는다. */
   hasSafetyCert: boolean;
   categoryPath: string[];
   /** 원산지 원문(예: '수입산_아시아_중국' · '국산' · '수입산__') */
@@ -133,6 +129,14 @@ function num(v: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+/** 공급가/배송비 금액 칸: 설명·조건·음수를 0원으로 오인하지 않는다. */
+function money(v: unknown): number | null {
+  const raw = String(v ?? "").trim();
+  if (!/^\d[\d,]*\s*원?$/.test(raw)) return null;
+  const n = Number(raw.replace(/[,\s원]/g, ""));
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
 /**
  * 구매 단위(qty.supplyUnit · qty.domeUnit) — 양의 정수(숫자 또는 숫자만 든 문자열)만 받는다.
  * 🔴 없음·0·형식 오류는 null 이다. `num() || 1` 로 메우면 모르는 단위가 "1개"라는 주장이 되어 원가가 확정돼 버린다.
@@ -166,14 +170,15 @@ export interface PriceTier {
 export function parsePrice(v: unknown): { price: number; tiers: PriceTier[] } {
   const raw = String(v ?? "").trim();
   if (!raw) return { price: 0, tiers: [] };
-  if (!raw.includes("+")) return { price: num(raw), tiers: [] };
+  if (!raw.includes("+")) return { price: money(raw) ?? 0, tiers: [] };
 
   const tiers: PriceTier[] = [];
   for (const part of raw.split("|")) {
     const [q, p] = part.split("+");
-    const qty = num(q);
-    const price = num(p);
-    if (price > 0) tiers.push({ qty: qty || 1, price });
+    const qty = parseUnit(q);
+    const price = money(p);
+    if (part.split("+").length !== 2 || qty == null || price == null || price <= 0) return { price: 0, tiers: [] };
+    tiers.push({ qty, price });
   }
   if (tiers.length === 0) return { price: 0, tiers: [] };
 
@@ -370,9 +375,9 @@ export async function supplyDetail(
   ].filter(Boolean);
 
   const certs = detail.safetyCert;
-  const hasCert = Array.isArray(certs)
-    ? certs.some((c) => String((c as Record<string, unknown>).cert) === "Y")
-    : false;
+  const certRows = Array.isArray(certs) ? certs : certs && typeof certs === "object" ? [certs] : [];
+  // 공급자가 인증정보를 제공했다는 사실만 기록. 인증 유효성/상품 일치 확인을 대신하지 않는다.
+  const hasCert = certRows.some((c) => String((c as Record<string, unknown>).cert) === "Y");
 
   const basis = (g.basis ?? {}) as Record<string, unknown>;
   // ⚠️ 상세의 deli 는 리스트와 구조가 다르다.
@@ -390,7 +395,7 @@ export async function supplyDetail(
     return {
       ok: false,
       status: 200,
-      reason: `배송비 형식을 모릅니다 — deli.pay=${JSON.stringify(deli.pay ?? null)} deli.supply=${JSON.stringify(deli.supply ?? null).slice(0, 120)} (lib/domeggook.ts shippingFromDeli 에 형식을 추가하십시오)`,
+      reason: `배송비 형식을 모릅니다 — deli.pay=${JSON.stringify(deli.pay ?? null)} deli.${market}=${JSON.stringify(deli[market] ?? null).slice(0, 120)} (lib/domeggook.ts shippingFromDeli 에 형식을 추가하십시오)`,
     };
   }
   const fee = shipping.fee;
@@ -410,7 +415,7 @@ export async function supplyDetail(
       priceSupply: parsePrice(price.supply).price,
       priceDomeTiers: parsePrice(price.dome).tiers,
       priceSupplyTiers: parsePrice(price.supply).tiers,
-      resaleMinimum: num(resale.minimum),
+      resaleMinimum: money(resale.minimum ?? resale.minumum) ?? 0,
       returnShippingFee: num(ret.deliAmt),
       inventory: num(qty.inventory),
       domeMoq: num(qty.domeMoq) || 1,
@@ -442,28 +447,26 @@ export async function supplyDetail(
  *    `supply` 칸은 **null** 이거나 `{type:"고정배송비"}` 에 fee 가 없다 — 칸만 보면 "형식 모름"으로 떨어져 탈모샴푸 6/6·철제선반 5/6 이
  *    상세 조회 실패로 버려졌다(목록 API 는 같은 상품을 fee 0·who S 로 준다). "무료"가 있으면 셀 모양과 무관하게 0원·S 다.
  *    부담 주체: 판매자(무료배송)→S · 구매자(선불,착불)선택→C · 선결제→P(주문 때 셀러가 낸다) · 그 밖은 P(보수적).
- * 🔴 fee·bearer 는 시장과 무관하게 **늘 deli.supply 칸**이다(예전과 같다). 사입 고객 배송 모델은 아직 정하지 않았다 —
- *    app/api/products/create 가 이 값을 쿠팡 deliveryCharge 로 쓰고 원가 장부·judgeSale·등록 마진도 이 값을 쓴다(tests/domeggook.test.ts 고정).
- *    출고 택배비 설정은 시장 근거 패널의 사입 계산(lib/supplyCompare.ts bundleTable)에서만 쓴다.
- * rule = **조회한 시장 칸**(위탁 deli.supply · 사입 deli.dome)의 수량별 계산용 규칙 원본(lib/supplyCompare.ts ShippingRule · 해석과 가설은 그 주석).
- *    fee(1건 배송비)와 따로 둔다 — 수량별차등처럼 1건 값은 읽지만 수량별 뜻은 모르는 형식이 있다.
- *    그 칸이 비었거나 모르는 형식이면 rule.unknown 에 사유를 싣고 상세 조회 자체는 실패시키지 않는다(1건 배송비는 supply 칸으로 이미 안다).
+ * fee와 rule은 모두 조회한 시장 칸이다. 사입 입고비를 위탁 배송비로 대체하지 않는다.
+ * 고객 출고 배송비·입고비 배부는 lib/supplyCompare.ts shippingCostForSale에서 계산한다.
  */
 export function shippingFromDeli(
   deli: Record<string, unknown>,
   market: Market,
 ): { fee: number | null; bearer: "S" | "P" | "C"; rule: ShippingRule } {
-  const payText = String(deli.pay ?? "");
-  const cellRaw = deli[market];
-  const raw = `pay=${JSON.stringify(deli.pay ?? null)} · deli.${market}=${JSON.stringify(cellRaw ?? null)}`.slice(0, 240);
+  // 공식 getItemView: supply 배송 설정이 없으면 dome 설정, supply.pay가 있으면 공통 pay보다 우선.
+  const slot = market === "supply" && deli.supply == null ? "dome" : market;
+  const cellRaw = deli[slot];
+  const marketCell = (cellRaw && typeof cellRaw === "object" ? cellRaw : {}) as Record<string, unknown>;
+  const payText = String(market === "supply" ? marketCell.pay ?? deli.pay ?? "" : deli.pay ?? "");
+  const raw = `pay=${JSON.stringify(payText)} · deli.${slot}=${JSON.stringify(cellRaw ?? null)}`.slice(0, 240);
   if (/무료/.test(payText)) return { fee: 0, bearer: "S", rule: { type: "무료배송", bearer: "S", fee: 0, perUnits: null, raw, unknown: null } };
   const bearer: "P" | "C" = payText.includes("판매자") ? "P" : payText.includes("구매자") || /^착불$/.test(payText.trim()) ? "C" : "P";
-  const supplyCell = (deli.supply ?? {}) as Record<string, unknown>;
   const rule: ShippingRule =
     cellRaw == null || typeof cellRaw !== "object"
       ? { type: "", bearer, fee: null, perUnits: null, raw, unknown: `도매꾹 상세에 deli.${market} 칸이 없습니다 — 이 시장의 수량별 배송비를 모릅니다` }
       : { ...parseShippingRule(cellRaw as Record<string, unknown>), bearer, raw };
-  return { fee: parseDeliFee(supplyCell), bearer, rule };
+  return { fee: parseDeliFee(marketCell), bearer, rule };
 }
 
 /**
@@ -476,20 +479,22 @@ function parseShippingRule(cell: Record<string, unknown>): Omit<ShippingRule, "b
   if (/무료/.test(type)) return { type, fee: 0, perUnits: null, unknown: null };
   const hasFee = cell.fee != null && String(cell.fee).trim() !== "";
   if (type === "고정배송비") {
-    return hasFee ? { type, fee: num(cell.fee), perUnits: null, unknown: null } : unknown("고정배송비인데 금액(fee)이 없습니다");
+    const fee = hasFee ? money(cell.fee) : null;
+    return fee != null ? { type, fee, perUnits: null, unknown: null } : unknown("고정배송비인데 금액(fee)이 없거나 형식이 올바르지 않습니다");
   }
-  if (type === "수량별비례") {
+  if (type === "수량별비례" || type === "수량별차등") {
     const tbl = String(cell.tbl ?? "").trim();
-    const segs = tbl.split("|").map((s) => /^\s*(\d+)\s*\+\s*([\d,]+)\s*$/.exec(s));
-    if (!tbl || segs.some((m) => m == null)) return unknown(`수량별비례 구간표(tbl) 형식을 모릅니다 — ${JSON.stringify(cell.tbl ?? null)}`);
-    const pairs = segs.map((m) => ({ per: parseInt(m![1], 10), fee: parseInt(m![2].replace(/,/g, ""), 10) }));
-    if (pairs.some((p) => p.per !== pairs[0].per || p.fee !== pairs[0].fee)) {
-      return unknown(`수량별비례 구간이 서로 다릅니다(${tbl}) — "|" 로 나뉜 구간의 뜻을 확인하지 못했습니다`);
+    const segments = tbl.split("|").map((s) => /^\s*(\d+)\s*\+\s*([\d,]+)\s*$/.exec(s));
+    if (!tbl || segments.some((m) => m == null)) return unknown(`${type} 구간표(tbl) 형식을 모릅니다`);
+    const tiers = segments.map((m) => ({ qty: Number(m![1]), fee: Number(m![2].replace(/,/g, "")) }));
+    if (tiers.some((t) => !Number.isSafeInteger(t.qty) || t.qty <= 0 || !Number.isSafeInteger(t.fee) || t.fee < 0)) return unknown(`${type} 구간 수량/금액이 올바르지 않습니다`);
+    if (type === "수량별비례" && tiers.length > 2) return unknown("수량별비례 3구간 이상은 공식 문서 예시에 없어 해석하지 않습니다");
+    if (type === "수량별차등") {
+      tiers.sort((a, b) => a.qty - b.qty);
+      if (new Set(tiers.map((t) => t.qty)).size !== tiers.length) return unknown("수량별차등에 같은 수량의 중복 구간이 있습니다");
     }
-    if (!(pairs[0].per > 0)) return unknown(`수량별비례 개수가 0 입니다(${tbl})`);
-    return { type, fee: pairs[0].fee, perUnits: pairs[0].per, unknown: null };
+    return { type, fee: tiers[0].fee, perUnits: type === "수량별비례" && tiers.every((t) => t.qty === tiers[0].qty && t.fee === tiers[0].fee) ? tiers[0].qty : null, tiers, unknown: null };
   }
-  if (type === "수량별차등") return unknown("수량별차등 — 구간의 뜻(몇 개 이상일 때 주문당 금액인지)을 확인하지 못했습니다. 1개 기준 배송비만 씁니다");
   return unknown(`모르는 배송비 형식 type=${JSON.stringify(cell.type ?? null)}`);
 }
 
@@ -506,7 +511,7 @@ function parseShippingRule(cell: Record<string, unknown>): Omit<ShippingRule, "b
  */
 export function parseDeliFee(cell: Record<string, unknown>): number | null {
   const type = String(cell.type ?? "");
-  if (cell.fee != null && String(cell.fee).trim() !== "") return num(cell.fee);
+  if (cell.fee != null && String(cell.fee).trim() !== "") return money(cell.fee);
   if (/무료/.test(type)) return 0;
   const tbl = String(cell.tbl ?? "").trim();
   if (tbl) {
@@ -530,7 +535,11 @@ export async function detailImages(
   });
   if (!r.ok) return r;
   const desc = (r.data.domeggook?.desc ?? {}) as Record<string, unknown>;
-  return { ok: true, data: imageUrlsFromHtml(String(desc.contents ?? "")) };
+  const contents = desc.contents;
+  const html = typeof contents === "string" ? contents
+    : contents && typeof contents === "object"
+      ? ["item", "deli", "event", "otherItem"].map((key) => String((contents as Record<string, unknown>)[key] ?? "")).join("\n") : "";
+  return { ok: true, data: imageUrlsFromHtml(html) };
 }
 
 /**

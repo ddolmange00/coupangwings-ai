@@ -4,6 +4,9 @@ export const LIVE_MARKET_SOURCES = [
   "danawa_live",
 ] as const;
 
+/** 리뷰 척도·상품 ID(nvMid)를 공유하는 네이버 공급자. 채점과 추천 신호가 같은 모집단을 읽는다. */
+export const NAVER_REVIEW_SOURCES = ["brightdata_naver", "serpapi_naver"] as const;
+
 export type MarketSource = (typeof LIVE_MARKET_SOURCES)[number];
 
 export const MARKET_SOURCE_LABEL: Record<string, string> = {

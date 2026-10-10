@@ -5,7 +5,9 @@ import { classifyShopChannel } from "./priceCompare.ts";
 import { classifyMarket, type MarketRow, type ProductCandidate } from "./productResolve.ts";
 import { judgeSale, purchaseCost, shippedTotalMedian } from "./margin.ts";
 import { marketLink } from "./marketLinks.ts";
+import { regularOfferIssue } from "./marketOffer.ts";
 import { KEYWORD_POLICY, keywordSupplyState, minMarginRateFor } from "./sourcingPolicy.ts";
+import { SIGNAL_WINDOW_DAYS } from "./keywordSignals.ts";
 const SUPPLY_THROTTLE_MS = 400;
 const MARKET_BETWEEN_REQUESTS_MS = 120;
 const MATCH_KEYWORD_LIMIT = 40;
@@ -206,16 +208,31 @@ function unfitGateSql(db: DatabaseSync, keywordExpr: string): string {
     : "";
 }
 
-function supplyTargets(db: DatabaseSync, snapshotDate: string): { keyword: string; base_qc: number }[] {
+/** 기존 600건 안에서 오래된 최신 추천 후보를 먼저 재관측한다. 거절·비활성 게이트는 그대로다. 읽기 전용. */
+export function supplyTargets(db: DatabaseSync, snapshotDate: string): { keyword: string; base_qc: number }[] {
+  const hasScore = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='keyword_score'").get());
+  const columns = hasScore ? new Set((db.prepare("PRAGMA table_info(keyword_score)").all() as { name: string }[]).map((c) => c.name)) : new Set<string>();
+  const recommended = hasScore ? `EXISTS (
+    SELECT 1 FROM keyword_score ks WHERE ks.keyword=w.keyword
+      AND ks.snapshot_date=(SELECT MAX(snapshot_date) FROM keyword_score WHERE snapshot_date<=@date)
+      AND ks.legal_blocked=0${columns.has("scope_blocked") ? " AND ks.scope_blocked=0" : ""}
+  )` : "0";
   return db.prepare(
-    `SELECT keyword,base_qc FROM watchlist w
+    `WITH eligible AS (
+      SELECT w.keyword,w.base_qc,w.status,${recommended} AS recommended,
+        (SELECT MAX(s.snapshot_date) FROM supply_daily s
+          WHERE s.keyword=w.keyword AND s.market='supply' AND s.snapshot_date<=@date) AS supply_as_of
+      FROM watchlist w
      WHERE active=1 AND status IN ('candidate','confirmed','starred')
        ${unfitGateSql(db, "w.keyword")}
        AND NOT EXISTS (
          SELECT 1 FROM supply_daily s
          WHERE s.keyword = w.keyword AND s.snapshot_date = @date
-       )
-     ORDER BY CASE status WHEN 'candidate' THEN 0 ELSE 1 END,base_qc DESC
+        )
+    ) SELECT keyword,base_qc FROM eligible
+      ORDER BY CASE WHEN recommended=1 AND (supply_as_of IS NULL OR supply_as_of<date(@date,'-${SIGNAL_WINDOW_DAYS} days')) THEN 0 ELSE 1 END,
+        CASE WHEN recommended=1 AND (supply_as_of IS NULL OR supply_as_of<date(@date,'-${SIGNAL_WINDOW_DAYS} days')) THEN supply_as_of ELSE NULL END,
+        CASE status WHEN 'candidate' THEN 0 ELSE 1 END,base_qc DESC,keyword
      LIMIT @limit`,
   ).all({ date: snapshotDate, limit: SUPPLY_KEYWORD_LIMIT }) as unknown as {
     keyword: string;
@@ -528,13 +545,15 @@ export async function collectMarketForKeyword(
     recordMarketAttempt(db, failed, deps.now());
     return failed;
   }
-  const items = result.data.items.filter((item) => item.lowestPrice > 0);
-  const prices = items.map((item) => item.lowestPrice).sort((a, b) => a - b);
+  const items = result.data.items.filter((item) => Number.isFinite(item.lowestPrice) && item.lowestPrice > 0);
+  // 원본 상품 표본은 보존하되 렌탈·조건부가·중고 상태는 일반 구매가 분포에 섞지 않는다.
+  const priceItems = items.filter((item) => regularOfferIssue(item.title) === null);
+  const prices = priceItems.map((item) => item.lowestPrice).sort((a, b) => a - b);
   if (prices.length < 3) {
     const thin = {
       ...blank,
       ok: false,
-      reason: `시장가 가격 표본 부족 — ${prices.length}건 (최소 3건 필요)`,
+      reason: `시장가 가격 표본 부족 — ${prices.length}건 (최소 3건 필요)${items.length > priceItems.length ? ` · 판매 조건이 다른 ${items.length - priceItems.length}건 제외` : ""}`,
       terminal: false,
     };
     recordMarketAttempt(db, thin, deps.now());
@@ -600,7 +619,7 @@ export async function collectMarketForKeyword(
   };
   writeQuote(marketSource, prices, platformTotal);
   const smartstorePrices = tagged
-    .filter((item) => item.channel === "smartstore")
+    .filter((item) => item.channel === "smartstore" && regularOfferIssue(item.title) === null)
     .map((item) => item.lowestPrice)
     .sort((a, b) => a - b);
   if (smartstorePrices.length >= 3) writeQuote("smartstore", smartstorePrices);
@@ -617,7 +636,7 @@ export async function collectMarketForKeyword(
     `INSERT INTO market_segment(snapshot_date,keyword,source,seg,label,low,high,median,n)
      VALUES(?,?,?,?,?,?,?,?,?)`,
   );
-  const segments = segmentMarketItems(items);
+  const segments = segmentMarketItems(priceItems);
   segments.forEach((segment, index) => {
     insertSegment.run(
       snapshotDate,
@@ -1047,7 +1066,7 @@ async function runMatchStage(
           predictedN: band ? (band.sampleN ?? band.samples.length) : null,
           predictedSamples: band
             ? JSON.stringify(
-                band.samples.slice(0, 3).map((x) => ({
+                (band.allSamples ?? band.samples).map((x) => ({
                   title: x.title,
                   price: x.price,
                   mall: x.mall ?? null,
@@ -1125,7 +1144,7 @@ function summarizeAutoMatch(
           soldN: band.soldSamples,
           samples: band.samples.slice(0, 3).map((x) => ({ title: x.title, price: x.price })),
           label: `같은 종류 상품 ${band.sampleN ?? band.samples.length}건 중앙값`,
-          shipped: shippedTotalMedian(band.samples),
+          shipped: band.shipped !== undefined ? band.shipped : shippedTotalMedian(band.allSamples ?? band.samples),
         }
       : null,
   });

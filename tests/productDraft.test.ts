@@ -46,7 +46,7 @@ function detail(over: Partial<ProductDetail> = {}): ProductDetail {
     quadrant: "band",
     supply: { no: "1", price: 1_000, moq: 1, shipFee: 0, shipBearer: "C", url: "https://domeggook.com/1" },
     sale: null,
-    band: { samples: [], low: 1_800, median: 2_000, high: 2_200, ratioMedian: 2 },
+    band: { samples: [1800, 1900, 2000, 2100, 2200].map((price, i) => ({ title: "테스트 상품", price, similarity: 0.95, link: `https://smartstore.naver.com/test/products/${i}`, reviewCount: 5 })), sampleN: 5, soldSamples: 5, low: 1_800, median: 2_000, high: 2_200, ratioMedian: 2 },
     competition: null,
     suggested: { price: 2_000, low: 1_900, high: 2_100, floor: 1_400, basis: "x", withinMarket: true, saleBasis: "predicted", margin: 400, marginRate: 0.2 },
     saleDecision: PREDICTED,
@@ -85,6 +85,37 @@ test("동일 상품이 없으면 비슷한 상품군 자리에 ±5% 로 건다",
   assert.deepEqual(d.price, { low: 1_900, mid: 2_000, high: 2_100, floor: 1_400 });
   assert.equal(d.supplyCost, 1_000);
   assert.equal(d.evidence.band?.median, 2_000);
+});
+
+test("SKU에서 초안·검수까지 무료배송 판매가와 공급 C 배송비를 한 번씩 적용한다", () => {
+  const title = "브랜드X 스텐 수저통 물빠짐 홀더";
+  const decision = judgeSale({ cost: 5000, shippingFee: 3000, shippingBearer: "C", minMarginRate: 0.1,
+    same: { price: 10000, shippingFee: 3000, reviewCount: 10, label: title }, predicted: null });
+  const d = draftFrom(detail({ title,
+    supply: { no: "1", price: 5000, moq: 1, shipFee: 3000, shipBearer: "C", url: "https://domeggook.com/1" },
+    sale: { source: "brightdata_naver", title, price: 10000, shippingFee: 3000, reviewCount: 10, rating: null,
+      url: "https://smartstore.naver.com/test/products/1", similarity: 0.95, confidence: "same", basis: "title", via: "live", ratio: 2, imageMatch: null, mall: "판매몰", linkKind: "product", priceEvidence: "sold" },
+    saleDecision: decision, margin: { rate: decision.margin!.marginRate, amount: decision.margin!.margin, breakEven: decision.margin!.breakEvenPrice, effectiveFeeRate: decision.margin!.effectiveFeeRate },
+  }), "수저통", AT)!;
+  assert.equal(d.price.mid, 13000);
+  assert.equal(d.supplyCost, 8000);
+  assert.equal(d.evidence.matched?.price, 10000, "원문 상품가 보존");
+  const review = judgeDraftSale(d, { cost: d.supplyCost, costNote: null, shippingFee: 0, shippingBearer: "S" });
+  assert.equal(review.price, 13000, "경쟁 배송비를 두 번 더해 16000원으로 계산하지 않는다");
+  assert.equal(review.margin?.margin, decision.margin?.margin);
+  const changedTitle = { ...d, title: "사람이 편집한 판매 제목" };
+  assert.equal(judgeDraftSale(changedTitle, { cost: 8000, costNote: null, shippingFee: 0, shippingBearer: "S" }).price, 13000, "매칭은 보존된 공급 원제로 재검사");
+});
+
+test("옛 초안의 다른 모델·잘린 표본은 재검수에서 과대 마진으로 살아나지 않는다", () => {
+  const base = draftFrom(detail(), "계산기", AT)!;
+  const title = "[ABC0339] 공학용계산기 전자계산기 계산기 한국당일발송";
+  const old = { ...base, title, priceBasis: "confirmed" as const, evidence: { ...base.evidence, sourceTitle: title,
+    matched: { title: "카시오 공학용계산기 FX-991CW 전자계산기 본사직영 스토어", price: 39040, url: null, basis: "title" as const, priceEvidence: "sold" as const, reviewCount: 650 } } };
+  const costs = { cost: 5900, costNote: null, shippingFee: 0, shippingBearer: "S" };
+  assert.equal(judgeDraftSale(old, costs).margin, null);
+  const truncated = { ...base, evidence: { ...base.evidence, band: { ...base.evidence.band!, sampleN: 12 } } };
+  assert.equal(judgeDraftSale(truncated, costs).basis, "unknown");
 });
 
 test("시세를 못 봤으면 근거를 floor 로 적는다 — 약한 근거임을 숨기지 않는다", () => {
@@ -132,7 +163,7 @@ test("살 곳이 없거나 원가가 0이면 초안을 만들지 않는다 — �
 
 test("🔴 재검증에 필요한 것을 함께 저장한다 — 초안만 읽고 다듬는 건 검수가 아니라 윤문이다", () => {
   const d = draftFrom(detail({
-    competition: { sellerCount: 8, lowestTotal: 7_920, coupangLowest: 7_920, coupangListings: 1, offers: [], image: null, priceUsed: 7_920, priceSource: "쿠팡 실판매가" },
+    competition: { sellerCount: 8, lowestTotal: 7_920, coupangLowest: 7_920, coupangListings: 1, offers: [], image: null, priceUsed: 7_920, priceSource: "쿠팡 게시가" },
   }), "수저통", AT)!;
   assert.equal(d.evidence.competition?.sellerCount, 8, "그때 경쟁이 몇 곳이었는지");
   assert.equal(d.evidence.collectedAt, AT().toISOString(), "언제 모은 근거인지");
@@ -265,11 +296,13 @@ test("🔴 확인 안 된 해외 후보를 매입처로 확정하지 않는다 �
   assert.deepEqual(d.evidence.alternatives.map((a) => a.source), ["알리바바"]);
 });
 
-test("셀러가 무는 배송비를 원가에 넣는다 — 착불은 우리 돈이 아니다", () => {
+test("무료배송 초안은 공급처 선불·착불 모두 판매자 배송 원가에 넣는다", () => {
   const 선불 = draftFrom(detail({ supply: { no: "1", price: 1_000, moq: 1, shipFee: 3_000, shipBearer: "P", url: "u" } }), "수저통", AT)!;
   assert.equal(선불.supplyCost, 4_000);
   const 착불 = draftFrom(detail({ supply: { no: "1", price: 1_000, moq: 1, shipFee: 3_000, shipBearer: "C", url: "u" } }), "수저통", AT)!;
-  assert.equal(착불.supplyCost, 1_000);
+  assert.equal(착불.supplyCost, 4_000);
+  const 무료 = draftFrom(detail({ supply: { no: "1", price: 1_000, moq: 1, shipFee: 0, shipBearer: "S", url: "u" } }), "수저통", AT)!;
+  assert.equal(무료.supplyCost, 1_000);
 });
 
 test("🔴 키워드 표본에 걸친 값을 'band' 라 부르지 않는다 — 대표님이 거부한 어림짐작이다", () => {
@@ -322,6 +355,7 @@ test("🔴 판매 흔적 없는 동일상품가(리뷰 0 등록가)를 확정가
   assert.ok(decision.basisLabel.includes("판매 흔적 없음(리뷰 0건) — 등록가일 뿐"), decision.basisLabel);
   const d = draftFrom(detail({
     quadrant: "confirmed",
+    title: "같은 물건",
     sale: listed,
     margin: { rate: 0.8, amount: 8_000, breakEven: 1_500, effectiveFeeRate: 0.15 },
     band: { samples, sampleN: 6, low: 1_580, median: 2_250, high: 4_180, ratioMedian: 2.2, soldSamples: 6 },
@@ -348,6 +382,7 @@ test("🔴 판매 흔적 없는 동일상품가(리뷰 0 등록가)를 확정가
   assert.ok(held.reason.startsWith("판매 흔적 없음 — 동일상품가는 등록가일 뿐 — 판단 보류"), held.reason);
   const floorDraft = draftFrom(detail({
     quadrant: "confirmed",
+    title: "같은 물건",
     sale: listed,
     suggested: { price: 1_338, low: 1_338, high: 1_500, floor: 1_338, basis: "판매가 미상 — 동일상품 등록가는 판매 흔적 없음(리뷰 0건)이고 …", withinMarket: false, saleBasis: "unknown", margin: 135, marginRate: 0.1 },
     saleDecision: held,
@@ -367,7 +402,7 @@ test("🔴 옛 confirmed 초안의 리뷰 0 동일상품가는 초안 판정에�
     ...base,
     priceBasis: "confirmed",
     price: { low: 10_200, mid: 10_200, high: 10_200, floor: 1_400 },
-    evidence: { ...base.evidence, matched: { title: "같은 물건", price: 10_200, url: null, basis: "title", priceEvidence: "listed", reviewCount: 0 } },
+    evidence: { ...base.evidence, matched: { title: base.title, price: 10_200, url: null, basis: "title", priceEvidence: "listed", reviewCount: 0 } },
   };
   const again = judgeDraftSale(old, { cost: 1_000, costNote: null, shippingFee: 0, shippingBearer: "C" });
   assert.equal(again.basis, "unknown");

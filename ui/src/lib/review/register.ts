@@ -1,5 +1,7 @@
-import type { RegisterPrepare, SpecKey, SupplyOptionItem } from "../api/contract/drafts";
+import type { RegisterPrepare, RegisterReq, SpecKey, SupplyOptionItem } from "../api/contract/drafts";
 import { CERT_EXEMPT_MIN, bundlePrice, titleProblems } from "../api/contract/listingRules.ts";
+import { certificationProblem, noticeProblems, noticeSuggestion, type NoticeInput } from "../api/contract/productNotices.ts";
+import { MAX_SALE_ITEMS, parseSaleComposition } from "../api/contract/saleComposition.ts";
 
 /**
  * S8 등록 게이트 — 화면에서 먼저 막는 체크(ui/README.md S8 "등록 게이트 체크"). 순수 함수(시험 대상).
@@ -15,6 +17,8 @@ export interface RegisterForm {
   category: string;
   sellPrice: number;
   noticeGroup: string;
+  noticeValues: Record<string, string>;
+  noticeReferences: Record<string, string>;
   certType: string;
   spec: Partial<Record<SpecKey, string>>;
   attrs: Record<string, string>;
@@ -44,7 +48,7 @@ export interface OptionForm {
 }
 
 /** 쿠팡 한 상품의 아이템 상한 */
-export const COUPANG_MAX_ITEMS = 200;
+export const COUPANG_MAX_ITEMS = MAX_SALE_ITEMS;
 
 export interface GateItem {
   id: string;
@@ -159,7 +163,7 @@ export function optionCovered(p: RegisterPrepare, f: RegisterForm): Set<string> 
 export const isBundle = (f: RegisterForm) => f.bundleUnits.some((n) => n !== 1);
 
 /** 셀러 부담 배송비(선불이면 한 건에 한 번) — 묶음 가격 식(listingRules bundlePrice)이 한 번만 넣는다 */
-const borneOf = (p: RegisterPrepare) => (p.source.shippingBearer === "P" ? p.source.shippingFee : 0);
+const borneOf = (p: RegisterPrepare) => (p.source.shippingBearer === "S" ? 0 : p.source.shippingFee);
 
 /**
  * 묶음 판매 아이템 — (고른 옵션 × 고른 개수) · 가격 = bundlePrice(옵션 1개 판매가, 개수, 배송비). 옵션 없는 상품은 key "" 한 줄.
@@ -170,7 +174,48 @@ export function bundleLines(p: RegisterPrepare, f: RegisterForm): { key: string;
   const base = f.options
     ? f.options.picked.map((key) => ({ key, label: p.options?.items.find((it) => it.key === key)?.label ?? key, price: f.options!.prices[key] ?? 0 }))
     : [{ key: "", label: "", price: f.sellPrice }];
-  return base.flatMap((b) => units.map((n) => ({ key: b.key, label: b.label, units: n, sellPrice: bundlePrice(b.price, n, borneOf(p)) })));
+  return base.flatMap((b) => units.map((n) => {
+    const shipping = p.source.shippingByUnits?.find((row) => row.units === n);
+    // 실제 묶음 배송비가 1개 때와 다를 수 있다(사입 입고비 배분·수량별 배송).
+    const price = p.source.shippingByUnits
+      ? shipping?.fee == null ? 0 : n === 1 ? b.price : Math.ceil((b.price * n - borneOf(p) * n + shipping.fee) / 100) * 100
+      : bundlePrice(b.price, n, borneOf(p));
+    return { key: b.key, label: b.label, units: n, sellPrice: price };
+  }));
+}
+
+/** 미리보기와 등록이 같은 선택 키·옵션명·묶음 수량을 사용한다. 가격 계산은 bundleLines 한 곳이다. */
+export function registrationSelection(p: RegisterPrepare, f: RegisterForm): Pick<RegisterReq, "options" | "bundles"> {
+  const o = f.options;
+  if (o && o.picked.length > 0) return {
+    options: {
+      items: isBundle(f)
+        ? bundleLines(p, f)
+        : o.picked.map((key) => ({ key, label: p.options?.items.find((it) => it.key === key)?.label ?? key, sellPrice: o.prices[key] ?? 0 })),
+      setAttributes: o.setAttributes.map((name) => name.trim()),
+    },
+  };
+  return isBundle(f) ? { bundles: bundleLines(p, f).map(({ units, sellPrice }) => ({ units, sellPrice })) } : {};
+}
+
+/** 공급처 전체 옵션 수나 원문 설명을 가져오지 않고 선택한 아이템만 구매자용 안내로 만든다. */
+export function registrationComposition(p: RegisterPrepare, f: RegisterForm): ReturnType<typeof parseSaleComposition> {
+  if (f.options && (!f.options.picked.length || f.options.picked.some((key) => !p.options?.items.some((item) => item.key === key)))) {
+    return { ok: false, reason: "판매할 옵션을 선택하십시오 — 현재 불러온 매입처 옵션에서만 구성 안내를 만들 수 있습니다" };
+  }
+  const selection = registrationSelection(p, f);
+  const perSale = unitsPerSale(p, f);
+  if (selection.options) return parseSaleComposition(selection.options.items.map((item) => ({ label: item.label, units: item.units ?? perSale })));
+  if (selection.bundles) return parseSaleComposition(selection.bundles.map((item) => ({ label: "", units: item.units })));
+  // 단일 상품은 create가 itemName으로 쓰는 검증된 공통 색상과 같은 값이다. 없으면 기본 구성으로 표시한다.
+  const color = p.meta?.mandatoryAttributes.find((a) => a.name === "색상");
+  let label = "";
+  if (color) {
+    const normalized = normalizeAttr(f.attrs[color.name] ?? "", color);
+    if (!normalized.ok) return normalized;
+    label = normalized.value;
+  }
+  return parseSaleComposition([{ label, units: perSale }]);
 }
 
 /** 이 조합을 고를 수 없는 이유(숨김·이 시장 불가·품절). 고를 수 있으면 null */
@@ -193,7 +238,7 @@ const labelList = (labels: readonly string[]) => (labels.length > 5 ? `${labels.
  */
 export function marginLines(p: RegisterPrepare, f: RegisterForm, qty: number | null): { keys: string[]; lines: { unitCost: number; sellPrice: number }[] } | null {
   const cost = p.source.costPrice;
-  if (!(cost > 0) || qty === null) return null;
+  if (!(cost > 0) || qty === null || p.source.shippingError) return null;
   if (!f.options || !p.options) return f.sellPrice > 0 ? { keys: [""], lines: [{ unitCost: cost, sellPrice: f.sellPrice }] } : null;
   const o = f.options;
   let items = p.options.items.filter((it) => optionBlockReason(p, it) === null || o.picked.includes(it.key));
@@ -221,6 +266,8 @@ export function formFromPrepare(p: RegisterPrepare): RegisterForm {
     category: p.categoryCode ?? "",
     sellPrice: p.sellPrice,
     noticeGroup: p.meta?.noticeGroups[0] ?? "",
+    noticeValues: {},
+    noticeReferences: {},
     certType: NOT_REQUIRED,
     spec: { ...p.spec },
     attrs,
@@ -244,6 +291,18 @@ export function formFromPrepare(p: RegisterPrepare): RegisterForm {
 
 /** 사람이 확인해야 등록되는 법무 항목 — create 와 같은 규칙(GATE·CERT·AGE) */
 export const ackableHits = (p: RegisterPrepare) => p.legal.hits.filter((h) => h.level === "GATE" || h.level === "CERT" || h.level === "AGE");
+
+export const selectedNoticeCategory = (p: RegisterPrepare, f: RegisterForm) => p.meta?.noticeCategories?.find((category) => category.name === f.noticeGroup);
+export const noticeImages = (p: RegisterPrepare): string[] => [...new Set([p.hero.url, ...(p.registrationImages ?? [])].filter(Boolean))];
+export function noticeInputs(p: RegisterPrepare, f: RegisterForm): NoticeInput[] {
+  const cert = p.meta?.certifications.find((option) => option.value === f.certType);
+  const certification = f.certType === NOT_REQUIRED ? "인증대상 아님" : (f.spec.kcCert?.trim() || cert?.label || "");
+  return (selectedNoticeCategory(p, f)?.fields ?? []).map((field) => ({
+    name: field.name,
+    content: f.noticeValues[field.name] ?? noticeSuggestion(field.name, { title: f.title.trim(), spec: f.spec, certification }),
+    ...(f.noticeReferences[field.name] ? { referenceImage: f.noticeReferences[field.name] } : {}),
+  }));
+}
 
 /** 상품명·법무·인증 사유·대표이미지·이미지 문구 게이트 — create 라우트가 같은 것을 다시 막는다 */
 function listingGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
@@ -462,10 +521,17 @@ export function registerGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
   const madeIn = f.spec.madeIn?.trim() ?? "";
   const categoryChanged = Boolean(p.categoryCode && f.category.trim() && f.category.trim() !== p.categoryCode);
   const certCount = p.meta?.certifications.length ?? 0;
+  const certProblem = certificationProblem(f.certType, kc, p.meta?.certifications ?? []);
+  const noticeIssues = noticeProblems(selectedNoticeCategory(p, f), noticeInputs(p, f), noticeImages(p));
   // 공급사 최소 재판매가보다 낮으면 create 라우트가 400 으로 거절한다 — 누르기 전에 막는다
   const resale = p.sale.resaleMinimum;
   const underResale = resale !== null && f.sellPrice > 0 && f.sellPrice < resale;
+  const bundleShippingErrors = isBundle(f) && p.source.shippingByUnits ? f.bundleUnits.flatMap((units) => {
+    const row = p.source.shippingByUnits!.find((value) => value.units === units);
+    return row?.fee != null ? [] : [`${units}개: ${row?.reason ?? "배송비 계산 없음"}`];
+  }) : [];
   const items: GateItem[] = [
+    ...(p.source.shippingBasis || p.source.shippingError ? [{ id: "shippingCost", label: "무료배송 원가", ok: !p.source.shippingError && bundleShippingErrors.length === 0, why: p.source.shippingError || bundleShippingErrors.join(" / ") || p.source.shippingNote || "배송비 확인" }] : []),
     {
       id: "modelNo",
       label: "모델명",
@@ -494,7 +560,7 @@ export function registerGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
             ? "카테고리 메타를 받지 못했습니다"
             : `${f.category}${p.predictedCategory?.id === f.category ? ` · ${p.predictedCategory.name}` : ""}`,
     },
-    { id: "notice", label: "상품정보고시", ok: filled(f.noticeGroup), why: filled(f.noticeGroup) ? f.noticeGroup : "고시 그룹을 고르십시오" },
+    { id: "notice", label: "상품정보고시", ok: noticeIssues.length === 0, why: noticeIssues.length ? noticeIssues.join(" / ") : `${f.noticeGroup} · 필수 항목 확인` },
     {
       id: "attributes",
       label: "필수 구매옵션",
@@ -510,13 +576,13 @@ export function registerGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
     {
       id: "cert",
       label: "인증 표기",
-      ok: !PLACEHOLDER.test(kc) && !(kc && f.certType === NOT_REQUIRED) && !(f.certType !== NOT_REQUIRED && !kc),
+      ok: !PLACEHOLDER.test(kc) && certProblem === null,
       why: PLACEHOLDER.test(kc)
         ? "'상세페이지 참조'류는 넣을 수 없습니다 — 실제 인증번호"
-        : kc && f.certType === NOT_REQUIRED
-          ? "인증번호를 넣었으면 인증 유형을 고르십시오(허위 '인증대상 아님' 방지)"
+        : certProblem
+          ? certProblem
           : f.certType !== NOT_REQUIRED && !kc
-            ? "인증 유형을 골랐으면 KC 인증번호를 넣으십시오"
+            ? `${f.certType} · 번호가 없는 인증 유형(NONE)`
             : kc
               ? `${f.certType} · ${kc}`
               : certCount > 0

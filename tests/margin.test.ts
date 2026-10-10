@@ -45,9 +45,10 @@ test("purchaseCost 사입 — 최소 주문 수량(MOQ)에 걸리는 구간가, 
   assert.equal(purchaseCost(detail({ priceDome: 0 }), "dome").ok, false);
 });
 
-test("priceAtQty — 수량 이하 구간 중 가장 큰 구간, 모든 구간이 수량보다 크면 가장 작은 구간가", () => {
+test("priceAtQty — 수량 이하 구간 중 가장 큰 구간, 모든 구간이 수량보다 크면 원가 미확인", () => {
   assert.equal(priceAtQty([], 777, 5), 777);
-  assert.equal(priceAtQty([{ qty: 10, price: 900 }, { qty: 20, price: 800 }], 1_000, 1), 900);
+  assert.ok(Number.isNaN(priceAtQty([{ qty: 10, price: 900 }, { qty: 20, price: 800 }], 1_000, 1)));
+  assert.equal(purchaseCost(detail({ priceSupplyTiers: [{ qty: 10, price: 900 }] }), "supply").ok, false);
   assert.equal(priceAtQty([{ qty: 10, price: 900 }, { qty: 20, price: 800 }], 1_000, 20), 800);
   assert.equal(priceAtQty([{ qty: 10, price: 900 }, { qty: 20, price: 800 }], 1_000, 19), 900);
 });
@@ -78,29 +79,29 @@ test("🔴 purchaseCost — 구매 단위가 1이 아니거나 모르면 원가 
 });
 
 test("minMarginPrice — 원가·셀러 부담 배송비로 최소마진율을 맞추는 1원 단위 문턱, 못 맞추면 null", () => {
-  // ⌈5,000 ÷ (1 − 0.1518 − 0.10)⌉
-  assert.equal(minMarginPrice(5_000, 0, "C", 0.1), 6_683);
-  // 선불 — 역산 ⌈8,000 ÷ 0.7482⌉ = 10,693 이지만 calcMargin(10,693) 마진율 9.997% 라 1원 올린 10,694
-  assert.equal(minMarginPrice(5_000, 3_000, "P", 0.1), 10_694, "선불 배송비는 셀러 부담이라 원가에 더한다");
-  assert.equal(minMarginPrice(5_000, 3_000, "C", 0.1), 6_683, "착불은 구매자 부담");
-  assert.equal(minMarginPrice(5_000, 0, "C", 0.1, 0.05), 6_150, "카테고리 요율을 받으면 그것으로");
+  // ⌈5,000 ÷ (1 − 0.1199 − 0.10)⌉
+  assert.equal(minMarginPrice(5_000, 0, "C", 0.1), 6_410);
+  // 선불 — 역산 ⌈8,000 ÷ 0.7801⌉ = 10,255 이지만 calcMargin(10,255) 마진율 9.997% 라 1원 올린 10,256
+  assert.equal(minMarginPrice(5_000, 3_000, "P", 0.1), 10_256, "선불 배송비는 셀러 부담이라 원가에 더한다");
+  assert.equal(minMarginPrice(5_000, 3_000, "C", 0.1), 10_256, "공급처 착불도 무료배송 판매자 부담");
+  assert.equal(minMarginPrice(5_000, 0, "C", 0.1, 0.05), 5_918, "카테고리 요율을 받으면 그것으로");
   assert.equal(minMarginPrice(5_000, 0, "C", 0.9), null, "수수료 + 최소마진 ≥ 100%");
   // 문턱은 calcMargin 과 같은 결론을 낸다 — 문턱에서 최소마진 이상, 1원 아래에서 미만
-  assert.ok(calcMargin({ sellPrice: 6_683, costPrice: 5_000, shippingFee: 0, shippingBearer: "C" }).marginRate >= 0.1);
-  assert.ok(calcMargin({ sellPrice: 6_682, costPrice: 5_000, shippingFee: 0, shippingBearer: "C" }).marginRate < 0.1);
+  assert.ok(calcMargin({ sellPrice: 6_410, costPrice: 5_000, shippingFee: 0, shippingBearer: "C" }).marginRate >= 0.1);
+  assert.ok(calcMargin({ sellPrice: 6_409, costPrice: 5_000, shippingFee: 0, shippingBearer: "C" }).marginRate < 0.1);
 });
 
 test("🔴 minMarginPrice — 역산식이 calcMargin 반올림 때문에 목표 아래로 떨어지면 1원씩 올려 확정한다(반례: 원가 1,000·착불·10%)", () => {
   const m = (sellPrice: number) => calcMargin({ sellPrice, costPrice: 1_000, shippingFee: 0, shippingBearer: "C" }).marginRate;
-  // ⌈1,000 ÷ 0.7482⌉ = 1,337 인데 calcMargin(1,337) = 133 ÷ 1,337 = 9.948% — 문턱이 1,337 이면 "추천"과 마진율 비교가 갈린다
-  assert.ok(m(1_337) < 0.1, `역산가의 실제 마진율 ${m(1_337)}`);
-  assert.equal(minMarginPrice(1_000, 0, "C", 0.1), 1_338);
-  assert.ok(m(1_338) >= 0.1);
-  // judgeSale 판정도 같은 숫자 — 1,337 비추천 · 1,338 추천이고 추천이면 마진율이 최소마진 이상이다
+  // ⌈1,000 ÷ 0.7801⌉ = 1,282 인데 calcMargin(1,282) = 128 ÷ 1,282 = 9.984% — 문턱이 1,282 이면 "추천"과 마진율 비교가 갈린다
+  assert.ok(m(1_282) < 0.1, `역산가의 실제 마진율 ${m(1_282)}`);
+  assert.equal(minMarginPrice(1_000, 0, "C", 0.1), 1_283);
+  assert.ok(m(1_283) >= 0.1);
+  // judgeSale 판정도 같은 숫자 — 1,282 비추천 · 1,283 추천이고 추천이면 마진율이 최소마진 이상이다
   const base0: SaleInput = { cost: 1_000, shippingFee: 0, shippingBearer: "C", minMarginRate: 0.1, same: null, predicted: null };
   const judge = (price: number) => judgeSale({ ...base0, same: { price, label: "같은 것", reviewCount: 10 } });
-  assert.equal(judge(1_337).judgement, "비추천");
-  assert.equal(judge(1_338).judgement, "추천");
+  assert.equal(judge(1_282).judgement, "비추천");
+  assert.equal(judge(1_283).judgement, "추천");
   // 불변식 — 원가·배송·최소마진을 넓게 훑어도 문턱에서 calcMargin 마진율 ≥ 최소마진, 문턱 1원 아래(역산 이상 구간)에선 추천이 나오지 않는다
   for (const rate of [0.1, 0.15]) {
     for (const [ship, who] of [[0, "C"], [3_000, "P"], [2_500, "C"]] as const) {
@@ -116,30 +117,45 @@ test("🔴 minMarginPrice — 역산식이 calcMargin 반올림 때문에 목표
 
 const base: SaleInput = { cost: 5_000, shippingFee: 0, shippingBearer: "C", minMarginRate: 0.1, same: null, predicted: null };
 
+test("쿠팡 계산 내역은 결제수수료를 중복 가산하지 않고 모든 차감과 가정을 노출한다", () => {
+  const m = calcMargin({ sellPrice: 20_000, costPrice: 7_000, shippingFee: 3_000, shippingBearer: "P" });
+  assert.equal(m.saleFee, 2_180);
+  assert.equal(m.paymentFee, 0);
+  assert.equal(m.vat, 218);
+  assert.equal(m.margin, 7_602); // 20,000 - 7,000 - 3,000 - 2,180 - 218
+  const v = saleView(judgeSale({ ...base, cost: 7_000, shippingFee: 3_000, shippingBearer: "P",
+    same: { price: 20_000, label: "테스트 오퍼", reviewCount: 5, shippingFee: 0 } }));
+  assert.equal(v.calculation?.lines.reduce((sum, x) => sum + x.amount, 0), 7_602);
+  assert.match(v.assumptions.join(" "), /실제 거래를 증명하지/);
+  assert.match(v.assumptions.join(" "), /공헌이익/);
+  assert.equal(priceEvidenceOf(NaN), "unknown");
+  assert.equal(priceEvidenceOf(-1), "unknown");
+});
+
 test("judgeSale — 판매가 = 최소마진가면 추천, 1원 아래면 비추천(동일상품 · 판매가 예측 둘 다)", () => {
   const same = (price: number) => judgeSale({ ...base, same: { price, label: "네이버 같은 수저통", reviewCount: 10 } });
-  const hit = same(6_683);
+  const hit = same(6_410);
   assert.equal(hit.judgement, "추천");
   assert.equal(hit.basis, "same");
-  assert.equal(hit.price, 6_683);
-  assert.equal(hit.minMarginPrice, 6_683);
-  assert.equal(hit.reason, "동일상품가 6,683원 ≥ 최소마진가 6,683원(최소마진 10%)");
+  assert.equal(hit.price, 6_410);
+  assert.equal(hit.minMarginPrice, 6_410);
+  assert.equal(hit.reason, "동일상품가 6,410원 ≥ 최소마진가 6,410원(최소마진 10%)");
   assert.equal(hit.basisLabel, "동일상품 · 네이버 같은 수저통");
   assert.ok(hit.margin && hit.margin.marginRate >= 0.1);
-  const miss = same(6_682);
+  const miss = same(6_409);
   assert.equal(miss.judgement, "비추천");
-  assert.equal(miss.reason, "동일상품가 6,682원 < 최소마진가 6,683원(최소마진 10%)");
+  assert.equal(miss.reason, "동일상품가 6,409원 < 최소마진가 6,410원(최소마진 10%)");
   assert.ok(miss.margin, "비추천이어도 마진은 보인다 — 등록은 사람이 할 수 있다");
 
   const predicted = (price: number) =>
     judgeSale({ ...base, predicted: { price, sampleN: 7, soldN: null, samples: [1, 2, 3, 4].map((i) => ({ title: `비슷한 ${i}`, price })), label: "같은 종류 상품 7건 중앙값" } });
-  const p1 = predicted(6_683);
+  const p1 = predicted(6_410);
   assert.equal(p1.judgement, "추천");
   assert.equal(p1.basis, "predicted");
   assert.equal(p1.sampleN, 7);
   assert.equal(p1.samples.length, 3, "대표 표본은 3건까지");
-  assert.match(p1.reason, /^예측가 6,683원 ≥ 최소마진가/);
-  assert.equal(predicted(6_682).judgement, "비추천");
+  assert.match(p1.reason, /^예측가 6,410원 ≥ 최소마진가/);
+  assert.equal(predicted(6_409).judgement, "비추천");
 });
 
 test("judgeSale — 동일상품이 예측보다 먼저다. 표본 정보는 예측일 때만 싣는다", () => {
@@ -159,9 +175,9 @@ test("🔴 judgeSale — 판매가 미상·원가 미확인은 판단 보류이�
   assert.equal(unknown.judgement, "판단 보류");
   assert.equal(unknown.basis, "unknown");
   assert.equal(unknown.price, null, "최소마진가로 판매가를 채우지 않는다");
-  assert.equal(unknown.minMarginPrice, 6_683, "문턱은 알려 준다");
+  assert.equal(unknown.minMarginPrice, 6_410, "문턱은 알려 준다");
   assert.equal(unknown.margin, null);
-  assert.equal(unknown.reason, "판매가 미상 — 판단 보류(최소마진가 6,683원)");
+  assert.equal(unknown.reason, "판매가 미상 — 판단 보류(최소마진가 6,410원)");
 
   const noCost = judgeSale({ ...base, cost: null, costNote: "원가 미확인 — 위탁(도매매) 구매 단위가 2개입니다", same: { price: 20_000, label: "같은 것", reviewCount: 10 } });
   assert.equal(noCost.judgement, "판단 보류", "동일상품가가 있어도 원가를 모르면 판정하지 않는다");
@@ -202,7 +218,7 @@ test("judgeSale — 수수료와 최소마진을 합쳐 100%를 넘으면 어떤
 
 test("saleView — 화면 계약(SaleJudgementView) 모양만 옮긴다", () => {
   const d = judgeSale({ ...base, same: { price: 7_000, label: "같은 것", reviewCount: 10 } });
-  assert.deepEqual(Object.keys(saleView(d)).sort(), ["basis", "basisLabel", "judgement", "minMarginPrice", "price", "reason", "sampleN", "samples"]);
+  assert.deepEqual(Object.keys(saleView(d)).sort(), ["assumptions", "basis", "basisLabel", "calculation", "judgement", "minMarginPrice", "price", "reason", "sampleN", "samples"]);
 });
 
 test("parseSamples — product_match.predicted_samples 형식이 틀리면 버리지 않고 던진다", () => {
@@ -239,14 +255,14 @@ test("🔴 judgeSale 판매 흔적 규칙 — 동일상품가는 리뷰 1건 이
   assert.equal(held.basis, "unknown");
   assert.equal(held.price, null);
   assert.equal(held.judgement, "판단 보류");
-  assert.equal(held.reason, "판매 흔적 없음 — 동일상품가는 등록가일 뿐 — 판단 보류(최소마진가 1,338원)");
+  assert.equal(held.reason, "판매 흔적 없음 — 동일상품가는 등록가일 뿐 — 판단 보류(최소마진가 1,283원)");
   assert.match(held.basisLabel, /^판매가 미상 — 동일상품 네이버 같은 물건 10,200원은 판매 흔적 없음\(리뷰 0건\) — 등록가일 뿐이라 판매가 근거가 아닙니다 · 같은 종류 상품 6건도 판매 흔적이 없습니다$/);
   // ③ 예측도 없으면 판단 보류
   assert.equal(judgeSale({ ...base, cost: 1_000, same: listedSame }).judgement, "판단 보류");
   // ④ 리뷰 수를 모르면(다나와·옛 행) 판매 흔적 미확인 — 역시 판매가 근거가 아니다
   const unknown = judgeSale({ ...base, same: { price: 20_000, label: "다나와 같은 것", reviewCount: null } });
   assert.equal(unknown.basis, "unknown");
-  assert.equal(unknown.reason, "판매 흔적 미확인 — 동일상품의 리뷰 수를 모름 — 판단 보류(최소마진가 6,683원)");
+  assert.equal(unknown.reason, "판매 흔적 미확인 — 동일상품의 리뷰 수를 모름 — 판단 보류(최소마진가 6,410원)");
   // ⑤ 동일상품이 없으면 예측 규칙은 그대로 — 판매 흔적 수를 모르거나 0이어도 예측가로 판정(2026-09-24 규칙)
   assert.equal(judgeSale({ ...base, predicted: { price: 9_000, sampleN: 5, soldN: 0, samples: [], label: "x" } }).basis, "predicted");
   // ⑥ 판매 흔적 있는 동일상품이면 예측보다 먼저
@@ -254,21 +270,32 @@ test("🔴 judgeSale 판매 흔적 규칙 — 동일상품가는 리뷰 1건 이
 });
 
 test("🔴 judgeSale — 우리는 무료배송(판매가에 배송비 포함)이라 시장 판매가는 '가격 + 배송비' 합계다(대표님 2026-10-01 \"(라)\")", () => {
-  // 고객이 비교하는 값은 합계 — 시장 6,683원 + 배송비 3,000원 = 9,683원이 무료배송인 우리 판매가와 맞서는 값
-  const same = judgeSale({ ...base, same: { price: 6_683, label: "같은 것", reviewCount: 3, shippingFee: 3_000 } });
-  assert.equal(same.price, 9_683);
+  // 고객이 비교하는 값은 합계 — 시장 6,410원 + 배송비 3,000원 = 9,410원이 무료배송인 우리 판매가와 맞서는 값
+  const same = judgeSale({ ...base, same: { price: 6_410, label: "같은 것", reviewCount: 3, shippingFee: 3_000 } });
+  assert.equal(same.price, 9_410);
   assert.equal(same.judgement, "추천");
-  assert.equal(same.reason, "동일상품가 9,683원 ≥ 최소마진가 6,683원(최소마진 10%) · 시장 6,683원 + 배송비 3,000원 = 고객 부담 합계(무료배송인 우리 판매가와 비교)");
+  assert.equal(same.reason, "동일상품가 9,410원 ≥ 최소마진가 6,410원(최소마진 10%) · 시장 6,410원 + 배송비 3,000원 = 고객 부담 합계(무료배송인 우리 판매가와 비교)");
   // 배송비를 모르면 상품가 그대로(배송비 0 으로 본다 — 판매가를 높게 잡지 않는 쪽)
-  assert.equal(judgeSale({ ...base, same: { price: 6_683, label: "같은 것", reviewCount: 3, shippingFee: null } }).price, 6_683);
+  assert.equal(judgeSale({ ...base, same: { price: 6_410, label: "같은 것", reviewCount: 3, shippingFee: null } }).price, 6_410);
   const shipped = shippedTotalMedian([{ price: 1_000, shippingFee: 3_000 }, { price: 2_000, shippingFee: 0 }, { price: 9_000, shippingFee: null }, { price: 3_000 }]);
   assert.deepEqual(shipped, { n: 2, median: 3_000 }, "배송비를 모르는 표본은 합계에서 뺀다");
   assert.equal(shippedTotalMedian([{ price: 1_000, shippingFee: null }]), null);
   // 예측은 배송비를 아는 표본이 절반(최소 3건) 이상일 때만 합계 중앙값 — 2/5건이면 상품가 중앙값 그대로
   const few = judgeSale({ ...base, predicted: { price: 9_000, sampleN: 5, soldN: 5, samples: [], label: "x", shipped } });
   assert.equal(few.price, 9_000);
-  assert.equal(few.reason, "예측가 9,000원 ≥ 최소마진가 6,683원(최소마진 10%)");
+  assert.equal(few.reason, "예측가 9,000원 ≥ 최소마진가 6,410원(최소마진 10%)");
   const enough = judgeSale({ ...base, predicted: { price: 9_000, sampleN: 5, soldN: 5, samples: [], label: "x", shipped: { n: 3, median: 11_500 } } });
   assert.equal(enough.price, 11_500);
   assert.match(enough.reason, /배송비 포함 합계 중앙값\(배송비를 아는 표본 3\/5건/);
+});
+
+
+test("무료배송 판매는 공급처 착불 선택 배송비도 판매자 비용에 포함한다", () => {
+  const common = { sellPrice: 10_000, costPrice: 5_000, shippingFee: 3_000 };
+  assert.equal(calcMargin({ ...common, shippingBearer: "C" }).margin, calcMargin({ ...common, shippingBearer: "P" }).margin);
+  assert.equal(calcMargin({ ...common, shippingBearer: "S" }).shippingBorne, 0);
+  const d = judgeSale({ ...base, shippingFee: 3_000, same: { price: 7_000, shippingFee: 3_000, reviewCount: 8, label: "판매처" } });
+  assert.equal(d.price, 10_000);
+  assert.equal(d.margin?.shippingBorne, 3_000);
+  assert.ok(d.assumptions?.some((x) => x.includes("선불")));
 });

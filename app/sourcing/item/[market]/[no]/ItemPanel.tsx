@@ -378,7 +378,7 @@ export default function ItemPanel({
         {item?.fee ? (
           <p className="mt-2 text-[11px] text-neutral-400">
             쿠팡 카테고리 요율 {item.fee.percent}% [{item.fee.asOf.slice(0, 4)} 공식표 — 정산 실측 전
-            참고] · 마진 판정은 보수적 15.2% 유지
+            참고] · 계약 요율 미확인 시 판매수수료 상한 10.9% + 수수료 VAT 적용
           </p>
         ) : item?.feeReason ? (
           <p className="mt-2 text-[11px] text-neutral-400">{item.feeReason}</p>
@@ -432,8 +432,8 @@ export default function ItemPanel({
               )}
               <Row
                 label="배송비"
-                value={item.shippingBearer === "P" ? `${won(item.shippingFee)}원` : "구매자 부담"}
-                sub={item.shippingBearer === "P" ? "셀러 부담" : undefined}
+                value={item.shippingBearer === "S" ? "공급처 무료" : `${won(item.shippingFee)}원`}
+                sub={item.shippingBearer === "S" ? undefined : "무료배송 판매자 부담"}
               />
               <Row label="재고" value={won(item.inventory)} />
               <Row

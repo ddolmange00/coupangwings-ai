@@ -1,3 +1,5 @@
+import type { SaleComposition } from "../ui/src/lib/api/contract/saleComposition.ts";
+
 /**
  * 쿠팡 상세페이지 HTML 생성기.
  *
@@ -33,6 +35,8 @@ export interface DetailPageInput {
   highlights?: string[];
   /** 공급사 사업자명 — 위탁판매·개인정보 처리 위탁 고지의 수탁자(consignmentNotice). 모르면 "공급사"로만 적는다 */
   supplier?: string | null;
+  /** 실제 판매 아이템에서 구성한 옵션명·수량. 공급처 전체 선택지는 싣지 않는다. */
+  saleComposition?: SaleComposition;
 }
 
 const SPEC_LABELS: [keyof ProductSpec, string][] = [
@@ -89,7 +93,7 @@ export function consignmentNoticeHtml(supplier?: string | null): string {
 }
 
 export function buildDetailHtml(input: DetailPageInput): string {
-  const { title, heroImage, detailImages, spec, summary, highlights, supplier } = input;
+  const { title, heroImage, detailImages, spec, summary, highlights, supplier, saleComposition } = input;
 
   const rows = SPEC_LABELS.filter(([k]) => spec[k])
     .map(
@@ -122,6 +126,17 @@ export function buildDetailHtml(input: DetailPageInput): string {
     )
     .join("\n");
 
+  const compositionBlock = saleComposition?.length
+    ? `<div style="padding:0 20px 32px">
+    <h2 style="margin:0 0 14px;font-size:19px;font-weight:700;padding-bottom:10px;border-bottom:2px solid #111">판매 구성 안내</h2>
+    <p style="margin:0 0 12px;font-size:14px;color:#444">아래 구성 중 주문 화면에서 선택한 구성이 발송됩니다.</p>
+    <table style="width:100%;border-collapse:collapse;font-size:14px">
+      <thead><tr><th style="padding:10px 14px;text-align:left;border:1px solid #e5e5e7;background:#f7f7f8">선택 옵션</th><th style="padding:10px 14px;text-align:left;border:1px solid #e5e5e7;background:#f7f7f8">구성 수량</th></tr></thead>
+      <tbody>${saleComposition.map((item) => `<tr><td style="padding:10px 14px;border:1px solid #e5e5e7">${esc(item.label || "기본 구성")}</td><td style="padding:10px 14px;border:1px solid #e5e5e7">${item.units}개</td></tr>`).join("")}</tbody>
+    </table>
+  </div>`
+    : "";
+
   return `<div style="max-width:860px;margin:0 auto;font-family:-apple-system,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;color:#111;line-height:1.7">
 
   <div style="text-align:center;padding:32px 20px 24px">
@@ -133,6 +148,8 @@ export function buildDetailHtml(input: DetailPageInput): string {
   <img src="${esc(heroImage)}" alt="${esc(title)}" style="display:block;width:100%;max-width:860px;margin:0 auto 32px;border:0">
 
   ${highlightBlock ? `<div style="text-align:center">${highlightBlock}</div>` : ""}
+
+  ${compositionBlock}
 
   ${gallery ? `<div style="margin:0 0 36px">${gallery}</div>` : ""}
 
@@ -205,7 +222,7 @@ function basename(url: string): string {
   try {
     return decodeURIComponent(new URL(url).pathname.split("/").pop() ?? "");
   } catch {
-    return decodeURIComponent(url.split("?")[0].split("/").pop() ?? "");
+    return decodeURIComponent(url.split("?")[0]?.split("/").pop() ?? "");
   }
 }
 

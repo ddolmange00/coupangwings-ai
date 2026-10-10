@@ -7,6 +7,7 @@
 //! 모든 함수는 읽기 전용 연결에서 돈다(쓰기 0, 외부 호출 0).
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params_from_iter};
@@ -735,14 +736,38 @@ pub fn portfolio_verdict(topics: Vec<PortfolioTopic>) -> Portfolio {
 
 pub type Grade = &'static str;
 
-/// lib/grade.ts REFERENCE_CUTOFFS
-pub const REFERENCE_CUTOFFS: (i64, i64, i64) = (81, 66, 53);
-/// lib/grade.ts DEFAULT_CUTOFFS
-pub const DEFAULT_CUTOFFS: (f64, f64, f64) = (0.1, 0.3, 0.6);
+#[derive(Deserialize)]
+struct GradeCutoffs<T> {
+    a: T,
+    b: T,
+    c: T,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GradePolicy {
+    reference_cutoffs: GradeCutoffs<i64>,
+    percentile_cutoffs: GradeCutoffs<f64>,
+    minimum_population: usize,
+}
+
+// TS lib/grade.ts와 같은 파일을 빌드에 포함한다. 복사된 상수가 조용히 뒤처지지 않게 한다.
+static GRADE_POLICY: LazyLock<GradePolicy> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../ui/src/lib/api/contract/keywordPolicy.json"))
+        .expect("keyword grade policy must be valid")
+});
+pub static REFERENCE_CUTOFFS: LazyLock<(i64, i64, i64)> = LazyLock::new(|| {
+    let c = &GRADE_POLICY.reference_cutoffs;
+    (c.a, c.b, c.c)
+});
+pub static DEFAULT_CUTOFFS: LazyLock<(f64, f64, f64)> = LazyLock::new(|| {
+    let c = &GRADE_POLICY.percentile_cutoffs;
+    (c.a, c.b, c.c)
+});
 
 /// gradeByReference
 pub fn grade_by_reference(score: i64) -> Grade {
-    let (a, b, c) = REFERENCE_CUTOFFS;
+    let (a, b, c) = *REFERENCE_CUTOFFS;
     if score >= a {
         "A"
     } else if score >= b {
@@ -763,14 +788,14 @@ pub struct Grader {
 impl Grader {
     pub fn from_scores(mut scores: Vec<i64>) -> Self {
         scores.sort_by(|a, b| b.cmp(a));
-        if scores.len() < 20 {
+        if scores.len() < GRADE_POLICY.minimum_population {
             return Self { cuts: None };
         }
         let at = |ratio: f64| {
             let i = ((scores.len() as f64) * ratio).floor() as usize;
             scores[i.min(scores.len() - 1)]
         };
-        let (a, b, c) = DEFAULT_CUTOFFS;
+        let (a, b, c) = *DEFAULT_CUTOFFS;
         Self {
             cuts: Some((at(a), at(b), at(c))),
         }

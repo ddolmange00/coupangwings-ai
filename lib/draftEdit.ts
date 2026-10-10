@@ -1,5 +1,5 @@
 import type { ProductSpec } from "./detailPage.ts";
-import { SPEC_LABEL, SPEC_MAP, type SpecTextKey } from "./draftRender.ts";
+import { renderDraft, SPEC_LABEL, SPEC_MAP, type SpecTextKey } from "./draftRender.ts";
 import type { DraftSection, ProductDraft } from "./productDraft.ts";
 
 /**
@@ -83,11 +83,12 @@ export function applyDraftEdit(draft: ProductDraft, edit: DraftEdit): EditResult
     if (list.length > HIGHLIGHT_MAX) return { ok: false, reason: `강조 문구는 ${HIGHLIGHT_MAX}줄까지입니다 — 지금 ${list.length}줄` };
     const long = list.find((h) => [...h].length > HIGHLIGHT_LEN);
     if (long) return { ok: false, reason: `강조 문구 한 줄은 ${HIGHLIGHT_LEN}자 이하여야 합니다 — "${long.slice(0, 20)}…"` };
-    const before = sections.find((s) => s.kind === "highlight")?.body ?? "";
+    const before = sections.find((s) => s.kind === "highlight")?.body ?? renderDraft(draft).highlights.join("\n");
     const body = list.join("\n");
     if (body !== before) {
       sections = sections.filter((s) => s.kind !== "highlight");
-      if (body) sections.push({ kind: "highlight", heading: "강조 문구", body, from: "human" });
+      // 빈 조각은 명시적으로 지운 상태다. 조각을 없애면 옵션·주의 문구가 되살아난다.
+      sections.push({ kind: "highlight", heading: "강조 문구", body, from: "human" });
       changed.push("강조 문구");
     }
   }
@@ -125,7 +126,7 @@ export function applyDraftEdit(draft: ProductDraft, edit: DraftEdit): EditResult
     if (outside.length) return { ok: false, reason: `초안에 없는 사진은 넣을 수 없습니다(사용권 미확인) — ${outside.length}장` };
     if (chosen.join("\n") !== pool.detail.join("\n")) {
       if (!imageSection(sections, ALL_IMAGES_HEADING)) {
-        sections.push({ kind: "image", heading: ALL_IMAGES_HEADING, body: pool.detail.join("\n"), from: "supply" });
+        sections.push({ kind: "image", heading: ALL_IMAGES_HEADING, body: pool.all.join("\n"), from: "supply" });
       }
       const at = sections.findIndex((s) => s.kind === "image" && s.heading === "상품 사진");
       if (at >= 0) sections[at] = { ...sections[at]!, body: chosen.join("\n") };
@@ -137,6 +138,10 @@ export function applyDraftEdit(draft: ProductDraft, edit: DraftEdit): EditResult
     const hero = edit.hero.trim();
     if (!pool.all.includes(hero)) return { ok: false, reason: "대표이미지는 초안 사진 안에서만 고릅니다" };
     if (hero !== pool.hero) {
+      // 대표만 바꿔도 원래 대표사진을 보관한다. 상세 사진에 없던 원본도 다시 고를 수 있어야 한다.
+      const kept = imageSection(sections, ALL_IMAGES_HEADING);
+      if (kept) kept.body = [...new Set([...lines(kept.body), ...pool.all])].join("\n");
+      else sections.push({ kind: "image", heading: ALL_IMAGES_HEADING, body: pool.all.join("\n"), from: "supply" });
       const at = sections.findIndex((s) => s.kind === "image" && s.heading === "대표이미지");
       if (at >= 0) sections[at] = { ...sections[at]!, body: hero };
       else sections.push({ kind: "image", heading: "대표이미지", body: hero, from: "supply" });

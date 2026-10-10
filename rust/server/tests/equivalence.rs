@@ -64,9 +64,9 @@ fn policy_constants_match_ts() {
     assert_eq!(p["maxMonthlyQc"], keywords::MAX_MONTHLY_QC);
     assert_eq!(p["maxPerMidCategory"], keywords::MAX_PER_MID_CATEGORY);
     assert_eq!(p["reportScopeLabel"], keywords::report_scope_label());
-    let (a, b, c) = keywords::REFERENCE_CUTOFFS;
+    let (a, b, c) = *keywords::REFERENCE_CUTOFFS;
     assert_eq!(p["referenceCutoffs"], serde_json::json!({ "a": a, "b": b, "c": c }));
-    let (a, b, c) = keywords::DEFAULT_CUTOFFS;
+    let (a, b, c) = *keywords::DEFAULT_CUTOFFS;
     assert_same("defaultCutoffs", &serde_json::json!({ "a": a, "b": b, "c": c }), &p["defaultCutoffs"]);
     assert_eq!(p["summaryNotReady"], api::SUMMARY_NOT_READY);
     assert_eq!(p["workerCookie"], worker::WORKER_COOKIE);

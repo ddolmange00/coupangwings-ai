@@ -18,6 +18,7 @@ import {
   persistProductMatchRow,
   persistSignals,
   refreshWatchlist,
+  supplyTargets,
   runSourcingPipeline,
   todaySnapshotDate,
   type ProductMatchRow,
@@ -310,7 +311,7 @@ test("🔴 배치 대조 — 판매 흔적 없는 동일상품(리뷰 0)은 판�
   assert.equal(row.predicted_n, 6);
   assert.equal(row.predicted_sold_n, 6);
   const samples = JSON.parse(row.predicted_samples) as { url: string; linkKind: string; reviewCount: number; mall: string; shippingFee: number | null }[];
-  assert.equal(samples.length, 3);
+  assert.equal(samples.length, 6, "대표 3건만 저장하면 배송비 통계를 재현할 수 없으므로 전체 6건을 보존한다");
   for (const x of samples) {
     assert.equal(x.linkKind, "product");
     assert.ok(x.url.startsWith("https://smartstore.naver.com/"));
@@ -622,6 +623,36 @@ test("🔴 도매꾹 상세 조회 실패는 실패·오류로 남고, 인증·�
   assert.equal(unauthorized.stage.failed, 1);
 });
 
+test("시장 원본의 판매 조건은 보존하고 일반 가격 통계·리뷰 신호에서 제외한다", async () => {
+  const db = database();
+  try {
+    const base = fakeDeps();
+    const res = await collectMarketForKeyword(db, DATE, "수저통", { ...base, shopItems: async () => ({
+      ok: true, data: { source: "serpapi_naver", total: 6, platformTotal: null, attempts: [],
+        items: ["", "", "", "[렌탈]", "[보증중고]", "[회원전용가]"].map((prefix, i) => ({
+          title: `${prefix} 스텐 수저통 물빠짐 ${String.fromCharCode(65 + i)}`, lowestPrice: i < 3 ? (i + 1) * 10_000 : 1_000,
+          productId: String(i), link: "", image: "", mallName: "몰", reviewCount: i < 3 ? 10 : 1_000_000,
+        })),
+      },
+    }) });
+    assert.ok(res.ok);
+    assert.equal(res.sampleN, 3);
+    assert.equal(res.median, 20_000);
+    assert.equal((db.prepare("SELECT COUNT(*) n FROM market_item").get() as { n: number }).n, 6, "일반가에서 빠져도 원본 표본을 보존한다");
+    const { readMarketStats } = await import("../lib/marketStats.ts");
+    // 옛 집계가 남아 있어도 같은 출처·날짜의 원본으로 재검증한다.
+    db.prepare("UPDATE market_price SET median=1000").run();
+    const stat = readMarketStats(db, ["수저통"], DATE).get("수저통")!;
+    assert.equal(stat.medianPrice, 20_000);
+    assert.equal(stat.reviewMedian, 10);
+    assert.equal(stat.reviewSamples, 3);
+    assert.match(stat.priceNote ?? "", /3건 제외/);
+    assert.match(stat.reviewNote ?? "", /3건 제외/);
+    db.prepare("DELETE FROM market_item WHERE name NOT LIKE '[%'").run();
+    assert.equal(readMarketStats(db, ["수저통"], DATE).get("수저통")!.medianPrice, null, "일반 가격 3개 미만을 옛 통계로 메우지 않는다");
+  } finally { db.close(); }
+});
+
 test("키워드 단건 시장가 수집이 배치와 같은 행을 남긴다", async () => {
   const deps = fakeDeps();
 
@@ -815,6 +846,28 @@ function insertWatch(
      VALUES(?,?,?,?,?,?,?,?)`,
   ).run(keyword, DATE, "", "생활용품", 10_000, 6, active, status);
 }
+
+test("공급 600건 예산에서 오래된 최신 추천 confirmed를 재관측하고 신규 candidate 자리를 유지한다", () => {
+  const db = database();
+  try {
+    db.exec("CREATE TABLE keyword_score(snapshot_date TEXT, keyword TEXT, legal_blocked INTEGER, scope_blocked INTEGER)");
+    for (let i = 0; i < 600; i++) insertWatch(db, `신규${String(i).padStart(3, '0')}`, "candidate");
+    for (const [keyword, status, active] of [["재관측", "confirmed", 1], ["최신확인", "confirmed", 1], ["거절", "rejected", 1], ["비활성", "confirmed", 0]] as const) {
+      insertWatch(db, keyword, status, active);
+      db.prepare("INSERT INTO keyword_score VALUES(?,?,0,0)").run(DATE, keyword);
+      db.prepare("INSERT INTO supply_daily(snapshot_date,keyword,market,supply_count) VALUES(?,?,'supply',20)").run(keyword === "최신확인" ? "2026-08-08" : "2026-07-01", keyword);
+    }
+    const targets = supplyTargets(db, DATE).map((r) => r.keyword);
+    assert.equal(targets.length, 600);
+    assert.equal(targets[0], "재관측", "600개 신규 후보 뒤로 밀린 활성 추천의 오래된 공급부터 확인");
+    assert.equal(targets.filter((k) => k.startsWith("신규")).length, 599);
+    assert.ok(!targets.includes("거절") && !targets.includes("비활성") && !targets.includes("최신확인"));
+    db.prepare("INSERT INTO supply_daily(snapshot_date,keyword,market,supply_count) VALUES(?,'재관측','supply',20)").run(DATE);
+    const resumed = supplyTargets(db, DATE);
+    assert.equal(resumed.length, 600);
+    assert.ok(resumed.every((r) => r.keyword.startsWith("신규")), "오늘 재관측한 후보는 빼고 신규 후보를 이어간다");
+  } finally { db.close(); }
+});
 
 test("starred는 수집·대조 타깃에 포함되고 excluded는 배제된다", async () => {
   const db = database();

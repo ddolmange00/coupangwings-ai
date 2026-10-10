@@ -1,3 +1,4 @@
+import { readSettings } from "./settings.ts";
 import { withCache, TTL } from "./cache.ts";
 import * as dome from "./domeggook.ts";
 import { searchGlobal } from "./exa.ts";
@@ -27,6 +28,7 @@ import type { DailySourcingDeps } from "./dailySourcing.ts";
  */
 export function realProductDeps(): ProductDetailDeps {
   return {
+    outboundShippingFee: readSettings().outboundShippingFee,
     searchSupply: async (keyword, market, size) => {
       const r = await dome.searchSupply(keyword, market, size);
       if (!r.ok) return r;

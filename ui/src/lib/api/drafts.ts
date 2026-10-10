@@ -10,6 +10,7 @@ import type {
   DraftRes,
   DraftsRes,
   DraftStatus,
+  DraftTrashRes,
   ImageScanRes,
   PreviewReq,
   PreviewRes,
@@ -56,6 +57,14 @@ export function scanDraftImages(id: string): Promise<ImageScanRes | CallFail> {
 /** #32 */
 export function saveDraftEdit(id: string, edit: DraftEditReq): Promise<DraftEditRes | CallFail> {
   return sendJson<DraftEditRes>("PATCH", draftPath(id), edit);
+}
+
+export function trashDraft(id: string): Promise<DraftTrashRes | CallFail> {
+  return sendJson<DraftTrashRes>("DELETE", draftPath(id), undefined);
+}
+
+export function restoreDraft(id: string): Promise<DraftTrashRes | CallFail> {
+  return sendJson<DraftTrashRes>("POST", `${draftPath(id)}/restore`, undefined);
 }
 
 /** #34 — 저장 없이 계산만 */

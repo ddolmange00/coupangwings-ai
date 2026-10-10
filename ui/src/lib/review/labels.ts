@@ -15,6 +15,7 @@ export const STATUS_TABS: readonly { id: DraftStatus; label: string; hint: strin
   { id: "draft", label: "검수 전", hint: "만들어졌지만 AI 재검증이 아직 안 됐거나 실패한 것" },
   { id: "dropped", label: "접음", hint: "AI 또는 사람이 접은 것 — 다시 열 수 있습니다" },
   { id: "listed", label: "등록됨", hint: "쿠팡에 올라간 것" },
+  { id: "trashed", label: "휴지통", hint: "삭제한 초안 — 내용과 기록은 보관되며 복원 후 다시 승인합니다" },
 ];
 
 export function statusLabel(s: DraftStatus): string {

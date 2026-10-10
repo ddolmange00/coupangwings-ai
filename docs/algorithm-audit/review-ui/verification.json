@@ -1,0 +1,43 @@
+{
+  "checkedAt": "2026-10-09T09:40:24.266Z",
+  "environment": "Vite mock mode; actual Svelte components and shared HTML renderer; in-memory fixture data",
+  "checks": [
+    "Local mock identity verified before writes",
+    "Editor precedes sourcing evidence",
+    "AI warning is visible outside collapsed details",
+    "Evidence, tags and history start collapsed",
+    "Evidence expands with keyboard",
+    "editor-desktop: 1440px body has no horizontal overflow",
+    "editor-mobile: 390px body has no horizontal overflow",
+    "editor-narrow: 320px body has no horizontal overflow",
+    "Unsaved edit updates preview without changing stored fixture",
+    "Save persists edited summary",
+    "Trash confirmation cancels with Escape and restores focus",
+    "Trashed draft hides editing and approval",
+    "Restore preserves edited content and requires approval again",
+    "Browser approval opens registration stage",
+    "Approved content editor starts collapsed",
+    "Shipping explanation follows free customer shipping",
+    "Empty option selection is blocked",
+    "Only the two selected colors and 1/3-unit bundles appear in sale composition",
+    "registration-desktop: 1440px body has no horizontal overflow",
+    "registration-mobile: 390px body has no horizontal overflow",
+    "registration-narrow: 320px body has no horizontal overflow",
+    "Removing an option updates the rendered preview",
+    "Changing edited content and sale composition changes preview digests"
+  ],
+  "checkCount": 23,
+  "uniquePreviewDigests": 4,
+  "runtimeExceptions": [],
+  "badResponses": [],
+  "externalRequests": [],
+  "finalRegistrationRequests": 0,
+  "captures": [
+    "editor-desktop",
+    "editor-mobile",
+    "editor-narrow",
+    "registration-desktop",
+    "registration-mobile",
+    "registration-narrow"
+  ]
+}

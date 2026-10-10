@@ -1,0 +1,260 @@
+{
+  "checkedAt": "2026-10-09T09:23:28.697Z",
+  "mode": "read-only",
+  "databaseBytes": 1370112000,
+  "counts": {
+    "keyword_daily": 4756958,
+    "market_item": 387436,
+    "market_price": 15197,
+    "product_match": 1498,
+    "product_draft": 528,
+    "keyword_score": 19194,
+    "collect_run": 277,
+    "ops_order_line": 0,
+    "ops_return_line": 0,
+    "ops_revenue_line": 0
+  },
+  "matchDates": [
+    {
+      "first": "2026-08-17",
+      "last": "2026-10-08"
+    }
+  ],
+  "matchIntegrity": [
+    {
+      "n": 1498,
+      "matched": 994,
+      "detailCost": 611,
+      "reviewKnown": 534,
+      "shippingKnown": 534,
+      "predicted": 600,
+      "over50pct": 18,
+      "belowMinus100pct": 68
+    }
+  ],
+  "savedSamples": [
+    {
+      "n": 600,
+      "truncated": 530,
+      "complete": 70
+    }
+  ],
+  "marketCoverage": [
+    {
+      "source": "brightdata_naver",
+      "n": 31808,
+      "first": "2026-09-05",
+      "last": "2026-10-08",
+      "invalidPrice": 0,
+      "shippingKnown": 21280,
+      "reviewKnown": 31808,
+      "productIdKnown": 31808
+    },
+    {
+      "source": "danawa_live",
+      "n": 355628,
+      "first": "2026-08-17",
+      "last": "2026-10-08",
+      "invalidPrice": 0,
+      "shippingKnown": 0,
+      "reviewKnown": 1843,
+      "productIdKnown": 355628
+    }
+  ],
+  "draftStates": [
+    {
+      "status": "ai_reviewed",
+      "n": 504
+    },
+    {
+      "status": "approved",
+      "n": 13
+    },
+    {
+      "status": "draft",
+      "n": 1
+    },
+    {
+      "status": "dropped",
+      "n": 9
+    },
+    {
+      "status": "listed",
+      "n": 1
+    }
+  ],
+  "transitions": {
+    "matched -> same": 939,
+    "matched -> comparable": 47,
+    "matched -> none": 8,
+    "no_match -> none": 243,
+    "ambiguous -> comparable": 36,
+    "ambiguous -> none": 18,
+    "ambiguous -> same": 4
+  },
+  "examples": [
+    {
+      "id": 1407,
+      "matched_date": "2026-10-07",
+      "keyword": "계산기",
+      "dome_no": "13101751",
+      "dome_market": "supply",
+      "dome_name": "[ABC0339] 공학용계산기 전자계산기 계산기 한국당일발송",
+      "dome_price": 2900,
+      "deli_fee": 3000,
+      "deli_who": "P",
+      "market_source": "brightdata_naver",
+      "market_name": "카시오 공학용계산기 FX-991CW 전자계산기 본사직영 스토어",
+      "market_price": 39040,
+      "similarity": 0.75,
+      "verdict": "matched",
+      "verdict_note": "확정 짝(유사도 0.75) — 브랜드·제목이 일치합니다 · 추천 — 동일상품가 42,040원 ≥ 최소마진가 7,887원(최소마진 10%) · 시장 39,040원 + 배송비 3,000원 = 고객 부담 합계(무료배송인 우리 판매가와 비교)",
+      "breakeven": 6956,
+      "margin": 29759,
+      "margin_rate": 0.7078734538534729,
+      "cost_source": "detail",
+      "predicted_price": 31630,
+      "predicted_n": 6,
+      "predicted_samples": "[{\"title\":\"카시오 공학용계산기 FX-570CW (FX-570EX 신모델) 전자계산기 본사직영 스토어\",\"price\":31630,\"mall\":\"카시오계산기 공식스토어\",\"shippingFee\":3000,\"url\":\"https://smartstore.naver.com/main/products/4560065916\",\"linkKind\":\"product\",\"reviewCount\":4032},{\"title\":\"카시오 공학용 전자 계산기 FX-570CW\",\"price\":31630,\"mall\":\"위드피플즈\",\"shippingFee\":3000,\"url\":\"https://smartstore.naver.com/main/products/2526364150\",\"linkKind\":\"product\",\"reviewCount\":3761},{\"title\":\"카시오 FX-570EX 공학용 계산기 1개\",\"price\":32520,\"mall\":null,\"shippingFee\":0,\"url\":\"https://search.shopping.naver.com/search/all?query=%EC%B9%B4%EC%8B%9C%EC%98%A4%20FX-570EX%20%EA%B3%B5%ED%95%99%EC%9A%A9%20%EA%B3%84%EC%82%B0%EA%B8%B0%201%EA%B0%9C\",\"linkKind\":\"search\",\"reviewCount\":2019}]",
+      "market_link": "https://smartstore.naver.com/main/products/7400227283",
+      "market_mall": "카시오계산기 공식스토어",
+      "market_shipping_fee": 3000,
+      "market_review_count": 650,
+      "predicted_sold_n": 6,
+      "currentSignal": {
+        "similarity": 0.75,
+        "brandHit": false,
+        "confidence": "comparable"
+      },
+      "sourceQuantity": {
+        "count": 1,
+        "amount": null
+      },
+      "marketQuantity": {
+        "count": 1,
+        "amount": null
+      },
+      "specificationConflict": "모델/상품코드 abc0339 vs fx991cw",
+      "keywordMarketRows": 10,
+      "recalculatedKeywordBand": null
+    },
+    {
+      "id": 587,
+      "matched_date": "2026-09-11",
+      "keyword": "태극기",
+      "dome_no": "45847918",
+      "dome_market": "supply",
+      "dome_name": "미니사이즈 태극기 행사 학교 경축일",
+      "dome_price": 550,
+      "deli_fee": 3000,
+      "deli_who": "P",
+      "market_source": "brightdata_naver",
+      "market_name": "(20 세트) 미니사이즈 태극기 행사 학교 경축일",
+      "market_price": 24940,
+      "similarity": 0.95,
+      "verdict": "matched",
+      "verdict_note": "확정 짝(유사도 0.95) — 브랜드·제목이 일치합니다",
+      "breakeven": 4186,
+      "margin": 17605,
+      "margin_rate": 0.7058941459502807,
+      "cost_source": null,
+      "predicted_price": null,
+      "predicted_n": null,
+      "predicted_samples": null,
+      "market_link": null,
+      "market_mall": null,
+      "market_shipping_fee": null,
+      "market_review_count": null,
+      "predicted_sold_n": null,
+      "currentSignal": {
+        "similarity": 0.95,
+        "brandHit": true,
+        "confidence": null
+      },
+      "sourceQuantity": {
+        "count": 1,
+        "amount": null
+      },
+      "marketQuantity": {
+        "count": 20,
+        "amount": null
+      },
+      "specificationConflict": null,
+      "keywordMarketRows": 11,
+      "recalculatedKeywordBand": null
+    },
+    {
+      "id": 738,
+      "matched_date": "2026-09-23",
+      "keyword": "태극기",
+      "dome_no": "59971464",
+      "dome_market": "supply",
+      "dome_name": "폴리 응원 행사용 미니 태극기 국기 천수기 14X21cm",
+      "dome_price": 100,
+      "deli_fee": 3000,
+      "deli_who": "P",
+      "market_source": "brightdata_naver",
+      "market_name": "미니 태극기 응원 행사용 폴리 국기 천수기 14X21cm",
+      "market_price": 100,
+      "similarity": 1,
+      "verdict": "matched",
+      "verdict_note": "확정 짝(유사도 1.00) — 브랜드·제목이 일치합니다",
+      "breakeven": 3655,
+      "margin": -3015,
+      "margin_rate": -30.15,
+      "cost_source": null,
+      "predicted_price": null,
+      "predicted_n": null,
+      "predicted_samples": null,
+      "market_link": null,
+      "market_mall": null,
+      "market_shipping_fee": null,
+      "market_review_count": null,
+      "predicted_sold_n": null,
+      "currentSignal": {
+        "similarity": 1,
+        "brandHit": false,
+        "confidence": "same"
+      },
+      "sourceQuantity": {
+        "count": 1,
+        "amount": null
+      },
+      "marketQuantity": {
+        "count": 1,
+        "amount": null
+      },
+      "specificationConflict": null,
+      "keywordMarketRows": 12,
+      "recalculatedKeywordBand": {
+        "n": 4,
+        "median": 2000,
+        "shipped": null,
+        "excluded": {
+          "invalid": 0,
+          "duplicate": 0,
+          "unrelated": 4,
+          "quantity": 0,
+          "specification": 1,
+          "bundle": 1,
+          "terms": 0,
+          "outlier": 2,
+          "noReview": 0
+        }
+      }
+    }
+  ],
+  "offerConditions": {
+    "danawa_live:중고": 120,
+    "danawa_live:리퍼": 44,
+    "danawa_live:렌탈·분할 납부": 50,
+    "brightdata_naver:렌탈·분할 납부": 63,
+    "brightdata_naver:중고": 10
+  },
+  "limits": [
+    "저장된 후보 1건의 현재 규칙 검사이며 당시 전체 검색 응답 재실행이 아니다",
+    "키워드 표본 band는 동일 날짜만 사용했다",
+    "정답 라벨·주문 실적이 없으므로 정확도/수익 개선율을 뜻하지 않는다",
+    "운영 저장행은 변경하지 않았다"
+  ]
+}

@@ -11,15 +11,11 @@ import { supplyPageUrl } from "./sourcingLinks.ts";
 /**
  * 한 시장(deli.dome / deli.supply) 칸의 배송비 규칙 — lib/domeggook.ts shippingFromDeli 가 만든다.
  *
- * 실측 원문(2026-09-26):
- *   24218943 컵홀더  pay "선결제" · dome/supply {type:"수량별비례", tbl:"20+3000|20+3000"}
- *   49959915 클립보드 dome/supply {type:"고정배송비", fee:"3000"}
- * 해석:
- *   · 고정배송비 — 주문 1건에 fee 한 번(수량 무관). 이름 그대로의 해석이다 — 수량을 늘린 실주문으로 확인하지 않았다(가설).
- *   · 수량별비례 "20+3000" — 20개까지 3,000원. 20개를 넘으면 20개마다 3,000원씩 더 붙는다고 본다(가설 — 20개 초과 주문 미실측).
- *     "|" 로 이어진 두 구간이 늘 같은 값이라 뜻(구간 여러 개인지·일반/도서산간인지)을 표본 두 개로 확정하지 못했다(가설).
- *     그래서 모든 구간이 같을 때만 계산하고, 구간이 서로 다르면 unknown 사유로 올린다.
- *   · 수량별차등 "1+3000|100+3000" — 구간 뜻(N개 이상일 때 주문당 금액인지) 미확인 → unknown(1개 기준 배송비는 SupplyDetail.shippingFee 에 따로 있다).
+ * 2026-10-09 공식 getItemView 문서 확인:
+ * https://openapi.domeggook.com/ko/articles/상품상세정보-933abc24
+ * 고정: 주문당 fee. 차등: qty 이상일 때 주문당 fee.
+ * 비례 50+2500|100+2000: 첫 50개까지 2,500원, 이후 100개마다 2,000원 추가.
+ * 3개 이상 비례 구간 등 문서로 해석을 확정하지 못한 형식은 unknown.
  */
 export interface ShippingRule {
   /** 원문 type(고정배송비·수량별비례·수량별차등 …). pay 가 무료면 "무료배송" */
@@ -34,6 +30,8 @@ export interface ShippingRule {
   raw: string;
   /** 수량별 배송비를 계산할 수 없는 사유. null 이면 shippingForUnits 가 값을 낸다 */
   unknown: string | null;
+  /** 공식 tbl 구간. 차등=qty 이상 주문당 fee, 비례=첫 qty까지 fee 이후 두 번째 qty마다 fee 추가. */
+  tiers?: { qty: number; fee: number }[];
 }
 
 /**
@@ -41,10 +39,50 @@ export interface ShippingRule {
  * 🔴 0 으로 메우지 않는다 — 0 은 "무료"라는 주장이다.
  */
 export function shippingForUnits(rule: ShippingRule, units: number): number | null {
+  if (!rule || typeof rule !== "object") return null;
   if (rule.unknown != null || rule.fee == null) return null;
+  if (!Number.isSafeInteger(rule.fee) || rule.fee < 0) return null;
   if (!Number.isInteger(units) || units < 1) return null;
-  if (rule.perUnits != null) return Math.ceil(units / rule.perUnits) * rule.fee;
+  if (rule.tiers != null && (!Array.isArray(rule.tiers) || !rule.tiers.length || rule.tiers.some((t) => !t || !Number.isSafeInteger(t.qty) || t.qty <= 0 || !Number.isSafeInteger(t.fee) || t.fee < 0))) return null;
+  if (rule.tiers?.length) {
+    if (rule.type === "수량별차등") {
+      const hit = rule.tiers.filter((t) => t.qty <= units).sort((a, b) => b.qty - a.qty)[0];
+      return hit?.fee ?? null;
+    }
+    if (rule.type === "수량별비례") {
+      const [first, next] = rule.tiers;
+      if (units <= first.qty) return first.fee;
+      return next ? first.fee + Math.ceil((units - first.qty) / next.qty) * next.fee : null;
+    }
+  }
+  if (rule.perUnits != null) return Number.isSafeInteger(rule.perUnits) && rule.perUnits > 0 ? Math.ceil(units / rule.perUnits) * rule.fee : null;
   return rule.fee;
+}
+
+/** 무료배송 판매 1주문에 귀속되는 배송비. 공급 원문 규칙과 출고 설정을 분리한다. */
+export function shippingCostForSale(
+  d: { shippingFee: number; shippingBearer: string; domeMoq: number; shippingRule?: ShippingRule },
+  market: Market,
+  outboundShippingFee: number,
+  units = 1,
+): { ok: true; fee: number; bearer: "P" | "S"; note: string; inbound: number; outbound: number } | { ok: false; reason: string } {
+  const unknown = (reason: string) => ({ ok: false as const, reason: `배송비 미확인 — ${reason}` });
+  if (!Number.isInteger(units) || units < 1) return unknown("판매 개수는 1 이상 정수여야 합니다");
+  if (market === "supply") {
+    const fee = d.shippingBearer === "S" ? 0 : units === 1 ? d.shippingFee : d.shippingRule ? shippingForUnits(d.shippingRule, units) : null;
+    if (fee == null || !Number.isFinite(fee) || fee < 0) return unknown("위탁 공급처 배송비 규칙을 확인하지 못했습니다");
+    return { ok: true, fee, bearer: fee > 0 ? "P" : "S", inbound: 0, outbound: fee,
+      note: `위탁 ${units}개 주문 공급처 배송비 ${fee.toLocaleString("ko-KR")}원 · 무료배송 판매자 부담${d.shippingBearer === "C" ? "(발주 시 선불 선택/셀러 정산 필요)" : ""}` };
+  }
+  if (!Number.isInteger(outboundShippingFee) || outboundShippingFee < 0) return unknown("고객 출고 택배비 설정이 올바르지 않습니다");
+  if (!Number.isInteger(d.domeMoq) || d.domeMoq < 0) return unknown("사입 최소 주문 수량이 올바르지 않습니다");
+  const buyQty = Math.max(1, d.domeMoq, units);
+  const supplierFee = d.shippingBearer === "S" ? 0 : d.shippingRule ? shippingForUnits(d.shippingRule, buyQty) : null;
+  if (supplierFee == null) return unknown(`사입 ${buyQty}개 입고 규칙 — ${d.shippingRule?.unknown ?? "시장별 배송 규칙 없음"}`);
+  const inbound = Math.round(supplierFee * units / buyQty);
+  const fee = inbound + outboundShippingFee;
+  return { ok: true, fee, bearer: fee > 0 ? "P" : "S", inbound, outbound: outboundShippingFee,
+    note: `사입 ${buyQty}개 입고비 ${supplierFee.toLocaleString("ko-KR")}원 중 ${units}개 몫 ${inbound.toLocaleString("ko-KR")}원 + 고객 출고비 설정 ${outboundShippingFee.toLocaleString("ko-KR")}원` };
 }
 
 /** 비교에 쓰는 상세 칸 — 같은 상품번호를 그 시장(market)으로 조회한 lib/domeggook.ts supplyDetail 결과 */
@@ -143,7 +181,7 @@ const won = (n: number) => `${Math.round(n).toLocaleString("ko-KR")}원`;
 /**
  * 묶음 N개마다 원가·최소마진가.
  *   위탁 = 개당가 × N + 공급사 배송비(shippingForUnits(규칙, N) — 공급사가 고객에게 직접, 한 주문에 한 번)
- *          · 배송비가 구매자 부담(C)·무료(S)면 셀러 원가에 넣지 않는다(lib/margin.ts calcMargin 의 shippingBearer 규칙과 같다)
+ *          · 무료배송 판매이므로 C도 셀러 부담이며, 공급처 무료(S)만 제외한다
  *   사입 = (개당가 × 매입수량 + 입고 배송비) ÷ 매입수량 × N + 출고 택배비(내가 고객에게 한 번)
  *          · 매입수량 = max(최소 주문 수량, N) · 입고 배송비 = shippingForUnits(규칙, 매입수량)
  *          · 입고는 받는 쪽이 나라서 착불(C)이어도 원가에 넣는다 — 무료(S)만 0
@@ -160,12 +198,13 @@ export function bundleTable(input: BundleInput): BundleRow[] {
     if (!Number.isInteger(n) || n < 1) return blank(`묶음 개수 ${n} 은 1 이상 정수가 아닙니다`);
     if (side.unitPrice == null) return blank(side.reason ?? `${side.label} 원가 미확인`);
     const price = priceAtQty(side.tiers, side.unitPrice, buyQty);
+    if (!Number.isFinite(price) || price <= 0) return blank(`${buyQty}개에 적용 가능한 공급가 구간이 없습니다`);
     const goodsCost = price * n;
     const rule = side.shippingRule;
     if (rule == null) return { ...blank(`${side.label} 배송비 규칙을 읽지 못했습니다`), goodsCost };
-    // 공급사 배송비가 원가에 들어가는 경우만 규칙으로 센다 — 위탁은 선결제(P)일 때만(착불 C·무료 S 는 셀러 원가 밖) ·
+    // 공급사 배송비가 원가에 들어가는 경우만 규칙으로 센다 — 위탁도 P·C 모두 셀러 부담(S만 무료) ·
     // 사입 입고는 무료(S)가 아니면 늘. 원가에 안 들어가면 규칙을 몰라도 계산할 수 있다(0).
-    const feeInCost = side.market === "supply" ? rule.bearer === "P" : rule.bearer !== "S";
+    const feeInCost = rule.bearer !== "S";
     const supplierFee = feeInCost ? shippingForUnits(rule, buyQty) : 0;
     if (supplierFee == null) return { ...blank(`${side.label} 배송비 계산 불가 — ${rule.unknown ?? "규칙 미확인"} (${rule.raw})`), goodsCost };
 
@@ -178,7 +217,7 @@ export function bundleTable(input: BundleInput): BundleRow[] {
           ? `개당 ${won(price)} × ${n} + 공급사 배송비 ${won(supplierFee)}(한 주문에 한 번 · 선결제)`
           : rule.bearer === "S"
             ? `개당 ${won(price)} × ${n} · 무료배송`
-            : `개당 ${won(price)} × ${n} · 배송비 구매자 부담(선불·착불 선택) — 원가에 넣지 않음`;
+            : `개당 ${won(price)} × ${n} + 공급사 배송비 ${won(supplierFee)} · 무료배송 판매이므로 셀러가 선불 선택/정산`;
     } else {
       const inbound = (supplierFee * n) / buyQty;
       shipping = Math.round(inbound) + outboundShippingFee;

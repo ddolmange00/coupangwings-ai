@@ -15,11 +15,12 @@ process.env.KAIBRA_CONFIG_DIR = dir;
 
 const { applyDraftEdit, draftImagePool, ALL_IMAGES_HEADING } = await import("../lib/draftEdit.ts");
 const { renderDraft } = await import("../lib/draftRender.ts");
-const { saveDraft, saveSections, recordReview, readDraft } = await import("../lib/productDraft.ts");
+const { saveDraft, saveSections, recordReview, readDraft, listDrafts, changeDraftTrash, beginDraftRegistration, endDraftRegistration } = await import("../lib/productDraft.ts");
 const { ensureSourcingSchema } = await import("../lib/sourcingSchema.ts");
+const { resetDraftApprovalFiles, safeFileName, syncApprovalFolder } = await import("../lib/approvalQueue.ts");
 const { appendAccessLog } = await import("../lib/worker.ts");
 const { DB_PATH } = await import("../lib/db.ts");
-const { buildDraftList, buildDraftDetail, reviewLines, withEdit, previewOf, parseEdit, draftIdFromPath } = await import("../app/api/v2/_lib/drafts.ts");
+const { buildDraftList, buildDraftDetail, reviewLines, withEdit, previewOf, parseEdit, parseRegistrationPreview, draftIdFromPath } = await import("../app/api/v2/_lib/drafts.ts");
 type ProductDraft = import("../lib/productDraft.ts").ProductDraft;
 type DraftSection = import("../lib/productDraft.ts").DraftSection;
 
@@ -29,6 +30,7 @@ const SECTIONS: DraftSection[] = [
   { kind: "hero", heading: "스텐 수저통 3구", body: "물빠짐 스텐 수저통입니다.", from: "generated" },
   { kind: "spec", heading: "상품 정보", from: "supply", body: "원산지 · 중국\n모델 · K-3", data: { 원산지: "중국", 모델: "K-3" } },
   { kind: "option", heading: "선택 옵션", body: "5가지 옵션 중에서 고르실 수 있습니다.", from: "supply" },
+  { kind: "caution", heading: "주의", body: "화기 가까이 두지 마십시오", from: "supply" },
   { kind: "image", heading: "대표이미지", body: "https://x.com/main.jpg", from: "supply" },
   { kind: "image", heading: "상품 사진", body: "https://x.com/a.jpg\nhttps://x.com/b.jpg\nhttps://x.com/c.jpg", from: "supply" },
 ];
@@ -102,6 +104,143 @@ test("길이 한도는 사유로 거절한다", () => {
   assert.match((applyDraftEdit(d, { highlights: Array(9).fill("a") }) as { reason: string }).reason, /8줄/);
 });
 
+test("강조 문구 전체 삭제는 자동 주의 문구를 되살리지 않는다", () => {
+  const d = draft("supply:1@clear");
+  for (const initial of [d, { ...d, sections: [...SECTIONS, { kind: "highlight", heading: "강조 문구", body: "사람 문구", from: "human" } as DraftSection] }]) {
+    const edit = applyDraftEdit(initial, { highlights: [] });
+    assert.ok(edit.ok);
+    if (!edit.ok) continue;
+    assert.deepEqual(renderDraft({ ...initial, sections: edit.sections }).highlights, []);
+    assert.ok(!renderDraft({ ...initial, sections: edit.sections }).html.includes("5가지 옵션"));
+    assert.ok(!renderDraft({ ...initial, sections: edit.sections }).html.includes("화기 가까이"));
+  }
+});
+
+test("대표사진만 바꾼 후 원래 대표사진을 다시 선택할 수 있다", () => {
+  const d = draft("supply:1@hero");
+  const edit = applyDraftEdit(d, { hero: "https://x.com/a.jpg" });
+  assert.ok(edit.ok);
+  if (!edit.ok) return;
+  const next = { ...d, sections: edit.sections };
+  assert.ok(draftImagePool(next).all.includes("https://x.com/main.jpg"));
+  assert.ok(applyDraftEdit(next, { hero: "https://x.com/main.jpg" }).ok);
+});
+
+test("등록 미리보기는 create와 같은 title·spec·supplier·사진 override와 지문을 쓴다", () => {
+  const d = draft("supply:1@preview");
+  const parsed = parseRegistrationPreview({ title: "새 상품명", spec: { modelNo: "K-NEW", madeIn: "" }, supplier: "확인된 공급사", images: ["https://x.com/a.jpg"], saleComposition: [{ label: "블랙", units: 3 }] });
+  assert.ok(parsed.ok);
+  if (!parsed.ok) return;
+  const preview = previewOf(d, parsed.override);
+  const sent = renderDraft(d, parsed.override);
+  assert.equal(preview.html, sent.html);
+  assert.equal(preview.htmlDigest, sent.htmlDigest);
+  assert.match(preview.html, /새 상품명/);
+  assert.match(preview.html, /K-NEW/);
+  assert.equal(preview.spec.madeIn, "중국", "등록의 빈 override는 저장 초안 값을 지우지 않는다");
+  assert.notEqual(preview.htmlDigest, previewOf(d).htmlDigest, "최종 입력 변경은 지문을 바꾼다");
+});
+
+test("공급 5옵션 중 2선택 × 1·3개 구성: 미리보기와 서버 검증 아이템의 HTML·지문 일치", async () => {
+  const { buildOptionItems } = await import("../lib/coupangAttributes.ts");
+  const { buildDetailHtml } = await import("../lib/detailPage.ts");
+  const { detailHtmlDigest } = await import("../lib/draftRender.ts");
+  const { parseSaleComposition } = await import("../ui/src/lib/api/contract/saleComposition.ts");
+  const labels = ["블랙", "화이트", "그린", "레드", "핑크"];
+  const options = { sets: [{ name: "색상", values: labels }], items: labels.map((label, i) => ({ key: String(i), label, values: [label], addPrice: 0, stock: 20, sellable: true, hidden: false })) };
+  const picks = options.items.slice(0, 2).flatMap((item) => [1, 3].map((units) => ({ key: item.key, label: item.label, units, sellPrice: 10_000 * units })));
+  const built = buildOptionItems({ options, optionsError: null, picks, setAttributes: ["색상"],
+    metaByName: new Map([["색상", { attributeTypeName: "색상" }], ["수량", { attributeTypeName: "수량", dataType: "NUMBER", basicUnit: "개", usableUnits: ["개"] }]]),
+    perSale: 1, resaleMinimum: null, baseCost: 5000,
+  });
+  assert.ok(built.ok, built.ok ? "" : built.reason);
+  if (!built.ok) return;
+  const d = draft("supply:1@composed");
+  const saleComposition = picks.map(({ label, units }) => ({ label, units }));
+  const raw = { title: d.title, spec: { modelNo: "K-3" }, supplier: "확인된 공급사", saleComposition };
+  const previewInput = parseRegistrationPreview(raw);
+  assert.ok(previewInput.ok);
+  if (!previewInput.ok) return;
+  const preview = previewOf(d, previewInput.override);
+  const finalComposition = parseSaleComposition(built.items);
+  assert.ok(finalComposition.ok);
+  if (!finalComposition.ok) return;
+  // create와 동일하게 초안 병합 입력을 보존하고 검증된 OptionItemPlan으로만 최종 구성 안내를 만든다.
+  const prepared = renderDraft(d, { title: raw.title, spec: raw.spec, supplier: raw.supplier });
+  const html = buildDetailHtml({ ...prepared.input, saleComposition: finalComposition.value });
+  assert.equal(preview.html, html);
+  assert.equal(preview.htmlDigest, detailHtmlDigest(html));
+  assert.deepEqual(finalComposition.value, [{ label: "블랙", units: 1 }, { label: "블랙", units: 3 }, { label: "화이트", units: 1 }, { label: "화이트", units: 3 }]);
+  assert.match(html, /판매 구성 안내/);
+  assert.doesNotMatch(html, /그린|레드|핑크|5가지 옵션/);
+  const deselected = renderDraft(d, { ...previewInput.override, saleComposition: saleComposition.slice(0, 2) });
+  const changedUnits = renderDraft(d, { ...previewInput.override, saleComposition: [{ label: "블랙", units: 2 }, ...saleComposition.slice(1)] });
+  assert.notEqual(deselected.htmlDigest, preview.htmlDigest, "옵션 해제는 이전 미리보기 지문을 무효화한다");
+  assert.notEqual(changedUnits.htmlDigest, preview.htmlDigest, "수량 변경도 최종 HTML에 반영된다");
+});
+
+test("구성 미리보기는 빈 선택·잘못된 수량·중복을 거절하고 옵션명 HTML을 이스케이프한다", () => {
+  for (const saleComposition of [undefined, [], [{ label: "블랙", units: 0 }], [{ label: "블랙", units: 1 }, { label: "블랙", units: 1 }]]) {
+    assert.equal(parseRegistrationPreview({ title: "상품", spec: {}, saleComposition }).ok, false);
+  }
+  const parsed = parseRegistrationPreview({ title: "상품", spec: {}, saleComposition: [{ label: '<img src=x onerror="bad()">', units: 1 }] });
+  assert.ok(parsed.ok);
+  if (!parsed.ok) return;
+  const html = previewOf(draft("supply:1@escaped"), parsed.override).html;
+  assert.match(html, /&lt;img src=x onerror=&quot;bad\(\)&quot;&gt;/);
+  assert.doesNotMatch(html, /<img src=x/);
+});
+
+test("휴지통은 초안·근거를 보존하며 복원 후 재승인 — 등록 이력·진행 중 등록 보호", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    ensureSourcingSchema(db);
+    const d = draft("supply:1@trash");
+    saveDraft(db, d);
+    recordReview(db, d.id, "approved", "사람 승인");
+    assert.equal(beginDraftRegistration(d.id), true);
+    assert.equal(changeDraftTrash(db, d.id, false, "시험").ok, false);
+    endDraftRegistration(d.id);
+    assert.deepEqual(changeDraftTrash(db, d.id, false, "시험"), { ok: true, status: "trashed" });
+    assert.deepEqual(readDraft(db, d.id)?.sections, d.sections);
+    assert.deepEqual(readDraft(db, d.id)?.evidence, d.evidence);
+    assert.equal(listDrafts(db).length, 0);
+    assert.equal(buildDraftList(db, "trashed", null).rows.length, 1);
+    assert.equal(saveDraft(db, d).saved, false, "자동 수집으로 되살리지 않는다");
+    assert.throws(() => recordReview(db, d.id, "approved", "다른 경로 승인"), /휴지통/);
+    assert.deepEqual(changeDraftTrash(db, d.id, true, "시험"), { ok: true, status: "ai_reviewed" });
+    recordReview(db, d.id, "listed", "쿠팡 등록 이력");
+    assert.equal(changeDraftTrash(db, d.id, false, "시험").ok, false);
+    assert.equal(readDraft(db, d.id)?.status, "listed");
+    const fresh = draft("supply:2@trash");
+    saveDraft(db, fresh);
+    changeDraftTrash(db, fresh.id, false, null);
+    assert.deepEqual(changeDraftTrash(db, fresh.id, true, null), { ok: true, status: "draft" });
+  } finally { endDraftRegistration("supply:1@trash"); db.close(); }
+});
+
+test("휴지통 복원은 예전 승인 파일을 대기로 바꿔 폴더 동기화의 자동 재승인을 막는다", () => {
+  const db = new DatabaseSync(":memory:");
+  const folder = path.join(dir, "trash-approval");
+  const day = path.join(folder, "2026-10-09");
+  fs.mkdirSync(day, { recursive: true });
+  try {
+    ensureSourcingSchema(db);
+    const d = draft("supply:1@folder-trash");
+    saveDraft(db, d);
+    recordReview(db, d.id, "approved", "사람 승인");
+    const files = [path.join(folder, `${safeFileName(d.id)}.md`), path.join(day, `${safeFileName(d.id)}.md`), path.join(day, "renamed-draft.md")];
+    for (const file of files) fs.writeFileSync(file, `승인: 승인함\n초안ID: ${d.id}\n보존할 내용`, "utf-8");
+    changeDraftTrash(db, d.id, false, "시험");
+    assert.deepEqual(syncApprovalFolder(db, folder).approved, []);
+    resetDraftApprovalFiles(d.id, folder);
+    changeDraftTrash(db, d.id, true, "시험");
+    assert.deepEqual(syncApprovalFolder(db, folder).approved, []);
+    assert.equal(readDraft(db, d.id)?.status, "ai_reviewed");
+    for (const file of files) assert.equal(fs.readFileSync(file, "utf-8"), `승인: 대기\n초안ID: ${d.id}\n보존할 내용`);
+  } finally { db.close(); }
+});
+
 test("AI 재검증 줄은 이모지 대신 상태어", () => {
   const lines = reviewLines("🔴 [가격] 매입가가 올랐습니다\n⚠️ [사진] 배너 섞임\n· 참고\n→ 판매가 제안 1~2\n? 확인 못 함 — 시세\n✅ 화면 승인 (x)\n그냥 줄");
   assert.deepEqual(lines.map((l) => l.level), ["block", "warn", "note", "price", "unknown", "decision", "text"]);
@@ -163,12 +302,28 @@ test("#28·#29·#34 — 읽기 전용 핸들로 목록·상세·앞뒤·미리�
 
 test("🔴 검수 화면 근거 문구 — 초안 가격이 임시값(floor)·옛 표본가(pool)일 때만 그 문구, 옛 confirmed 초안의 리뷰 0 등록가는 judgeSale 사유 그대로", async () => {
   const { draftSaleOf } = await import("../app/api/v2/_lib/drafts.ts");
-  const matched = { title: "같은 수저통", price: 10_000, url: null, basis: "title" as const, priceEvidence: "listed" as const, reviewCount: 0 };
-  const listed = draftSaleOf(draft("supply:9@x", { priceBasis: "confirmed", evidence: { ...draft("supply:9@x").evidence, matched } }));
+  const matched = { title: "모벵스턴 스텐 수저통 3구", price: 10_000, url: null, basis: "title" as const, priceEvidence: "listed" as const, reviewCount: 0 };
+  const listed = draftSaleOf(draft("supply:9@x", { title: matched.title, priceBasis: "confirmed", evidence: { ...draft("supply:9@x").evidence, matched } }));
   assert.equal(listed.basis, "unknown");
-  assert.match(listed.basisLabel, /^판매가 미상 — 동일상품 같은 수저통 10,000원은 판매 흔적 없음\(리뷰 0건\) — 등록가일 뿐/);
+  assert.match(listed.basisLabel, /^판매가 미상 — 동일상품 모벵스턴 스텐 수저통 3구 10,000원은 판매 흔적 없음\(리뷰 0건\) — 등록가일 뿐/);
   const floor = draftSaleOf(draft("supply:9@x", { priceBasis: "floor" }));
   assert.equal(floor.basisLabel, "판매가 미상 — 이 초안 가격은 최소마진가를 임시로 적은 값입니다(판매가 근거 아님)");
   const pool = draftSaleOf(draft("supply:9@x", { priceBasis: "pool" }));
   assert.match(pool.basisLabel, /옛 규칙의 키워드 전체 표본가/);
+});
+
+test("옛 초안의 C배송비 0 기록은 검수 원가·목록 마진에 그대로 재사용하지 않는다", async () => {
+  const { detailOf, listRow } = await import("../app/api/v2/_lib/drafts.ts");
+  const old = draft("supply:10@x", {
+    title: "모벵스턴 스텐 수저통 3구", priceBasis: "confirmed", supplyCost: 5_000, marginRate: .7,
+    evidence: { ...draft("supply:10@x").evidence,
+      cost: { unit: 5_000, shipFee: 3_000, shipBearer: "C", shipBorne: 0 },
+      matched: { title: "모벵스턴 스텐 수저통 3구", price: 10_000, url: null, basis: "title", priceEvidence: "sold", reviewCount: 20 },
+    },
+  });
+  const detail = detailOf(old), row = listRow(old, null);
+  assert.deepEqual([detail.supplyCost, detail.sale.realCost, detail.sale.shipBorne, row.supplyCost], [8_000, 8_000, 3_000, 8_000]);
+  assert.equal(detail.sale.judgement, "비추천");
+  assert.equal(row.marginRate, detail.marginRate);
+  assert.notEqual(row.marginRate, .7, "저장된 과대마진 대신 현재 원가·판매가 기준으로 계산");
 });

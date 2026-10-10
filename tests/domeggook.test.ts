@@ -50,15 +50,15 @@ test("🔴 무료배송은 셀이 null 이거나 fee 없는 고정배송비여�
   assert.deepEqual(oneOrder({ pay: "선결제", supply: { type: "고정배송비" } }), { fee: null, bearer: "P" }, "유료인데 액수가 없으면 여전히 모름이다");
 });
 
-test("🔴 1건 배송비(fee)는 위탁·사입 모두 deli.supply 칸(예전 그대로) · 수량별 규칙(rule)만 조회한 시장 칸 — 사입 고객 배송 모델 미정", () => {
+test("배송비와 수량별 규칙 모두 조회한 시장 칸 — 다른 시장 배송비로 대체하지 않는다", () => {
   const deli = { pay: "선결제", dome: { type: "고정배송비", fee: "4000" }, supply: { type: "고정배송비", fee: "2500" } };
   assert.equal(shippingFromDeli(deli, "supply").fee, 2_500);
-  assert.equal(shippingFromDeli(deli, "dome").fee, 2_500, "사입 조회도 쿠팡 deliveryCharge·원가 장부가 쓰는 supply 칸");
+  assert.equal(shippingFromDeli(deli, "dome").fee, 4_000, "사입 조회는 dome 입고 배송비");
   assert.equal(shippingFromDeli(deli, "supply").rule.fee, 2_500);
   assert.equal(shippingFromDeli(deli, "dome").rule.fee, 4_000, "시장 근거 패널의 사입 계산은 dome 칸 규칙");
   // dome 칸이 없어도 실패가 아니다 — 1건 배송비는 supply 칸으로 알고, 사입 규칙만 모름(사유)
   const noDome = shippingFromDeli({ pay: "선결제", supply: { type: "고정배송비", fee: "3000" } }, "dome");
-  assert.equal(noDome.fee, 3_000);
+  assert.equal(noDome.fee, null);
   assert.equal(noDome.rule.fee, null);
   assert.match(noDome.rule.unknown ?? "", /deli\.dome 칸이 없습니다/);
   // 두 시장 모두 결과 불변 — 예전 식(parseDeliFee(deli.supply))과 표본 전부에서 같다
@@ -69,7 +69,7 @@ test("🔴 1건 배송비(fee)는 위탁·사입 모두 deli.supply 칸(예전 �
     { pay: "선결제", supply: { type: "착불", tbl: "??" }, dome: { type: "고정배송비", fee: 3000 } },
   ];
   for (const d of samples) {
-    for (const market of ["supply", "dome"] as const) assert.equal(shippingFromDeli(d, market).fee, parseDeliFee((d.supply ?? {}) as Record<string, unknown>));
+    for (const market of ["supply", "dome"] as const) assert.equal(shippingFromDeli(d, market).fee, parseDeliFee((d[market] ?? {}) as Record<string, unknown>));
   }
 });
 
@@ -86,17 +86,18 @@ test("배송비 규칙 — 수량별비례(24218943 실측 20+3000|20+3000)·고
   // 모르는 형식 — 1건 값은 있어도(수량별차등) 수량별로는 null + 사유
   const tiered = shippingFromDeli({ pay: "선결제", supply: { type: "수량별차등", tbl: "1+3000|100+3000" } }, "supply");
   assert.equal(tiered.fee, 3_000);
-  assert.equal(shippingForUnits(tiered.rule, 2), null);
-  assert.match(tiered.rule.unknown ?? "", /수량별차등/);
+  assert.equal(shippingForUnits(tiered.rule, 2), 3_000);
+  assert.equal(tiered.rule.unknown, null);
   const uneven = shippingFromDeli({ pay: "선결제", supply: { type: "수량별비례", tbl: "20+3000|10+5000" } }, "supply").rule;
-  assert.equal(shippingForUnits(uneven, 1), null);
-  assert.match(uneven.unknown ?? "", /구간이 서로 다릅니다/);
+  assert.equal(shippingForUnits(uneven, 1), 3_000);
+  assert.equal(shippingForUnits(uneven, 21), 8_000);
+  assert.equal(uneven.unknown, null);
   const odd = shippingFromDeli({ pay: "선결제", supply: { type: "지역별", fee: 3000 } }, "supply").rule;
   assert.match(odd.unknown ?? "", /모르는 배송비 형식 type="지역별"/);
   assert.equal(shippingForUnits(odd, 1), null);
 });
 
-test("🔴 supplyDetail — 1건 배송비는 두 시장 모두 supply 칸(쿠팡 deliveryCharge 가 이 값) · 규칙만 시장 칸 · dome 칸이 없어도 실패 아님", async () => {
+test("supplyDetail — 시장별 공급 배송비, 요청한 시장 칸이 없으면 미확인", async () => {
   const realFetch = globalThis.fetch;
   const realKey = process.env.DOMEGGOOK_API_KEY;
   process.env.DOMEGGOOK_API_KEY = "test-key";
@@ -115,14 +116,12 @@ test("🔴 supplyDetail — 1건 배송비는 두 시장 모두 supply 칸(쿠�
     assert.ok(supply.ok && dome.ok);
     if (!supply.ok || !dome.ok) return;
     assert.deepEqual([supply.data.shippingFee, supply.data.shippingBearer, supply.data.shippingRule.perUnits], [3_000, "P", 20]);
-    assert.deepEqual([dome.data.shippingFee, dome.data.shippingBearer, dome.data.shippingRule.type, dome.data.shippingRule.fee, dome.data.shippingRule.perUnits], [3_000, "P", "고정배송비", 4_000, null]);
+    assert.deepEqual([dome.data.shippingFee, dome.data.shippingBearer, dome.data.shippingRule.type, dome.data.shippingRule.fee, dome.data.shippingRule.perUnits], [4_000, "P", "고정배송비", 4_000, null]);
     // dome 칸 없음 — 조회는 성공, 사입 규칙만 unknown 사유
     body.domeggook.deli = { pay: "선결제", supply: { type: "수량별비례", tbl: "20+3000|20+3000" } } as typeof body.domeggook.deli;
     const bare = await supplyDetail("24218943", "dome");
-    assert.ok(bare.ok, bare.ok ? "" : bare.reason);
-    if (!bare.ok) return;
-    assert.equal(bare.data.shippingFee, 3_000);
-    assert.match(bare.data.shippingRule.unknown ?? "", /deli\.dome 칸이 없습니다/);
+    assert.equal(bare.ok, false);
+    if (!bare.ok) assert.match(bare.reason, /배송비 형식을 모릅니다/);
   } finally {
     globalThis.fetch = realFetch;
     if (realKey === undefined) delete process.env.DOMEGGOOK_API_KEY;
@@ -201,4 +200,24 @@ test("🔴 매입처 옵션 — 조합 이름이 키 번호로 푼 값과 다르
   const swapped = parseSupplyOptions(JSON.stringify({ type: "combination", set: [{ name: "색상", opts: ["블루", "화이트"] }], data: { "00": { name: "화이트", sup: "1", supPrice: "0", qty: "1", hid: "0" }, "01": { name: "블루", sup: "1", supPrice: "0", qty: "1", hid: "0" } } }), "supply");
   assert.equal(swapped.options, null);
   assert.match(swapped.error ?? "", /이름 "화이트" 이 번호로 푼 값 "블루" 과 다릅니다/);
+});
+
+
+test("협의 배송비·할부 설명·깨진 계단가를 무료/단일 공급가로 만들지 않는다", () => {
+  assert.equal(parseDeliFee({ type: "고정배송비", fee: "협의" }), null);
+  assert.equal(parseDeliFee({ type: "고정배송비", fee: "30,000원 이상 무료" }), null);
+  assert.equal(parsePrice("월 3,000원").price, 0);
+  assert.equal(parsePrice("0+3000|20+2500").price, 0);
+  assert.equal(parsePrice("1+3000|x+2500").price, 0);
+  assert.equal(shippingFromDeli({ pay: "선결제", supply: { type: "고정배송비", fee: "협의" } }, "supply").rule.fee, null);
+});
+
+
+test("공식 배송 구간 계약 — 차등은 경계 수량, 비례는 첫 구간 이후 반복 가산", () => {
+  const tiered = shippingFromDeli({ pay: "선결제", dome: { type: "수량별차등", tbl: "1+2500|20+2350|40+2100|60+2000" } }, "dome").rule;
+  assert.deepEqual([1,19,20,39,40,60].map((n) => shippingForUnits(tiered, n)), [2500,2500,2350,2350,2100,2000]);
+  const proportional = shippingFromDeli({ pay: "선결제", dome: { type: "수량별비례", tbl: "50+2500|100+2000" } }, "dome").rule;
+  assert.deepEqual([1,50,51,150,151,250].map((n) => shippingForUnits(proportional, n)), [2500,2500,4500,4500,6500,6500]);
+  assert.equal(shippingFromDeli({ pay: "무료배송", supply: { pay: "선결제", type: "고정배송비", fee: 3000 } }, "supply").fee, 3000);
+  assert.equal(shippingFromDeli({ pay: "선결제", dome: { type: "고정배송비", fee: 4000 } }, "supply").fee, 4000);
 });

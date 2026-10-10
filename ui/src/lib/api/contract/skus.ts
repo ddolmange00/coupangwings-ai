@@ -36,6 +36,8 @@ export interface SaleJudgementView {
   minMarginPrice: number | null;
   judgement: SaleJudgement;
   reason: string;
+  calculation?: { lines: { label: string; amount: number }[]; effectiveFeeRate: number; margin: number; marginRate: number } | null;
+  assumptions?: string[];
 }
 export type SkuSort = "unit" | "rate";
 

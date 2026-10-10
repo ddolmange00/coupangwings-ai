@@ -1,4 +1,5 @@
 import { CRITERIA_MIN_MARGIN_RATE, CRITERIA_MIN_MARGIN_RATE_DOME } from "./criteria.ts";
+import keywordPolicy from "../ui/src/lib/api/contract/keywordPolicy.json" with { type: "json" };
 
 /**
  * 소싱 운영 기준의 단일 출처.
@@ -24,8 +25,8 @@ export const KEYWORD_POLICY = {
   holdSupplyMin: 1,
   promoteScore: 72,
   watchScore: 58,
-  minConfidence: 0.60,
-  autoDraftConfidence: 0.75,
+  minConfidence: keywordPolicy.screenCoverage,
+  autoDraftConfidence: keywordPolicy.autoCoverage,
 } as const;
 
 export const PRODUCT_MARGIN_POLICY = {

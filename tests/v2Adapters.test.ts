@@ -14,10 +14,10 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kaibra-v2-"));
 process.env.KAIBRA_DATA_DIR = dir;
 process.env.KAIBRA_CONFIG_DIR = dir;
 
-const { DB_PATH, readKeywordReasons } = await import("../lib/db.ts");
+const { DB_PATH, readKeywordReasons, latestMatchedProducts, productByNo } = await import("../lib/db.ts");
 const { ensureSourcingDb, storeKeywordScores } = await import("../lib/sourcingCollector.ts");
 const { resolveKeywords } = await import("../lib/keywordResolve.ts");
-const { gradeByPercentile, DEFAULT_CUTOFFS } = await import("../lib/grade.ts");
+const { gradeByPercentile, gradeForPool, DEFAULT_CUTOFFS } = await import("../lib/grade.ts");
 const { readSearchRowContext, saveKeywordLookup, searchTableRow, UNCLASSIFIED_REASON } = await import("../lib/keywordLookup.ts");
 const { poolExclusion } = await import("../lib/sourcingRun.ts");
 const { startRun, finishRun, readRun } = await import("../lib/extractionRun.ts");
@@ -61,6 +61,14 @@ ensureSourcingDb();
     if (i % 2 === 0) supply.run(DAY, keyword, i * 3);
     // 28일 전 스냅샷 — 검색 가속도 신호(lib/keywordSignals.ts)가 서는 키워드와 안 서는 키워드를 섞는다(신호 성분도 근거 비율에 든다)
     if (i % 2 === 0) day.run("2026-08-26", keyword, 1_000 + i * 700, 20 + i, i % 5, bid, bid);
+    // 판매 흔적 가중치가 커진 현행 산식에서도 통과·대기 둘을 검증한다. 일부는 실제 시장 근거를 갖춘다.
+    if (i % 2 === 0) {
+      db.prepare("INSERT INTO market_price(snapshot_date,keyword,source,sample_n,median,p25,p75,low,high) VALUES(?,?,'brightdata_naver',3,15000,15000,15000,15000,15000)").run(DAY, keyword);
+      for (let j = 0; j < 3; j += 1) {
+        db.prepare("INSERT INTO market_item(snapshot_date,keyword,source,name,price,product_id,review_count) VALUES(?,?,'brightdata_naver',?,15000,?,1500)")
+          .run(DAY, keyword, `표본${j}`, `${keyword}:${j}`);
+      }
+    }
   }
   day.run(DAY, LEGAL_KEYWORD, 5_000, 30, 3, 800, 800);
   category.run(LEGAL_KEYWORD);
@@ -184,6 +192,51 @@ test("#12 키워드 상세 — 저장분만(외부 호출 0), 추이는 검색 �
   }
 });
 
+test("#12 상세의 성분·기여 합계·등급은 추천 표의 저장 점수와 같다", async () => {
+  const db = readOnly();
+  try {
+    const keyword = "도마꽂이05";
+    const stored = db.prepare("SELECT score, coverage, components FROM keyword_score WHERE keyword=?").get(keyword) as { score: number; coverage: number; components: string };
+    const { body } = await buildKeywordDetail(db, keyword, NOW);
+    const scored = body.candidate!.scored;
+    assert.equal(body.candidate!.score, body.head.recommendScore);
+    assert.equal(scored.score, stored.score);
+    assert.equal(scored.evidence.coverage, stored.coverage);
+    assert.deepEqual(scored.components, JSON.parse(stored.components));
+    assert.equal(scored.components.length, 13, "기존 상세의 9개 성분에 빠졌던 추천 신호 4개 포함");
+    const known = scored.components.filter((c) => c.value !== null);
+    const weight = known.reduce((sum, c) => sum + c.weight, 0);
+    assert.equal(Math.round(known.reduce((sum, c) => sum + c.value! * c.weight / weight * 100, 0)), body.head.recommendScore);
+    assert.equal(body.candidate!.grade, gradeForPool(stored.score, readSearchRowContext(db, keyword).poolScores));
+  } finally { db.close(); }
+});
+
+test("#12 최신 직접 조회가 채점보다 늦으면 머리와 성분 모두 같은 조회를 설명한다", async () => {
+  const keyword = "도마꽂이24";
+  const writer = new DatabaseSync(DB_PATH);
+  try {
+    const candidate = await storedCandidate(writer, keyword);
+    candidate.evidence.bid3 = 7_000;
+    candidate.evidence.supplyCount = 500;
+    const at = (writer.prepare("SELECT scored_at FROM keyword_score WHERE keyword=?").get(keyword) as { scored_at: string }).scored_at;
+    const later = new Date(Date.parse(at) + 1_000);
+    const row = saveKeywordLookup(writer, candidate, "테스터", later);
+    const db = readOnly();
+    try {
+      const { body } = await buildKeywordDetail(db, keyword, later);
+      assert.equal(body.head.recommendScore, row.score);
+      assert.equal(body.candidate!.score, row.score);
+      assert.equal(body.candidate!.scored.evidence.coverage, row.coverage);
+      assert.equal(body.candidate!.grade, row.grade);
+      assert.match(body.candidate!.scored.components.find((c) => c.key === "bidHeat")!.raw, /7,000원/);
+      assert.equal(body.candidate!.collectedAt, later.toISOString());
+    } finally { db.close(); }
+  } finally {
+    writer.prepare("DELETE FROM keyword_lookup WHERE keyword=?").run(keyword);
+    writer.close();
+  }
+});
+
 test("#12 — 채점 표에 없는 키워드는 추천 풀 진입 조건(poolExclusion)으로 제외 사유를 낸다", async () => {
   const db = readOnly();
   try {
@@ -300,9 +353,9 @@ const SKU_KEYWORD = "스텐수저통";
        cost_source, predicted_price, predicted_n, predicted_samples, market_review_count)
      VALUES(?, ?, ?, 'supply', ?, ?, 0, 'C', 'serpapi_naver', ?, ?, ?, ?, ?, NULL, ?, ?, 'detail', ?, ?, ?, ?)`,
   );
-  const five = JSON.stringify([{ title: "수저통 걸이 A", price: 9_000 }, { title: "수저통 걸이 B", price: 9_900 }]);
-  match.run(DAY, SKU_KEYWORD, "1001", "스텐 수저통 원형", 5_000, "스텐 수저통 원형", 12_000, 0.92, "matched", "확정 짝", 3_000, 0.25, null, null, null, 40);
-  match.run(DAY, SKU_KEYWORD, "1002", "스텐 수저통 사각", 9_000, "스텐 수저통 사각", 11_000, 0.9, "matched", "확정 짝", 500, 0.05, null, null, null, 40);
+  const five = JSON.stringify([9_000, 9_500, 9_900, 10_000, 11_000].map((price, i) => ({ title: "수저통 걸이형", price, mall: `판매처${i}` })));
+  match.run(DAY, SKU_KEYWORD, "1001", "모벵스턴 스텐 수저통 원형", 5_000, "모벵스턴 스텐 수저통 원형", 12_000, 0.92, "matched", "확정 짝", 3_000, 0.25, null, null, null, 40);
+  match.run(DAY, SKU_KEYWORD, "1002", "모벵스턴 스텐 수저통 사각", 9_000, "모벵스턴 스텐 수저통 사각", 11_000, 0.9, "matched", "확정 짝", 500, 0.05, null, null, null, 40);
   match.run(DAY, SKU_KEYWORD, "1003", "수저통 걸이형", 4_000, null, null, 0.5, "ambiguous", "비슷한 5건", null, null, 9_900, 5, five, null);
   match.run(DAY, SKU_KEYWORD, "1004", "사시미칼 꽂이 수저통", 4_500, null, null, 0, "no_match", "못 찾음", null, null, null, null, null, null);
   const item = db.prepare(
@@ -365,7 +418,7 @@ test("#14 SKU 후보 — 저장분만으로 경로·매입처·판정·초안·�
     assert.deepEqual(exact.draft, { id: "supply:1001@2026-09-23", status: "ai_reviewed", updatedAt: "2026-09-23T10:00:00.000Z" });
 
     assert.equal(byId.get("supply:1002")!.verdict, "탈락", "최소마진 미달");
-    assert.match(byId.get("supply:1002")!.verdictReason, /^비추천 — 동일상품가 11,000원 < 최소마진가 12,029원/);
+    assert.match(byId.get("supply:1002")!.verdictReason, /^비추천 — 동일상품가 11,000원 < 최소마진가 11,538원/);
     const band = byId.get("supply:1003")!;
     assert.equal(band.route, "신규등록");
     assert.equal(band.sale.basis, "band");
@@ -404,6 +457,31 @@ test("#14 SKU 후보 — 저장분만으로 경로·매입처·판정·초안·�
     assert.ok(!JSON.stringify(body).includes(NO_EXTERNAL_REASON), "GET 경로에서 외부 조회 의존성이 불렸다");
   } finally {
     db.close();
+  }
+});
+
+test("#14 저장 배송비는 총액 판단에 전달하고 휴지통 초안은 바로가기에 보이지 않는다", async () => {
+  const writer = new DatabaseSync(DB_PATH);
+  const before = writer.prepare("SELECT market_shipping_fee, predicted_samples FROM product_match WHERE keyword=? AND dome_no IN ('1001','1003') ORDER BY dome_no").all(SKU_KEYWORD) as { market_shipping_fee: number | null; predicted_samples: string | null }[];
+  try {
+    writer.prepare("UPDATE product_match SET market_shipping_fee=3000 WHERE keyword=? AND dome_no='1001'").run(SKU_KEYWORD);
+    const samples = [9_000, 9_500, 9_900, 10_000, 11_000].map((price, i) => ({ title: `수저통 ${i}`, price, shippingFee: i === 2 ? 0 : 12_000 - price }));
+    writer.prepare("UPDATE product_match SET predicted_samples=? WHERE keyword=? AND dome_no='1003'").run(JSON.stringify(samples), SKU_KEYWORD);
+    writer.prepare("UPDATE product_draft SET status='trashed' WHERE id='supply:1001@2026-09-23'").run();
+    const db = readOnly();
+    try {
+      const { body } = await buildSkus(db, SKU_KEYWORD, null, NOW);
+      const exact = body.rows.find((r) => r.id === "supply:1001")!;
+      assert.equal(exact.sale.price, 15_000, "시장 상품가 12,000 + 배송비 3,000");
+      assert.equal(exact.margin.rate, calcMargin({ sellPrice: 15_000, costPrice: 5_000, shippingFee: 0, shippingBearer: "C" }).marginRate);
+      assert.equal(exact.draft, null, "휴지통 초안 바로가기 제거");
+      assert.equal(body.rows.find((r) => r.id === "supply:1003")!.sale.price, 12_000, "예측도 배송 포함 표본 중앙값");
+    } finally { db.close(); }
+  } finally {
+    writer.prepare("UPDATE product_match SET market_shipping_fee=? WHERE keyword=? AND dome_no='1001'").run(before[0].market_shipping_fee, SKU_KEYWORD);
+    writer.prepare("UPDATE product_match SET predicted_samples=? WHERE keyword=? AND dome_no='1003'").run(before[1].predicted_samples, SKU_KEYWORD);
+    writer.prepare("UPDATE product_draft SET status='ai_reviewed' WHERE id='supply:1001@2026-09-23'").run();
+    writer.close();
   }
 });
 
@@ -452,7 +530,7 @@ test("#14 — 조회 전 키워드는 not-looked-up + 사유, 상세 확인 결�
 
 test("🔴 #14 — 판매 흔적 없는 짝(matched · 리뷰 0) + 예측 판정은 신규등록 경로(unknown 아님) · 배치 문구의 근거 문장을 두 번 싣지 않는다", async () => {
   const KW = "회전컵홀더판매흔적";
-  const samples = JSON.stringify([{ title: "컵홀더 A", price: 1_580, reviewCount: 12 }, { title: "컵홀더 B", price: 2_250, reviewCount: 5 }]);
+  const samples = JSON.stringify([1_580, 2_000, 2_250, 2_250, 2_600, 3_000].map((price, i) => ({ title: "회전 컵홀더", price, mall: `판매처${i}`, reviewCount: 12 })));
   // 배치 대조(lib/sourcingPipeline.ts summarizeAutoMatch)가 남기는 모양 그대로 — "사실 · 근거 문구 · 판정 — 사유"
   const note =
     "확정 짝(유사도 0.90) — 브랜드·제목이 일치합니다 · 판매가 예측 · 같은 종류 상품 6건 중앙값 · 동일상품 brightdata_naver 회전 컵홀더 10,200원은 판매 흔적 없음(리뷰 0건) — 등록가일 뿐이라 판매가 근거가 아닙니다 · 추천 — 예측가 2,250원 ≥ 최소마진가 1,338원(최소마진 10%)";
@@ -473,10 +551,28 @@ test("🔴 #14 — 판매 흔적 없는 짝(matched · 리뷰 0) + 예측 판정
     assert.equal(row.sale.price, 2_250);
     assert.equal(row.route, "신규등록", "예측 판정이면 짝이 있어도 신규등록 경로");
     assert.equal(row.sale.label.split("판매 흔적 없음(리뷰 0건)").length - 1, 1, row.sale.label);
-    assert.ok(row.sale.label.endsWith(" — 확정 짝(유사도 0.90) — 브랜드·제목이 일치합니다"), row.sale.label);
+    assert.doesNotMatch(row.sale.label, /확정 짝\(유사도 0.90\)/, "과거 저장 판정 대신 현재 재검증 근거를 보인다");
   } finally {
     db.close();
   }
+});
+
+test("최신 no_match 뒤에 옛 matched를 되살리지 않고 같은 날짜는 저장 id 순서로 고른다", () => {
+  const db = new DatabaseSync(DB_PATH);
+  try {
+    const put = db.prepare(`INSERT INTO product_match(matched_date,keyword,dome_no,dome_market,dome_name,dome_price,market_name,market_price,verdict,market_source)
+      VALUES('2026-10-09','저장순서회귀','991991',?,'모벵스턴 원형 수저통',5000,?,12000,?,?)`);
+    put.run("", "모벵스턴 원형 수저통", "matched", "naver-old");
+    put.run("supply", null, "no_match", "naver-new");
+    put.run("dome", "모벵스턴 원형 수저통", "matched", "naver-dome");
+  } finally { db.close(); }
+  const selected = latestMatchedProducts(1000);
+  assert.equal(selected.ok, true);
+  if (!selected.ok) return;
+  assert.deepEqual(selected.data.filter((m) => m.dome_no === "991991").map((m) => m.dome_market), ["dome"]);
+  const history = productByNo("991991");
+  assert.equal(history.ok, true);
+  if (history.ok) assert.deepEqual(history.data.map((m) => m.verdict), ["matched", "no_match", "matched"]);
 });
 
 test("skuVerdict — 판정 단일 규칙(추천·비추천·판단 보류)을 네 등급으로 옮긴다", () => {
@@ -506,18 +602,18 @@ test("skuVerdict — 판정 단일 규칙(추천·비추천·판단 보류)을 �
   assert.equal(skuVerdict({ ...base, missing: [{ field: "cost", reason: "원가 미확인" }] }).verdict, "관찰");
   assert.equal(skuVerdict({ ...base, sale: { ...base.sale, price: null } }).verdict, "관찰");
   // 경계 — 최소마진가와 같으면 추천, 1원 아래면 비추천
-  assert.equal(skuVerdict({ ...base, sale: { ...base.sale, price: 6_683 } }).verdict, "S급");
-  assert.equal(skuVerdict({ ...base, sale: { ...base.sale, price: 6_682 } }).verdict, "탈락");
-  // 🔴 반례(원가 1,000·착불·10%) — 판정 문구와 등급이 같은 숫자를 말한다. 역산가 1,337 은 calcMargin 마진율 9.948% 라 비추천
+  assert.equal(skuVerdict({ ...base, sale: { ...base.sale, price: 6_410 } }).verdict, "S급");
+  assert.equal(skuVerdict({ ...base, sale: { ...base.sale, price: 6_409 } }).verdict, "탈락");
+  // 원가 1,000·착불·10%, 기본 실효 수수료 11.99%. 역산가 1,282는 원 단위 수수료 반올림 뒤 10% 미달이다.
   const small = { ...base, cost: { ...base.cost, amount: 1_000 } };
-  const at1337 = skuVerdict({ ...small, sale: { ...small.sale, price: 1_337 } });
-  assert.equal(at1337.verdict, "탈락");
-  assert.equal(at1337.reason, "비추천 — 동일상품가 1,337원 < 최소마진가 1,338원(위탁 10.0%)");
-  const at1338 = skuVerdict({ ...small, sale: { ...small.sale, price: 1_338 } });
-  assert.equal(at1338.verdict, "S급");
-  assert.equal(at1338.reason, "추천(동일상품) — 동일상품가 1,338원 ≥ 최소마진가 1,338원(위탁 10.0%)");
+  const below = skuVerdict({ ...small, sale: { ...small.sale, price: 1_282 } });
+  assert.equal(below.verdict, "탈락");
+  assert.equal(below.reason, "비추천 — 동일상품가 1,282원 < 최소마진가 1,283원(위탁 10.0%)");
+  const atFloor = skuVerdict({ ...small, sale: { ...small.sale, price: 1_283 } });
+  assert.equal(atFloor.verdict, "S급");
+  assert.equal(atFloor.reason, "추천(동일상품) — 동일상품가 1,283원 ≥ 최소마진가 1,283원(위탁 10.0%)");
   // 같은 입력의 judgeSale 과 같은 결론
-  assert.equal(judgeSale({ cost: 1_000, shippingFee: 0, shippingBearer: "C", minMarginRate: 0.1, same: { price: 1_337, label: "x", reviewCount: 10 }, predicted: null }).judgement, "비추천");
+  assert.equal(judgeSale({ cost: 1_000, shippingFee: 0, shippingBearer: "C", minMarginRate: 0.1, same: { price: 1_282, label: "x", reviewCount: 10 }, predicted: null }).judgement, "비추천");
 });
 
 // ── #4 상태 ────────────────────────────────────────────────────────────────

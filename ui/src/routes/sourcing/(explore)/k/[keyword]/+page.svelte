@@ -2,11 +2,12 @@
   import { resolve } from "$app/paths";
   import { page } from "$app/state";
   import type { WatchStatus } from "$lib/api/contract/keywords";
+  import keywordPolicy from "$lib/api/contract/keywordPolicy.json";
   import { setWatch } from "$lib/api/sourcing";
   import { setPage } from "$lib/shell/pageMeta.svelte";
   import { formatAsOf } from "$lib/shell/time";
   import { getExplorer } from "$lib/sourcing/explorer.svelte";
-  import { EXCLUDED_KIND_LABEL, GATE_LEVEL_LABEL, count, percent } from "$lib/sourcing/format";
+  import { EXCLUDED_KIND_LABEL, GATE_LEVEL_LABEL, percent } from "$lib/sourcing/format";
   import { KeywordView } from "$lib/sourcing/keywordView.svelte";
   import ReasonCard from "$lib/sourcing/ReasonCard.svelte";
   import { toSearchParams, withScope, DEFAULT_QUERY } from "$lib/sourcing/query";
@@ -76,6 +77,14 @@
   const searchFailed = $derived(explorer.search.phase === "failed" && explorer.search.q === keyword ? explorer.search.reason : null);
 
   const componentScore = (v: number | null) => (v === null ? null : Math.round(v * 100));
+  const weights = $derived.by(() => {
+    const components = cand?.scored.components ?? [];
+    return {
+      all: components.reduce((sum, c) => sum + c.weight, 0),
+      known: components.reduce((sum, c) => sum + (c.value === null ? 0 : c.weight), 0),
+      weighted: components.reduce((sum, c) => sum + (c.value ?? 0) * c.weight, 0),
+    };
+  });
 </script>
 
 <article class="kd">
@@ -112,7 +121,7 @@
           {/if}
         </div>
         <dl class="meta">
-          <div><dt>점수</dt><dd class="num">{head.recommendScore === null ? "—" : Math.round(head.recommendScore)}{cand?.grade ? ` · ${cand.grade}` : ""}</dd></div>
+          <div><dt>점수</dt><dd class="num">{head.recommendScore === null ? "—" : Math.round(head.recommendScore)}{head.recommendScore !== null && head.excludedKind === null && cand?.grade ? ` · ${cand.grade}` : ""}</dd></div>
           <div><dt>근거</dt><dd class="num">{percent(head.coverage)}</dd></div>
           <div><dt>수집</dt><dd class="num">{head.snapshotDate ?? "—"}</dd></div>
           <div><dt>채점</dt><dd class="num">{head.scoredAt ? formatAsOf(head.scoredAt).text : "채점 전"}</dd></div>
@@ -163,19 +172,20 @@
           </EmptyState>
         {/if}
       </section>
-    {:else}
+    {/if}
+    {#if ok.collected || cand}
       <section class="block" aria-labelledby="ev-title">
         <div class="h">
           <h3 id="ev-title">판정 근거</h3>
-          <span class="sub">매입가·마진 숫자는 여기 없습니다 — SKU 행에만</span>
+          <span class="sub">원값 → 성분 점수 → 최종 점수 기여</span>
         </div>
-        {#if cand}
+        {#if cand && head.recommendScore !== null}
           {#if cand.scored.blocked}
             <p class="gate" role="status"><Icon name="alert" size={16} />하드 게이트 — {cand.scored.blocked}. 점수와 무관하게 최하위입니다.</p>
           {/if}
           <table class="ev">
             <thead>
-              <tr><th scope="col">성분</th><th scope="col">원값 · 출처</th><th scope="col" class="r">점수</th><th scope="col" class="r">가중</th></tr>
+              <tr><th scope="col">성분</th><th scope="col">원값 · 출처 · 산식</th><th scope="col" class="r">점수</th><th scope="col" class="r">가중</th><th scope="col" class="r">기여</th></tr>
             </thead>
             <tbody>
               {#each cand.scored.components as c (c.key)}
@@ -185,6 +195,7 @@
                   <td>
                     <span class="raw">{c.raw}</span>
                     <span class="from">{c.source}</span>
+                    <span class="from">{c.formula}</span>
                   </td>
                   <td class="r">
                     {#if s === null}
@@ -195,20 +206,24 @@
                     {/if}
                   </td>
                   <td class="r num">{c.weight}</td>
+                  <td class="r num">{c.value === null ? "미확인" : `${(weights.known > 0 ? c.value * c.weight / weights.known * 100 : 0).toFixed(1)}점`}</td>
                 </tr>
               {/each}
             </tbody>
           </table>
           <p class="cov">
             근거 비율 <b class="num">{percent(cand.scored.evidence.coverage)}</b> · {cand.scored.evidence.label} · 확인 {cand.scored.evidence.observed}/{cand.scored.evidence.total}항목
-            · 저장분으로 다시 잰 점수 <span class="num">{Math.round(cand.score)}</span>
+            · 이 판정 기준 {formatAsOf(cand.collectedAt).text}
           </p>
-          <p class="fine">클릭단가(1위 {cand.evidence.bid1 === null ? "—" : `${count(cand.evidence.bid1)}원`} · 3위 {cand.evidence.bid3 === null ? "—" : `${count(cand.evidence.bid3)}원`})는 수익성 증거입니다 — 광고비로 빼지 않습니다</p>
+          <p class="fine">최종 점수는 확인된 성분만 계산합니다. 기여 합계 {((weights.known > 0 ? weights.weighted / weights.known : 0) * 100).toFixed(2)}점을 반올림해 {cand.score}점입니다. 근거 비율은 확인 가중치 {weights.known} ÷ 전체 {weights.all}입니다. 미확인은 점수의 분모에서 빠지고 근거 비율을 낮춥니다.</p>
+          <p class="fine">점수는 탐색 순서입니다. 통과는 확인된 근거가 화면 기준 {percent(keywordPolicy.screenCoverage)} 이상이라는 뜻이며, 자동 선정은 {percent(keywordPolicy.autoCoverage)}를 요구합니다. 상품 후보에서는 공급 조건·동일상품 여부·수익성을 다시 확인합니다.</p>
           {#if cand.missing.length > 0}
             <ul class="missing" aria-label="미확인 항목">
               {#each cand.missing as m (m.field)}<li><b>{m.field}</b> — {m.reason}</li>{/each}
             </ul>
           {/if}
+        {:else if head.verdict === "제외"}
+          <p class="fine">추천 풀에서 제외되어 점수를 매기지 않았습니다 — {head.verdictReason ?? "제외 사유 미기록"}</p>
         {:else}
           <p class="fine">판정 근거를 만들 저장분이 없습니다{ok.missing.length ? ` — ${ok.missing.map((m) => m.reason).join(" · ")}` : ""}</p>
         {/if}

@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import type { ImageScan, LegalHit, RegisterPrepareRes } from "@/ui/src/lib/api/contract/drafts";
 import { suggestTitle, titleProblems } from "@/ui/src/lib/api/contract/listingRules";
 import { renderDraft } from "@/lib/draftRender";
-import { inspectHero } from "@/lib/heroImage";
+import { checkDetailImages, inspectHero } from "@/lib/heroImage";
 import { readScan } from "@/lib/imageClaims";
 import { judge as legalJudge } from "@/lib/legalGate";
 import { outboundDays, vacationStop } from "@/lib/shippingLead";
@@ -66,7 +66,7 @@ export async function GET(req: NextRequest) {
     // IP(상표) 는 확인 권고로 함께 보이되 등록 게이트(legalAck)는 GATE·CERT·AGE 만 요구한다 — create 와 같은 규칙
     const hits: LegalHit[] = verdict.hits.map((h) => ({ id: h.id, level: h.level, label: h.label, action: h.action, matchedOn: h.matchedOn }));
     const rendered = renderDraft(draftRow);
-    const hero = await inspectHero(rendered.heroImage ?? core.source.heroImage);
+    const [hero, detailImages] = await Promise.all([inspectHero(rendered.heroImage ?? core.source.heroImage), checkDetailImages(rendered.detailImages)]);
     const ro = openReadOnly();
     let imageScan: ImageScan | null = null;
     try {
@@ -92,6 +92,11 @@ export async function GET(req: NextRequest) {
       asOf: new Date().toISOString(),
       prepare: {
         ...core,
+        registrationImages: detailImages.kept,
+        imageWarnings: [
+          ...(detailImages.upgraded ? [`상세사진 ${detailImages.upgraded}장 HTTPS 주소로 변경`] : []),
+          ...detailImages.dropped.map((x) => `상세사진 제외 — ${x.why}`),
+        ],
         blockers: [...core.blockers, ...extraBlockers],
         shipping: {
           outboundDays: plan.days,

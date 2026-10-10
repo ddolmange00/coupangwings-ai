@@ -2,6 +2,7 @@ import type { RegisterPrepare, RegisterReq, SpecKey, SupplyOptions } from "@/ui/
 import { judgeDraftSale, type ProductDraft } from "../../../../lib/productDraft.ts";
 import { isUsableModel } from "../../../../lib/domeggook.ts";
 import { draftMarketEvidence, type SideInput } from "./marketEvidence.ts";
+import { certificationOptions, type NoticeCategory, type NoticeInput } from "../../../../ui/src/lib/api/contract/productNotices.ts";
 
 /**
  * #33·#35 어댑터 — 옛 등록 라우트(app/api/products/prepare · create)의 응답을 v2 계약 모양으로 옮긴다. 순수 함수(시험 대상).
@@ -12,19 +13,7 @@ const NOT_REQUIRED = "NOT_REQUIRED";
 const SPEC_KEYS: readonly SpecKey[] = ["brand", "modelNo", "kcCert", "material", "color", "power", "size", "weight", "madeIn", "maker"];
 
 /** 쿠팡 메타 certifications(키 구성 미확인 원본) → 고를 것. ProductRegistrar.tsx certOptions 와 같은 규칙 */
-export function certOptions(raw: unknown[]): { value: string; label: string }[] {
-  const out: { value: string; label: string }[] = [];
-  for (const r of raw) {
-    if (!r || typeof r !== "object") continue;
-    const o = r as Record<string, unknown>;
-    const value = typeof o.certificationType === "string" ? o.certificationType.trim() : "";
-    if (!value || value === NOT_REQUIRED) continue;
-    const name = typeof o.name === "string" ? o.name : "";
-    const required = typeof o.required === "string" ? o.required : "";
-    out.push({ value, label: `${name || value}${required ? ` · ${required}` : ""}` });
-  }
-  return out;
-}
+export const certOptions = certificationOptions;
 
 /** 초안 사양에 모델명이 없고 도매꾹이 쓸 만한 모델명을 주면 그 값으로 채운다(사람이 등록 화면에서 고칠 수 있다) */
 function withApiModel(spec: Partial<Record<SpecKey, string>>, apiModel: string): Partial<Record<SpecKey, string>> {
@@ -50,11 +39,12 @@ interface LegacyPrepare {
   categoryPredictionError: string | null;
   draft: { id: string; price: { mid: number } } | null;
   /** resaleMinimum = 도매꾹 상세 공급사 최소 재판매가 그대로(0 = 미설정) */
-  source: { costPrice: number; costNote: string | null; priceSupply: number; priceDome: number; resaleMinimum: number; shippingFee: number; shippingBearer: string; inventory: number; domeMoq?: number; apiModel: string; imageReusable: boolean; heroImage: string; categoryPath: string[] };
+  source: { costPrice: number; costNote: string | null; priceSupply: number; priceDome: number; resaleMinimum: number; shippingFee: number; shippingBearer: string; shippingError?: string | null; shippingNote?: string | null; shippingBasis?: RegisterPrepare["source"]["shippingBasis"]; shippingByUnits?: RegisterPrepare["source"]["shippingByUnits"]; inventory: number; domeMoq?: number; apiModel: string; imageReusable: boolean; heroImage: string; categoryPath: string[] };
   vision: { spec?: unknown } | { error: string };
   meta: {
     mandatoryAttributes: { attributeTypeName: string; exposureStandard?: string; dataType?: string; basicUnit?: string; usableUnits?: string[]; inputValues?: string[] }[];
     noticeGroups: string[];
+    noticeCategories?: NoticeCategory[];
     certifications: unknown[];
   } | null;
   margin: { margin: number; marginRate: number; grade: string; breakEvenPrice: number } | null;
@@ -81,14 +71,14 @@ export interface PrepareMarketInput {
 export function reshapePrepare(
   draftId: string,
   j: LegacyPrepare,
-  draft: Pick<ProductDraft, "supplySource" | "priceBasis" | "price" | "evidence">,
+  draft: Pick<ProductDraft, "supplySource" | "priceBasis" | "price" | "evidence" | "title" | "keyword">,
   market: PrepareMarketInput,
 ): PreparedCore {
   // 공급사 최소 재판매가는 지금 도매꾹 값으로 판정에 넣는다(0 = 미설정 → null). 등록(create)이 같은 값으로 판매가를 거절한다.
   const resaleMinimum = j.source.resaleMinimum > 0 ? j.source.resaleMinimum : null;
   const decision = judgeDraftSale(draft, {
-    cost: j.source.costPrice > 0 ? j.source.costPrice : null,
-    costNote: j.source.costNote,
+    cost: !j.source.shippingError && j.source.costPrice > 0 ? j.source.costPrice : null,
+    costNote: j.source.shippingError || j.source.costNote,
     shippingFee: j.source.shippingFee,
     shippingBearer: j.source.shippingBearer,
     resaleMinimum,
@@ -115,6 +105,10 @@ export function reshapePrepare(
       costNote: j.source.costNote,
       shippingFee: j.source.shippingFee,
       shippingBearer: j.source.shippingBearer,
+      shippingError: j.source.shippingError ?? null,
+      shippingNote: j.source.shippingNote ?? null,
+      ...(j.source.shippingBasis ? { shippingBasis: j.source.shippingBasis } : {}),
+      ...(j.source.shippingByUnits ? { shippingByUnits: j.source.shippingByUnits } : {}),
       inventory: j.source.inventory,
       // 원가 내역 — 위탁(도매매) 공급가 · 사입(도매꾹) 공급가·최소 주문 수량. 화면이 어느 시장 값으로 원가를 셌는지 보인다
       priceSupply: j.source.priceSupply,
@@ -137,6 +131,7 @@ export function reshapePrepare(
             inputValues: a.inputValues ?? [],
           })),
           noticeGroups: j.meta.noticeGroups,
+          noticeCategories: j.meta.noticeCategories ?? [],
           certifications: certOptions(j.meta.certifications),
         }
       : null,
@@ -159,6 +154,9 @@ export function reshapePrepare(
     // 시장 근거 — 판정은 위 sale 과 같은 결정. 위탁·사입 칸은 라우트가 읽은 두 시장 상세로
     marketEvidence: draftMarketEvidence({
       no: j.no,
+      sourceTitle: draft.evidence.sourceTitle ?? draft.title,
+      keyword: draft.keyword,
+      cost: j.source.costPrice,
       market: j.market,
       evidence: draft.evidence,
       decision,
@@ -176,6 +174,14 @@ export function parseRegister(body: unknown): { ok: true; req: RegisterReq } | {
   const b = body as Record<string, unknown>;
   const draftId = typeof b.draftId === "string" ? b.draftId.trim() : "";
   if (!draftId) return { ok: false, reason: "draftId 가 필요합니다 — 새 화면 등록은 검수한 초안만 올립니다" };
+  if (typeof b.previewDigest !== "string" || !/^[a-f0-9]{64}$/.test(b.previewDigest)) return { ok: false, reason: "현재 등록 입력의 미리보기를 먼저 확인하십시오(previewDigest 필요)" };
+  if (!Array.isArray(b.notices) || b.notices.length > 100) return { ok: false, reason: "notices(상품정보고시 값) 배열이 필요합니다" };
+  const notices: NoticeInput[] = [];
+  for (const raw of b.notices) {
+    const n = raw as Record<string, unknown> | null;
+    if (!n || typeof n.name !== "string" || typeof n.content !== "string" || n.content.length > 1000 || (n.referenceImage !== undefined && typeof n.referenceImage !== "string")) return { ok: false, reason: "고시 항목은 name·content 글자와 선택 referenceImage URL이어야 합니다(내용 1000자 이하)" };
+    notices.push({ name: n.name, content: n.content.trim(), ...(typeof n.referenceImage === "string" ? { referenceImage: n.referenceImage } : {}) });
+  }
   const categoryCode = Number(b.categoryCode);
   if (!Number.isInteger(categoryCode) || categoryCode <= 0) return { ok: false, reason: "categoryCode 는 양의 정수여야 합니다" };
   const sellPrice = Number(b.sellPrice);
@@ -224,6 +230,8 @@ export function parseRegister(body: unknown): { ok: true; req: RegisterReq } | {
     ok: true,
     req: {
       draftId,
+      previewDigest: b.previewDigest,
+      notices,
       categoryCode,
       sellPrice,
       spec: pickSpec(b.spec),

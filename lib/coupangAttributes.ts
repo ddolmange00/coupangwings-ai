@@ -9,6 +9,7 @@
  */
 
 import type { SupplyOptions } from "./domeggook.ts";
+import { MAX_SALE_ITEMS, MAX_SALE_LABEL } from "../ui/src/lib/api/contract/saleComposition.ts";
 
 export interface AttributeMeta {
   attributeTypeName: string;
@@ -99,8 +100,8 @@ export function commonAttributeValues(
 }
 
 /** 쿠팡 상품 생성 API 문서 — items 최대 200개 · itemName 최대 150자(아이템마다 중복 불가) */
-export const MAX_OPTION_ITEMS = 200;
-export const MAX_ITEM_NAME = 150;
+export const MAX_OPTION_ITEMS = MAX_SALE_ITEMS;
+export const MAX_ITEM_NAME = MAX_SALE_LABEL;
 const MAX_BUY_COUNT = 999;
 
 /** 옵션 한 개 = 쿠팡 아이템 한 개. 공통 필드(이미지·상세·고시·인증 …)는 create 가 붙인다 */

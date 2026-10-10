@@ -4,7 +4,7 @@ import type { Decision, DecisionRes } from "@/ui/src/lib/api/contract/drafts";
 import { reflectDecisionInFile } from "@/lib/approvalQueue";
 import { invalidate } from "@/lib/coupangCache";
 import { DB_PATH } from "@/lib/db";
-import { readDraft, recordReview } from "@/lib/productDraft";
+import { draftRegistrationPending, readDraft, recordReview } from "@/lib/productDraft";
 import { ensureSourcingSchema } from "@/lib/sourcingSchema";
 import { draftIdFromPath } from "../../../_lib/drafts";
 import { fail, logWrite, message, workerName } from "../../../_lib/http";
@@ -35,6 +35,8 @@ export async function POST(req: NextRequest) {
     ensureSourcingSchema(db);
     const draft = readDraft(db, parsed.id);
     if (!draft) return fail(`초안을 찾지 못했습니다 — ${parsed.id}`, 404);
+    if (draftRegistrationPending(draft.id)) return fail("쿠팡 등록이 진행 중입니다 — 결과를 기다리십시오", 409);
+    if (draft.status === "trashed") return fail("휴지통의 초안입니다 — 먼저 복원하십시오", 409);
     if (draft.status === "listed") return fail("이미 등록된 초안입니다 — 여기서 바꾸지 않습니다", 409);
     if (decision === "reopen" && draft.status !== "dropped") return fail("접은 초안만 다시 엽니다", 409);
     if (decision !== "reopen" && draft.status === "dropped") return fail("접은 초안입니다 — 먼저 다시 여십시오", 409);

@@ -191,7 +191,7 @@ export function judge(
 
   // ── 마진: 확정 마진이 있으면 그것으로, 없으면 추천가 마진으로 보되 근거 수준에서 따로 본다.
   //    기준은 판매 방식별이다 — 위탁 10% · 사입 15%(대표님 2026-09-21). 사입은 사입 칸으로 집계한다.
-  const marginRate = candidate.margin?.rate ?? candidate.suggested?.marginRate ?? null;
+  const marginRate = candidate.margin?.rate ?? (candidate.suggested?.saleBasis === "predicted" ? candidate.suggested.marginRate : null);
   const marginFloor = criteriaMarginFloor(criteria, origin);
   const marginField = origin === "dome" ? "minMarginRateDome" : "minMarginRate";
   if (marginRate == null) {
@@ -252,10 +252,12 @@ export function judge(
   // ── 공급사 최소 재판매가(상세에서만 안다). 동일상품이 시장에서 그보다 싸게 팔리면
   //    규정상 그 값에 못 올린다 — 확정 마진이 있어도 실현할 수 없는 이익이다.
   const resaleMinimum = ops?.resaleMinimum ?? null;
-  if (resaleMinimum != null && candidate.sale && candidate.sale.price < resaleMinimum) {
+  const saleShip = candidate.sale?.shippingFee;
+  const comparablePrice = candidate.sale ? candidate.sale.price + (saleShip != null && Number.isFinite(saleShip) && saleShip >= 0 ? saleShip : 0) : null;
+  if (resaleMinimum != null && comparablePrice != null && comparablePrice < resaleMinimum) {
     failures.push({
       field: "resale",
-      why: `공급사 최소 재판매가 ${won(resaleMinimum)}원 > 시장 실판매가 ${won(candidate.sale.price)}원 — 그 가격엔 못 팝니다`,
+      why: `공급사 최소 재판매가 ${won(resaleMinimum)}원 > 시장 게시가 ${won(comparablePrice)}원(확인된 배송비 포함) — 그 가격엔 못 팝니다`,
     });
   }
 

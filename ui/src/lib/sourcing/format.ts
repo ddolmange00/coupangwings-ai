@@ -164,6 +164,7 @@ export const DRAFT_STATUS_LABEL: Readonly<Record<DraftStatus, string>> = {
   approved: "승인됨",
   listed: "등록됨",
   dropped: "접음",
+  trashed: "휴지통",
 };
 
 export const GATE_LEVEL_LABEL: Readonly<Record<GateLevel, string>> = {

@@ -4,10 +4,11 @@ import type { DraftEditRes, DraftRes } from "@/ui/src/lib/api/contract/drafts";
 import { refreshDraftFile } from "@/lib/approvalQueue";
 import { invalidate } from "@/lib/coupangCache";
 import { DB_PATH } from "@/lib/db";
-import { readDraft, recordReview, saveSections } from "@/lib/productDraft";
+import { draftRegistrationPending, readDraft, recordReview, saveSections } from "@/lib/productDraft";
 import { ensureSourcingSchema } from "@/lib/sourcingSchema";
 import { buildDraftDetail, draftIdFromPath, parseEdit, withEdit } from "../../_lib/drafts";
 import { NO_DB_REASON, fail, logWrite, message, openReadOnly, workerName } from "../../_lib/http";
+import { trashResponse } from "../../_lib/draftTrash";
 
 export const dynamic = "force-dynamic";
 
@@ -49,6 +50,8 @@ export async function PATCH(req: NextRequest) {
     ensureSourcingSchema(db);
     const draft = readDraft(db, parsed.id);
     if (!draft) return fail(`초안을 찾지 못했습니다 — ${parsed.id}`, 404);
+    if (draftRegistrationPending(draft.id)) return fail("쿠팡 등록이 진행 중입니다 — 결과를 기다린 뒤 편집하십시오", 409);
+    if (draft.status === "trashed") return fail("휴지통의 초안입니다 — 먼저 복원하십시오", 409);
     if (draft.status === "listed" || draft.status === "dropped") {
       return fail(`${draft.status === "listed" ? "등록된" : "접은"} 초안은 고치지 않습니다${draft.status === "dropped" ? " — 다시 연 뒤 고치십시오" : ""}`, 409);
     }
@@ -84,4 +87,9 @@ export async function PATCH(req: NextRequest) {
   } finally {
     db.close();
   }
+}
+
+/** 되돌릴 수 있는 삭제 — 본문·근거·처리 기록을 보관한다. */
+export async function DELETE(req: NextRequest) {
+  return trashResponse(req.nextUrl.pathname, false);
 }

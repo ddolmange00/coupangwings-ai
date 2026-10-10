@@ -5,6 +5,9 @@ import { buildDetailHtml, pickDetailImages, type ProductSpec } from "@/lib/detai
 import { coupangGet } from "@/lib/coupang";
 import { predictCategory } from "@/lib/coupangOps";
 import { calcMargin, grade, purchaseCost } from "@/lib/margin";
+import { readSettings } from "@/lib/settings";
+import { shippingCostForSale } from "@/lib/supplyCompare";
+import { BUNDLE_CHOICES } from "@/ui/src/lib/api/contract/listingRules";
 import type { SideDetail } from "@/app/api/v2/_lib/marketEvidence";
 
 export const dynamic = "force-dynamic";
@@ -30,7 +33,7 @@ interface MetaBody {
   }[];
   noticeCategories?: {
     noticeCategoryName: string;
-    noticeCategoryDetailNames?: { noticeCategoryDetailName: string }[];
+    noticeCategoryDetailNames?: { noticeCategoryDetailName: string; required?: string }[];
   }[];
   /**
    * 인증 유형 목록. 항목의 정확한 키 구성은 실응답으로 미확인이라
@@ -158,6 +161,7 @@ export async function GET(req: NextRequest) {
     mandatoryAttributes: MandatoryAttribute[];
     noticeGroups: string[];
     noticeDetails: string[];
+    noticeCategories: { name: string; fields: { name: string; required: boolean }[] }[];
     certifications: unknown[];
   } | null = null;
   let metaError: string | null = null;
@@ -181,6 +185,7 @@ export async function GET(req: NextRequest) {
             ...(a.inputValues?.length ? { inputValues: a.inputValues } : {}),
           })),
         noticeGroups: groups.map((g) => g.noticeCategoryName),
+        noticeCategories: groups.map((g) => ({ name: g.noticeCategoryName, fields: (g.noticeCategoryDetailNames ?? []).map((d) => ({ name: d.noticeCategoryDetailName, required: d.required !== "OPTIONAL" })) })),
         noticeDetails: (groups[0]?.noticeCategoryDetailNames ?? []).map(
           (d) => d.noticeCategoryDetailName,
         ),
@@ -209,18 +214,20 @@ export async function GET(req: NextRequest) {
   // 7. 마진 — 원가는 단일 기준(lib/margin.ts purchaseCost: 해당 시장·최소 주문 수량의 상세 공급가).
   //    SKU 목록·SKU 상세·초안과 같은 함수라 "올리려고 누르면 원가가 다르다"가 생기지 않는다(대표님 2026-09-24).
   const bought = purchaseCost(detail.data, market);
+  const outboundShippingFee = readSettings().outboundShippingFee;
+  const shippingCost = shippingCostForSale(detail.data, market, outboundShippingFee);
   const costPrice = bought.ok ? bought.cost : 0;
   // 판매가는 초안(시세 근거)이 있으면 그 권장가, 없으면 도매꾹 최소재판매가(10% 상품만 있음)다.
   const resaleMinimum = detail.data.resaleMinimum > 0 ? detail.data.resaleMinimum : null;
   const sell = draftInfo ? draftInfo.priceMid : detail.data.resaleMinimum;
   const margin =
-    sell && bought.ok
+    sell && bought.ok && shippingCost.ok
       ? (() => {
           const m = calcMargin({
             sellPrice: sell,
             costPrice,
-            shippingFee: detail.data.shippingFee,
-            shippingBearer: detail.data.shippingBearer,
+            shippingFee: shippingCost.fee,
+            shippingBearer: shippingCost.bearer,
             returnFee: detail.data.returnShippingFee,
             returnRate: 0,
           });
@@ -229,6 +236,7 @@ export async function GET(req: NextRequest) {
       : null;
 
   const blockers: string[] = [];
+  if (!shippingCost.ok) blockers.push(shippingCost.reason);
   if (!vision.ok) blockers.push(`비전 추출 실패: ${vision.reason}`);
   else if (vision.data.missing.length)
     blockers.push(`이미지에서 못 찾은 필수 항목: ${vision.data.missing.join(", ")}`);
@@ -283,8 +291,15 @@ export async function GET(req: NextRequest) {
       priceDome: detail.data.priceDome,
       /** 공급사 최소 재판매가(도매꾹 상세 그대로, 0 = 미설정). 🔴 판매가(sell)가 아니다 — 예전엔 초안 권장가를 이 이름으로 실어 "최소판매"가 틀리게 보였다 */
       resaleMinimum: detail.data.resaleMinimum,
-      shippingFee: detail.data.shippingFee,
-      shippingBearer: detail.data.shippingBearer,
+      shippingFee: shippingCost.ok ? shippingCost.fee : 0,
+      shippingBearer: shippingCost.ok ? shippingCost.bearer : "P",
+      shippingError: shippingCost.ok ? null : shippingCost.reason,
+      shippingNote: shippingCost.ok ? shippingCost.note : shippingCost.reason,
+      shippingBasis: { market, supplierFee: detail.data.shippingFee, supplierBearer: detail.data.shippingBearer, rule: detail.data.shippingRule, domeMoq: detail.data.domeMoq, outboundShippingFee },
+      shippingByUnits: BUNDLE_CHOICES.map((units) => {
+        const result = shippingCostForSale(detail.data, market, outboundShippingFee, units);
+        return { units, fee: result.ok ? result.fee : null, reason: result.ok ? null : result.reason };
+      }),
       inventory: detail.data.inventory,
       /** 사입(도매꾹) 최소 주문 수량 — 화면이 위탁 원가 옆에 사입 조건으로 보인다 */
       domeMoq: detail.data.domeMoq,

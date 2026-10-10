@@ -60,6 +60,21 @@ test("조건에 맞으면 통과한다", () => {
   assert.equal(v.pass, true, JSON.stringify(v.failures));
 });
 
+test("최소마진가 임시값은 조건 판정의 실제 마진 근거가 아니다", () => {
+  const v = judge(candidate({ margin: null, suggested: { price: 13000, low: 13000, high: 13000, floor: 13000,
+    basis: "판매가 미상", withinMarket: false, saleBasis: "unknown", margin: 5000, marginRate: 0.4 } }), SEARCH_CRITERIA);
+  assert.ok(v.unknown.some((f) => f.field === "minMarginRate"));
+});
+
+test("무료배송 판매의 재판매 하한은 경쟁 상품가와 확인된 배송비 합계와 비교한다", () => {
+  const base = candidate();
+  const d = { ...base, sale: { ...base.sale!, price: 10000, shippingFee: 3000 }, supplyComparison: null, listing: null,
+    operations: { model: "위탁", moq: 1, initialCapital: 0, inventory: 100, tiers: [], returnShippingFee: 3000, resaleMinimum: 12000, stockRisk: "낮음" } } as ProductDetail;
+  assert.equal(judge(d, SEARCH_CRITERIA).failures.some((f) => f.field === "resale"), false);
+  d.operations!.resaleMinimum = 14000;
+  assert.match(judge(d, SEARCH_CRITERIA).failures.find((f) => f.field === "resale")?.why ?? "", /13,000원/);
+});
+
 test("떨어진 이유를 숫자와 함께 낸다 — 조용히 사라지면 어디를 풀지 모른다", () => {
   const v = judge(candidate({ supply: { no: "1", price: 500_000, moq: 1, shipFee: 0, shipBearer: "P", url: "u" } }), AUTO_CRITERIA);
   assert.equal(v.pass, false);
@@ -208,7 +223,7 @@ test("동일상품 실판매가가 공급사 최소 재판매가보다 낮으면
   assert.equal(v.pass, false);
   const fail = v.failures.find((f) => f.field === "resale");
   assert.ok(fail, JSON.stringify(v.failures));
-  assert.match(fail!.why, /공급사 최소 재판매가 18,000원 > 시장 실판매가 15,000원/);
+  assert.match(fail!.why, /공급사 최소 재판매가 18,000원 > 시장 게시가 15,000원/);
 
   const above = { ...below, operations: { ...ops, resaleMinimum: 12_000 } } as ProductDetail;
   assert.equal(judge(above, SEARCH_CRITERIA).pass, true, "하한 아래가 아니면 막지 않는다");

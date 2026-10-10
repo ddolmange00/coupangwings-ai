@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { CallFail } from "../api/client";
-  import type { RegisterMarginLine, RegisterMarginReq, RegisterMarginRes, RegisterPrepareRes, RegisterRes } from "../api/contract/drafts";
-  import { imgSrc, prepareRegister, registerDraft, registerMargin, scanDraftImages } from "../api/drafts";
+  import type { DraftPreview, PreviewReq, PreviewRes, RegisterMarginLine, RegisterMarginReq, RegisterMarginRes, RegisterPrepareRes, RegisterRes } from "../api/contract/drafts";
+  import { imgSrc, prepareRegister, previewDraft, registerDraft, registerMargin, scanDraftImages } from "../api/drafts";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import InlineConfirm from "../ui/InlineConfirm.svelte";
@@ -19,15 +19,21 @@
     formFromPrepare,
     marginLines,
     normalizeAttr,
+    noticeImages,
+    noticeInputs,
+    selectedNoticeCategory,
     optionAttrNames,
     optionBlockReason,
     optionCovered,
     registerGate,
+    registrationComposition,
+    registrationSelection,
     unitsPerSale,
     type RegisterForm,
   } from "./register";
   import { pct, won } from "./labels";
   import { BUNDLE_CHOICES } from "../api/contract/listingRules";
+  import { isDetailReference } from "../api/contract/productNotices";
 
   /**
    * S8 등록 단계(승인된 초안만) — [등록 정보 불러오기](#33, 외부 조회) → 카테고리·필수옵션·고시·인증·원산지·판매가 → 게이트 → [쿠팡에 등록](#35).
@@ -39,7 +45,12 @@
    * 옵션 상품(prepare.options)은 쿠팡 한 상품에 아이템 여러 개로 올린다 — 옵션 표에서 조합을 고르고 조합마다 판매가를 정한다.
    * 품절·숨김·이 시장 불가 조합은 숨기지 않고 이유와 함께 보이되 고를 수 없다. 옵션 원본을 못 읽으면(optionsError) 게이트 경고로 보인다.
    */
-  let { draftId, onregistered }: { draftId: string; onregistered: (summary: string) => Promise<void> } = $props();
+  let { draftId, onregistered, disabled = false, onpreview }: {
+    draftId: string;
+    onregistered: (summary: string) => Promise<void>;
+    disabled?: boolean;
+    onpreview?: (preview: DraftPreview | null, pending: boolean, reason: string | null) => void;
+  } = $props();
 
   let prep = $state<RegisterPrepareRes | CallFail | null>(null);
   let loading = $state(false);
@@ -49,7 +60,30 @@
 
   const p = $derived(prep?.ok ? prep.prepare : null);
   const gate = $derived(p && form ? registerGate(p, form) : []);
-  const ready = $derived(gate.length > 0 && canRegister(gate));
+  const composition = $derived(p && form ? registrationComposition(p, form) : null);
+  // 등록 입력과 편집 입력은 빈 값의 의미가 다르다. create와 같은 override를 서버에서 렌더한다.
+  const detailRequest = $derived<PreviewReq | null>(p && form && composition?.ok ? {
+    draftId,
+    registration: { title: form.title, spec: form.spec, supplier: p.shipping.supplier, saleComposition: composition.value, ...(p.registrationImages ? { images: p.registrationImages } : {}) },
+  } : null);
+  const detailKey = $derived(detailRequest ? JSON.stringify(detailRequest) : "");
+  let detailPreview = $state<{ key: string; res: PreviewRes | CallFail } | null>(null);
+  const previewDigest = $derived(detailPreview?.key === detailKey && detailPreview.res.ok ? detailPreview.res.preview.htmlDigest ?? null : null);
+  const previewError = $derived(composition && !composition.ok ? composition.reason : detailPreview?.key === detailKey && !detailPreview.res.ok ? detailPreview.res.reason : null);
+  $effect(() => {
+    const key = detailKey;
+    if (!key) { onpreview?.(null, false, composition && !composition.ok ? composition.reason : null); return; }
+    const ctrl = new AbortController();
+    onpreview?.(null, true, null);
+    const timer = setTimeout(() => {
+      void previewDraft(JSON.parse(key) as PreviewReq, ctrl.signal).then((res) => {
+        if (ctrl.signal.aborted) return;
+        detailPreview = { key, res };
+        onpreview?.(res.ok ? res.preview : null, false, res.ok ? null : res.reason);
+      });
+    }, 350);
+    return () => { clearTimeout(timer); ctrl.abort(); onpreview?.(null, false, null); };
+  });
   /** 판매 한 건에 보내는 개수(구매옵션 수량) — 원가 = 단가 × 이 개수 + 배송비 */
   const qty = $derived(p && form ? unitsPerSale(p, form) : null);
 
@@ -59,6 +93,7 @@
    */
   // 옵션 상품은 옵션 줄 전부를 한 번에(lines) — 단일 상품은 1줄. keys = 줄마다 조합 키(단일 상품 "")
   let live = $state<{ keys: string[]; res: RegisterMarginRes | CallFail } | null>(null);
+  const ready = $derived(!disabled && gate.length > 0 && canRegister(gate) && previewDigest !== null && (p?.registrationImages?.length ?? 1) > 0 && (!p?.source.shippingBasis || live?.res.ok === true));
   const marginReq = $derived(p && form ? marginLines(p, form, qty) : null);
   $effect(() => {
     const m = marginReq;
@@ -68,7 +103,8 @@
       return;
     }
     const ctrl = new AbortController();
-    const req: RegisterMarginReq = { qty: n, shippingFee: p.source.shippingFee, shippingBearer: p.source.shippingBearer, minMarginRate: p.sale.minMarginRate, lines: m.lines };
+    live = null;
+    const req: RegisterMarginReq = { qty: n, shippingFee: p.source.shippingFee, shippingBearer: p.source.shippingBearer, shippingBasis: p.source.shippingBasis, minMarginRate: p.sale.minMarginRate, lines: m.lines };
     const timer = setTimeout(() => {
       void registerMargin(req, ctrl.signal).then((res) => {
         if (!ctrl.signal.aborted) live = { keys: m.keys, res };
@@ -101,8 +137,8 @@
   const FIELD_WORD: Record<string, string> = { attributes: "구매옵션", sellPrice: "판매가", legal: "법무", modelNo: "모델명", madeIn: "원산지", kcCert: "인증", certificationType: "인증 유형", inventory: "재고", images: "이미지 사용권", draftStatus: "초안 상태", title: "상품명", legalAck: "법무 확인", certExemptReason: "인증대상 아닌 이유", heroImage: "대표이미지", imageScan: "이미지 문구" };
   // 원가 미확인이면 판정 사유(sale.reason)가 곧 costNote 라 경고 줄에는 다시 싣지 않는다
   const costWarn = $derived(p ? costWarning(p.source.costPrice > 0) : null);
-  /** 셀러 부담 배송비(선불이면 한 건에 한 번) */
-  const borne = $derived(p ? (p.source.shippingBearer === "P" ? p.source.shippingFee : 0) : 0);
+  /** 현재 수량으로 계산한 판매자 배송원가(사입은 입고 배분과 고객 출고비 포함) */
+  const borne = $derived(live?.res.ok ? live.res.lines[0]?.shippingBorne ?? 0 : p ? (p.source.shippingBearer === "S" ? 0 : p.source.shippingFee) : 0);
 
   /** 옵션 단계가 채우는 필수 구매옵션 — 공통 입력 칸에서 뺀다 */
   const covered = $derived(p && form ? optionCovered(p, form) : new Set<string>());
@@ -193,6 +229,7 @@
   };
 
   async function load(category: string | null) {
+    const previousCategory = p?.categoryCode;
     loading = true;
     result = null;
     prep = await prepareRegister(draftId, category);
@@ -217,6 +254,8 @@
           legalAck: keep.legalAck.filter((id) => ackableHits(fresh).some((h) => h.id === id)),
           claimAck: keep.claimAck,
           bundleUnits: keep.bundleUnits,
+          noticeValues: previousCategory === fresh.categoryCode ? keep.noticeValues : {},
+          noticeReferences: previousCategory === fresh.categoryCode ? keep.noticeReferences : {},
         };
       }
     }
@@ -246,11 +285,14 @@
 
   async function register(): Promise<string | null> {
     if (!p || !form) return "등록 정보가 없습니다";
+    if (!ready || !previewDigest) return "현재 입력의 미리보기와 등록 점검이 끝난 뒤 등록하십시오";
     const f = form;
     const skip = optionCovered(p, f);
     const o = f.options;
     result = await registerDraft({
       draftId,
+      previewDigest,
+      notices: noticeInputs(p, f),
       categoryCode: Number(f.category),
       sellPrice: f.sellPrice,
       spec: f.spec,
@@ -262,24 +304,7 @@
           const n = normalizeAttr(f.attrs[a.name] ?? "", a);
           return { attributeTypeName: a.name, attributeValueName: n.ok ? n.value : (f.attrs[a.name] ?? "") };
         }),
-      ...(o && o.picked.length > 0
-        ? {
-            options: {
-              // label = 고를 때 본 조합 이름 — 서버가 지금 도매꾹 옵션과 대조한다(그 사이 공급사가 옵션을 바꾸면 거절)
-              // 묶음 판매면 (옵션 × 개수)마다 한 줄 — 가격은 bundleLines(무료배송 묶음 가격, 서버와 같은 식)
-              items: isBundle(f)
-                ? bundleLines(p, f).map((l) => ({ key: l.key, label: l.label, sellPrice: l.sellPrice, units: l.units }))
-                : o.picked.map((key) => ({
-                    key,
-                    label: p.options?.items.find((it) => it.key === key)?.label ?? key,
-                    sellPrice: o.prices[key]! /* 게이트(optionPrices)가 고른 조합마다 판매가를 확인했다 */,
-                  })),
-              setAttributes: o.setAttributes.map((s) => s.trim()),
-            },
-          }
-        : isBundle(f)
-          ? { bundles: bundleLines(p, f).map((l) => ({ units: l.units, sellPrice: l.sellPrice })) }
-          : {}),
+      ...registrationSelection(p, f),
       certificationType: f.certType,
       noticeGroup: f.noticeGroup,
       requestApproval: f.requestApproval,
@@ -299,7 +324,7 @@
 </script>
 
 <section class="reg" aria-labelledby="reg-title">
-  <h3 id="reg-title">쿠팡 등록 <span class="sub">승인된 초안 · 검수본이 그대로 올라갑니다</span></h3>
+  <h3 id="reg-title">쿠팡 등록 <span class="sub">현재 입력을 반영한 상세페이지를 확인한 뒤 등록합니다</span></h3>
 
   {#if !p}
     <p class="fine">도매 재고·이미지 사용권과 쿠팡 카테고리·고시·필수옵션을 불러옵니다(외부 조회 · 쓰기 없음).</p>
@@ -309,6 +334,12 @@
     {#if prep && !prep.ok}<p class="bad" role="alert">등록 정보를 불러오지 못했습니다 — {prep.reason}</p>{/if}
   {:else if form}
     {@const f = form}
+    {#if disabled}<p class="bad">저장하지 않은 편집이 있습니다 — 편집을 저장하고 다시 승인하십시오</p>{/if}
+    <p class="fine">미리보기의 판매 구성 안내에는 선택한 옵션과 수량이 반영됩니다. 원본 사진·소개·사양에 판매하지 않는 색상이나 구성이 남아 있지 않은지 확인하십시오.</p>
+    {#if previewError}<p class="bad" role="alert">등록 미리보기 실패 — {previewError}</p>{/if}
+    {#if p.registrationImages?.length === 0}<p class="bad">열리는 상세사진이 없습니다 — 초안의 사진을 수정하십시오</p>{/if}
+    {#each p.imageWarnings ?? [] as warning}<p class="fine">{warning}</p>{/each}
+    <p class="fine">고객에게 무료배송으로 등록합니다. {p.source.shippingNote ?? "공급처 배송비는 판매 원가에 포함합니다"}{(p.source.shippingBasis?.supplierBearer ?? p.source.shippingBearer) === "C" ? " — 공급처 발주 시 선불 선택 또는 판매자 배송비 정산이 필요합니다" : ""}.</p>
     <div class="grid">
       <label class="f wide">
         <span>쿠팡 상품명 <span class="opt">필수 · 도매 원문을 쿠팡 규칙으로 다듬은 제안입니다 — 확인하고 고치십시오</span></span>
@@ -350,6 +381,7 @@
       <label class="f">
         <span>KC 인증번호</span>
         <input bind:value={f.spec.kcCert} maxlength="100" />
+        {#if p.meta?.certifications.find((c) => c.value === f.certType)?.dataType === "NONE"}<span class="opt">선택한 유형은 번호가 필요하지 않습니다(NONE).</span>{/if}
       </label>
       {#each p.meta?.mandatoryAttributes.filter((a) => a.name !== "모델명/품번" && !covered.has(a.name)) ?? [] as a (a.name)}
         <label class="f">
@@ -360,11 +392,32 @@
           {/if}
         </label>
       {/each}
+      <fieldset class="wide">
+        <legend>상품정보고시 · {f.noticeGroup}</legend>
+        <p class="fine">초안 사양에서 확인되는 값만 제안합니다. 상세페이지 참조를 입력하면 내용이 표시된 사진을 직접 확인해 고르십시오.</p>
+        {#each selectedNoticeCategory(p, f)?.fields ?? [] as field (field.name)}
+          {@const value = noticeInputs(p, f).find((entry) => entry.name === field.name)!}
+          <label class="f">
+            <span>{field.name} <span class="opt">{field.required ? "필수" : "선택"}</span></span>
+            <input value={value.content} maxlength="1000" oninput={(event) => (f.noticeValues[field.name] = event.currentTarget.value)} />
+          </label>
+          {#if isDetailReference(value.content)}
+            <label class="f">
+              <span>{field.name} 내용이 표시된 사진 <span class="opt">확인 후 선택</span></span>
+              <select bind:value={f.noticeReferences[field.name]}>
+                <option value="">사진에서 내용을 확인하십시오</option>
+                {#each noticeImages(p) as image, i (image)}<option value={image}>사진 {i + 1}{image === p.hero.url ? " · 대표사진" : " · 상세사진"}</option>{/each}
+              </select>
+            </label>
+            {#if value.referenceImage}<a href={imgSrc(value.referenceImage)} target="_blank" rel="noopener noreferrer">선택한 근거 사진 열기</a>{/if}
+          {/if}
+        {/each}
+      </fieldset>
     </div>
 
-    <!-- 묶음 판매(대표님 2026-10-01 "(라)") — 무료배송이라 1개 가격에 배송비가 들어 있다. N개 묶음은 배송비를 한 번만 넣는다(listingRules bundlePrice) -->
+    <!-- 무료배송 판매가에 구성 수량별 배송원가를 반영한다. -->
     <fieldset class="checks">
-      <legend>묶음 판매 <span class="opt">무료배송 · 여러 개 사는 고객용 세트 — 배송비는 묶음당 한 번(묶음마다 이익은 1개 이익 × 개수 이상)</span></legend>
+      <legend>묶음 판매 <span class="opt">무료배송 · 여러 개 사는 고객용 세트 — 구성 수량별 배송원가를 반영해 가격을 계산합니다</span></legend>
       <div class="row">
         {#each BUNDLE_CHOICES as n (n)}
           <label class="check">
@@ -434,22 +487,18 @@
       <!-- 원가 산식 — 어느 시장의 어느 값으로 원가를 셌는지(대표님 2026-09-25: 도매매 위탁인데 도매꾹 사입 1,200원·최소 5개로 알았다) -->
       {#if p.options && f.options}
         <p class="fine cost">
-          원가 산식 · ({marketWord} 공급가 {won(p.source.costPrice)} + 옵션 추가금) × 수량 {qty ?? "?"}개 + 배송비 {won(borne)}({p.source.shippingBearer === "P" ? "판매자 부담 · 한 건에 한 번" : "구매자 부담"})
+          원가 산식 · ({marketWord} 공급가 {won(p.source.costPrice)} + 옵션 추가금) × 수량 {qty ?? "?"}개 + 판매자 배송원가 {won(borne)}(고객 무료배송)
           = 판매 1건 원가 — 옵션마다 아래 표
         </p>
       {:else}
         <p class="fine cost">
-          원가 산식 · {marketWord} 공급가 {won(p.source.costPrice)} × 수량 {qty ?? "?"}개 + 배송비 {won(borne)}({p.source.shippingBearer === "P" ? "판매자 부담 · 한 건에 한 번" : "구매자 부담"})
+          원가 산식 · {marketWord} 공급가 {won(p.source.costPrice)} × 수량 {qty ?? "?"}개 + 판매자 배송원가 {won(borne)}(고객 무료배송)
           = 판매 1건 원가 {qty !== null ? won(p.source.costPrice * qty + borne) : "—"}
         </p>
       {/if}
       <p class="fine">
         {p.source.costNote ?? ""}{p.market === "supply" && p.source.priceDome > 0 ? ` · 참고: 도매꾹 사입은 ${won(p.source.priceDome)}${p.source.domeMoq ? ` · 최소 ${p.source.domeMoq}개` : ""} — 이 초안은 위탁(도매매)이라 쓰지 않습니다` : ""}{p.market === "dome" && p.source.priceSupply > 0 ? ` · 참고: 도매매 위탁은 ${won(p.source.priceSupply)}` : ""}
       </p>
-      {#if p.market === "dome"}
-        <!-- 사입 고객 배송 모델은 아직 정하지 않았다 — 등록 마진은 공급사 배송비(도매꾹 상세 supply 칸) 기준, 출고 택배비 모델은 시장 근거 묶음표에만 있다 -->
-        <p class="fine">사입 원가 모델(출고 택배비)은 시장 근거 묶음표 기준 — 이 마진 줄은 공급사 배송비 기준</p>
-      {/if}
       {#if qty === null}
         <p class="warnline" role="note"><Icon name="alert" size={16} />수량을 개수(예: 1개)로 넣어야 원가(공급가 × 수량)를 셀 수 있습니다 — 박스·세트는 몇 개인지 "N개"로</p>
       {:else if liveFail}
@@ -496,7 +545,8 @@
         <div class="row">
           <Button kind="quiet" onclick={() => pickAll(true)}>팔 수 있는 옵션 전부 선택</Button>
           <Button kind="quiet" onclick={() => pickAll(false)}>전부 해제</Button>
-          <Button kind="quiet" disabled={!(f.sellPrice > 0)} onclick={applyBasePrices}>판매가 일괄 적용 · 기본 판매가 {won(f.sellPrice > 0 ? f.sellPrice : null)} + 추가금</Button>
+          <Button kind="quiet" disabled={!(f.sellPrice > 0)} onclick={applyBasePrices}>판매가 일괄 적용</Button>
+          <span class="opt">기본 판매가 {won(f.sellPrice > 0 ? f.sellPrice : null)} + 추가금</span>
         </div>
         <div class="scroll">
           <table>

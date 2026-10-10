@@ -1,9 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
+import { regularOfferIssue } from "./marketOffer.ts";
 import type { KeywordReason, SignalKind } from "../ui/src/lib/api/contract/keywords.ts";
 import { percentileOf, trendScore, type Anchors, type GradeSignals } from "./grade.ts";
 import { minMarginRateFor, NEW_LISTING_POLICY } from "./sourcingPolicy.ts";
 import { ensureSignalTables } from "./sourcingSchema.ts";
 import { bundleTable, DEFAULT_BUNDLE_UNITS, type SupplySide } from "./supplyCompare.ts";
+import { NAVER_REVIEW_SOURCES } from "./marketSources.ts";
 
 /**
  * **추천 신호 — "왜 지금 이 키워드인가"** (대표님 승인 2026-09-26 "자동 소싱 1+2단계 — 신호 계산 + 추천 사유 카드").
@@ -46,6 +48,18 @@ export const SIGNAL_ORDER: readonly SignalKind[] = [
 
 /** 신호 재료를 보는 창 — 최근 28일(추천 풀 시세가 약 5일 주기로 돌아 창 안에 5~6회 쌓인다 — lib/sourcingCollector.ts MARKET_SHARE_OF_DAILY_ALLOWANCE) */
 export const SIGNAL_WINDOW_DAYS = 28;
+
+/** 매입 가능성도 다른 공급 신호와 같은 관측 창을 쓴다. 오래된 개수는 현재 근거가 아니다. */
+export function supplyCountEvidence(count: number | null, observedAt: string | null, asOf: string): { count: number | null; note: string } {
+  if (count == null) return { count: null, note: "도매 조회 안 함" };
+  const raw = `도매 매물 ${count.toLocaleString("ko-KR")}건`;
+  if (!observedAt) return { count: null, note: `${raw} — 관측일 미확인` };
+  if (observedAt > asOf) return { count: null, note: `${raw} · ${observedAt} 관측 — 기준일 ${asOf} 이후 자료 제외` };
+  if (observedAt < addDays(asOf, -SIGNAL_WINDOW_DAYS)) {
+    return { count: null, note: `${raw} · 마지막 관측 ${observedAt} — 최근 ${SIGNAL_WINDOW_DAYS}일 공급 관측 없음, 매입 가능성 미확인` };
+  }
+  return { count, note: `${raw} · ${observedAt} 관측` };
+}
 
 // ─────────────────────────────────────────────────────────────────────────
 // 실측 앵커 — 2026-09-26 실 DB(읽기 전용) market_item 중 리뷰 수가 있는(네이버 공급자) 키워드 139개,
@@ -114,7 +128,7 @@ export const TREND_COLLECT_MAX_MS = 10 * 60_000;
  * 리뷰 수가 네이버 리뷰다. 다나와(danawa_live)는 product_id 가 다나와 코드이고 리뷰 척도가 달라 섞으면 같은 상품 재관측·독점도가 틀어진다.
  * 실측 앵커(VELOCITY·CONCENTRATION·NEWCOMER_ANCHORS)도 네이버 공급자 표본에서 뽑았다.
  */
-export const NAVER_REVIEW_SOURCES = ["brightdata_naver", "serpapi_naver"] as const;
+export { NAVER_REVIEW_SOURCES } from "./marketSources.ts";
 
 // ─────────────────────────────────────────────────────────────────────────
 // 작은 도구
@@ -668,7 +682,7 @@ export function computeKeywordSignals(
   // 네이버 공급자 표본만(NAVER_REVIEW_SOURCES 머리말) — 색인 idx_market_item_keyword(keyword, snapshot_date, source) 안에서 거른다
   const readItems = tables.item
     ? db.prepare(
-        `SELECT product_id, snapshot_date, review_count, price FROM market_item
+        `SELECT product_id, name, snapshot_date, review_count, price FROM market_item
           WHERE keyword = ? AND snapshot_date BETWEEN ? AND ? AND review_count IS NOT NULL
             AND source IN (${NAVER_REVIEW_SOURCES.map((s) => `'${s}'`).join(",")})`,
       )
@@ -687,7 +701,7 @@ export function computeKeywordSignals(
   const readOrders = tables.orders
     ? db.prepare(
         `SELECT COUNT(*) AS lines, COALESCE(SUM(quantity), 0) AS units FROM ops_order_line
-          WHERE order_date >= ? AND seller_product_name IN (
+           WHERE order_date >= ? AND order_date < ? AND seller_product_name IN (
             SELECT substr(title, 1, 100) FROM product_draft WHERE keyword = ? AND status = 'listed')`,
       )
     : null;
@@ -696,9 +710,10 @@ export function computeKeywordSignals(
     const signals: KeywordSignal[] = [];
 
     // ① ② ⑤ 시장 표본(네이버 공급자 · 리뷰 수가 있는 것)
-    const items = readItems
-      ? (readItems.all(keyword, from, snapshotDate) as { product_id: string; snapshot_date: string; review_count: number; price: number }[])
+    const rawItems = readItems
+      ? (readItems.all(keyword, from, snapshotDate) as { product_id: string; name: string; snapshot_date: string; review_count: number; price: number }[])
       : [];
+    const items = rawItems.filter((row) => regularOfferIssue(row.name) === null);
     const latestDate = items.reduce<string | null>((max, r) => (max == null || r.snapshot_date > max ? r.snapshot_date : max), null);
     const latestItems = latestDate ? items.filter((r) => r.snapshot_date === latestDate) : [];
     signals.push(
@@ -783,6 +798,12 @@ export function computeKeywordSignals(
         : unknown("overheat", "시장 표본 표(market_item) 없음"),
     );
 
+    if (rawItems.length > items.length) {
+      for (const signal of signals) if (["salesVelocity", "priceRoom", "overheat"].includes(signal.signal)) {
+        signal.evidence += ` · 판매 조건이 다른 관측 ${rawItems.length - items.length}건 제외`;
+      }
+    }
+
     // ⑥ 공급 안정성
     signals.push(readSupply ? supplyStabilitySignal(supplyRows) : unknown("supplyStability", "도매 수집 표(supply_daily) 없음"));
 
@@ -790,7 +811,7 @@ export function computeKeywordSignals(
     if (readListed && readOrders) {
       const listed = Number((readListed.get(keyword) as { n: number }).n ?? 0);
       const orders = ledger && listed
-        ? (readOrders.get(addDays(snapshotDate, -MY_RESULTS_DAYS), keyword) as { lines: number; units: number })
+        ? (readOrders.get(addDays(snapshotDate, 1 - MY_RESULTS_DAYS), addDays(snapshotDate, 1), keyword) as { lines: number; units: number })
         : { lines: 0, units: 0 };
       signals.push(myResultsSignal({ ledger, listed, orders: { lines: Number(orders.lines), units: Number(orders.units) }, asOf: snapshotDate }));
     } else {

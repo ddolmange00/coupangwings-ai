@@ -5,16 +5,13 @@ import { POST as legacyCreate } from "@/app/api/products/create/route";
 import { refreshDraftFile } from "@/lib/approvalQueue";
 import { invalidate } from "@/lib/coupangCache";
 import { DB_PATH } from "@/lib/db";
-import { readDraft, recordReview } from "@/lib/productDraft";
+import { beginDraftRegistration, endDraftRegistration, readDraft, recordReview } from "@/lib/productDraft";
 import { ensureSourcingSchema } from "@/lib/sourcingSchema";
 import { fail, logWrite, message, openReadOnly, workerName } from "../_lib/http";
 import { parseRegister, rejection } from "../_lib/register";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
-
-/** 같은 초안을 두 번 올리지 않는다 — 진행 중인 초안 id(이 프로세스 안) */
-const inFlight = new Set<string>();
 
 /**
  * #35 쿠팡 등록 — 🔴 되돌리기 어려운 쿠팡 쓰기. 옛 create 라우트를 **그대로** 부른다:
@@ -46,9 +43,8 @@ export async function POST(req: NextRequest) {
   } finally {
     ro.close();
   }
-  if (inFlight.has(r.draftId)) return fail("이 초안의 등록이 이미 진행 중입니다 — 결과를 기다리십시오", 409);
-  inFlight.add(r.draftId);
   const worker = await workerName();
+  if (!beginDraftRegistration(r.draftId)) return fail("이 초안의 등록이 이미 진행 중입니다 — 결과를 기다리십시오", 409);
   try {
     const url = new URL(req.nextUrl.toString());
     url.pathname = "/api/products/create";
@@ -61,6 +57,8 @@ export async function POST(req: NextRequest) {
           no,
           market,
           draftId: r.draftId,
+          previewDigest: r.previewDigest,
+          notices: r.notices,
           categoryCode: r.categoryCode,
           sellPrice: r.sellPrice,
           spec: r.spec,
@@ -130,6 +128,6 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     return fail(`등록 요청을 처리하지 못했습니다 — ${message(error)}`, 500);
   } finally {
-    inFlight.delete(r.draftId);
+    endDraftRegistration(r.draftId);
   }
 }

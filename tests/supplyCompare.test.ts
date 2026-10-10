@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { shippingFromDeli } from "../lib/domeggook.ts";
 import { minMarginPrice } from "../lib/margin.ts";
-import { bundleTable, supplySides, type SupplySideDetail, type SupplySideInput } from "../lib/supplyCompare.ts";
+import { shippingCostForSale, bundleTable, supplySides, type SupplySideDetail, type SupplySideInput } from "../lib/supplyCompare.ts";
 
 /** 상세 한 시장 조회 결과 — 배송 규칙은 실제 파서(shippingFromDeli)로 만든다 */
 function side(market: "supply" | "dome", deli: Record<string, unknown>, over: Partial<SupplySideDetail>): SupplySideInput {
@@ -83,14 +83,14 @@ test("고정배송비(49959915 · 도매매 1,500원·최소 1개 / 도매꾹 1,
 });
 
 test("🔴 모르는 배송 형식 — 배송비·총원가·최소마진가는 null + 사유(0 으로 메우지 않는다)", () => {
-  const deli = { pay: "선결제", supply: { type: "수량별차등", tbl: "1+3000|100+3000" }, dome: { type: "수량별차등", tbl: "1+3000|100+3000" } };
+  const deli = { pay: "선결제", supply: { type: "금액비노출", tbl: "1+3000|100+3000" }, dome: { type: "금액비노출", tbl: "1+3000|100+3000" } };
   const s = supplySides("1", { supply: side("supply", deli, { priceSupply: 1_000 }), dome: side("dome", deli, { priceDome: 900, domeMoq: 2 }) });
   for (const sd of [s.supply, s.dome]) {
     const rows = bundleTable({ side: sd, outboundShippingFee: 3_000, minMarginRate: 0.1 });
     for (const r of rows) {
       assert.deepEqual([r.shipping, r.totalCost, r.perUnit, r.minMarginPrice], [null, null, null, null]);
       assert.ok(r.goodsCost != null && r.goodsCost > 0, "상품값은 안다");
-      assert.match(r.note, /배송비 계산 불가 — 수량별차등/);
+      assert.match(r.note, /배송비 계산 불가 — 모르는 배송비 형식/);
     }
   }
 });
@@ -110,23 +110,33 @@ test("못 사는 칸 — 조회 실패·원가 미확인·품절은 이유를 �
   assert.match(noPrice.supply.reason ?? "", /원가 미확인/);
 });
 
-test("위탁 배송비 구매자 부담(선불·착불 선택)은 셀러 원가에 넣지 않고, 사입 입고는 받는 쪽이 나라서 넣는다", () => {
+test("위탁도 사입도 무료배송 판매 기준으로 공급처 배송비를 원가에 포함한다", () => {
   const deli = { pay: "구매자(선불,착불)선택", supply: { type: "고정배송비", fee: 3000 }, dome: { type: "고정배송비", fee: 3000 } };
   const s = supplySides("9", { supply: side("supply", deli, { priceSupply: 2_000 }), dome: side("dome", deli, { priceDome: 1_500, domeMoq: 3 }) });
   const [w] = bundleTable({ side: s.supply, units: [1], outboundShippingFee: 3_000, minMarginRate: 0.1 });
-  assert.deepEqual([w.shipping, w.totalCost], [0, 2_000]);
+  assert.deepEqual([w.shipping, w.totalCost], [3_000, 5_000]);
   const [d] = bundleTable({ side: s.dome, units: [1], outboundShippingFee: 3_000, minMarginRate: 0.15 });
   assert.deepEqual([d.shipping, d.totalCost], [1_000 + 3_000, 5_500]);
 });
 
-test("🔴 위탁 착불(구매자 부담)은 배송 규칙을 몰라도 계산한다 — 배송비를 원가에 넣지 않으므로(사입 입고는 여전히 규칙이 필요)", () => {
-  const deli = { pay: "구매자(선불,착불)선택", supply: { type: "수량별차등", tbl: "1+3000|100+3000" }, dome: { type: "수량별차등", tbl: "1+3000|100+3000" } };
+test("무료배송 판매에서 공급처 착불 규칙을 모르면 비용을 0으로 메우지 않는다", () => {
+  const deli = { pay: "구매자(선불,착불)선택", supply: { type: "금액비노출", tbl: "1+3000|100+3000" }, dome: { type: "금액비노출", tbl: "1+3000|100+3000" } };
   const s = supplySides("10", { supply: side("supply", deli, { priceSupply: 2_000 }), dome: side("dome", deli, { priceDome: 1_500, domeMoq: 3 }) });
-  const rows = bundleTable({ side: s.supply, outboundShippingFee: 3_000, minMarginRate: 0.1 });
-  assert.deepEqual(rows.map((r) => [r.units, r.shipping, r.totalCost]), [[1, 0, 2_000], [2, 0, 4_000], [3, 0, 6_000], [5, 0, 10_000]]);
-  assert.equal(rows[0].minMarginPrice, minMarginPrice(2_000, 0, "C", 0.1));
-  assert.match(rows[0].note, /원가에 넣지 않음/);
-  const [d] = bundleTable({ side: s.dome, units: [1], outboundShippingFee: 3_000, minMarginRate: 0.15 });
-  assert.deepEqual([d.totalCost, d.minMarginPrice], [null, null]);
-  assert.match(d.note, /배송비 계산 불가 — 수량별차등/);
+  for (const sd of [s.supply, s.dome]) {
+    const [row] = bundleTable({ side: sd, outboundShippingFee: 3_000, minMarginRate: 0.1 });
+    assert.equal(row.totalCost, null);
+    assert.match(row.note, /배송비 계산 불가/);
+  }
+});
+
+
+test("사입 배송원가가 공급 시장·MOQ·출고 설정에 따라 계산된다", () => {
+  const raw = shippingFromDeli({ pay: "선결제", dome: { type: "고정배송비", fee: 4_000 }, supply: { type: "고정배송비", fee: 2_500 } }, "dome");
+  const d = { shippingFee: raw.fee!, shippingBearer: raw.bearer, shippingRule: raw.rule, domeMoq: 4 };
+  const one = shippingCostForSale(d, "dome", 3_200);
+  assert.equal(one.ok, true);
+  if (one.ok) assert.deepEqual([one.inbound, one.outbound, one.fee], [1_000, 3_200, 4_200]);
+  const two = shippingCostForSale(d, "dome", 3_200, 2);
+  if (two.ok) assert.equal(two.fee, 5_200); else assert.fail(two.reason);
+  assert.equal(shippingCostForSale({ ...d, shippingRule: undefined }, "dome", 3_200).ok, false);
 });

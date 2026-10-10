@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { ProductDetail } from "./productResolve.ts";
-import { judgeSale, priceEvidenceOf, shippedTotalMedian, type PriceEvidence, type SaleDecision } from "./margin.ts";
+import { judgeSale, priceEvidenceOf, type PriceEvidence, type SaleDecision } from "./margin.ts";
+import { revalidateStoredProductEvidence } from "./storedProductEvidence.ts";
 import type { MarketLinkKind } from "./marketLinks.ts";
 import { minMarginRateFor } from "./sourcingPolicy.ts";
 import { supplyPageUrl } from "./sourcingLinks.ts";
@@ -47,7 +48,9 @@ export type DraftStatus =
   /** 등록됐다. */
   | "listed"
   /** 접었다 — 사유는 review_notes 에 남는다. */
-  | "dropped";
+  | "dropped"
+  /** 휴지통 — 자료와 기록을 보관하며 복원 후 재승인이 필요하다. */
+  | "trashed";
 
 /** 상세페이지 한 조각. 통짜 HTML 이 아니라 조각이라 **부분 재생성**이 된다. */
 export interface DraftSection {
@@ -74,6 +77,8 @@ export interface DraftSection {
 
 /** 판정 당시의 근거. 나중에 지금과 대조해 "아직 타당한가"를 본다. */
 export interface DraftEvidence {
+  /** 공급 API의 상품명. 사람이 편집한 판매 제목과 대조 원문을 분리한다. 옛 초안은 title로 재검사한다. */
+  sourceTitle?: string;
   /**
    * 같은 상품으로 확인된 시장 상품(있을 때만). 🔴 판매 흔적(priceEvidence sold)이 없으면 이 가격은 판매가 근거가 아니다(lib/margin.ts judgeSale).
    * mall·shippingFee·linkKind 는 2026-09-26 이후 초안부터 있다(옛 초안은 undefined = 기록 없음).
@@ -105,7 +110,7 @@ export interface DraftEvidence {
      */
     soldSamples: number;
     /**
-     * 밴드를 이룬 상품들(화면용 상위 8건 — 전체 수는 sampleN). 🔴 개수만 저장하면 검수가 **무엇 때문에 이 값이 나왔는지** 못 본다 —
+     * 밴드를 이룬 전체 상품들. 옛 초안은 상위 8건만 저장됐을 수 있어 sampleN과 대조한다. 🔴 개수만 저장하면 검수가 **무엇 때문에 이 값이 나왔는지** 못 본다 —
      * "시세 12,815원"만 남으면 그 안에 서랍용 칸막이가 섞였는지 알 길이 없다.
      * mall·shippingFee·url·linkKind·reviewCount 는 2026-09-26 이후 초안부터 있다(옛 초안은 undefined = 기록 없음 · null = 모름).
      */
@@ -192,43 +197,32 @@ export interface ProductDraft {
  * 공급사 최소 재판매가도 같은 규칙으로 본다 — 호출자가 지금 도매꾹 값을 주면(등록 준비) 그것, 안 주면(undefined) 초안에 기록된 값.
  */
 export function judgeDraftSale(
-  draft: Pick<ProductDraft, "supplySource" | "priceBasis" | "price" | "evidence">,
+  draft: Pick<ProductDraft, "title" | "keyword" | "supplySource" | "priceBasis" | "price" | "evidence">,
   cost: { cost: number | null; costNote: string | null; shippingFee: number; shippingBearer: string; resaleMinimum?: number | null },
 ): SaleDecision {
   const origin = draft.supplySource === "도매꾹" ? "dome" : draft.supplySource === "도매매" ? "supply" : "overseas";
   const mid = draft.price.mid;
   const band = draft.evidence.band;
   const matched = draft.evidence.matched;
-  return judgeSale({
+  const eligibleMatch = matched && (draft.priceBasis === "confirmed" || (draft.priceBasis === "floor" && priceEvidenceOf(matched.reviewCount) !== "sold"));
+  const checked = revalidateStoredProductEvidence({
+    sourceTitle: draft.evidence.sourceTitle ?? draft.title,
+    keyword: draft.keyword,
+    cost: cost.cost ?? 0,
+    same: eligibleMatch ? { ...matched, label: matched.title } : null,
+    band: draft.priceBasis === "band" && band ? { sampleN: band.sampleN, samples: band.samples } : null,
+  });
+  const decision = judgeSale({
     ...cost,
     resaleMinimum: cost.resaleMinimum !== undefined ? cost.resaleMinimum : (draft.evidence.resaleMinimum ?? null),
     minMarginRate: minMarginRateFor(origin),
-    // 🔴 동일상품가는 판매 흔적(리뷰 1건 이상)이 있을 때만 판매가 근거 — 옛 confirmed 초안의 리뷰 0 등록가도 판단 보류로 다시 판다.
-    //    floor 초안에 판매 흔적 없는(미확인) 짝이 기록돼 있으면 그 짝을 넣어 판정 사유가 "등록가일 뿐"을 말하게 한다(판매가는 여전히 미상 —
-    //    판매 흔적 있는 짝은 넣지 않는다: floor 초안의 판매가를 짝 가격으로 바꾸지 않는다).
-    same:
-      draft.priceBasis === "confirmed"
-        ? {
-            price: mid,
-            label: matched ? matched.title : "초안의 동일상품가",
-            reviewCount: matched ? matched.reviewCount : null,
-            shippingFee: matched?.shippingFee ?? null,
-          }
-        : draft.priceBasis === "floor" && matched && priceEvidenceOf(matched.reviewCount) !== "sold"
-          ? { price: matched.price, label: matched.title, reviewCount: matched.reviewCount, shippingFee: matched.shippingFee ?? null }
-          : null,
-    predicted:
-      draft.priceBasis === "band"
-        ? {
-            price: mid,
-            sampleN: band?.sampleN ?? 0,
-            soldN: band ? band.soldSamples : null,
-            samples: (band?.samples ?? []).slice(0, 3).map((x) => ({ title: x.title, price: x.price })),
-            label: band ? `같은 종류 상품 ${band.sampleN}건 중앙값 ${band.median.toLocaleString("ko-KR")}원` : "초안의 판매가 예측(표본 기록 없음)",
-            shipped: shippedTotalMedian(band?.samples ?? []),
-          }
-        : null,
+    // 등록할 무료배송 판매가가 mid다. 원문 경쟁상품 배송비를 다시 더하지 않는다.
+    same: checked.same ? { ...checked.same, price: mid, shippingFee: 0 } : null,
+    predicted: checked.predicted ? { ...checked.predicted, price: mid, shipped: null } : null,
   });
+  if (checked.notes.length) decision.reason += ` · ${checked.notes.join(" · ")}`;
+  decision.assumptions = [...(decision.assumptions ?? []), "초안에 입력된 무료배송 판매가 기준이며, 해당 가격의 실제 판매 실적을 뜻하지 않습니다"];
+  return decision;
 }
 
 /**
@@ -266,7 +260,7 @@ export function draftFrom(
    *    이 상품이라는 근거가 없었다). 더 싼 후보는 alternatives 에 제안으로만 남긴다.
    */
   const source = detail.origin === "supply" ? "도매매" : "도매꾹";
-  const borne = supply.shipBearer === "C" ? 0 : (supply.shipFee ?? 0);
+  const borne = supply.shipBearer === "S" ? 0 : (supply.shipFee ?? 0);
   const cost = supply.price + borne;
   const best = detail.supplyComparison?.best;
 
@@ -281,12 +275,12 @@ export function draftFrom(
   const decided = detail.saleDecision.basis;
   const basis: PriceBasis = decided === "same" ? "confirmed" : decided === "predicted" ? "band" : "floor";
 
-  // 판매 흔적 있는 동일 상품이 확인되면 그 가격이 기준이다 — 경쟁 상대가 정확히 그 값에 팔고 있다.
+  // 무료배송 판매가 = 경쟁 오퍼 상품가 + 확인된 배송비. 원문 상품가는 evidence에 따로 보관한다.
   const price = detail.sale && decided === "same"
     ? {
-        low: detail.sale.price,
-        mid: detail.sale.price,
-        high: detail.sale.price,
+        low: detail.saleDecision.price!,
+        mid: detail.saleDecision.price!,
+        high: detail.saleDecision.price!,
         floor: detail.margin?.breakEven ?? Math.round(cost * 1.2),
       }
     : detail.suggested
@@ -297,7 +291,7 @@ export function draftFrom(
           floor: detail.suggested.floor,
         }
       : null;
-  if (!price) return null;
+  if (!price || !Number.isFinite(price.mid) || price.mid <= 0) return null;
 
   return {
     id: `${detail.id}@${at.slice(0, 10)}`,
@@ -312,6 +306,7 @@ export function draftFrom(
     // 마진율도 초안 판매가와 같은 근거에서 — 판매 흔적 없는 동일상품가로 낸 마진(detail.margin)을 예측 초안에 싣지 않는다
     marginRate: decided === "same" ? (detail.margin?.rate ?? null) : (detail.suggested?.marginRate ?? null),
     evidence: {
+      sourceTitle: detail.title,
       matched: detail.sale
         ? {
             title: detail.sale.title,
@@ -333,7 +328,7 @@ export function draftFrom(
             // 🔴 통계에 쓴 전체 표본 수(samples 는 화면용 상위 8건이라 더 작다)
             sampleN: detail.band.sampleN ?? detail.band.samples.length,
             soldSamples: detail.band.soldSamples,
-            samples: detail.band.samples.map((s) => ({
+            samples: (detail.band.allSamples ?? detail.band.samples).map((s) => ({
               title: s.title,
               price: s.price,
               mall: s.mall ?? null,
@@ -476,7 +471,7 @@ export function listDrafts(db: DatabaseSync, status?: DraftStatus, limit = 50): 
     ? (db
         .prepare("SELECT * FROM product_draft WHERE status=? ORDER BY updated_at DESC LIMIT ?")
         .all(status, limit) as unknown as Row[])
-    : (db.prepare("SELECT * FROM product_draft ORDER BY updated_at DESC LIMIT ?").all(limit) as unknown as Row[]);
+    : (db.prepare("SELECT * FROM product_draft WHERE status <> 'trashed' ORDER BY updated_at DESC LIMIT ?").all(limit) as unknown as Row[]);
   return rows.map(toDraft);
 }
 
@@ -503,7 +498,7 @@ export function searchDrafts(
 
 /** 상태별 건수 — 없는 상태는 0 */
 export function draftCounts(db: DatabaseSync): Record<DraftStatus, number> {
-  const out: Record<DraftStatus, number> = { draft: 0, ai_reviewed: 0, approved: 0, listed: 0, dropped: 0 };
+  const out: Record<DraftStatus, number> = { draft: 0, ai_reviewed: 0, approved: 0, listed: 0, dropped: 0, trashed: 0 };
   for (const row of db.prepare("SELECT status, COUNT(*) n FROM product_draft GROUP BY status").all() as { status: string; n: number }[]) {
     if (row.status in out) out[row.status as DraftStatus] = row.n;
   }
@@ -540,7 +535,7 @@ export function listRegistrationDrafts(db: DatabaseSync, limit = 100): ProductDr
 
 /** 상세페이지 조각을 갈아 끼운다. 조각 단위라 전부 다시 만들 필요가 없다. */
 export function saveSections(db: DatabaseSync, id: string, sections: DraftSection[], now = new Date()): void {
-  db.prepare("UPDATE product_draft SET sections_json=?, updated_at=? WHERE id=?").run(
+  db.prepare("UPDATE product_draft SET sections_json=?, updated_at=? WHERE id=? AND status <> 'trashed'").run(
     JSON.stringify(sections),
     now.toISOString(),
     id,
@@ -555,6 +550,8 @@ export function recordReview(
   notes: string,
   now = new Date(),
 ): void {
+  const current = readDraft(db, id);
+  if (current?.status === "trashed" && status !== "listed") throw new Error("휴지통의 초안입니다 — 먼저 복원하십시오");
   db.prepare("UPDATE product_draft SET status=?, review_notes=?, reviewed_at=?, updated_at=? WHERE id=?").run(
     status,
     notes,
@@ -562,4 +559,38 @@ export function recordReview(
     now.toISOString(),
     id,
   );
+}
+
+/** 같은 Node 프로세스의 등록과 편집·휴지통 이동을 겹치지 않게 한다. */
+const REGISTRATION_KEY = Symbol.for("kaibra.draftRegistrations");
+function registrations(): Set<string> {
+  const state = globalThis as typeof globalThis & { [REGISTRATION_KEY]?: Set<string> };
+  return state[REGISTRATION_KEY] ??= new Set<string>();
+}
+export const draftRegistrationPending = (id: string): boolean => registrations().has(id);
+export function beginDraftRegistration(id: string): boolean {
+  if (draftRegistrationPending(id)) return false;
+  registrations().add(id);
+  return true;
+}
+export const endDraftRegistration = (id: string): void => { registrations().delete(id); };
+
+export type DraftTrashResult = { ok: true; status: DraftStatus } | { ok: false; reason: string; code: 404 | 409 };
+
+/** 행은 지우지 않는다. listed 및 진행 중 등록은 보존하고 승인 상태로 복원하지 않는다. */
+export function changeDraftTrash(db: DatabaseSync, id: string, restore: boolean, by: string | null, now = new Date()): DraftTrashResult {
+  const draft = readDraft(db, id);
+  if (!draft) return { ok: false, reason: `초안을 찾지 못했습니다 — ${id}`, code: 404 };
+  if (draftRegistrationPending(id)) return { ok: false, reason: "쿠팡 등록이 진행 중입니다 — 결과를 기다리십시오", code: 409 };
+  if (draft.status === "listed") return { ok: false, reason: "쿠팡 등록 이력은 휴지통으로 옮기지 않습니다", code: 409 };
+  if (restore && draft.status !== "trashed") return { ok: false, reason: "휴지통의 초안만 복원합니다", code: 409 };
+  if (!restore && draft.status === "trashed") return { ok: true, status: "trashed" };
+  const status: DraftStatus = restore ? (draft.reviewedAt ? "ai_reviewed" : "draft") : "trashed";
+  const stamp = now.toISOString();
+  const line = `${restore ? "↩ 휴지통에서 복원 — 다시 승인 필요" : "⛔ 휴지통으로 이동"} (${stamp}${by ? ` · ${by}` : ""})`;
+  const changed = db.prepare("UPDATE product_draft SET status=?, review_notes=?, updated_at=? WHERE id=? AND status=?").run(
+    status, [draft.reviewNotes, line].filter(Boolean).join("\n"), stamp, id, draft.status,
+  );
+  if (changed.changes !== 1) return { ok: false, reason: "다른 작업에서 초안 상태가 바뀌었습니다 — 다시 불러오십시오", code: 409 };
+  return { ok: true, status };
 }

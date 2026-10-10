@@ -352,7 +352,7 @@ export async function GET(req: NextRequest) {
       sellPriceSource: requestedSellPrice
         ? `판매가 = 선택한 등록 상품의 수집 판매가 ${requestedSellPrice.toLocaleString("ko-KR")}원`
         : "판매가 = 도매꾹 최소 재판매가(공급사 하한). 쿠팡 실판매가 아님",
-      feeModel: "판매수수료 10.9%(상한 가정) + 결제 2.9% → 합계에 부가세 10% = 실효 15.2%",
+      feeModel: "판매수수료 10.9%(계약 요율 미확인 시 상한 가정) + 수수료 부가세 10% = 실효 11.99% · 별도 결제수수료 가산 없음",
       returnRate: "반품률 0으로 계산 — 실측 전까지 추정하지 않음",
       purchaseRisk: "사입은 재고 부담이 생긴다. 초기 발주금액을 함께 확인할 것",
     },

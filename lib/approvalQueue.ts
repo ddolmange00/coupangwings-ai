@@ -238,6 +238,40 @@ export function reflectDecisionInFile(
   return { file, written: true };
 }
 
+/** 복원 전에 예전 승인·반려가 다시 적용되지 않도록 해당 초안의 모든 승인 파일을 대기로 돌린다. */
+export function resetDraftApprovalFiles(draftId: string, dir: string = approvalDir()): void {
+  planDraftApprovalReset(draftId, dir)();
+}
+
+/**
+ * 승인 파일 되돌리기를 **쓰기 전에 전부 검사**하고, 쓰기 함수만 돌려준다.
+ * 호출자는 검사 → DB 변경 → 쓰기 순으로 부른다 — 승인 줄 없는 파일 하나 때문에 앞 파일만 덮인 채 끝나거나,
+ * DB 변경이 409 로 실패했는데 파일만 대기로 돌아가는 일이 없게.
+ */
+export function planDraftApprovalReset(draftId: string, dir: string = approvalDir()): () => void {
+  if (!fs.existsSync(dir)) return () => {};
+  const files: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      for (const inner of fs.readdirSync(full, { withFileTypes: true })) if (inner.isFile() && inner.name.endsWith(".md")) files.push(path.join(full, inner.name));
+    } else if (entry.isFile() && entry.name.endsWith(".md")) files.push(full);
+  }
+  const writes: Array<{ file: string; text: string }> = [];
+  for (const file of files) {
+    const contents = fs.readFileSync(file, "utf-8");
+    if (parseDecision(contents).id !== draftId) continue;
+    const lines = contents.split(/\r?\n/);
+    const at = lines.findIndex((line) => /^\s*승인\s*[:：]/.test(line));
+    if (at < 0) throw new Error(`승인 줄을 찾지 못해 복원하지 않습니다 — ${path.basename(file)}`);
+    lines[at] = "승인: 대기";
+    writes.push({ file, text: lines.join("\n") });
+  }
+  return () => {
+    for (const w of writes) fs.writeFileSync(w.file, w.text, "utf-8");
+  };
+}
+
 /**
  * 초안이 다시 만들어졌을 때 md 를 **같은 자리에** 새로 쓴다 — 첫 줄이 아직 "승인: 대기"일 때만.
  * 🔴 사람이 판정을 적은 파일은 덮지 않는다(그 줄이 곧 사람의 결정이다). 파일이 없으면 만들지 않는다 — 내는 것은 exportDrafts 의 일이다.
@@ -382,7 +416,7 @@ export function syncApprovalFolder(
       result.approved.push(draft.id);
       continue;
     }
-    if (draft.status === "dropped" || draft.status === "listed") {
+    if (draft.status === "dropped" || draft.status === "listed" || draft.status === "trashed") {
       result.unchanged += 1;
       continue;
     }

@@ -25,11 +25,88 @@ import {
   packSpec,
   productSimilarity,
   quantityVerdict,
+  specConflict,
 } from "../lib/productMatch.ts";
 import { productSearchQueries } from "../lib/marketSearch.ts";
 import { SEARCH_CRITERIA, judge } from "../lib/criteria.ts";
+import { calcMargin } from "../lib/margin.ts";
+import { offerComparisonIssue, regularOfferIssue } from "../lib/marketOffer.ts";
 
 const DATE = "2026-09-02";
+
+test("유사상품 밴드도 수량·규격·중복을 제외하고 전체 표본의 배송비를 집계한다", () => {
+  const title = "스텐 수저통 물빠짐 3구";
+  const rows: MarketRow[] = Array.from({ length: 12 }, (_, i) => ({
+    name: `판매처${i} 스텐 수저통 물빠짐 3구`, source: "brightdata_naver", productId: `p${i}`,
+    link: null, price: 10_000, shippingFee: i < 8 ? null : 3_000, reviewCount: 10,
+  }));
+  const bad: MarketRow[] = [
+    { ...rows[0], productId: "quantity", name: `${title} 30개입`, price: 90_000 },
+    { ...rows[0], productId: "spec", name: "스텐 수저통 물빠짐 9구", price: 50_000 },
+    { ...rows[0], productId: "set", name: `${title} 세트`, price: 40_000 },
+    { ...rows[0], productId: "invalid", price: Infinity },
+    { ...rows[0] },
+  ];
+  const band = priceBand(title, [...rows, ...bad], 4_000, "수저통");
+  assert.ok(band);
+  assert.equal(band.sampleN, 12);
+  assert.equal(band.samples.length, 8, "화면 표본 상한만 유지");
+  assert.equal(band.allSamples?.length, 12, "저장/재계산은 전 표본");
+  assert.deepEqual(band.shipped, { n: 4, median: 13_000 }, "화면 뒤에 있는 배송비도 집계한다");
+  assert.equal(band.median, 10_000);
+  assert.deepEqual(band.excluded, { invalid: 1, duplicate: 1, unrelated: 0, quantity: 1, specification: 1, bundle: 1, terms: 0, outlier: 0, noReview: 0 });
+  assert.equal(priceBand(title, Array.from({ length: 5 }, () => ({ ...rows[0] })), 4_000), null,
+    "동일 오퍼 5회 노출을 독립 표본 5건으로 부풀리지 않는다");
+});
+
+test("신품 가격 대조는 렌탈·조건부가·다른 상품 상태를 섞지 않고 같은 중고 상태 비교는 보존한다", () => {
+  const title = "로에드 스테인레스 칼블럭 칼꽂이 칼집";
+  for (const prefix of ["[렌탈]", "[회원전용가]", "[쿠폰적용가]", "[보증중고]", "[리퍼]", "[전시품]"]) {
+    const candidate = `${prefix} ${title}`;
+    assert.equal(matchSignal(title, candidate).confidence, null, candidate);
+    const result = evaluateProductMatch(title, [{ title: candidate, lowestPrice: 20_000, reviewCount: 100, shippingFee: 0, link: "", image: "", mallName: "몰", productId: prefix }], { cost: 5_000, shippingFee: 3_000, shippingBearer: "P" });
+    assert.equal(result.margin, null);
+    assert.match(result.note, /조건|상태|렌탈/);
+  }
+  assert.equal(matchSignal(`[중고] ${title}`, `[보증중고] ${title}`).confidence, "same");
+  assert.equal(offerComparisonIssue("벤틀러스 전기자전거 XT10 12.8AH", "[보증중고] 벤틀러스 전기자전거 XT10 12.8AH")?.includes("중고"), true);
+  for (const title of ["홀츠클로츠 A27 커피드리퍼 핸드드립세트", "크록스 바야밴드 슬라이드 슬리퍼 205392-4CC", "플라워리퍼블릭 화환", "중고등학생 연습장"]) {
+    assert.equal(regularOfferIssue(title), null, title);
+  }
+});
+
+test("동일품이 없는 시세도 렌탈·중고·회원가를 제외한 일반 구매 표본에서 계산한다", () => {
+  const title = "스텐 수저통 물빠짐 3구";
+  const rows = ["", "", "", "[렌탈]", "[중고]", "[회원가]"].map((prefix, i) => ({
+    name: `${prefix} ${title}`, price: i < 3 ? 10_000 + i * 1_000 : 3_000,
+    source: "brightdata_naver", productId: String(i), link: null, reviewCount: 10,
+  }));
+  const band = priceBand(title, rows, 4_000);
+  assert.ok(band);
+  assert.equal(band.sampleN, 3);
+  assert.equal(band.median, 11_000);
+  assert.equal(band.excluded?.terms, 3);
+  assert.equal(priceBand(title, rows.slice(3), 4_000), null);
+});
+
+test("동일상품 배송비가 판정·표시·등급 마진에 한 번만 적용된다", async () => {
+  const database = db();
+  try {
+    const r = await resolveProductDetail(database, { keyword: "칼꽂이", origin: "supply", no: "1" }, detailDeps({
+      searchMarket: async () => ({ ok: true, data: { source: "brightdata_naver", items: [{
+        title: "로에드 스테인레스 칼블럭 칼꽂이 칼집", price: 10_000, shippingFee: 3_000,
+        reviewCount: 10, link: "https://smartstore.naver.com/shop/products/123", productId: "123",
+      }] } }),
+    }));
+    assert.ok(r.ok);
+    const expected = calcMargin({ sellPrice: 13_000, costPrice: 5_900, shippingFee: 3_000, shippingBearer: "P" });
+    assert.equal(r.data.saleDecision.price, 13_000);
+    assert.equal(r.data.sale?.price, 10_000, "원문 상품가는 보존한다");
+    assert.equal(r.data.margin?.amount, expected.margin);
+    assert.equal(r.data.saleDecision.margin?.margin, expected.margin);
+    assert.equal(r.data.margin?.rate, r.data.saleDecision.margin?.marginRate);
+  } finally { database.close(); }
+});
 
 function db(): DatabaseSync {
   const database = new DatabaseSync(":memory:");
@@ -108,6 +185,7 @@ function detailDeps(over: Partial<ProductDetailDeps> = {}): ProductDetailDeps {
         domeUnit: 1,
         shippingFee: 3_000,
         shippingBearer: "P",
+        shippingRule: { type: "고정배송비", fee: 3_000, perUnits: null, bearer: "P", raw: "fixture", unknown: null },
       },
     }),
     ...over,
@@ -139,9 +217,10 @@ test("짝은 직접검색 결과에서만 만든다 — 키워드 표본의 '가
   assert.equal(row.sale?.via, "live", "짝의 출처는 직접검색이어야 한다");
   assert.equal(row.sale?.price, 7_760, "같은 브랜드 상품을 골라야 한다");
   assert.equal(row.sale?.confidence, "same");
-  // 매입 5,900 + 배송 3,000 + 수수료 15.2% > 판매 7,760 → 적자.
+  // 매입 5,900 + 배송 3,000 + 수수료 11.99% > 판매 7,760 → 적자.
   // 표본 짝(제우스원목 22,410원)을 썼다면 +45% 흑자로 보였을 자리다.
-  assert.ok(row.margin!.rate < 0, `적자여야 한다 — 실제 ${(row.margin!.rate * 100).toFixed(1)}%`);
+  assert.equal(row.margin, null, "리뷰 수를 모르는 게시가는 확정 마진이 아니다");
+  assert.equal(row.saleDecision.judgement, "판단 보류");
   database.close();
 });
 
@@ -359,13 +438,13 @@ test("최소마진가가 폭보다 높아도 판매가를 끌어올리지 않는
   const market: MarketRow[] = [1_800, 1_900, 2_000, 2_100, 2_200].map((price) => ({
     name: "x", price, source: "danawa_live", link: null,
   }));
-  // 매입 1,800 이면 마진 15% 를 내려면 2,100 보다 높게 걸어야 한다(최소마진가 = ⌈1,800 ÷ (1 − 0.1518 − 0.15)⌉ = 2,579원).
+  // 매입 1,800 이면 마진 15% 를 내려면 2,100 보다 높게 걸어야 한다(최소마진가 = ⌈1,800 ÷ (1 − 0.1199 − 0.15)⌉ = 2,466원).
   const r = suggestedPrice(1_800, 0, "C", market, 0.15);
   assert.ok(r);
-  assert.equal(r!.floor, 2_579);
+  assert.equal(r!.floor, 2_466);
   assert.equal(r!.price, 2_000, "판매가는 예측가 — 최소마진가로 대체하지 않는다");
   assert.equal(r!.low, 2_000, "폭 하단은 중앙값을 넘지 않는다");
-  assert.match(r!.basis, /최소마진가 2,579원\(최소마진 15%\)보다 낮아 비추천/);
+  assert.match(r!.basis, /최소마진가 2,466원\(최소마진 15%\)보다 낮아 비추천/);
   assert.equal(r!.withinMarket, false);
 });
 
@@ -373,16 +452,16 @@ test("최소마진가가 폭 하단과 중앙값 사이면 low 를 그 값으로
   const market: MarketRow[] = [1_800, 1_900, 2_000, 2_100, 2_200].map((price) => ({
     name: "x", price, source: "danawa_live", link: null,
   }));
-  // 경계 — 매입 1,396 → 최소마진가 ⌈1,396 ÷ 0.6982⌉ = 2,000원 = 중앙값: 추천 쪽. low 를 2,000 으로 올린다.
-  const at = suggestedPrice(1_396, 0, "C", market, 0.15);
+  // 경계 — 매입 1,460 → 최소마진가 ⌈1,460 ÷ 0.7301⌉ = 2,000원 = 중앙값: 추천 쪽. low 를 2,000 으로 올린다.
+  const at = suggestedPrice(1_460, 0, "C", market, 0.15);
   assert.ok(at);
   assert.equal(at!.floor, 2_000);
   assert.equal(at!.price, 2_000);
   assert.equal(at!.low, 2_000, `권장 하단(${at!.low})이 최소마진가(${at!.floor}) 아래면 안 된다`);
   assert.doesNotMatch(at!.basis, /비추천/);
-  // 바로 다음 — 매입 1,397 → 역산 2,001원이지만 calcMargin 반올림으로 마진율 14.99% 라 최소마진가는 2,002원(lib/margin.ts minMarginPrice)
+  // 바로 다음 — 매입 1,461 → 역산 2,001원이지만 calcMargin 반올림으로 마진율 14.99% 라 최소마진가는 2,002원(lib/margin.ts minMarginPrice)
   //    > 중앙값: 판매가는 그대로 2,000, low 도 중앙값에서 멈추고 문구가 비추천
-  const over = suggestedPrice(1_397, 0, "C", market, 0.15);
+  const over = suggestedPrice(1_461, 0, "C", market, 0.15);
   assert.ok(over);
   assert.equal(over!.floor, 2_002);
   assert.equal(over!.price, 2_000);
@@ -413,7 +492,7 @@ test("후보가 하나도 안 닮았으면 1등을 고르지 않고 짝 없음�
   assert.equal(pairWithMarket("모던 안심 위생 칼블럭 블랙 칼꽂이", rows, "칼꽂이"), null);
 });
 
-test("판매가는 검색 대표가가 아니라 쿠팡 실판매가를 쓴다", async () => {
+test("판매가는 쿠팡 판매처 게시가를 우선하고 실제 거래가로 부르지 않는다", async () => {
   // 🔴 실측(2026-09-02, 모벵스턴 수저통 pcode=30983516): 다나와 검색 대표가는 9,900원
   //    (데몬하우스)인데 우리가 파는 쿠팡의 실판매가는 11,860원이다. 대표가로 마진을 내면
   //    우리 진입가와 무관한 숫자가 된다 — 판매처 목록에서 쿠팡 값을 뽑아 기준으로 삼는다.
@@ -463,12 +542,13 @@ test("판매가는 검색 대표가가 아니라 쿠팡 실판매가를 쓴다",
   if (!result.ok) return;
 
   const row = result.data;
-  assert.equal(row.competition?.priceUsed, 11_860, "쿠팡 실판매가를 판매가로 쓴다");
-  assert.equal(row.competition?.priceSource, "쿠팡 실판매가");
+  assert.equal(row.competition?.priceUsed, 11_860, "쿠팡 게시가를 판매가 근거로 쓴다");
+  assert.equal(row.competition?.priceSource, "쿠팡 게시가");
   assert.equal(row.competition?.sellerCount, 3, "판매처 수가 곧 경쟁 상황이다");
   assert.equal(row.sale?.price, 11_860, "화면에 보이는 판매가도 마진에 쓴 값과 같아야 한다");
-  // 11,860 − 6,000 − 0(착불) − 수수료 15.2% ≈ +4,059
-  assert.ok(row.margin!.rate > 0.3, `실제 ${(row.margin!.rate * 100).toFixed(1)}%`);
+  // 11,860 − 6,000 − 0(착불) − 수수료 11.99% ≈ +4,059
+  assert.equal(row.margin, null, "등록가를 찾았어도 리뷰 미수집이면 판단 보류");
+  assert.equal(row.sale?.shippingFee, 3_000, "선택한 바로 그 쿠팡 오퍼 배송비를 보존한다");
   database.close();
 });
 
@@ -655,7 +735,7 @@ test("동일상품 실판매가가 공급사 최소 재판매가보다 낮으면
   const v = judge(result.data, SEARCH_CRITERIA);
   assert.equal(v.pass, false);
   assert.ok(
-    v.failures.some((f) => /공급사 최소 재판매가 9,000원 > 시장 실판매가 7,920원/.test(f.why)),
+    v.failures.some((f) => /공급사 최소 재판매가 9,000원 > 시장 게시가 7,920원/.test(f.why)),
     JSON.stringify(v.failures),
   );
   database.close();
@@ -987,7 +1067,7 @@ test("🔴 자릿수가 다른 이상치는 밴드에서 잘린다", () => {
 test("도매 상품 자체가 세트면 세트끼리 비교한다", () => {
   const rows: MarketRow[] = [
     { name: "조셉조셉 듀오 칼 블럭 나이프 5종", price: 56_910, source: "danawa_live", link: null },
-    { name: "도루코 마이셰프 칼 블럭 4종", price: 26_940, source: "danawa_live", link: null },
+    { name: "도루코 마이셰프 칼 블럭 5종", price: 26_940, source: "danawa_live", link: null },
     { name: "락앤락 원목 칼 블럭 세트", price: 56_060, source: "danawa_live", link: null },
   ];
   const { band } = classifyMarket("주방 칼블럭 칼세트 5종", rows, 20_000, "칼블럭");
@@ -995,15 +1075,14 @@ test("도매 상품 자체가 세트면 세트끼리 비교한다", () => {
   assert.equal(band!.samples.length, 3);
 });
 
-test("세트를 빼면 표본이 마르는 경우엔 빼지 않는다 — 시세를 못 내는 것보다 낫다", () => {
+test("세트를 빼고 표본이 부족하면 시세를 만들지 않는다 — 다른 구성 가격을 되살리지 않는다", () => {
   const rows: MarketRow[] = [
     { name: "조셉조셉 듀오 칼 블럭 나이프 5종", price: 56_910, source: "danawa_live", link: null },
     { name: "도루코 마이셰프 칼 블럭 4종", price: 46_940, source: "danawa_live", link: null },
     { name: "푸코 스텐 칼 꽂이 칼 블럭 보관함", price: 39_090, source: "danawa_live", link: null },
   ];
   const { band } = classifyMarket("스테인리스 칼블럭 칼꽂이", rows, 20_000, "칼꽂이");
-  assert.ok(band, "세트 2건을 빼면 1건뿐이라 밴드가 죽는다 — 그럴 바엔 원본을 쓴다");
-  assert.equal(band!.samples.length, 3);
+  assert.equal(band, null, "비교 가능한 상품이 1건뿐이면 밴드는 미확인이다");
 });
 
 test("'2개입'은 세트가 아니다 — 같은 물건을 여러 개 파는 것이다", () => {
@@ -1141,14 +1220,14 @@ test("리뷰 0 동일상품 등록가는 랭킹 마진이 아니라 팔린 동�
   const database=db();const result=await resolveProductDetail(database,{keyword:"칼꽂이",origin:"supply",no:"9",supplyPreference:{maxMoq:null,maxInitialCapital:null,allow:{consign:true,purchase:true,overseas:false}}},detailDeps({
     supplyDetail:async()=>({ok:true,data:{title:"브랜드X 스텐 칼꽂이",thumbOriginal:"",imageReusable:true,optionCount:1,categoryPath:["주방"],countryName:"중국",manufacturer:"브랜드X",model:"",inventory:100,domeMoq:1,returnShippingFee:3000,resaleMinimum:0,priceSupply:5900,priceDome:5500,priceSupplyTiers:[],priceDomeTiers:[],supplyUnit:1,domeUnit:1,shippingFee:3000,shippingBearer:"P"}}),
     searchMarket:async()=>({ok:true,data:{source:"brightdata_naver",items:[{title:"브랜드X 스텐 칼꽂이",price:20000,link:null,productId:"n1",reviewCount:0},{title:"푸코 스텐 칼꽂이",price:9000,link:null,reviewCount:100},{title:"대건 스텐 칼꽂이",price:9500,link:null,reviewCount:80},{title:"모던 스텐 칼꽂이",price:10000,link:null,reviewCount:60}]}})
-  }));assert.equal(result.ok,true);if(!result.ok)return;assert.equal(result.data.sale?.priceEvidence,"listed");assert.ok((result.data.margin?.rate??-1)>0,"등록가 자체 마진은 표시한다");const raw=result.data.scored.components.find(x=>x.key==="margin")?.raw??"";assert.match(raw,/-/);assert.equal(result.data.grade,"D");database.close();
+  }));assert.equal(result.ok,true);if(!result.ok)return;assert.equal(result.data.sale?.priceEvidence,"listed");assert.equal(result.data.margin,null,"리뷰 없는 고가 등록 오퍼의 마진을 확정값으로 표시하지 않는다");const raw=result.data.scored.components.find(x=>x.key==="margin")?.raw??"";assert.match(raw,/-/);assert.equal(result.data.grade,"D");database.close();
 });
 
 test("리뷰 0 동일상품이고 팔린 동종 밴드도 없으면 등급은 모름(null)이다",async()=>{
   const database=db();const result=await resolveProductDetail(database,{keyword:"칼꽂이",origin:"supply",no:"9",supplyPreference:{maxMoq:null,maxInitialCapital:null,allow:{consign:true,purchase:true,overseas:false}}},detailDeps({
     supplyDetail:async()=>({ok:true,data:{title:"브랜드X 스텐 칼꽂이",thumbOriginal:"",imageReusable:true,optionCount:1,categoryPath:["주방"],countryName:"중국",manufacturer:"브랜드X",model:"",inventory:100,domeMoq:1,returnShippingFee:3000,resaleMinimum:0,priceSupply:3000,priceDome:2800,priceSupplyTiers:[],priceDomeTiers:[],supplyUnit:1,domeUnit:1,shippingFee:0,shippingBearer:"C"}}),
     searchMarket:async()=>({ok:true,data:{source:"brightdata_naver",items:[{title:"브랜드X 스텐 칼꽂이",price:20000,link:null,productId:"n1",reviewCount:0}]}}),searchMarketByKeyword:undefined
-  }));assert.equal(result.ok,true);if(!result.ok)return;assert.equal(result.data.sale?.priceEvidence,"listed");assert.ok(result.data.margin!=null);assert.equal(result.data.band,null);assert.equal(result.data.grade,null);database.close();
+  }));assert.equal(result.ok,true);if(!result.ok)return;assert.equal(result.data.sale?.priceEvidence,"listed");assert.equal(result.data.margin,null);assert.equal(result.data.band,null);assert.equal(result.data.grade,null);database.close();
 });
 
 test("🔴 판매 흔적 없는 동일상품가(리뷰 0)는 판매가 근거가 아니다 — 판매 흔적 있는 같은 종류 중앙값으로 판정한다(도매매 24218943 모양)", async () => {
@@ -1224,7 +1303,7 @@ test("판매 흔적 있는 동일상품가는 그대로 판매가 근거다 — 
   assert.ok(result.data.saleDecision.reason.includes("시장 12,000원 + 배송비 2,500원 = 고객 부담 합계"), result.data.saleDecision.reason);
 });
 
-import { matchSignal as signalOf, specConflict } from "../lib/productMatch.ts";
+import { matchSignal as signalOf } from "../lib/productMatch.ts";
 
 test("🔴 같은 상품 — 제목이 거의 같아도 크기·규격 수치가 다르면 같은 종류로만(정답지 400쌍 벤치 2026-09-27)", () => {
   // 실제로 "같다"로 틀렸던 쌍(정답 담당 판정: 다른 상품)
@@ -1238,4 +1317,77 @@ test("🔴 같은 상품 — 제목이 거의 같아도 크기·규격 수치가
   assert.equal(specConflict("데코지오 쉐도우 100% 거실 암막커튼 260x160", "데코지오 쉐도우 아일렛형 100% 암막커튼 260x160cm"), null);
   assert.equal(specConflict("스텐 수저통 20cm", "스텐 수저통 원형"), null);
   assert.equal(specConflict("무선 선풍기 20cm 5000mAh", "무선 선풍기 20cm 5000mah 저소음"), null);
+});
+
+
+test("개수 별칭은 중복 곱하지 않고 모호한 수량은 자동 비교에서 제외한다", () => {
+  assert.equal(packSpec("브랜드X 물티슈 100매 100장").count, 100);
+  assert.equal(packSpec("브랜드X 물티슈 100매 x 8팩 800매").count, 800);
+  assert.equal(quantityVerdict("브랜드X 물티슈 100매 80장", "브랜드X 물티슈 100매"), "unknown");
+  assert.equal(matchSignal("브랜드X 물티슈 100매 80장", "브랜드X 물티슈 100매").confidence, null);
+});
+
+test("수동 대조도 자동 대조의 규격·리뷰·배송비 기준으로 마진을 계산한다", () => {
+  const item = { title: "브랜드X 스텐 철제 수납 선반 30cm", lowestPrice: 10_000, shippingFee: 3_000, reviewCount: 7, link: "", image: "", mallName: "m", productId: "1" };
+  const cost = { cost: 5_000, shippingFee: 3_000, shippingBearer: "C" };
+  const same = evaluateProductMatch(item.title, [item], cost);
+  assert.equal(same.verdict, "matched");
+  assert.equal(same.margin, calcMargin({ sellPrice: 13_000, costPrice: 5_000, shippingFee: 3_000, shippingBearer: "C" }).margin);
+  assert.equal(evaluateProductMatch(item.title, [{ ...item, reviewCount: 0 }], cost).margin, null);
+  const wrong = { ...item, title: item.title.replace("30cm", "60cm") };
+  assert.equal(evaluateProductMatch(item.title, [wrong], cost).margin, null);
+  assert.equal(evaluateProductMatch(item.title, [{ ...item, lowestPrice: Infinity }, item], cost).marketPrice, 10_000);
+});
+
+
+test("규격 비교는 길이와 전력의 단위를 환산한다", () => {
+  assert.equal(specConflict("선반 30cm", "선반 300mm"), null);
+  assert.ok(specConflict("선반 30cm", "선반 600mm"));
+  assert.equal(specConflict("히터 2kw", "히터 2000w"), null);
+  assert.equal(specConflict("받침대 20x30cm", "받침대 200x300mm"), null);
+  assert.ok(specConflict("받침대 20x30cm", "받침대 20x30mm"));
+});
+
+test("운영 #1407 계산기 모델 오대조와 #587 태극기 20세트 가격을 차단한다", () => {
+  const supply = "[ABC0339] 공학용계산기 전자계산기 계산기 한국당일발송";
+  const casio = "카시오 공학용계산기 FX-991CW 전자계산기 본사직영 스토어";
+  assert.notEqual(matchSignal(supply, casio, "계산기").confidence, "same");
+  assert.match(specConflict(supply, casio) ?? "", /모델\/상품코드/);
+  assert.equal(specConflict("카시오 공학용계산기 FX-991CW", "카시오 FX991CW 공학용계산기"), null);
+  const rows: MarketRow[] = [casio, casio.replace("991CW", "570CW"), "휴대용 사무 일반 전자 계산기 사칙연산 기본", "사무용 탁상용 칼라 전자 계산기 휴대용"]
+    .map((name, i) => ({ name, price: 31_630, source: "brightdata_naver", productId: String(i), link: null, reviewCount: 100 }));
+  assert.equal(priceBand(supply, rows, 2900, "계산기"), null, "다른 모델·기능의 가격을 모아 예상 판매가를 만들지 않는다");
+  const flag = "미니사이즈 태극기 행사 학교 경축일";
+  assert.equal(packSpec(`(20 세트) ${flag}`).count, 20);
+  assert.equal(matchSignal(flag, `(20 세트) ${flag}`, "태극기").confidence, null);
+});
+
+
+test("1+1 묶음을 단품가로 대조하지 않고 수동도 검색어·브랜드 우선순위를 지킨다", () => {
+  assert.equal(packSpec("브랜드X 스텐 수저통 물빠짐 3구 1+1").count, 2);
+  assert.equal(matchSignal("브랜드X 스텐 수저통 물빠짐 3구", "브랜드X 스텐 수저통 물빠짐 3구 1+1").confidence, null);
+  const item = (title: string, price: number) => ({ title, lowestPrice: price, reviewCount: 10, link: "", image: "", mallName: "m", productId: title });
+  const cost = { cost: 1000, shippingFee: 0, shippingBearer: "S" };
+  assert.equal(evaluateProductMatch("칼꽂이 스테인리스", [item("칼꽂이 스테인리스",5000)], cost, "칼꽂이").verdict, "ambiguous");
+  const found = evaluateProductMatch("브랜드X 스텐 수저통 물빠짐 홀더", [item("브랜드Y 스텐 수저통 물빠짐 홀더",14000), item("브랜드X 스텐 수저통 홀더",7000)], cost, "수저통");
+  assert.equal(found.marketPrice, 7000);
+});
+
+test("배송 포함 예측가와 시장 안 여부·사업성이 같은 분포를 비교한다", async () => {
+  const database = db();
+  const seed = detailDeps();
+  try {
+    const r = await resolveProductDetail(database, { keyword: "수저통", origin: "supply", no: "1" }, detailDeps({
+      supplyDetail: async (no, market) => {
+        const d = await seed.supplyDetail(no, market);
+        return d.ok ? { ok: true, data: { ...d.data, title: "스텐 수저통", priceSupply: 6000 } } : d;
+      },
+      searchMarket: async () => ({ ok: true, data: { source: "brightdata_naver", items: Array.from({length:6}, (_,i) => ({title:`판매처${i} 스텐 수저통`, price:10000, shippingFee:3000, reviewCount:10, link:null, productId:String(i)})) } }),
+    }));
+    assert.ok(r.ok);
+    assert.equal(r.data.saleDecision.price, 13000);
+    assert.equal(r.data.suggested?.withinMarket, true);
+    assert.equal(r.data.suggested?.marketEvidence?.median, 13000);
+    assert.notEqual(r.data.suggested?.viability, "uncompetitive");
+  } finally { database.close(); }
 });

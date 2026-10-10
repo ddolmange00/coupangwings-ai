@@ -62,10 +62,25 @@ test("무료배송과 배송비 미표기를 구별한다 — 후자를 0으로 
   assert.equal(noShip.offers[0].shippingFee, null, "표기가 없으면 모름이지 0이 아니다");
 });
 
+test("조건부 무료의 최소 주문액·추가 지역비를 판매처 배송비로 읽지 않는다", () => {
+  for (const shipping of ["30,000원 이상 무료배송", "배송비 3,000원 / 30,000원 이상 무료", "조건부 무료배송", "도서산간 3,000원 추가", "착불 협의"]) {
+    const html = `<div class="diff_item"><span class="txt_logo">몰</span><em class="prc_c">9,900</em><span class="ship">${shipping}</span></div>`;
+    const parsed = parseDanawaOffers(html, "1");
+    assert.equal(parsed.offers[0].shippingFee, null, shipping);
+    assert.equal(parsed.lowestTotal, null, shipping);
+  }
+});
+
 test("실부담 최저가는 배송비를 더해서 고른다", () => {
   const parsed = parseDanawaOffers(HTML, "30983516");
   // 데몬하우스 9,900+3,000=12,900 · 롯데ON 10,900+0=10,900 · 쿠팡 11,860+3,000=14,860
   assert.equal(parsed.lowestTotal, 10_900, "표시가 최저(9,900)가 아니라 실부담 최저다");
+});
+
+test("배송비 미상은 실부담 최저가 통계에 무료로 포함하지 않는다", () => {
+  const html = `<div class="diff_item"><span class="txt_logo">미확인몰</span><em class="prc_c">1,000</em></div>`;
+  assert.equal(parseDanawaOffers(html, "1").lowestTotal, null);
+  assert.equal(parseDanawaOffers(html + HTML, "1").lowestTotal, 10_900);
 });
 
 test("판매처 수는 자르기 전 개수를 유지한다 — 경쟁 강도를 축소하지 않는다", () => {

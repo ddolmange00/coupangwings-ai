@@ -27,6 +27,24 @@ function products(count: number, prefix = "상품"): ShopItem[] {
   }));
 }
 
+test("가격·배송비 정규화는 조건부 쿠폰/할인율/외화를 확정 원화 가격으로 만들지 않는다", () => {
+  const items = parseSerpApiResponse({ shopping_results: [
+    { title: "정상", price: "12,900원", coupon_price: "9,900원", shipping: "3,000원", reviews: "1,234" },
+    { title: "옵션 가격 범위", price: "12,900원 ~ 18,900원" },
+    { title: "쿠폰만 있음", coupon_price: 9_900 },
+    { title: "할인율", price: "30% 12,900원" },
+    { title: "다른 통화", price: "US$ 9.90" },
+    { title: "통화 필드 외화", price: 999, currency: "USD" },
+    { title: "할부", price: "12개월 1,290원" },
+    { title: "조건부 배송", price: 10_000, shipping: "30,000원 이상 무료배송" },
+  ] });
+  assert.deepEqual(items.map((x) => x.title), ["정상", "조건부 배송"]);
+  assert.equal(items[0].lowestPrice, 12_900);
+  assert.equal(items[0].shippingFee, 3_000);
+  assert.equal(items[0].reviewCount, 1_234);
+  assert.equal(items[1].shippingFee, null, "구매액 조건을 모르면 무료배송이 아니다");
+});
+
 test("Bright Data raw 네이버 응답의 INITIAL_STATE를 안전하게 정규화한다", () => {
   const html = `<script>
     naver.search.ext.newshopping["shopping"]._INITIAL_STATE={
@@ -90,13 +108,13 @@ test("SerpApi shopping_results를 가격 상품 계약으로 정규화한다", (
   assert.equal(items[0].productId, "9988");
 });
 
-test("가격 범위 문자열은 숫자를 이어 붙이지 않고 첫 표시가를 쓴다", () => {
+test("가격 범위 문자열을 선택 SKU의 단일 판매가로 축소하지 않는다", () => {
   const items = parseSerpApiResponse({
     shopping_results: [
       { title: "가격 범위 상품", price: "12,900원 ~ 18,900원", link: "https://example.com/range" },
     ],
   });
-  assert.equal(items[0].lowestPrice, 12_900);
+  assert.deepEqual(items, []);
 });
 
 test("다나와 productItem 블록에서 상품명·최저가·링크를 읽는다", () => {
@@ -278,7 +296,7 @@ test("🔴 SerpApi 실제 응답 형태 그대로 — rating·reviews·shipping�
   assert.equal(items[0].mallName, "네슬레공식몰");
 
   // 🔴 쿠폰가가 실제 지불가다. 안 보면 경쟁 가격을 실제보다 높게 잡는다.
-  assert.equal(items[1].lowestPrice, 68_900, "coupon_price 를 쓴다");
+  assert.equal(items[1].lowestPrice, 69_900, "쿠폰 대상·조건 미확인인 경우 일반 판매가를 쓴다");
   assert.equal(items[1].shippingFee, 0, "free_shipping 은 0원이다");
 
   // 별점·리뷰가 없는 상품은 0이 아니라 모름이다 — 신규 상품(리뷰 0)과 구별해야 한다.

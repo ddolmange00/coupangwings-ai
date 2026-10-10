@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 
-import { draftOne, pickKeywords, rebuildDraft, recommendKeywords, runSourcing, type RunDeps } from "../lib/sourcingRun.ts";
+import { draftOne, pickKeywords, rebuildDraft, recommendKeywords, runSourcing, scoreKeywordSnapshot, type RunDeps } from "../lib/sourcingRun.ts";
 import { ensureCategoryPredictTable, storeKeywordScores } from "../lib/sourcingCollector.ts";
 import { ensureSourcingSchema } from "../lib/sourcingSchema.ts";
 import { calcMargin } from "../lib/margin.ts";
@@ -99,6 +99,26 @@ const SUPPLY = {
   price: 5_000,
   thumb: "https://cdn1.domeggook.com/t.jpg",
 };
+
+test("공급 근거는 기존 28일 관측 창까지 인정하고 오래된 0의 제외 게이트는 유지한다", () => {
+  const database = withKeywordTables(db());
+  try {
+    addKeyword(database, "신선한수저통");
+    addKeyword(database, "지난수저통");
+    addKeyword(database, "품절수저통", { supply: 0 });
+    database.prepare("UPDATE supply_daily SET snapshot_date='2026-08-04' WHERE keyword='신선한수저통'").run();
+    database.prepare("UPDATE supply_daily SET snapshot_date='2026-08-03' WHERE keyword IN ('지난수저통','품절수저통')").run();
+    const result = scoreKeywordSnapshot(database, "2026-09-01");
+    const fresh = result.rows.find((r) => r.keyword === "신선한수저통")!;
+    const stale = result.rows.find((r) => r.keyword === "지난수저통")!;
+    assert.equal(fresh.supplyCount, 30);
+    assert.equal(stale.supplyCount, null);
+    assert.equal(stale.components.find((c) => c.key === "sourceability")?.value, null);
+    assert.match(stale.components.find((c) => c.key === "sourceability")?.raw ?? "", /2026-08-03.*28일.*미확인/);
+    assert.ok(stale.coverage < fresh.coverage, "과거 공급수를 현재 근거로 세지 않는다");
+    assert.equal(result.rows.some((r) => r.keyword === "품절수저통"), false, "공급 0 재진입 정책은 이번 변경에 포함하지 않는다");
+  } finally { database.close(); }
+});
 
 const deps = (over: Partial<RunDeps> = {}): RunDeps => ({
   searchSupply: async () => ({ ok: true, data: { totalCount: 1, items: [SUPPLY as never] } }),

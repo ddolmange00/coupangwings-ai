@@ -1,3 +1,4 @@
+import { shippingCostForSale, type ShippingRule } from "./supplyCompare.ts";
 import type { DatabaseSync } from "node:sqlite";
 import {
   calcMargin,
@@ -11,8 +12,9 @@ import {
   type SaleDecision,
 } from "./margin.ts";
 import { marketLink, type MarketLinkKind } from "./marketLinks.ts";
+import { offerComparisonIssue } from "./marketOffer.ts";
 import { NEW_LISTING_POLICY, PRODUCT_MARGIN_POLICY, newListingViability } from "./sourcingPolicy.ts";
-import { isBundle, matchSignal, quantityVerdict } from "./productMatch.ts";
+import { isBundle, matchSignal, quantityVerdict, specConflict } from "./productMatch.ts";
 import {
   compareSupply,
   domesticOption,
@@ -174,6 +176,8 @@ export interface ProductCandidate {
       shippingFee?: number | null;
       linkKind?: MarketLinkKind | null;
     }[];
+    /** 계산 재현/저장용 전체 오퍼. 화면 samples는 최대 8건으로만 제한한다. */
+    allSamples?: NonNullable<ProductCandidate["band"]>["samples"];
     /** 통계 계산에 실제 사용한 전체 표본 수. samples 는 화면용 상위 8건이라 더 작을 수 있다. */
     sampleN?: number;
     /** 통계에 쓴 전 표본 가격(오름차순) — 추천가도 이것으로 낸다(화면 8건과 숫자가 어긋나지 않게). */
@@ -190,6 +194,10 @@ export interface ProductCandidate {
      * 🔴 0 이면 이 밴드는 "아무도 안 산 값들의 평균"이다 — 시세라고 부르면 안 된다.
      */
     soldSamples: number;
+    /** 화면 8건 제한 전, 가격·배송비를 함께 확인한 모든 비교 표본의 통계. */
+    shipped?: { n: number; median: number } | null;
+    /** 제외 이유별 건수. 중복/수량·규격 불일치가 표본 부족으로 되살아나지 않는다. */
+    excluded?: { invalid: number; duplicate: number; unrelated: number; quantity: number; specification: number; bundle: number; terms: number; outlier: number; noReview: number };
   } | null;
   /**
    * 짝지은 상품을 **누가 얼마에 파는지**. 경쟁 상황이자 마진의 판매가 근거다.
@@ -209,7 +217,9 @@ export interface ProductCandidate {
     image: string | null;
     /** 마진의 판매가로 실제 쓴 값과 그 출처 */
     priceUsed: number;
-    priceSource: "쿠팡 실판매가" | "전 판매처 최저가" | "검색 대표가";
+    /** 선택한 바로 그 판매처의 배송비. priceUsed는 상품가, 합계는 판정에서 한 번만 더한다. */
+    priceShippingFee?: number | null;
+    priceSource: "쿠팡 게시가" | "전 판매처 최저가" | "검색 대표가";
   } | null;
   /**
    * 짝을 못 찾았을 때 대신 내는 **추천 판매가**. 판매 흔적 있는 짝(sale.priceEvidence sold)이 있으면 null.
@@ -551,7 +561,8 @@ export function classifyMarket(
 } {
   if (!market.length) return { confirmed: null, band: null };
   const corpus = market.map((row) => row.name);
-  const scored = market.map((row) => ({ row, m: matchSignal(supplyTitle, row.name, anchor, corpus) }));
+  const scored = market.filter((row) => Number.isFinite(row.price) && row.price > 0)
+    .map((row) => ({ row, m: matchSignal(supplyTitle, row.name, anchor, corpus) }));
 
   const sames = scored
     .filter((x) => x.m.confidence === "same")
@@ -584,43 +595,54 @@ export function priceBand(
 ): NonNullable<ProductCandidate["band"]> | null {
   if (!market.length) return null;
   const corpus = market.map((row) => row.name);
-  const scored = market
-    .filter((row) => row !== exclude)
-    .map((row) => ({ row, m: matchSignal(supplyTitle, row.name, anchor, corpus) }));
-
-  // 🔴 밴드의 문턱은 짝짓기보다 낮다. 이 목록은 이미 주제가 좁혀져 있다 —
-  //    유사도는 명백한 오답만 걸러내면 된다(실측: 칼블럭 검색에 딸려온 "계란보관함"이 0.23).
-  //    짝짓기 문턱(0.45)을 밴드에도 쓰면 표본이 말라 시세를 못 낸다.
-  const near = scored.filter((x) => x.m.similarity >= BAND_FLOOR);
-
-  /**
-   * 🔴 밴드는 **팔 값을 정하는 자리**라 유사도만으로는 부족하다. 걸러야 할 것이 셋이다.
-   *
-   * ① **세트 상품** — 알맹이가 함께 들어 있어 값이 다른 물건이다(실측 2026-09-03:
-   *    빈 칼꽂이 밴드에 "나이프 5종·스위스 8종 세트"가 들어가 중앙값이 2.6배가 됐다).
-   * ② **자릿수가 다른 이상치** — "드라이작 칼블럭 847,680원"이 밴드 상한에 앉아 있었다.
-   * ③ **아무도 안 산 값** — 리뷰 0건짜리는 그 셀러의 추측이지 시세가 아니다.
-   */
-  const supplyIsBundle = isBundle(supplyTitle);
-  const sameForm = near.filter((x) => supplyIsBundle || !isBundle(x.row.name));
-  const formKept = sameForm.length >= MIN_BAND_SAMPLES ? sameForm : near;
+  const excluded = { invalid: 0, duplicate: 0, unrelated: 0, quantity: 0, specification: 0, bundle: 0, terms: 0, outlier: 0, noReview: 0 };
+  // 같은 오퍼의 중복 노출이 중앙값/최소 표본수를 부풀리지 않게 한다.
+  // 상품명 검색 URL은 상품 식별자가 아니다. 그런 행은 출처·판매처·제목·가격으로 구별한다.
+  const identity = (row: MarketRow): string => {
+    if (row.productId) return `${row.source}:id:${row.productId}`;
+    const link = marketLink(row.link, row.name);
+    if (link?.linkKind === "product") {
+      const url = new URL(link.url);
+      url.hash = "";
+      for (const key of [...url.searchParams.keys()]) if (/^(utm_|ref$|tracking)/i.test(key)) url.searchParams.delete(key);
+      url.searchParams.sort();
+      return `url:${url.href}`;
+    }
+    return `${row.source}:${row.mallName ?? ""}:${row.name.replace(/\s+/g, " ").trim()}:${row.price}`;
+  };
+  const seen = new Set(exclude ? [identity(exclude)] : []);
+  const formKept: { row: MarketRow; m: ReturnType<typeof matchSignal> }[] = [];
+  for (const row of market) {
+    if (row === exclude) continue;
+    if (!Number.isFinite(row.price) || row.price <= 0) { excluded.invalid++; continue; }
+    const key = identity(row);
+    if (seen.has(key)) { excluded.duplicate++; continue; }
+    seen.add(key);
+    const m = matchSignal(supplyTitle, row.name, anchor, corpus);
+    if (m.similarity < BAND_FLOOR) { excluded.unrelated++; continue; }
+    if (offerComparisonIssue(supplyTitle, row.name)) { excluded.terms++; continue; }
+    if (quantityVerdict(supplyTitle, row.name) !== "same") { excluded.quantity++; continue; }
+    if (specConflict(supplyTitle, row.name) != null) { excluded.specification++; continue; }
+    if (isBundle(supplyTitle) !== isBundle(row.name)) { excluded.bundle++; continue; }
+    formKept.push({ row, m });
+  }
 
   // 팔린 흔적이 있는 것만으로 표본이 서면 그것만 쓴다. 아니면 있는 대로 쓴다.
   const sold = formKept.filter((x) => (x.row.reviewCount ?? 0) > 0);
   const kept = sold.length >= MIN_BAND_SAMPLES ? sold : formKept;
+  excluded.noReview = formKept.length - kept.length;
 
   const mid = median(kept.map((x) => x.row.price));
   const others = kept.filter(
     (x) => x.row.price >= mid / OUTLIER_FACTOR && x.row.price <= mid * OUTLIER_FACTOR,
   );
+  excluded.outlier = kept.length - others.length;
   if (others.length < MIN_BAND_SAMPLES) return null;
 
   const prices = others.map((x) => x.row.price).sort((a, b) => a - b);
   const ratios = cost > 0 ? prices.map((p) => p / cost).sort((a, b) => a - b) : [];
-  return {
-    samples: others
+  const allSamples = others
       .sort((a, b) => b.m.similarity - a.m.similarity)
-      .slice(0, 8)
       .map((x) => {
         const link = marketLink(x.row.link, x.row.name);
         return {
@@ -635,7 +657,10 @@ export function priceBand(
           shippingFee: x.row.shippingFee ?? null,
           linkKind: link?.linkKind ?? null,
         };
-      }),
+      });
+  return {
+    samples: allSamples.slice(0, 8),
+    allSamples,
     sampleN: others.length,
     /** 통계·추천가가 같은 표본을 보도록 전 표본 가격(오름차순). samples 는 화면용 상위 8건이라 더 작다. */
     prices,
@@ -647,6 +672,8 @@ export function priceBand(
     ratioMedian: ratios.length ? median(ratios) : 0,
     // 이 밴드가 얼마나 믿을 만한가 — 화면·검수가 이 값으로 말을 바꾼다.
     soldSamples: others.filter((x) => (x.row.reviewCount ?? 0) > 0).length,
+    shipped: shippedTotalMedian(others.map((x) => x.row)),
+    excluded,
   };
 }
 
@@ -711,7 +738,7 @@ export function suggestedPrice(
   const round = (n: number) => Math.ceil(n / 100) * 100;
   // 최소마진가 = lib/margin.ts minMarginPrice(판정 문턱 단일 산식). 못 맞추는 수수료 구조면 옛 분모 하한(0.05)으로 둔다.
   // 🔴 하한을 100원으로 올리지 않는다 — judgeSale 과 같은 문턱이어야 "비추천" 문구와 판정이 같은 숫자를 말한다.
-  const borne = shipBearer === "P" ? shipFee : 0;
+  const borne = shipBearer === "S" ? 0 : shipFee;
   const marginFloor = minMarginPrice(cost, shipFee, shipBearer, minMarginRate) ?? round((cost + borne) / 0.05);
   // 하한 = max(최소마진가, 공급사 최소 재판매가). 어느 쪽이 묶었는지 근거 문장에 남긴다.
   const resaleFloor = resaleMinimum != null && resaleMinimum > 0 ? resaleMinimum : null;
@@ -965,15 +992,6 @@ function buildCandidate(
   //    검색 대표가는 한 판매처의 값일 뿐이고, 우리가 파는 곳은 쿠팡이다
   //    (실측 2026-09-02: 모벵스턴 수저통 — 검색 대표 9,900원 / 쿠팡 실판매 11,860원).
   const sellPrice = ctx.competition?.priceUsed ?? paired?.row.price ?? 0;
-  const margin = paired
-    ? calcMargin({
-        sellPrice,
-        costPrice: price,
-        shippingFee: shipFee,
-        shippingBearer: shipBearer,
-        categoryFeeRate: DEFAULT_CATEGORY_FEE,
-      })
-    : null;
 
   // 짝이 없으면 비워 두지 않는다 — 얼마에 걸면 되는지를 낸다(대표님 지침: "추천 판매 가격").
   // 🔴 근거의 우선순위가 있다: ① 이 상품을 검색해 나온 **비슷한 상품들의 실제 가격**(밴드)
@@ -1005,7 +1023,7 @@ function buildCandidate(
       ? null
       : suggestedPrice(price, shipFee, shipBearer, pricingRows, minMarginRate, PRICE_SPREAD, ctx.supplyFacts?.resaleMinimum ?? null);
   const slicedPricingEvidence = marketPriceEvidence(pricingRows);
-  const pricingEvidence =
+  let pricingEvidence =
     pricingSource === "band" && ctx.band
       ? {
           sampleN: ctx.band.sampleN ?? slicedPricingEvidence.sampleN,
@@ -1016,7 +1034,7 @@ function buildCandidate(
           high: ctx.band.high,
         }
       : slicedPricingEvidence;
-  const pricingSoldSamples =
+  let pricingSoldSamples =
     pricingSource === "band"
       ? Math.min(ctx.band?.soldSamples ?? 0, pricingEvidence.sampleN)
       : pricingRows.filter((row) => (row.reviewCount ?? 0) > 0).length;
@@ -1036,7 +1054,7 @@ function buildCandidate(
           label: `${paired.row.source} ${paired.row.name}`,
           reviewCount: paired.row.reviewCount ?? null,
           // 판매처 목록(쿠팡 실판매가 등)으로 바꾼 판매가에는 검색 표본의 배송비를 붙이지 않는다 — 다른 판매처의 값이다
-          shippingFee: ctx.competition ? null : (paired.row.shippingFee ?? null),
+          shippingFee: ctx.competition ? (ctx.competition.priceShippingFee ?? null) : (paired.row.shippingFee ?? null),
         }
       : null,
     predicted:
@@ -1047,11 +1065,20 @@ function buildCandidate(
             soldN: pricingSoldSamples,
             samples: (ctx.band?.samples ?? []).slice(0, 3).map((x) => ({ title: x.title, price: x.price })),
             label: `같은 종류 상품 ${pricingEvidence.sampleN}건 중앙값 ${candidateHint.price.toLocaleString("ko-KR")}원`,
-            shipped: shippedTotalMedian(ctx.band?.samples ?? []),
+            shipped: ctx.band?.shipped !== undefined ? ctx.band.shipped : shippedTotalMedian(ctx.band?.samples ?? []),
           }
         : null,
     resaleMinimum: ctx.supplyFacts?.resaleMinimum ?? null,
   });
+  // 판정·표시·초안이 같은 가격/배송비/원가를 쓴다. 리뷰 없는 등록가를 확정 마진처럼 별도 계산하지 않는다.
+  const totalRows = (ctx.band?.allSamples ?? ctx.band?.samples ?? [])
+    .filter((x) => Number.isFinite(x.price) && x.price > 0 && x.shippingFee != null && Number.isFinite(x.shippingFee) && x.shippingFee >= 0)
+    .map((x) => ({ name: x.title, price: x.price + x.shippingFee!, source: "배송 포함 비교", link: x.link, reviewCount: x.reviewCount }));
+  if (saleDecision.basis === "predicted" && totalRows.length >= Math.max(3, Math.ceil((ctx.band?.sampleN ?? pricingEvidence.sampleN) / 2))) {
+    pricingEvidence = marketPriceEvidence(totalRows);
+    pricingSoldSamples = totalRows.filter((x) => (x.reviewCount ?? 0) > 0).length;
+  }
+  const margin = saleDecision.basis === "same" ? saleDecision.margin : null;
   // 짝이 있는데 판정이 예측을 고르지 않았으면(판매 흔적 있는 짝 · 둘 다 판매 흔적 없음) 추천가를 내지 않는다 — 짝 없는 행만 예전 규칙.
   // hint 는 등급·가격 위치·사업성에 쓴다(판매 흔적 없는 짝의 판매가 미상 행은 등급 모름 그대로).
   const rawHint = !paired || saleDecision.basis === "predicted" ? candidateHint : null;
@@ -1060,7 +1087,13 @@ function buildCandidate(
    *    둘이 다르면 초안 판매가와 판정이 서로를 부정한다 — 판정이 고른 판매가로 추천가 띠를 옮긴다(하한 floor 는 그대로).
    */
   const shift = rawHint && saleDecision.basis === "predicted" && saleDecision.price != null ? saleDecision.price - rawHint.price : 0;
-  const hint = rawHint && shift > 0 ? { ...rawHint, price: rawHint.price + shift, low: rawHint.low + shift, high: rawHint.high + shift } : rawHint;
+  const hint = rawHint && shift !== 0 && saleDecision.price != null ? {
+    ...rawHint,
+    price: saleDecision.price,
+    low: Math.min(saleDecision.price, Math.max(Math.ceil(saleDecision.price * (1 - PRICE_SPREAD) / 100) * 100, rawHint.floor)),
+    high: Math.ceil(saleDecision.price * (1 + PRICE_SPREAD) / 100) * 100,
+    basis: `${saleDecision.basisLabel} · ${saleDecision.reason}`,
+  } : rawHint;
   /**
    * 🔴 판매 흔적 없는(또는 미확인) 짝 + 판매 흔적 있는 같은 종류도 없음 = 판매가 미상 — **짝 없는 판매가 미상과 같은 경로**로 간다:
    *    최소마진가(또는 재판매가 하한) 임시 기입 · 판정 판단 보류 · 근거 문장에 짝이 판매가 근거가 아닌 이유.
@@ -1113,16 +1146,14 @@ function buildCandidate(
     origin === "overseas" ? "overseas" : paired ? "confirmed" : ctx.band ? "band" : "unknown";
 
   // 리뷰 0 짝이면 랭킹 경제성은 팔린 동종상품 밴드가 있으면 그 중앙값으로 평가한다.
-  const soldBandMargin =
-    paired && priceEvidence === "listed" && ctx.band && ctx.band.soldSamples > 0
-      ? calcMargin({ sellPrice: ctx.band.median, costPrice: price, shippingFee: shipFee, shippingBearer: shipBearer, categoryFeeRate: DEFAULT_CATEGORY_FEE })
-      : null;
+  const soldBandMargin = saleDecision.basis === "predicted" ? saleDecision.margin : null;
   // 🔴 목록 단계에는 짝이 없다(정밀 조회는 클릭 시점). 그렇다고 등급을 다 비우면
   //    목록에서 아무것도 못 고른다 — **추천가 기준 마진**으로 매긴다.
-  const rankingMargin = priceEvidence === "listed" ? soldBandMargin : margin;
-  const gradeMarginRate = rankingMargin?.marginRate ?? hintMargin?.marginRate ?? null;
-  const gradeMarginAmount = rankingMargin?.margin ?? hintMargin?.margin ?? null;
-  const rankingSellPrice = soldBandMargin && ctx.band ? ctx.band.median : sellPrice;
+  const rankingMargin = soldBandMargin ?? margin;
+  // 최소마진 역산 초안은 시장 근거가 아니므로 등급 경제성으로 쓰지 않는다.
+  const gradeMarginRate = rankingMargin?.marginRate ?? null;
+  const gradeMarginAmount = rankingMargin?.margin ?? null;
+  const rankingSellPrice = saleDecision.price ?? 0;
 
   const scored = gradeProduct({
     title: raw.title,
@@ -1178,7 +1209,7 @@ function buildCandidate(
           rating: paired.row.rating ?? null,
           reviewCount: paired.row.reviewCount ?? null,
           mall: paired.row.mallName ?? null,
-          shippingFee: paired.row.shippingFee ?? null,
+          shippingFee: ctx.competition ? (ctx.competition.priceShippingFee ?? null) : (paired.row.shippingFee ?? null),
           linkKind: saleLink?.linkKind ?? null,
           priceEvidence: priceEvidence ?? "unknown",
         }
@@ -1290,6 +1321,7 @@ export interface ProductDetail extends ProductCandidate {
 }
 
 export interface ProductDetailDeps extends ResolveProductsDeps {
+  outboundShippingFee?: number;
   /**
    * 두 상품의 대표이미지를 대조한다. 없으면 대조를 건너뛴다(그 사실은 sale.imageMatch=null 로 남는다).
    * 못 읽은 것을 "다르다"로 적지 않는다 — 멀쩡한 짝이 떨어진다.
@@ -1326,6 +1358,7 @@ export interface ProductDetailDeps extends ResolveProductsDeps {
       domeUnit: number | null;
       shippingFee: number;
       shippingBearer: string;
+      shippingRule?: ShippingRule;
       /** 공급사 사업자명 — 실제 deps(lib/domeggook.ts supplyDetail)는 준다. 시험 대역은 생략 가능 */
       supplierCompany?: { name: string } | null;
     }>
@@ -1350,6 +1383,8 @@ export async function resolveProductDetail(
     /** 사입 최소마진. 생략하면 minMarginRate 와 같다(resolveProducts 와 같은 규칙 — marginFloors). */
     minMarginRateDome?: number;
     sellPricePercentile?: number;
+    /** 고객 출고 택배비 설정. 기본 3,000원은 계약 금액이 아닌 시나리오 가정. */
+    outboundShippingFee?: number;
     /** 매입처 비교에 쓰는 제약. 조건(SourcingCriteria)에서 내려온다. */
     supplyPreference?: {
       maxMoq: number | null;
@@ -1373,6 +1408,8 @@ export async function resolveProductDetail(
   // 🔴 원가 단일 기준 — lib/margin.ts purchaseCost(해당 시장 · 최소 주문 수량의 상세 공급가). 목록·SKU 상세·초안·등록 준비가 같은 함수다.
   const bought = purchaseCost(d, input.origin);
   if (!bought.ok) return { ok: false, reason: bought.reason };
+  const shipping = shippingCostForSale(d, input.origin, input.outboundShippingFee ?? deps.outboundShippingFee ?? 3_000);
+  if (!shipping.ok) return { ok: false, reason: shipping.reason };
   const price = bought.cost;
   const tiers = input.origin === "supply" ? d.priceSupplyTiers : d.priceDomeTiers;
 
@@ -1419,7 +1456,13 @@ export async function resolveProductDetail(
     if (pair?.row.productId && pair.row.source === "danawa_live") {
       const offers = await deps.fetchOffers(pair.row.productId);
       if (offers.ok) {
-        const coupangLowest = offers.data.coupang?.lowest ?? null;
+        // 카탈로그에 다른 묶음/규격 판매처가 끼어들면 판매가로 쓰지 않는다.
+        const compatible = offers.data.offers.filter((o) => Number.isFinite(o.price) && o.price > 0 &&
+          (!o.title || (offerComparisonIssue(d.title, o.title) == null && quantityVerdict(d.title, o.title) === "same" && specConflict(d.title, o.title) == null)));
+        const total = (o: typeof compatible[number]) => o.price + (o.shippingFee != null && Number.isFinite(o.shippingFee) && o.shippingFee >= 0 ? o.shippingFee : 0);
+        const coupang = compatible.filter((o) => /쿠팡/.test(o.mall));
+        const best = [...(coupang.length ? coupang : compatible)].sort((a, b) => total(a) - total(b))[0];
+        const coupangLowest = coupang.length && best ? best.price : null;
         competition = {
           sellerCount: offers.data.sellerCount,
           lowestTotal: offers.data.lowestTotal,
@@ -1427,11 +1470,12 @@ export async function resolveProductDetail(
           coupangListings: offers.data.coupang?.listings ?? 0,
           offers: offers.data.offers,
           image: offers.data.image,
-          priceUsed: coupangLowest ?? offers.data.lowestTotal ?? pair.row.price,
+          priceUsed: best?.price ?? pair.row.price,
+          priceShippingFee: best?.shippingFee ?? (best ? null : (pair.row.shippingFee ?? null)),
           priceSource:
             coupangLowest != null
-              ? "쿠팡 실판매가"
-              : offers.data.lowestTotal != null
+              ? "쿠팡 게시가"
+              : best != null
                 ? "전 판매처 최저가"
                 : "검색 대표가",
         };
@@ -1523,8 +1567,8 @@ export async function resolveProductDetail(
       price,
       // 상세 계약에는 사입 MOQ만 있다. 위탁 MOQ를 사입값으로 표시하지 않는다.
       moq: input.origin === "supply" ? null : d.domeMoq,
-      shipFee: d.shippingFee,
-      shipBearer: d.shippingBearer,
+      shipFee: shipping.fee,
+      shipBearer: shipping.bearer,
       url: supplyPageUrl(input.no, input.origin),
     },
     market,
@@ -1542,6 +1586,7 @@ export async function resolveProductDetail(
       supplyFacts: { inventory: d.inventory, returnShippingFee: d.returnShippingFee, resaleMinimum },
     },
   );
+  if (base.saleDecision) base.saleDecision.assumptions = [...(base.saleDecision.assumptions ?? []), shipping.note];
   const [graded] = applyProductGrades([base]);
 
   // 🔴 매입처를 한 줄에 놓고 가장 좋은 것을 고른다. "가장 싼 것"이 아니라
@@ -1552,8 +1597,8 @@ export async function resolveProductDetail(
       title: d.title,
       url: supplyPageUrl(input.no, input.origin),
       price,
-      shipFee: d.shippingFee,
-      shipBearer: d.shippingBearer,
+      shipFee: shipping.fee,
+      shipBearer: shipping.bearer,
       moq: d.domeMoq,
     }),
     ...(overseasForCompare?.ok ? overseasForCompare.data.items : [])

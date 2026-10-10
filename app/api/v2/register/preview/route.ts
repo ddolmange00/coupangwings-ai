@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import type { PreviewRes } from "@/ui/src/lib/api/contract/drafts";
 import { readDraft } from "@/lib/productDraft";
-import { parseEdit, previewOf, withEdit } from "../../_lib/drafts";
+import { parseEdit, parseRegistrationPreview, previewOf, withEdit } from "../../_lib/drafts";
 import { NO_DB_REASON, fail, message, openReadOnly } from "../../_lib/http";
 
 export const dynamic = "force-dynamic";
@@ -21,6 +21,8 @@ export async function POST(req: NextRequest) {
   if (!draftId) return fail("draftId 가 필요합니다", 400);
   const edit = parseEdit(raw);
   if (!edit.ok) return fail(edit.reason, 400);
+  const registration = parseRegistrationPreview((raw as { registration?: unknown }).registration);
+  if (!registration.ok) return fail(registration.reason, 400);
   const db = openReadOnly();
   if (!db) return fail(NO_DB_REASON, 409);
   try {
@@ -28,7 +30,7 @@ export async function POST(req: NextRequest) {
     if (!draft) return fail(`초안을 찾지 못했습니다 — ${draftId}`, 404);
     const next = withEdit(draft, edit.edit);
     if (!next.ok) return fail(next.reason, 400);
-    return Response.json({ ok: true, asOf: new Date().toISOString(), preview: previewOf(next.draft) } satisfies PreviewRes);
+    return Response.json({ ok: true, asOf: new Date().toISOString(), preview: previewOf(next.draft, registration.override) } satisfies PreviewRes);
   } catch (error) {
     return fail(`미리보기를 만들지 못했습니다 — ${message(error)}`, 500);
   } finally {

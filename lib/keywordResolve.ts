@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { keywordLineageSql } from "./db.ts";
 import { readMarketStats } from "./marketStats.ts";
+import { supplyCountEvidence } from "./keywordSignals.ts";
 import type { ScoreComponent } from "./sourcingRun.ts";
 import {
   DEFAULT_CUTOFFS,
@@ -35,6 +36,10 @@ export interface KeywordEvidence {
   bid3: number | null;
   /** 도매 매물 수 */
   supplyCount: number | null;
+  /** 마지막 원천 관측. 오래된 0의 제외 게이트를 유지하며 현재 점수/표시와 구분한다. */
+  supplyObservedCount?: number | null;
+  supplyAsOf?: string | null;
+  supplyNote?: string | null;
   /** 네이버 등록 상품수 — 확보 경로가 아직 없어 대개 null */
   productCount: number | null;
   trendRatio: number | null;
@@ -50,6 +55,8 @@ export interface KeywordEvidence {
   reviewMedian: number | null;
   /** 시세 중앙값 — 가격대 축. null = 모름 */
   marketMedianPrice: number | null;
+  marketPriceNote?: string;
+  marketReviewNote?: string;
 }
 
 export const EMPTY_EVIDENCE: KeywordEvidence = {
@@ -178,6 +185,7 @@ const toInt = (value: unknown): number => {
   const n = Number(String(value ?? "").replace(/[^0-9.-]/g, ""));
   return Number.isFinite(n) ? n : 0;
 };
+const keywordKey = (value: string): string => value.replace(/\s+/g, "").toLowerCase();
 
 export async function defaultResolveDeps(): Promise<ResolveDeps> {
   const [naver, hub, dome, datalab] = await Promise.all([
@@ -239,9 +247,13 @@ interface StoredRow {
   scope_reason: string | null;
   /** supply_daily 최신 도매 매물 수 — 자동 선별(lib/sourcingRun.ts recommendKeywords)과 같은 읽기 */
   supply_count: number | null;
+  supply_date: string | null;
+  snapshot_date: string;
   /** lib/marketStats.ts 가 채운다 — 시세 중앙값·상위 상품 리뷰 중앙값 */
   market_median?: number | null;
   review_median?: number | null;
+  market_price_note?: string;
+  market_review_note?: string;
 }
 
 /**
@@ -277,14 +289,16 @@ function readStored(db: DatabaseSync, snapshotDate: string, keywords: string[]):
     : "NULL AS legal_blocked, NULL AS blocked_reason, NULL AS scope_blocked, NULL AS scope_reason";
   const rows = db
     .prepare(
-      `SELECT k.keyword, k.total_qc, k.pc_qc, k.mobile_qc, k.pl_avg_depth,
+      `SELECT k.keyword, k.snapshot_date, k.total_qc, k.pc_qc, k.mobile_qc, k.pl_avg_depth,
               k.mobile_clk, k.pc_clk, k.comp_idx, k.bid1, k.bid3,
               c.news_share, c.adult, c.sourcing_fit,
               ${lineage.path} AS lineage_path, ${lineage.source} AS lineage_source,
               ${scoreCols},
               (SELECT s.supply_count FROM supply_daily s
-                WHERE s.keyword = k.keyword AND s.market = 'supply'
-                ORDER BY s.snapshot_date DESC LIMIT 1) AS supply_count
+                WHERE s.keyword = k.keyword AND s.market = 'supply' AND s.snapshot_date <= k.snapshot_date
+                ORDER BY s.snapshot_date DESC LIMIT 1) AS supply_count,
+              (SELECT MAX(s.snapshot_date) FROM supply_daily s
+                WHERE s.keyword = k.keyword AND s.market = 'supply' AND s.snapshot_date <= k.snapshot_date) AS supply_date
        FROM keyword_daily k
        LEFT JOIN keyword_category c ON c.keyword = k.keyword
        ${lineage.joins}
@@ -293,15 +307,17 @@ function readStored(db: DatabaseSync, snapshotDate: string, keywords: string[]):
     )
     .all(snapshotDate, ...keywords) as unknown as StoredRow[];
   // 시장 통계(시세 중앙값·리뷰 중앙값)는 자동 키워드 선택(lib/sourcingRun.ts)과 같은 함수로 읽는다 — 잣대 하나.
-  const stats = readMarketStats(db, rows.map((row) => row.keyword));
+  const stats = readMarketStats(db, rows.map((row) => row.keyword), snapshotDate);
   for (const row of rows) {
     const stat = stats.get(row.keyword);
-    out.set(row.keyword, { ...row, market_median: stat?.medianPrice ?? null, review_median: stat?.reviewMedian ?? null });
+    out.set(row.keyword, { ...row, market_median: stat?.medianPrice ?? null, review_median: stat?.reviewMedian ?? null,
+      market_price_note: stat?.priceNote, market_review_note: stat?.reviewNote });
   }
   return out;
 }
 
 function evidenceFromStored(row: StoredRow): KeywordEvidence {
+  const supply = supplyCountEvidence(row.supply_count, row.supply_date, row.snapshot_date);
   return {
     ...EMPTY_EVIDENCE,
     monthlyQc: row.total_qc ?? null,
@@ -314,12 +330,17 @@ function evidenceFromStored(row: StoredRow): KeywordEvidence {
     bid1: row.bid1 ?? null,
     bid3: row.bid3 ?? null,
     // 🔴 매입 가능성(가중 20) 축. 이게 없으면 추천 판정(recommendKeywords)과 화면 채점의 근거 비율이 갈라진다.
-    supplyCount: typeof row.supply_count === "number" ? row.supply_count : null,
+    supplyCount: supply.count,
+    supplyObservedCount: row.supply_count,
+    supplyAsOf: row.supply_date,
+    supplyNote: supply.note,
     newsShare: typeof row.news_share === "number" ? row.news_share : null,
     adult: row.adult == null ? null : row.adult === 1,
     sourcingFit: row.sourcing_fit == null ? null : row.sourcing_fit === 1,
     reviewMedian: typeof row.review_median === "number" ? row.review_median : null,
     marketMedianPrice: typeof row.market_median === "number" ? row.market_median : null,
+    marketPriceNote: row.market_price_note,
+    marketReviewNote: row.market_review_note,
   };
 }
 
@@ -349,9 +370,8 @@ export async function collectLive(
   ]);
 
   if (tool.ok) {
-    const exact =
-      tool.data.find((row) => row.relKeyword?.replace(/\s+/g, "") === keyword.replace(/\s+/g, "")) ??
-      tool.data[0];
+    // 연관어만 돌아오면 그 수치를 원 검색어의 수요로 쓰지 않는다.
+    const exact = tool.data.find((row) => keywordKey(row.relKeyword ?? "") === keywordKey(keyword));
     if (exact) {
       const pc = toInt(exact.monthlyPcQcCnt);
       const mobile = toInt(exact.monthlyMobileQcCnt);
@@ -371,8 +391,10 @@ export async function collectLive(
   }
 
   if (bids.ok) {
-    evidence.bid1 = bids.data.find((row) => row.position === 1)?.bid ?? null;
-    evidence.bid3 = bids.data.find((row) => row.position === 3)?.bid ?? null;
+    const own = bids.data.filter((row) => keywordKey(row.keyword) === keywordKey(keyword));
+    evidence.bid1 = own.find((row) => row.position === 1)?.bid ?? null;
+    evidence.bid3 = own.find((row) => row.position === 3)?.bid ?? null;
+    if (evidence.bid1 == null && evidence.bid3 == null) missing.push({ field: "bid", reason: "이 검색어와 일치하는 입찰가 통계가 없습니다" });
   } else {
     missing.push({ field: "bid", reason: bids.reason });
   }
@@ -383,7 +405,12 @@ export async function collectLive(
   if (adult.ok) evidence.adult = adult.data;
   else missing.push({ field: "adult", reason: adult.reason });
 
-  if (supply.ok) evidence.supplyCount = supply.data.totalCount;
+  if (supply.ok) {
+    evidence.supplyCount = supply.data.totalCount;
+    evidence.supplyObservedCount = supply.data.totalCount;
+    evidence.supplyAsOf = deps.now().toISOString().slice(0, 10);
+    evidence.supplyNote = supplyCountEvidence(supply.data.totalCount, evidence.supplyAsOf, evidence.supplyAsOf).note;
+  }
   else missing.push({ field: "supplyCount", reason: supply.reason });
 
   return { evidence, missing };
@@ -409,6 +436,7 @@ export function scoreCandidate(
     bid: evidence.bid3 ?? evidence.bid1,
     productCount: evidence.productCount,
     supplyCount: evidence.supplyCount,
+    supplyNote: evidence.supplyNote,
     monthlyClicks: evidence.monthlyClicks,
     trendRatio: evidence.trendRatio,
     adult: evidence.adult,
@@ -416,8 +444,13 @@ export function scoreCandidate(
     sourcingFit: evidence.sourcingFit,
     reviewMedian: evidence.reviewMedian,
     marketMedianPrice: evidence.marketMedianPrice,
+    marketPriceNote: evidence.marketPriceNote,
+    marketReviewNote: evidence.marketReviewNote,
   });
-  return { keyword, origin, category, exclusion, score: scored.score, scored, evidence, collectedAt, missing };
+  const gaps = evidence.supplyCount == null && evidence.supplyObservedCount != null && evidence.supplyNote && !missing.some((m) => m.field === "supplyCount")
+    ? [...missing, { field: "supplyCount", reason: evidence.supplyNote }]
+    : missing;
+  return { keyword, origin, category, exclusion, score: scored.score, scored, evidence, collectedAt, missing: gaps };
 }
 
 /**
@@ -482,7 +515,7 @@ async function fillDemandAxes(
 ): Promise<void> {
   const pending = rows.filter((row) => row.evidence.monthlyQc == null);
   if (!pending.length) return;
-  const byKey = new Map(pending.map((row) => [row.keyword.replace(/\s+/g, ""), row]));
+  const byKey = new Map(pending.map((row) => [keywordKey(row.keyword), row]));
 
   for (let i = 0; i < pending.length; i += HINT_BATCH) {
     const batch = pending.slice(i, i + HINT_BATCH).map((row) => row.keyword);
@@ -492,7 +525,7 @@ async function fillDemandAxes(
       return;
     }
     for (const item of tool.data) {
-      const row = byKey.get(String(item.relKeyword ?? "").replace(/\s+/g, ""));
+      const row = byKey.get(keywordKey(String(item.relKeyword ?? "")));
       // 키워드도구는 힌트 말고 연관어도 함께 준다 — 요청한 것만 받는다.
       if (!row || row.evidence.monthlyQc != null) continue;
       const pc = toInt(item.monthlyPcQcCnt);

@@ -88,6 +88,18 @@
       {#if s.judge.samples.length}<p class="fine">같은 종류 대표 상품: {s.judge.samples.map((x) => `${x.title} ${won(x.price)}`).join(" · ")}</p>{/if}
       {#if jv}<p class="judge {jv.tone}">{jv.badge ? `판정 ${jv.badge} — ` : ""}{jv.text}</p>{/if}
       {#if costWarn}<p class="warnline" role="note"><Icon name="alert" size={16} />{costWarn}</p>{/if}
+      <details class="calculation">
+        <summary>마진 계산 내역과 적용 조건</summary>
+        {#if s.judge.calculation}
+          <dl class="facts col">
+            {#each s.judge.calculation.lines as line (line.label)}
+              <div><dt>{line.label}</dt><dd class="num">{won(line.amount)}</dd></div>
+            {/each}
+            <div><dt>공헌이익</dt><dd class="num"><b>{won(s.judge.calculation.margin)} · {percent(s.judge.calculation.marginRate, 1)}</b></dd></div>
+          </dl>
+        {:else}<p>판매가 또는 원가 근거가 부족해 마진을 확정하지 않았습니다.</p>{/if}
+        <ul>{#each s.judge.assumptions ?? [] as note (note)}<li>{note}</li>{/each}</ul>
+      </details>
     </section>
 
     <div class="grid">
@@ -165,6 +177,11 @@
 {/if}
 
 <style>
+  .calculation { margin-top: 16px; }
+  .calculation summary { cursor: pointer; min-height: 44px; align-content: center; font-weight: 600; }
+  .calculation summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+  .calculation ul { padding-inline-start: 20px; line-height: 1.6; max-width: 75ch; }
+  .calculation li + li { margin-top: 8px; }
   .s5 {
     display: flex;
     flex-direction: column;

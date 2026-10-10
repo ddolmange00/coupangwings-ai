@@ -16,7 +16,7 @@ import { supplyPageUrl } from "../../../../lib/sourcingLinks.ts";
 import { minMarginRateFor } from "../../../../lib/sourcingPolicy.ts";
 import { bundleTable, supplySides, type ShippingRule, type SupplySide, type SupplySideDetail } from "../../../../lib/supplyCompare.ts";
 import { OVERSEAS_SOURCES, isOverseasProductUrl, type SupplySource } from "../../../../lib/supplyOptions.ts";
-import { parseSamples, type StoredSample } from "./skuList.ts";
+import { parseSamples, revalidateStoredProductEvidence, type RevalidatedStoredEvidence, type StoredSample } from "../../../../lib/storedProductEvidence.ts";
 
 /**
  * "시장 근거" 패널 조립 — 등록 화면(#33) · SKU 상세(#18·#18c) · 초안 검수(#29)가 이 파일 하나로 같은 모양(contract/market.ts)을 만든다.
@@ -72,6 +72,8 @@ export function draftSellers(e: Pick<DraftEvidence, "matched" | "band">, basis: 
 export type StoredMatch = Pick<
   KeywordProduct,
   | "market"
+  | "name"
+  | "cost"
   | "verdict"
   | "market_source"
   | "market_name"
@@ -86,7 +88,7 @@ export type StoredMatch = Pick<
   | "predicted_n"
   | "predicted_samples"
   | "predicted_sold_n"
->;
+> & { keyword?: string };
 
 export interface PickedMatches<T extends StoredMatch> {
   /** 같은 상품으로 확인된 가장 최근 대조(가격 있음) */
@@ -97,6 +99,7 @@ export interface PickedMatches<T extends StoredMatch> {
   samples: StoredSample[];
   /** 이 시장의 저장된 대조 수 */
   count: number;
+  evidence: RevalidatedStoredEvidence;
 }
 
 /**
@@ -105,9 +108,16 @@ export interface PickedMatches<T extends StoredMatch> {
  */
 export function pickSkuMatches<T extends StoredMatch>(rows: readonly T[], origin: "supply" | "dome"): PickedMatches<T> {
   const mine = rows.filter((m) => (m.market === "dome" ? "dome" : "supply") === origin);
-  const same = mine.find((m) => m.verdict === "matched" && m.market_price != null && m.market_price > 0) ?? null;
-  const predicted = mine.find((m) => m.predicted_price != null && m.predicted_price > 0) ?? null;
-  return { same, predicted, samples: parseSamples(predicted?.predicted_samples ?? null), count: mine.length };
+  // 최신 실패 뒤의 오래된 성공을 다시 채택하지 않는다. 한 회차의 원제목·가격·표본을 함께 검증한다.
+  const latest = mine[0] ?? null;
+  const samples = parseSamples(latest?.predicted_samples ?? null);
+  const evidence = revalidateStoredProductEvidence({
+    sourceTitle: latest?.name ?? "", keyword: latest?.keyword, cost: latest?.cost ?? 0,
+    same: latest?.verdict === "matched" && latest.market_price != null && latest.market_price > 0
+      ? { title: latest.market_name ?? "", price: latest.market_price, label: `${latest.market_source ?? "시장"} ${latest.market_name ?? ""}`.trim(), reviewCount: latest.market_review_count, shippingFee: latest.market_shipping_fee } : null,
+    band: latest && (latest.predicted_price != null || samples.length > 0) ? { sampleN: latest.predicted_n ?? null, samples } : null,
+  });
+  return { same: evidence.same ? latest : null, predicted: evidence.predicted ? latest : null, samples: evidence.samples, count: mine.length, evidence };
 }
 
 /**
@@ -115,27 +125,7 @@ export function pickSkuMatches<T extends StoredMatch>(rows: readonly T[], origin
  * 문구는 SKU 목록(app/api/v2/_lib/skus.ts applyMatch)과 같은 모양 — 배송비 합계는 판매처 표가 따로 보인다.
  */
 export function skuSaleInputs(p: PickedMatches<StoredMatch>): Pick<SaleInput, "same" | "predicted"> {
-  const s = p.same;
-  const d = p.predicted;
-  const n = d ? (d.predicted_n ?? p.samples.length) : 0;
-  return {
-    same: s
-      ? {
-          price: s.market_price ?? 0,
-          label: `${s.market_source ?? "시장"} ${s.market_name ?? ""}${s.similarity != null ? ` · 유사도 ${s.similarity.toFixed(2)}` : ""}`.trim(),
-          reviewCount: s.market_review_count ?? null,
-        }
-      : null,
-    predicted: d
-      ? {
-          price: d.predicted_price ?? 0,
-          sampleN: n,
-          soldN: d.predicted_sold_n ?? null,
-          samples: p.samples,
-          label: `같은 종류 상품 ${n}건 중앙값(${d.matched_date ?? "날짜 모름"} 대조)`,
-        }
-      : null,
-  };
+  return { same: p.evidence.same, predicted: p.evidence.predicted };
 }
 
 /** SKU 저장 대조 → 표. 짝의 판매처·배송비·리뷰 수는 NULL = 모름(옛 행도 모름 — 열은 있다) */
@@ -296,10 +286,18 @@ export function shippingText(rule: ShippingRule): { text: string; unknown: strin
   if (rule.unknown != null || rule.fee == null) {
     return { text: `수량별 배송비 계산 불가 — ${rule.unknown ?? "규칙 미확인"} · ${who}`, unknown: rule.unknown ?? "규칙 미확인", raw: rule.raw };
   }
-  if (rule.bearer === "S" || rule.fee === 0) return { text: "무료배송(공급사 부담)", unknown: null, raw: rule.raw };
+  if (rule.bearer === "S") return { text: "무료배송(공급사 부담)", unknown: null, raw: rule.raw };
+  if (rule.type === "수량별차등" && rule.tiers?.length) {
+    return { text: `${rule.tiers.map((t) => `${t.qty}개 이상 주문당 ${won(t.fee)}`).join(" · ")} · ${who}`, unknown: null, raw: rule.raw };
+  }
+  if (rule.type === "수량별비례" && rule.tiers?.length) {
+    const [first, next] = rule.tiers;
+    return { text: `${first.qty}개까지 ${won(first.fee)}${next ? ` · 이후 ${next.qty}개마다 ${won(next.fee)} 추가` : " · 초과 수량 배송비 미확인"} · ${who}`, unknown: null, raw: rule.raw };
+  }
+  if (rule.fee === 0) return { text: "무료배송(공급사 부담)", unknown: null, raw: rule.raw };
   const body =
     rule.perUnits != null
-      ? `${rule.perUnits}개까지 ${won(rule.fee)} · 넘으면 ${rule.perUnits}개마다 ${won(rule.fee)} 더(초과 구간은 미실측 가설)`
+      ? `${rule.perUnits}개까지 ${won(rule.fee)} · 넘으면 ${rule.perUnits}개마다 ${won(rule.fee)} 더`
       : `주문 1건 ${won(rule.fee)}(수량 무관)`;
   return { text: `${body} · ${who}`, unknown: null, raw: rule.raw };
 }
@@ -340,7 +338,7 @@ function sideView(side: SupplySide, got: SideInput, current: boolean, salePrice:
         ? { costPrice: one.totalCost, shippingFee: 0, shippingBearer: "C" }
         : null
       : d && cost != null
-        ? { costPrice: cost, shippingFee: d.shippingFee, shippingBearer: d.shippingBearer === "P" ? "P" : "C" }
+        ? { costPrice: cost, shippingFee: d.shippingFee, shippingBearer: d.shippingBearer }
         : null;
   const breakEven = unitCost ? calcMargin({ sellPrice: 0, ...unitCost }).breakEvenPrice : null;
   const m = unitCost && salePrice != null && salePrice > 0 ? calcMargin({ sellPrice: salePrice, ...unitCost }) : null;
@@ -422,6 +420,9 @@ const supplyLinksOf = (no: string) => ({ supply: supplyPageUrl(no, "supply"), do
  */
 export function draftMarketEvidence(input: {
   no: string;
+  sourceTitle: string;
+  keyword?: string;
+  cost?: number;
   market: "supply" | "dome";
   evidence: Pick<DraftEvidence, "matched" | "band" | "alternatives">;
   decision: SaleDecision;
@@ -431,13 +432,16 @@ export function draftMarketEvidence(input: {
   supplyNote: string | null;
 }): MarketEvidence {
   const e = input.evidence;
-  const sellers = draftSellers(e, input.decision.basis);
-  const band = e.band;
-  const sellersNote = !sellers.length
-    ? "초안을 만들 때 국내에서 같은 상품도 같은 종류 상품도 찾지 못했습니다"
-    : band && band.sampleN > band.samples.length
-      ? `같은 종류 표본 ${band.sampleN}건 중 ${band.samples.length}건만 초안에 저장했습니다(가격대·중앙값은 전체 기준)`
-      : null;
+  const checked = revalidateStoredProductEvidence({
+    sourceTitle: input.sourceTitle, keyword: input.keyword, cost: input.cost ?? 0,
+    same: e.matched,
+    band: e.band ? { sampleN: e.band.sampleN, samples: e.band.samples } : null,
+  });
+  const sellers: MarketSellerRow[] = [];
+  if (checked.same && e.matched) sellers.push(sellerRow("same", e.matched, input.decision.basis === "same"));
+  for (const sample of checked.samples) sellers.push(sellerRow("sample", sample, input.decision.basis === "predicted"));
+  const band = checked.band;
+  const sellersNote = [...checked.notes, ...(!sellers.length ? ["현재 기준으로 사용할 수 있는 국내 시장 근거가 없습니다"] : [])].join(" · ") || null;
   return {
     sellers,
     sellersNote,
@@ -446,7 +450,7 @@ export function draftMarketEvidence(input: {
       basisLabel: input.basisLabel,
       myPrice: input.myPrice,
       sellers,
-      band: band ? { low: band.low, high: band.high, sampleN: band.sampleN } : null,
+      band: band ? { low: band.low, high: band.high, sampleN: checked.samples.length } : null,
       predicted: band ? { soldN: band.soldSamples } : null,
       where: { kind: "draft" },
     }),
@@ -469,14 +473,12 @@ export function skuMarketEvidence(input: {
   basisLabel: string;
 }): MarketEvidence {
   const sellers = skuSellers(input.picked, input.decision.basis);
-  const n = input.picked.predicted?.predicted_n ?? null;
-  const sellersNote = !sellers.length
+  const emptyNote = !sellers.length
     ? input.picked.count
       ? "저장된 대조에 같은 상품도 같은 종류 표본도 없습니다"
       : "아직 시장가 대조 전입니다 — [시장가 대조]를 누르면 채워집니다"
-    : n != null && n > input.picked.samples.length
-      ? `같은 종류 표본 ${n}건 중 대조 때 저장한 상위 ${input.picked.samples.length}건만 보입니다(중앙값은 전체 기준)`
-      : null;
+    : null;
+  const sellersNote = [...input.picked.evidence.notes, ...(emptyNote ? [emptyNote] : [])].join(" · ") || null;
   return {
     sellers,
     sellersNote,
@@ -485,8 +487,8 @@ export function skuMarketEvidence(input: {
       basisLabel: input.basisLabel,
       myPrice: input.decision.price,
       sellers,
-      band: null,
-      predicted: input.picked.predicted ? { soldN: input.picked.predicted.predicted_sold_n ?? null } : null,
+      band: input.picked.evidence.band ? { low: input.picked.evidence.band.low, high: input.picked.evidence.band.high, sampleN: input.picked.samples.length } : null,
+      predicted: input.picked.evidence.predicted ? { soldN: input.picked.evidence.predicted.soldN } : null,
       where: { kind: "sku", sameSource: input.picked.same?.market_source ?? null },
     }),
     overseas: null,

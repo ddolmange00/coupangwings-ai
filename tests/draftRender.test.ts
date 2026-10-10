@@ -88,9 +88,10 @@ test("🔴 검색어는 본문에 싣지 않는다 — 키워드 나열은 어�
   assert.deepEqual(searchTags(draft(FULL)), ["수저통", "스텐수저통", "물빠짐수저통"]);
 });
 
-test("옵션·주의 조각은 셀링포인트로 올라간다 — 사실이라 지어낸 것이 아니다", () => {
-  const r = renderDraft(draft(FULL));
-  assert.ok(r.html.includes("5가지 옵션 중에서 고르실 수 있습니다."));
+test("공급처 전체 옵션 수를 실제 판매 옵션 수처럼 자동 강조하지 않는다", () => {
+  const r = renderDraft(draft([...FULL, { kind: "caution", heading: "주의", body: "화기 가까이 두지 마십시오", from: "supply" }]));
+  assert.ok(!r.html.includes("5가지 옵션 중에서 고르실 수 있습니다."));
+  assert.ok(r.html.includes("화기 가까이 두지 마십시오"));
 });
 
 test("위탁판매 고지는 항상 붙는다 — 끌 수 없는 필수 문구다 · 수탁자(공급사)를 밝힌다(개인정보 보호법 §26)", () => {
@@ -152,7 +153,7 @@ test("오버라이드를 안 주면 초안 그대로다 — 기존 호출부의 
 
 test("🔴 셀링포인트를 화면에 내려준다 — 미리보기가 전송본과 같아야 한다", () => {
   const r = renderDraft(draft(FULL));
-  assert.deepEqual(r.highlights, ["5가지 옵션 중에서 고르실 수 있습니다."]);
+  assert.deepEqual(r.highlights, [], "자동 원문 옵션 수는 판매 선택을 확인하지 않아 제외한다");
   for (const h of r.highlights) assert.ok(r.html.includes(h), "전송본에 실리는 문구가 highlights 에 없다");
 });
 

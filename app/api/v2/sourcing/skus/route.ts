@@ -1,5 +1,4 @@
 import type { NextRequest } from "next/server";
-import type { DraftStatus } from "@/ui/src/lib/api/contract/keywordDetail";
 import type { SkuLane, SkuListRes, SkuSort } from "@/ui/src/lib/api/contract/skus";
 import { activeSeedTree, latestCompetition, latestMatchedProducts } from "@/lib/db";
 import { judge as legalJudge } from "@/lib/legalGate";
@@ -7,6 +6,7 @@ import { keywordLegalBlock } from "@/lib/sourcingSeeds";
 import { NO_DB_REASON, fail, message, openReadOnly } from "../../_lib/http";
 import { legalJudgement } from "../../_lib/keywordDetail";
 import { buildSkuList, laneCounts, sortSkus, type SkuLegal } from "../../_lib/skuList";
+import { readSkuDrafts } from "../../_lib/skus";
 
 export const dynamic = "force-dynamic";
 
@@ -41,12 +41,7 @@ export async function GET(req: NextRequest) {
     const starred = new Set<string>(
       has("watchlist") ? (db.prepare("SELECT keyword FROM watchlist WHERE status='starred'").all() as { keyword: string }[]).map((r) => r.keyword) : [],
     );
-    const drafts = new Map<string, { id: string; status: DraftStatus }>();
-    if (has("product_draft")) {
-      for (const d of db.prepare("SELECT id, supply_no, status FROM product_draft ORDER BY updated_at ASC").all() as { id: string; supply_no: string; status: DraftStatus }[]) {
-        drafts.set(d.supply_no, { id: d.id, status: d.status });
-      }
-    }
+    const drafts = readSkuDrafts(db, [...new Set(matches.data.flatMap((m) => m.dome_no == null ? [] : [String(m.dome_no)]))]);
     const comp = latestCompetition();
     const legalCache = new Map<string, boolean>();
     const itemLegalCache = new Map<string, SkuLegal>();

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { storedSameSignal } from "../../../../lib/storedProductEvidence.ts";
 import type {
   KeywordDetailRes,
   KeywordExcludedKind,
@@ -9,8 +10,9 @@ import type {
   WatchStatus,
 } from "../../../../ui/src/lib/api/contract/keywordDetail.ts";
 import { keywordLineageSql } from "../../../../lib/db.ts";
-import { readKeywordLookup, readSearchRowContext, searchTableRow, type StoredKeywordLookup } from "../../../../lib/keywordLookup.ts";
+import { readKeywordLookup, readSearchRowContext, scoreSearchCandidate, searchTableRow, type StoredKeywordLookup } from "../../../../lib/keywordLookup.ts";
 import { resolveKeywords, type KeywordCandidate, type ResolveDeps } from "../../../../lib/keywordResolve.ts";
+import { combine, GRADE_ACTION, gradeForPool, type Component, type Scored } from "../../../../lib/grade.ts";
 import { judge, type GateInput } from "../../../../lib/legalGate.ts";
 import { LEVEL_NAME, isBlocked, needsAck } from "../../../../lib/legalGateView.ts";
 import { lineageLabel } from "../../../../lib/lineageLabel.ts";
@@ -72,6 +74,7 @@ interface ScoreRow {
   scope_blocked: number;
   scope_reason: string | null;
   scored_at: string;
+  components: string;
 }
 
 /** 채점 스냅샷(keyword_score 최신 날짜 — S2 표 #10 과 같은 스냅샷)의 이 키워드 행 */
@@ -82,12 +85,41 @@ function readScoreRow(db: DatabaseSync, keyword: string): ScoreRow | null {
     : "0 AS scope_blocked, NULL AS scope_reason";
   const row = db
     .prepare(
-      `SELECT snapshot_date, score, coverage, verdict_screen, reason_screen, legal_blocked, blocked_reason, ${scope}, scored_at
+      `SELECT snapshot_date, score, coverage, verdict_screen, reason_screen, legal_blocked, blocked_reason, ${scope}, scored_at, components
          FROM keyword_score
         WHERE snapshot_date = (SELECT MAX(snapshot_date) FROM keyword_score) AND keyword = ?`,
     )
     .get(keyword) as ScoreRow | undefined;
   return row ?? null;
+}
+
+/** 추천 표의 저장 성분을 설명한다. 나중 시세·신호나 새 가중치로 옛 판정을 다시 만들지 않는다. */
+function storedScoring(keyword: string, row: ScoreRow): Scored {
+  const invalid = (reason: string): never => { throw new Error(`${keyword} 채점 성분 해석 실패 — ${reason}`); };
+  let parsed: unknown;
+  try { parsed = JSON.parse(row.components); } catch { return invalid("JSON 손상"); }
+  if (!Array.isArray(parsed) || !parsed.length) return invalid("성분 기록 없음");
+  const seen = new Set<string>();
+  const components: Component[] = parsed.map((item: unknown, i: number) => {
+    if (item == null || typeof item !== "object") return invalid(`${i}번째 성분 형식`);
+    const c = item as Record<string, unknown>;
+    if (typeof c.key !== "string" || seen.has(c.key) || typeof c.label !== "string" || typeof c.raw !== "string" ||
+        typeof c.weight !== "number" || !Number.isFinite(c.weight) || c.weight < 0 ||
+        (c.value !== null && (typeof c.value !== "number" || !Number.isFinite(c.value) || c.value < 0 || c.value > 1))) {
+      return invalid(`${i}번째 성분 값`);
+    }
+    seen.add(c.key);
+    return {
+      key: c.key, label: c.label, raw: c.raw, weight: c.weight, value: c.value as number | null,
+      source: typeof c.source === "string" ? c.source : "채점 당시 출처 기록 없음",
+      formula: typeof c.formula === "string" ? c.formula : "채점 당시 산식 기록 없음",
+    };
+  });
+  const scored = combine(components);
+  if (scored.score !== row.score || Math.abs(scored.evidence.coverage - row.coverage) > 1e-9) {
+    return invalid("저장 점수·근거 비율과 성분 합계가 다릅니다");
+  }
+  return scored;
 }
 
 const WATCH: readonly string[] = ["candidate", "confirmed", "rejected", "starred", "excluded"];
@@ -157,6 +189,23 @@ function headVerdict(
   return { ...head, reason };
 }
 
+/** 같은 SKU의 과거 성공을 중복 세거나 최신 실패 뒤에 되살리지 않는다. */
+export function storedSameSkuCount(db: DatabaseSync, keyword: string): number {
+  if (!tableExists(db, "product_match")) return 0;
+  const latest = db.prepare(`SELECT dome_no, dome_market, dome_name, market_name, verdict FROM product_match
+    WHERE keyword = ? AND dome_no IS NOT NULL ORDER BY matched_date DESC, rowid DESC`).all(keyword) as
+    { dome_no: string; dome_market: string | null; dome_name: string | null; market_name: string | null; verdict: string }[];
+  const seen = new Set<string>();
+  let count = 0;
+  for (const row of latest) {
+    const key = `${row.dome_market === "dome" ? "dome" : "supply"}:${row.dome_no}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (row.verdict === "matched" && storedSameSignal(row.dome_name ?? "", row.market_name ?? "", keyword).confidence === "same") count++;
+  }
+  return count;
+}
+
 export async function buildKeywordDetail(
   db: DatabaseSync,
   keyword: string,
@@ -218,12 +267,21 @@ export async function buildKeywordDetail(
 
   const score = readScoreRow(db, keyword);
   const ctx = readSearchRowContext(db, keyword);
-  const matchN = tableExists(db, "product_match")
-    ? Number(
-        (db.prepare("SELECT COUNT(*) AS n FROM product_match WHERE keyword = ? AND verdict = 'matched'").get(keyword) as { n: number }).n,
-      )
-    : 0;
-  const verdict = headVerdict(score, ctx, lookup, collected ? candidate : null, matchN);
+  const useLookup = lookup !== null && (!score || lookup.lookedUpAt > score.scored_at);
+  const snapshotCandidate = collected ? candidate : null;
+  if (useLookup && lookup) candidate = lookup.candidate;
+  const matchN = storedSameSkuCount(db, keyword);
+  const verdict = headVerdict(score, ctx, lookup, snapshotCandidate, matchN);
+  if (candidate && verdict.score !== null) {
+    const scored = useLookup
+      ? scoreSearchCandidate(candidate, ctx)
+      : score ? storedScoring(keyword, score) : candidate.scored;
+    const grade = verdict.excludedKind === null ? gradeForPool(scored.score, ctx.poolScores) : null;
+    candidate = {
+      ...candidate, score: scored.score, scored, grade, action: grade ? GRADE_ACTION[grade] : null,
+      collectedAt: useLookup ? lookup!.lookedUpAt : (score?.scored_at ?? candidate.collectedAt),
+    };
+  }
   if (verdict.verdict === null) {
     missing.push({
       field: "verdict",

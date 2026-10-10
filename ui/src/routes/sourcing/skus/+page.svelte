@@ -99,7 +99,7 @@
         {#each LANES as l (l.id)}<FilterChip label={l.label} count={ok.counts[l.id]} on={data.lane === l.id} onchange={() => go(l.id, data.sort)} />{/each}
       </div>
       <div class="seg" role="group" aria-label="정렬">
-        <button type="button" aria-pressed={data.sort === "unit"} class:on={data.sort === "unit"} onclick={() => go(data.lane, "unit")}>개당 순이익</button>
+        <button type="button" aria-pressed={data.sort === "unit"} class:on={data.sort === "unit"} onclick={() => go(data.lane, "unit")}>개당 공헌이익</button>
         <button type="button" aria-pressed={data.sort === "rate"} class:on={data.sort === "rate"} onclick={() => go(data.lane, "rate")}>마진율</button>
       </div>
     </div>

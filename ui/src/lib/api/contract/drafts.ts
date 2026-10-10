@@ -1,3 +1,5 @@
+import type { SaleComposition } from "./saleComposition.ts";
+
 /**
  * S7 검수 큐 · S8 검수 — Node 어댑터(`app/api/v2/drafts/**` · `app/api/v2/register/preview`)가 답한다.
  *   #28 GET   /api/v2/drafts?status=&q=               초안 목록 + 상태별 건수 + 마지막 자동 실행
@@ -16,9 +18,21 @@
 import type { Res } from "./common";
 import type { MarketEvidence, MarketLinkKind } from "./market";
 import type { SaleBasisKind, SaleJudgement } from "./skus";
+import type { CertificationOption, NoticeCategory, NoticeInput } from "./productNotices";
+
+/** 원가 배송비 계산 입력. 원본 공급규칙과 고객 출고 설정을 구분한다(계산은 서버). */
+export interface RegisterShippingBasis {
+  market: "supply" | "dome";
+  supplierFee: number;
+  supplierBearer: string;
+  /** lib/supplyCompare.ts ShippingRule의 직렬화 계약. 화면은 계산하지 않고 서버에 돌려준다. */
+  rule?: { type: string; bearer: "S" | "P" | "C"; fee: number | null; perUnits: number | null; raw: string; unknown: string | null; tiers?: { qty: number; fee: number }[] };
+  domeMoq: number;
+  outboundShippingFee: number;
+}
 
 /** lib/productDraft.ts DraftStatus — 화면 말: 검수 전 · 사람이 볼 차례 · 승인됨 · 등록됨 · 접음 */
-export type DraftStatus = "draft" | "ai_reviewed" | "approved" | "listed" | "dropped";
+export type DraftStatus = "draft" | "ai_reviewed" | "approved" | "listed" | "dropped" | "trashed";
 
 /** 가격 근거 — 강한 순. confirmed 같은 상품 · band 동종 시세 밴드 · pool 키워드 표본(약함) · floor 하한만(가장 약함) */
 export type PriceBasis = "confirmed" | "band" | "pool" | "floor";
@@ -154,6 +168,8 @@ export interface DraftSectionView {
 /** renderDraft 결과(전송 HTML 과 같은 함수) */
 export interface DraftPreview {
   html: string;
+  /** 서버가 렌더한 HTML의 SHA-256. 옛 응답은 없으며 등록 전 새 미리보기를 받아야 한다. */
+  htmlDigest?: string;
   heroImage: string | null;
   detailImages: string[];
   spec: Partial<Record<SpecKey, string>> & { extra?: Record<string, string> };
@@ -276,9 +292,14 @@ export type DraftEditRes = Res<{
 
 export interface PreviewReq extends DraftEditReq {
   draftId: string;
+  /** 등록 입력은 빈 사양을 덮지 않는 renderDraft override 규칙을 그대로 쓴다. */
+  registration?: { title: string; spec: Partial<Record<SpecKey, string>>; supplier?: string | null; images?: string[]; saleComposition: SaleComposition };
 }
 
 export type PreviewRes = Res<{ preview: DraftPreview }>;
+
+/** DELETE /drafts/{id}: 휴지통 이동 · POST /drafts/{id}/restore: 재승인이 필요한 상태로 복원 */
+export type DraftTrashRes = Res<{ id: string; status: DraftStatus; logReason: string | null }>;
 
 // ─────────────────────────────────────────────────────────────────────────
 // #33 · #35 등록(승인된 초안만)
@@ -290,6 +311,9 @@ export type PreviewRes = Res<{ preview: DraftPreview }>;
  * 🔴 초안이 재료다 — 사양·사진·문장은 초안(#32 편집 반영)에서, 비전은 돌리지 않는다.
  */
 export interface RegisterPrepare {
+  /** prepare 시 create와 같은 URL 확인을 통과한 상세사진. 편집·등록 미리보기에 사용한다. */
+  registrationImages?: string[];
+  imageWarnings?: string[];
   draftId: string;
   no: string;
   market: "supply" | "dome";
@@ -304,6 +328,10 @@ export interface RegisterPrepare {
     costNote: string | null;
     shippingFee: number;
     shippingBearer: string;
+    shippingError?: string | null;
+    shippingNote?: string | null;
+    shippingBasis?: RegisterShippingBasis;
+    shippingByUnits?: { units: number; fee: number | null; reason: string | null }[];
     inventory: number;
     /** 원가 내역 — 위탁(도매매) 공급가 · 사입(도매꾹) 공급가·최소 주문 수량(모르면 null). costPrice 는 market 쪽 값이다 */
     priceSupply: number;
@@ -323,8 +351,9 @@ export interface RegisterPrepare {
      */
     mandatoryAttributes: { name: string; hint: string | null; dataType: string | null; basicUnit: string | null; usableUnits: string[]; inputValues: string[] }[];
     noticeGroups: string[];
+    noticeCategories?: NoticeCategory[];
     /** 인증 유형 — NOT_REQUIRED 는 빼고 싣는다(비워 두면 "인증대상 아님") */
-    certifications: { value: string; label: string }[];
+    certifications: CertificationOption[];
   } | null;
   /** 초안 권장가 기준 마진(lib/margin.ts calcMargin) */
   margin: { margin: number; marginRate: number; grade: string; breakEvenPrice: number } | null;
@@ -434,6 +463,7 @@ export interface RegisterMarginReq {
   qty: number;
   shippingFee: number;
   shippingBearer: string;
+  shippingBasis?: RegisterShippingBasis;
   minMarginRate: number;
   /** 계산할 줄 — 옵션 없는 상품은 1줄, 옵션 상품은 옵션마다(단가 = 기본 공급가 + 옵션 추가금). 최대 200줄 */
   lines: { unitCost: number; sellPrice: number }[];
@@ -441,7 +471,7 @@ export interface RegisterMarginReq {
 export interface RegisterMarginLine {
   /** 단가 × 수량(배송비 제외) */
   goodsCost: number;
-  /** 셀러가 부담하는 배송비(착불이면 0) */
+  /** 고객 무료배송: 판매자가 부담하는 입고 배분비·고객 출고비 */
   shippingBorne: number;
   /** 최소마진율을 맞추는 판매가. 수수료+최소마진이 100% 이상이면 null */
   minMarginPrice: number | null;
@@ -455,6 +485,9 @@ export type RegisterMarginRes = Res<{ lines: RegisterMarginLine[] }>;
 /** #35 POST /api/v2/register — 초안 경로만(수동 등록은 옛 화면) */
 export interface RegisterReq {
   draftId: string;
+  /** 확인한 미리보기와 최종 전송 HTML이 다르면 등록하지 않는다. */
+  previewDigest: string;
+  notices: NoticeInput[];
   categoryCode: number;
   sellPrice: number;
   spec: Partial<Record<SpecKey, string>>;

@@ -107,8 +107,11 @@ function reasonOf(error: unknown): string {
 
 function parsePrice(value: unknown): number {
   if (typeof value === "number") return Number.isFinite(value) ? Math.round(value) : 0;
-  // 범위("12,900원 ~ 18,900원")의 숫자를 전부 이어 붙이지 않고 첫 표시가만 읽는다.
-  const token = /-?[\d,]+(?:\.\d+)?/.exec(String(value ?? ""))?.[0];
+  // 원화 가격 칸만 읽는다. 할인율/개월수/외화의 첫 숫자를 원화 판매가로 취급하지 않는다.
+  const raw = String(value ?? "").trim();
+  if (/%|할부|개월|USD|US\$|CNY|JPY|EUR|[$¥€]/i.test(raw)) return 0;
+  // 옵션별 가격 범위는 선택된 SKU의 단일 가격이 아니다. 최솟값을 확정 가격으로 축소하지 않는다.
+  const token = /^(?:KRW\s*|₩\s*)?(-?\d[\d,]*(?:\.\d+)?)\s*(?:원)?$/i.exec(raw)?.[1];
   const parsed = Number((token ?? "").replace(/,/g, ""));
   return Number.isFinite(parsed) ? Math.round(parsed) : 0;
 }
@@ -129,6 +132,15 @@ function cleanText(value: unknown): string {
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/** 배송비 한 값만 읽는다. 최소 주문액·조건부 무료·지역 추가비를 배송비 숫자로 오인하지 않는다. */
+function parseMarketShipping(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? Math.round(value) : null;
+  const raw = cleanText(value).replace(/^\(|\)$/g, "").trim().replace(/^배송비\s*:?\s*/, "");
+  if (/^(?:무료(?:배송)?|무배)$/.test(raw)) return 0;
+  if (!/^(?:₩\s*|KRW\s*)?\d[\d,]*\s*원?$/i.test(raw)) return null;
+  return parsePrice(raw);
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -307,12 +319,12 @@ function assignedObject(html: string, marker: string): unknown | null {
 
 function normalizeNaverProduct(value: Record<string, unknown>): ShopItem | null {
   const title = cleanText(value.productName ?? value.title);
+  const currency = String(value.currency ?? value.currencyCode ?? "").trim().toUpperCase();
+  if (currency && !["KRW", "원", "₩"].includes(currency)) return null;
   const lowestPrice = [
-    // 🔴 coupon_price 는 SerpApi 가 주는 **실제 지불가**다(1차 문서 예시: price 69,900 ·
-    //    coupon_price 68,900). 이걸 안 보면 경쟁 가격을 실제보다 높게 잡는다.
-    value.coupon_price,
+    // 쿠폰 적용 대상·옵션이 확인되지 않은 coupon_price/couponDiscountedPrice는 일반 판매가가 아니다.
+    // 현재 응답의 일반 판매가를 사용한다. 쿠폰가만 있으면 확정 가격 표본에서 제외한다.
     value.discountedSalePrice,
-    value.couponDiscountedPrice,
     value.discountedKRWSalePrice,
     value.salePrice,
     value.price,
@@ -362,7 +374,10 @@ function normalizeNaverProduct(value: Record<string, unknown>): ShopItem | null 
   const inferredChannel = classifyShopChannel({ mallName, link: channelHint });
   const num = (...candidates: unknown[]): number | null =>
     candidates
-      .map((c) => (typeof c === "number" && Number.isFinite(c) ? c : null))
+      .map((c) => {
+        const n = typeof c === "number" ? c : typeof c === "string" && /^\s*\d[\d,]*(?:\.\d+)?\s*$/.test(c) ? Number(c.replace(/,/g, "")) : NaN;
+        return Number.isFinite(n) && n >= 0 ? n : null;
+      })
       .find((c) => c != null) ?? null;
 
   // 🔴 SerpApi 는 `reviews`·`rating` 이라 부른다. reviewCount 계열만 보면 **리뷰 수가 통째로 버려진다**
@@ -401,7 +416,7 @@ function normalizeNaverProduct(value: Record<string, unknown>): ShopItem | null 
   const shippingFee =
     value.free_shipping === true || feeTypes.includes("FREE")
       ? 0
-      : num(delivery?.deliveryFee, value.shipping, value.deliveryFee);
+      : [delivery?.deliveryFee, value.shipping, value.deliveryFee].map(parseMarketShipping).find((fee) => fee !== null) ?? null;
 
   return {
     title,
@@ -860,7 +875,7 @@ export interface ProductOffers {
    */
   image: string | null;
   offers: MallOffer[];
-  /** 배송비까지 더한 실부담 최저가 */
+  /** 배송비까지 확인된 판매처의 실부담 최저가. 배송비 미상 오퍼를 무료로 간주하지 않는다. */
   lowestTotal: number | null;
   /** 판매처 수 = 이 상품의 직접 경쟁자 수. 상한에 걸리면 offers.length 보다 크다. */
   sellerCount: number;
@@ -927,12 +942,7 @@ export function parseDanawaOffers(html: string, pcode: string): ProductOffers {
 
     const shipText = /<span class="ship"[^>]*>\(?([^<)]*)\)?</.exec(block)?.[1] ?? "";
     // "무료배송"과 "표기 없음"은 다르다 — 후자를 0 으로 적으면 원가가 낮게 보인다.
-    const shipNumber = /([\d,]+)\s*원/.exec(shipText)?.[1];
-    const shippingFee = shipNumber
-      ? Number(shipNumber.replace(/,/g, ""))
-      : /무료/.test(shipText)
-        ? 0
-        : null;
+    const shippingFee = parseMarketShipping(shipText);
 
     // 상품명은 info_line 안의 링크에 있다. 위쪽 로고 링크에도 같은 class 가 붙으므로
     // info_line 뒤로 잘라낸 다음 찾는다.
@@ -941,7 +951,8 @@ export function parseDanawaOffers(html: string, pcode: string): ProductOffers {
     offers.push({ mall, price, shippingFee, title });
   }
 
-  const totals = offers.map((o) => o.price + (o.shippingFee ?? 0));
+  const totals = offers.filter((o) => o.shippingFee != null && Number.isFinite(o.shippingFee) && o.shippingFee >= 0)
+    .map((o) => o.price + o.shippingFee!);
   const sorted = offers.sort((a, b) => a.price - b.price);
   const coupangRows = sorted.filter((o) => /쿠팡/.test(o.mall));
   return {

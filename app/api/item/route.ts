@@ -1,3 +1,5 @@
+import { shippingCostForSale } from "@/lib/supplyCompare";
+import { readSettings } from "@/lib/settings";
 import { NextRequest } from "next/server";
 import { supplyDetail, searchSupply, isUsableModel, type Market } from "@/lib/domeggook";
 import { calcMargin, grade, DEFAULT_CATEGORY_FEE, purchaseCost } from "@/lib/margin";
@@ -33,7 +35,9 @@ export async function GET(req: NextRequest) {
     return Response.json({ ok: false, no, market, reason: `도매꾹 조회 실패 — ${d.reason}` });
   }
 
-  const v = d.data;
+  const ship = shippingCostForSale(d.data, market, readSettings().outboundShippingFee);
+  if (!ship.ok) return Response.json({ ok: false, no, market, reason: ship.reason });
+  const v = { ...d.data, shippingFee: ship.fee, shippingBearer: ship.bearer };
   // 🔴 원가 단일 기준(lib/margin.ts purchaseCost) — 해당 시장·최소 주문 수량의 상세 공급가.
   //    옛 `priceDome || priceSupply` 처럼 다른 시장 가격으로 메우지 않는다. 못 정하면 0 + costReason(원가 미확인).
   const bought = purchaseCost(v, market);
@@ -97,6 +101,7 @@ export async function GET(req: NextRequest) {
     /** 원가 근거 문장(확정) 또는 미확인 사유 */
     costBasis: bought.ok ? bought.basis : null,
     costReason: bought.ok ? null : bought.reason,
+    shippingBasis: ship.note,
     costQty: bought.ok ? bought.qty : null,
     priceDome: v.priceDome,
     priceSupply: v.priceSupply,

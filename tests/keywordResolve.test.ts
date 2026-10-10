@@ -78,11 +78,11 @@ function seedKeyword(
 function deps(over: Partial<ResolveDeps> = {}): ResolveDeps {
   return {
     now: () => AT,
-    keywordTool: async () => ({
+    keywordTool: async ([keyword]) => ({
       ok: true,
       data: [
         {
-          relKeyword: "생뚱맞은키워드",
+          relKeyword: keyword,
           monthlyPcQcCnt: 3_100,
           monthlyMobileQcCnt: 9_400,
           compIdx: "중간",
@@ -92,11 +92,11 @@ function deps(over: Partial<ResolveDeps> = {}): ResolveDeps {
         },
       ],
     }),
-    averagePositionBid: async () => ({
+    averagePositionBid: async ([keyword]) => ({
       ok: true,
       data: [
-        { keyword: "생뚱맞은키워드", position: 1, bid: 4_200 },
-        { keyword: "생뚱맞은키워드", position: 3, bid: 1_900 },
+        { keyword, position: 1, bid: 4_200 },
+        { keyword, position: 3, bid: 1_900 },
       ],
     }),
     keywordFingerprint: async () => ({ ok: true, data: { newsShare: 0.004 } }),
@@ -310,7 +310,7 @@ test("분야 드릴다운은 소속이 확정된 채로 같은 계약을 낸다"
   const result = await resolveKeywords(
     database,
     { mode: "category", cid: "50001027", snapshotDate: DATE },
-    deps(),
+    deps({ keywordTool: async () => ({ ok: true, data: [] }) }),
   );
   assert.equal(result.ok, true);
   if (!result.ok) return;
@@ -495,6 +495,43 @@ test("collectLive 는 다섯 축을 병렬로 긁고 실패 축만 사유로 남
   assert.deepEqual(result.missing.map((m) => m.field), ["bid"]);
 });
 
+test("직접 검색은 첫 연관어의 검색량·입찰가를 원 검색어의 통계로 쓰지 않는다", async () => {
+  const result = await collectLive("접이식쟁반", deps({
+    keywordTool: async () => ({ ok: true, data: [{ relKeyword: "다른상품", monthlyPcQcCnt: 1_000, monthlyMobileQcCnt: 9_000 }] }),
+    averagePositionBid: async () => ({ ok: true, data: [{ keyword: "다른상품", position: 3, bid: 9_000 }] }),
+  }));
+  assert.equal(result.evidence.monthlyQc, null);
+  assert.equal(result.evidence.bid3, null);
+  assert.deepEqual(result.missing.map((m) => m.field), ["monthlyQc", "bid"]);
+  const same = await collectLive("usb 허브", deps({
+    keywordTool: async () => ({ ok: true, data: [{ relKeyword: "USB허브", monthlyPcQcCnt: 100, monthlyMobileQcCnt: 200 }] }),
+    averagePositionBid: async () => ({ ok: true, data: [{ keyword: "USB허브", position: 3, bid: 900 }] }),
+  }));
+  assert.equal(same.evidence.monthlyQc, 300, "띄어쓰기·영문 대소문자만 다른 동일어는 받는다");
+  assert.equal(same.evidence.bid3, 900);
+});
+
+test("시장 통계는 채점 날짜 이후 자료와 다른 리뷰 척도를 섞지 않고 같은 상품을 한 번 센다", async () => {
+  const { readMarketStats } = await import("../lib/marketStats.ts");
+  const database = db();
+  try {
+    const item = database.prepare("INSERT INTO market_item(snapshot_date,keyword,source,name,price,product_id,review_count) VALUES(?,?,?,?,?,?,?)");
+    item.run(DATE, "쟁반", "brightdata_naver", "A", 10_000, "a", 100);
+    item.run(DATE, "쟁반", "brightdata_naver", "B", 10_000, "b", 10_000);
+    item.run(DATE, "쟁반", "brightdata_naver", "B 다른 제목", 10_000, "b", 10_000);
+    item.run(DATE, "쟁반", "danawa_live", "다른 리뷰 척도", 10_000, "x", 1_000_000);
+    item.run("2026-10-01", "쟁반", "brightdata_naver", "나중 수집", 20_000, "a", 20_000);
+    const quote = database.prepare("INSERT INTO market_price(snapshot_date,keyword,source,sample_n,median,p25,p75,low,high) VALUES(?,'쟁반','brightdata_naver',3,?,?,?,?,?)");
+    quote.run(DATE, 10_000, 10_000, 10_000, 10_000, 10_000);
+    quote.run("2026-10-01", 20_000, 20_000, 20_000, 20_000, 20_000);
+    const historical = readMarketStats(database, ["쟁반"], DATE).get("쟁반")!;
+    assert.equal(historical.medianPrice, 10_000);
+    assert.equal(historical.reviewMedian, 5_050, "100·10,000의 중앙값, 중복 제목은 한 상품");
+    assert.equal(historical.reviewSamples, 2);
+    assert.equal(readMarketStats(database, ["쟁반"]).get("쟁반")!.medianPrice, 20_000, "현재 조회는 최신값을 읽는다");
+  } finally { database.close(); }
+});
+
 test("절대 검색량 추정 — 데이터랩 상대 지수를 현재 검색량으로 되돌린다", async () => {
   const { estimateAbsoluteSeries } = await import("../lib/keywordResolve.ts");
   const series = [
@@ -566,13 +603,32 @@ test("스냅샷의 도매 매물 수를 읽어 온다 — 추천 판정(recommen
   database
     .prepare("INSERT INTO supply_daily(snapshot_date, keyword, market, supply_count) VALUES(?,?,?,?)")
     .run(DATE, "지퍼백", "supply", 41);
+  database
+    .prepare("INSERT INTO supply_daily(snapshot_date, keyword, market, supply_count) VALUES(?,?,?,?)")
+    .run("2026-10-01", "지퍼백", "supply", 0);
 
   const result = await resolveKeywords(database, { mode: "list", snapshotDate: DATE, keywords: ["지퍼백"] }, deps());
   assert.equal(result.ok, true);
   if (!result.ok) return;
   const [row] = result.data;
-  assert.equal(row.evidence.supplyCount, 41, "가장 최근 공급 스냅샷을 읽는다");
+  assert.equal(row.evidence.supplyCount, 41, "그 채점 날짜까지의 최신 공급 스냅샷을 읽는다 — 미래 품절은 과거 판정을 바꾸지 않는다");
   const supplyPart = row.scored.components.find((c) => c.key === "sourceability")!;
   assert.ok(supplyPart.value !== null, "매입 가능성(가중 20) 성분이 채워져야 한다");
   database.close();
+});
+
+test("상세도 오래된 공급은 현재 개수와 점수에서 빼고 마지막 관측 사유를 남긴다", async () => {
+  const database = db();
+  try {
+    seedKeyword(database, "지퍼백");
+    database.prepare("INSERT INTO supply_daily(snapshot_date, keyword, market, supply_count) VALUES('2026-08-03','지퍼백','supply',41)").run();
+    const result = await resolveKeywords(database, { mode: "list", snapshotDate: DATE, keywords: ["지퍼백"], trends: false }, deps());
+    assert.ok(result.ok);
+    const row = result.data[0];
+    assert.equal(row.evidence.supplyCount, null);
+    assert.equal(row.evidence.supplyObservedCount, 41);
+    assert.equal(row.evidence.supplyAsOf, "2026-08-03");
+    assert.equal(row.scored.components.find((c) => c.key === "sourceability")?.value, null);
+    assert.match(row.missing.find((m) => m.field === "supplyCount")?.reason ?? "", /2026-08-03.*28일.*미확인/);
+  } finally { database.close(); }
 });

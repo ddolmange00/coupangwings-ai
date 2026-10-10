@@ -5,6 +5,8 @@ import { NextRequest } from "next/server";
 import { invalidate } from "@/lib/coupangCache";
 import { supplyDetail } from "@/lib/domeggook";
 import { purchaseCost } from "@/lib/margin";
+import { shippingCostForSale } from "@/lib/supplyCompare";
+import { readSettings } from "@/lib/settings";
 import { shopItemsForProduct } from "@/lib/marketSearch";
 import type { MarketSource } from "@/lib/marketSources";
 import { dataPath } from "@/lib/paths";
@@ -78,9 +80,10 @@ export async function POST(req: NextRequest) {
     cost = { ...listCost, note: `원가 미확인 — 도매꾹 상세 조회 실패: ${detail.reason}` };
   } else {
     const bought = purchaseCost(detail.data, domeMarket);
-    cost = bought.ok
-      ? { price: bought.cost, shippingFee: detail.data.shippingFee, shippingBearer: detail.data.shippingBearer, source: "detail", note: null }
-      : { ...listCost, note: bought.reason };
+    const ship = shippingCostForSale(detail.data, domeMarket, readSettings().outboundShippingFee);
+    cost = bought.ok && ship.ok
+      ? { price: bought.cost, shippingFee: ship.fee, shippingBearer: ship.bearer, source: "detail", note: ship.note }
+      : { ...listCost, note: !bought.ok ? bought.reason : !ship.ok ? ship.reason : null };
   }
   // 상품명도 상세 원제목이 우선이다(화면이 들고 있는 값보다) — 상세를 못 읽었을 때만 본문 값
   const name = (detail.ok ? detail.data.title.trim() : "") || body.name?.trim() || body.keyword?.trim();
@@ -104,10 +107,10 @@ export async function POST(req: NextRequest) {
     cost: cost.price,
     shippingFee: cost.shippingFee,
     shippingBearer: cost.shippingBearer,
-  });
+  }, body.keyword?.trim());
   // 목록가 = 마진 없음(저장 함수와 같은 계약) — 원가 미확인 원가로 낸 마진·손익분기는 응답에도 싣지 않고 사유를 붙인다
   const confirmedCost = cost.source === "detail";
-  const verdictNote = confirmedCost ? match.note : `${match.note} · ${cost.note}`;
+  const verdictNote = `${match.note}${cost.note ? ` · ${cost.note}` : ""}`;
 
   // 🔴 대조 결과를 남긴다 — 저장이 없으면 새로고침 한 번에 사라지고, 키워드 상세의
   //    상품단위 비교표는 영원히 "매칭 대기"로 남는다(대표님 실사용 지적).

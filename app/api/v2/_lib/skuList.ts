@@ -4,6 +4,7 @@ import type { ProductMatch } from "../../../../lib/db.ts";
 import { priceComparable } from "../../../../lib/goal.ts";
 import { calcMargin, judgeSale, saleView } from "../../../../lib/margin.ts";
 import { minMarginRateFor } from "../../../../lib/sourcingPolicy.ts";
+import { parseSamples, revalidateStoredProductEvidence, storedSameSignal, type StoredSample } from "../../../../lib/storedProductEvidence.ts";
 import { registerHrefOf, skuVerdictOf } from "./skuDetail.ts";
 
 /**
@@ -34,7 +35,7 @@ export interface SkuListInput {
   legalOf: (name: string, keyword: string) => SkuLegal;
   competition: Readonly<Record<string, { value: number }>>;
   starred: ReadonlySet<string>;
-  /** 도매 상품번호 → 최신 초안 */
+  /** 공급 시장:상품번호 → 휴지통을 제외한 최신 초안 */
   drafts: ReadonlyMap<string, { id: string; status: DraftStatus }>;
 }
 
@@ -72,13 +73,21 @@ export function buildSkuList(input: SkuListInput): { rows: SkuListRow[]; exclude
     const sell = m.market_price ?? 0;
     const cmp = priceComparable(cost, sell, { productMatched: true });
     // 🔴 표본 JSON 한 행이 깨져도 목록 전체를 죽이지 않는다 — 그 행만 판정 보류로 두고 사유를 보인다(행을 숨기지 않는다)
-    let samples: { title: string; price: number }[] = [];
+    let samples: StoredSample[] = [];
     let samplesBroken: string | null = null;
     try {
       samples = parseSamples(m.predicted_samples ?? null);
     } catch (error) {
       samplesBroken = `표본 JSON 손상 — product_match #${m.id} predicted_samples: ${error instanceof Error ? error.message : String(error)}`;
     }
+    const evidence = revalidateStoredProductEvidence({
+      sourceTitle: m.dome_name ?? "", keyword: m.keyword, cost,
+      same: m.verdict === "matched" && sell > 0 && cmp.ok
+        ? { title: m.market_name ?? "", price: sell, label: `${m.market_source ?? "시장"} ${m.market_name ?? ""}`.trim(), reviewCount: m.market_review_count, shippingFee: m.market_shipping_fee }
+        : null,
+      band: !samplesBroken && (m.predicted_price != null || samples.length > 0)
+        ? { sampleN: m.predicted_n ?? null, samples } : null,
+    });
     const minRate = minMarginRateFor(origin);
     const judged = judgeSale({
       cost: costConfirmed ? cost : null,
@@ -86,16 +95,12 @@ export function buildSkuList(input: SkuListInput): { rows: SkuListRow[]; exclude
       shippingFee: shipFee,
       shippingBearer: shipWho,
       minMarginRate: minRate,
-      // 동일상품은 같은 상품으로 확인된 대조(verdict matched)만 — skus.ts applyMatch 와 같은 규칙. ambiguous 행은 판매가 예측만 있다
-      same: m.verdict === "matched" && sell > 0 && cmp.ok ? { price: sell, label: `${m.market_source ?? "시장"} ${m.market_name ?? ""}`.trim(), reviewCount: m.market_review_count ?? null } : null,
-      predicted:
-        !samplesBroken && m.predicted_price != null && m.predicted_price > 0
-          ? { price: m.predicted_price, sampleN: m.predicted_n ?? samples.length, soldN: m.predicted_sold_n ?? null, samples, label: `같은 종류 상품 ${m.predicted_n ?? samples.length}건 중앙값` }
-          : null,
+      same: evidence.same,
+      predicted: evidence.predicted,
     });
     const decision = samplesBroken
       ? { ...judged, judgement: "판단 보류" as const, reason: `${samplesBroken} — 판매가 예측 근거를 읽지 못해 판정 보류(다음 상품 대조 때 다시 저장됩니다)` }
-      : judged;
+      : evidence.notes.length ? { ...judged, reason: `${judged.reason} · ${evidence.notes.join(" · ")}` } : judged;
     const judge = saleView(decision);
     const mk = decision.margin;
     const lane: SkuLane = decision.judgement === "추천" ? "pass" : decision.judgement === "비추천" ? "below" : "unpriced";
@@ -119,10 +124,10 @@ export function buildSkuList(input: SkuListInput): { rows: SkuListRow[]; exclude
       cost,
       costConfirmed,
       costNote,
-      shipBorne: shipWho === "P" ? shipFee : 0,
+      shipBorne: shipWho === "S" ? 0 : shipFee,
       sellPrice: decision.price,
-      saleLabel: sell > 0 && !cmp.ok ? `동일상품가 비교 불가 — ${cmp.reason || "값 없음"} · ${decision.basisLabel}` : decision.basisLabel,
-      similarity: m.similarity ?? null,
+      saleLabel: sell > 0 && !cmp.ok ? `동일상품가 비교 불가 — ${cmp.reason || "값 없음"} · ${decision.basisLabel}` : [decision.basisLabel, ...evidence.notes].join(" · "),
+      similarity: m.market_name ? storedSameSignal(m.dome_name ?? "", m.market_name, m.keyword).similarity : null,
       breakEven,
       marginUnit: mk ? mk.margin : null,
       marginRate: mk ? mk.marginRate : null,
@@ -133,7 +138,7 @@ export function buildSkuList(input: SkuListInput): { rows: SkuListRow[]; exclude
       verdictReason: verdict.reason,
       competition: competitionLabel(input.competition[m.keyword]?.value),
       starred: input.starred.has(m.keyword),
-      draft: input.drafts.get(String(m.dome_no)) ?? null,
+      draft: input.drafts.get(id) ?? null,
       matchedDate: m.matched_date,
       judge,
       registerHref: legalStop ? null : registerHrefOf(origin, String(m.dome_no), m.keyword, judge),
@@ -143,56 +148,7 @@ export function buildSkuList(input: SkuListInput): { rows: SkuListRow[]; exclude
   return { rows, excluded };
 }
 
-/**
- * product_match.predicted_samples 표본 한 건. 2026-09-26 이후 행은 판매처·배송비·링크·리뷰 수를 함께 싣는다(lib/sourcingPipeline.ts).
- * 옛 행({title,price})에는 그 키가 **없다**(undefined = 기록 없음) — null(모름)과 구별해 그대로 둔다.
- */
-export interface StoredSample {
-  title: string;
-  price: number;
-  mall?: string | null;
-  shippingFee?: number | null;
-  url?: string | null;
-  linkKind?: "product" | "search" | null;
-  reviewCount?: number | null;
-}
-
-const isNullableString = (v: unknown) => v === null || typeof v === "string";
-const isNullableNumber = (v: unknown) => v === null || typeof v === "number";
-
-/** product_match.predicted_samples(JSON 배열) — 모양이 틀리면 버리지 않고 오류로 올린다. 없는 선택 키는 싣지 않는다(기록 없음) */
-export function parseSamples(raw: string | null): StoredSample[] {
-  if (!raw) return [];
-  const v = JSON.parse(raw) as unknown;
-  if (!Array.isArray(v)) throw new Error(`predicted_samples 가 배열이 아닙니다 — ${raw.slice(0, 80)}`);
-  return v.map((x) => {
-    const o = x as Record<string, unknown>;
-    const bad = () => new Error(`predicted_samples 항목 모양이 틀립니다 — ${JSON.stringify(x).slice(0, 80)}`);
-    if (typeof o.title !== "string" || typeof o.price !== "number") throw bad();
-    const out: StoredSample = { title: o.title, price: o.price };
-    if ("mall" in o) {
-      if (!isNullableString(o.mall)) throw bad();
-      out.mall = o.mall as string | null;
-    }
-    if ("shippingFee" in o) {
-      if (!isNullableNumber(o.shippingFee)) throw bad();
-      out.shippingFee = o.shippingFee as number | null;
-    }
-    if ("url" in o) {
-      if (!isNullableString(o.url)) throw bad();
-      out.url = o.url as string | null;
-    }
-    if ("linkKind" in o) {
-      if (o.linkKind !== null && o.linkKind !== "product" && o.linkKind !== "search") throw bad();
-      out.linkKind = o.linkKind as "product" | "search" | null;
-    }
-    if ("reviewCount" in o) {
-      if (!isNullableNumber(o.reviewCount)) throw bad();
-      out.reviewCount = o.reviewCount as number | null;
-    }
-    return out;
-  });
-}
+export { parseSamples, type StoredSample } from "../../../../lib/storedProductEvidence.ts";
 
 export function laneCounts(rows: readonly SkuListRow[]): Record<SkuLane, number> {
   return {

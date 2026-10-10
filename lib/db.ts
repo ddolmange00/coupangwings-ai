@@ -1386,13 +1386,13 @@ export function latestMatchedProducts(limit = 160): DbResult<ProductMatch[]> {
                 verdict, verdict_note, breakeven, margin, margin_rate, ${matchJudgeCols(db)}
          FROM (
            SELECT pm.*, ROW_NUMBER() OVER (
-                    PARTITION BY COALESCE(pm.dome_market,''), pm.dome_no
+                    PARTITION BY CASE WHEN pm.dome_market='dome' THEN 'dome' ELSE 'supply' END, pm.dome_no
                     ORDER BY pm.matched_date DESC, pm.id DESC
                   ) AS rn
            FROM product_match pm
-           WHERE ${priced} AND pm.dome_no IS NOT NULL
-         )
-         WHERE rn=1
+           WHERE pm.dome_no IS NOT NULL
+         ) pm
+         WHERE rn=1 AND ${priced}
          ORDER BY matched_date DESC, id DESC
          LIMIT ?`,
       )
@@ -1828,7 +1828,7 @@ export function productByNo(no: string): DbResult<KeywordProduct[]> {
                 deli_fee, deli_who, market_source, market_name, market_price, similarity,
                 verdict, verdict_note, margin, margin_rate, matched_date, keyword, ${matchJudgeCols(db)}
          FROM product_match WHERE dome_no = ?
-         ORDER BY matched_date DESC`,
+         ORDER BY matched_date DESC, id DESC`,
       )
       .all(no) as unknown as (KeywordProduct & { keyword: string })[];
   });

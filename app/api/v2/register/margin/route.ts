@@ -1,5 +1,6 @@
 import type { RegisterMarginLine, RegisterMarginReq, RegisterMarginRes } from "@/ui/src/lib/api/contract/drafts";
 import { calcMargin, minMarginPrice } from "@/lib/margin";
+import { shippingCostForSale } from "@/lib/supplyCompare";
 import { fail } from "../../_lib/http";
 
 export const dynamic = "force-dynamic";
@@ -20,7 +21,7 @@ export async function POST(req: Request) {
     return fail("JSON 본문이 필요합니다", 400);
   }
   if (!Number.isInteger(b.qty) || (b.qty as number) < 1 || (b.qty as number) > 10_000) return fail("qty(수량)는 1~10,000 정수여야 합니다", 400);
-  if (typeof b.shippingFee !== "number" || b.shippingFee < 0) return fail("shippingFee 는 0 이상이어야 합니다", 400);
+  if (typeof b.shippingFee !== "number" || !Number.isFinite(b.shippingFee) || b.shippingFee < 0) return fail("shippingFee 는 유한한 0 이상이어야 합니다", 400);
   if (typeof b.shippingBearer !== "string") return fail("shippingBearer 가 필요합니다", 400);
   if (typeof b.minMarginRate !== "number" || b.minMarginRate < 0 || b.minMarginRate >= 1) return fail("minMarginRate 는 0~1 이어야 합니다", 400);
   // 옵션 상품은 옵션마다 한 줄(단가 = 기본 공급가 + 옵션 추가금) — 쿠팡 한 상품 아이템 최대 200개와 같은 상한
@@ -30,8 +31,16 @@ export async function POST(req: Request) {
     if (!positive(l.sellPrice)) return fail(`lines[${i}].sellPrice(판매가)는 0보다 커야 합니다`, 400);
   }
   const qty = b.qty as number;
-  const shippingFee = b.shippingFee;
-  const shippingBearer = b.shippingBearer;
+  let shippingFee = b.shippingFee;
+  let shippingBearer = b.shippingBearer;
+  if (b.shippingBasis !== undefined) {
+    const s = b.shippingBasis;
+    if (!s || !["supply", "dome"].includes(s.market) || !["P", "S", "C"].includes(s.supplierBearer) || !Number.isFinite(s.supplierFee) || s.supplierFee < 0 || !Number.isInteger(s.domeMoq) || s.domeMoq < 0 || !Number.isInteger(s.outboundShippingFee) || s.outboundShippingFee < 0) return fail("배송비 계산 입력이 올바르지 않습니다", 400);
+    const shipping = shippingCostForSale({ shippingFee: s.supplierFee, shippingBearer: s.supplierBearer, shippingRule: s.rule, domeMoq: s.domeMoq }, s.market, s.outboundShippingFee, qty);
+    if (!shipping.ok || !Number.isFinite(shipping.fee)) return fail(shipping.ok ? "배송비 계산 결과가 올바르지 않습니다" : shipping.reason, 400);
+    shippingFee = shipping.fee;
+    shippingBearer = shipping.bearer;
+  }
   const minMarginRate = b.minMarginRate;
   const lines: RegisterMarginLine[] = b.lines.map((l) => {
     const goodsCost = l.unitCost * qty;

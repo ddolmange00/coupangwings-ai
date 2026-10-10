@@ -5,7 +5,7 @@
   import type { Fail } from "$lib/api/contract/common";
   import type { Decision, DraftPreview, DraftRes } from "$lib/api/contract/drafts";
   type DraftOk = Extract<DraftRes, { ok: true }>;
-  import { decideDraft, imgSrc, previewDraft, rebuildDraft, saveDraftEdit } from "$lib/api/drafts";
+  import { decideDraft, imgSrc, previewDraft, rebuildDraft, restoreDraft, saveDraftEdit, trashDraft } from "$lib/api/drafts";
   import { setPage } from "$lib/shell/pageMeta.svelte";
   import { formatAsOf } from "$lib/shell/time";
   import {
@@ -25,6 +25,7 @@
   import Button from "$lib/ui/Button.svelte";
   import EmptyState from "$lib/ui/EmptyState.svelte";
   import RegisterPanel from "$lib/review/RegisterPanel.svelte";
+  import InlineConfirm from "$lib/ui/InlineConfirm.svelte";
   import MarketEvidence from "$lib/market/MarketEvidence.svelte";
   import Icon from "$lib/ui/Icon.svelte";
   import { onEscape } from "$lib/ui/keys";
@@ -35,7 +36,7 @@
   /**
    * S8 검수 — 미리보기(전송 HTML 과 같은 함수) + 검수 열(근거 · AI 재검증 · 판정 · 편집 · 등록).
    * 판정 뒤에는 같은 상태 목록의 다음 초안으로 간다(S8 완료 조건 ④). J/K = 다음/이전.
-   * 🔴 승인 전 등록 불가 — 등록은 아직 옛 화면(/products/new)이며 그 라우트가 승인 안 된 초안을 거부한다(fail-closed).
+   * 승인 전 등록 불가 — 승인 후 RegisterPanel에서 현재 입력의 미리보기와 등록을 연결한다.
    */
   let { data }: PageProps = $props();
 
@@ -48,7 +49,7 @@
   const listHref = $derived(`${resolve("/review")}${d && d.status !== "ai_reviewed" ? `?status=${d.status}` : ""}`);
   const draftHref = (id: string) => `${resolve("/review")}/${encodeURIComponent(id)}`;
   const reviewable = $derived(d !== null && (d.status === "ai_reviewed" || d.status === "draft"));
-  const editable = $derived(d !== null && d.status !== "listed" && d.status !== "dropped");
+  const editable = $derived(d !== null && d.status !== "listed" && d.status !== "dropped" && d.status !== "trashed");
   // 판정(서버 lib/margin.ts judgeSale — SKU 목록·상세·등록 준비와 같은 함수). 비추천·보류는 막지 않고 보인다
   const sale = $derived(d ? saleJudgeView(d.sale) : null);
   // 판매가 미상(근거 pool·floor) 초안의 가격·마진율은 최소마진가 임시값 — 제목 줄에 판매가·마진으로 내세우지 않는다(판정 줄과 모순 방지)
@@ -90,7 +91,10 @@
     }, 500);
     return () => clearTimeout(timer);
   });
-  const preview = $derived(live && "html" in live ? live : (ok?.preview ?? null));
+  let registrationPreview = $state<DraftPreview | null>(null);
+  let registrationPending = $state(false);
+  let registrationError = $state<string | null>(null);
+  const preview = $derived(live && "html" in live ? live : (!diff && d?.status === "approved" && registrationPreview ? registrationPreview : (ok?.preview ?? null)));
   const liveFail = $derived(live && "ok" in live && !live.ok ? live.reason : null);
 
   let saving = $state(false);
@@ -114,7 +118,7 @@
   }
 
   // ───── 판정 ─────
-  let busy = $state<Decision | "rebuild" | null>(null);
+  let busy = $state<Decision | "rebuild" | "trash" | "restore" | null>(null);
   let actMsg = $state<{ bad: boolean; text: string } | null>(null);
   let rejecting = $state(false);
   let rejectNote = $state("");
@@ -156,6 +160,17 @@
       ? { bad: res.failures.length > 0, text: `다시 읽음 — ${res.note}${res.failures.length ? ` · ${res.failures.join(" | ")}` : ""}` }
       : { bad: true, text: res.reason };
     await invalidate("app:draft");
+  }
+
+  async function moveTrash(restore = false): Promise<string | null> {
+    if (!d) return "초안을 찾지 못했습니다";
+    busy = restore ? "restore" : "trash";
+    const res = restore ? await restoreDraft(d.id) : await trashDraft(d.id);
+    busy = null;
+    if (!res.ok) return res.reason;
+    await invalidate("app:draft");
+    actMsg = { bad: false, text: `${restore ? "초안을 복원했습니다 — 다시 승인하십시오" : "휴지통으로 옮겼습니다 — 내용과 기록은 보관됩니다"}${res.logReason ? ` · 기록 실패: ${res.logReason}` : ""}` };
+    return null;
   }
 
   function onKey(event: KeyboardEvent) {
@@ -260,7 +275,7 @@
           {#if reviewable}
             <Button kind="primary" icon="check" busy={busy === "approve"} busyLabel="승인 중…" disabled={busy !== null} onclick={() => void decide("approve")}>{diff ? "편집 저장 후 승인" : "승인"}</Button>
           {/if}
-          {#if d.status !== "dropped" && d.status !== "listed"}
+          {#if d.status !== "dropped" && d.status !== "listed" && d.status !== "trashed"}
             <Button
               kind="secondary"
               disabled={busy !== null}
@@ -275,6 +290,11 @@
           {/if}
           {#if reviewable}
             <Button kind="quiet" busy={busy === "rebuild"} busyLabel="다시 읽는 중… 수 분" disabled={busy !== null} onclick={() => void rebuild()} title="사진·사양 판독·문장·AI 재검증을 다시 만듭니다(가격·근거는 그대로)">사진·사양 다시 읽기</Button>
+          {/if}
+          {#if d.status === "trashed"}
+            <Button kind="secondary" busy={busy === "restore"} disabled={busy !== null} onclick={() => void moveTrash(true).then((reason) => { if (reason) actMsg = { bad: true, text: reason }; })}>초안 복원</Button>
+          {:else if d.status !== "listed"}
+            <InlineConfirm kind="secondary" label="초안 삭제" confirmLabel="휴지통으로 이동" busyLabel="옮기는 중…" disabled={busy !== null} message="초안과 근거를 휴지통에 보관합니다. 복원할 수 있으며, 복원 뒤에는 다시 승인해야 합니다." onconfirm={() => moveTrash()} />
           {/if}
         </div>
         {#if rejecting}
@@ -298,11 +318,22 @@
         {#if d.status === "approved"}
           <RegisterPanel
             draftId={d.id}
+            disabled={diff !== null}
+            onpreview={(value, pending, reason) => { registrationPreview = value; registrationPending = pending; registrationError = reason; }}
             onregistered={async (summary) => {
               actMsg = { bad: false, text: summary };
               await invalidate("app:draft");
             }}
           />
+        {/if}
+
+        {#if editable && d.status === "approved"}
+          <details class="fold block disclosure">
+            <summary><Icon name="chevron-right" size={16} />내용 편집 <span class="sub">저장하면 다시 승인해야 합니다</span></summary>
+            {@render editor(ok)}
+          </details>
+        {:else if editable}
+          {@render editor(ok)}
         {/if}
 
         <section class="block" aria-labelledby="ai-title">
@@ -318,8 +349,8 @@
           {/if}
         </section>
 
-        <section class="block" aria-labelledby="ev-title">
-          <h3 id="ev-title">근거 <span class="sub">모은 때 {formatAsOf(d.evidence.collectedAt).text}</span></h3>
+        <details class="fold block disclosure">
+          <summary><Icon name="chevron-right" size={16} />소싱·가격 근거 <span class="sub">{formatAsOf(d.evidence.collectedAt).text}</span></summary>
           <ul class="ev">
             {#each evidenceLines(d.evidence) as line (line)}<li>{line}</li>{/each}
           </ul>
@@ -333,40 +364,32 @@
               ? `${resolve("/")}${skuSpaPath({ origin: d.supplySource === "도매꾹" ? "dome" : "supply", no: d.supplyNo }, d.keyword).slice(1)}`
               : null}
           />
-        </section>
-
-        {#if editable && d.status === "approved"}
-          <details class="fold block disclosure">
-            <summary><Icon name="chevron-right" size={16} />편집 — 승인된 초안이라 고쳐 저장하면 승인이 풀립니다</summary>
-            {@render editor(ok)}
-          </details>
-        {:else if editable}
-          {@render editor(ok)}
-        {/if}
+        </details>
 
         {#if d.searchTags.length > 0}
-          <section class="block">
-            <h3>검색태그 <span class="sub">본문에는 싣지 않고 등록 때 태그로 갑니다</span></h3>
+          <details class="fold block disclosure">
+            <summary><Icon name="chevron-right" size={16} />검색태그 <span class="sub">{d.searchTags.length}개 · 등록용</span></summary>
             <p class="tags">{d.searchTags.join(" · ")}</p>
-          </section>
+          </details>
         {/if}
 
         {#if ok.history.length > 0}
-          <section class="block">
-            <h3>처리 기록</h3>
+          <details class="fold block disclosure">
+            <summary><Icon name="chevron-right" size={16} />처리 기록 <span class="sub">{ok.history.length}건</span></summary>
             <ul class="hist">
               {#each ok.history as h, i (i)}
                 <li><time datetime={h.at}>{formatAsOf(h.at).text}</time> <b>{h.name}</b> {h.action}{h.detail ? ` — ${h.detail}` : ""}</li>
               {/each}
             </ul>
-          </section>
+          </details>
         {/if}
       </section>
 
       <section class="pv" aria-label="상세페이지 미리보기">
         <div class="pv-head">
-          <h3>미리보기 <span class="sub">쿠팡에 보내는 HTML 과 같은 함수로 만듭니다{diff ? " · 저장 전 편집 반영" : ""}</span></h3>
+          <h3>미리보기 <span class="sub">{diff ? "저장 전 편집 반영" : registrationPending ? "등록 입력 반영 중…" : registrationPreview ? "현재 등록 입력 반영 · 최종 전송 전 동일성 확인" : "저장한 초안"}</span></h3>
         </div>
+        {#if registrationError}<p class="msg bad">등록 미리보기를 만들지 못했습니다 — {registrationError}</p>{/if}
         {#if preview}
           {#if preview.missing.length > 0}
             <ul class="missing" role="status">
@@ -659,6 +682,10 @@
     background: var(--hover);
     font-weight: 700;
   }
+  .fold summary:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
   .fold[open] summary :global(svg) {
     transform: rotate(90deg);
   }
@@ -822,6 +849,20 @@
     }
     .spec {
       grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (max-width: 479.98px) {
+    .nav {
+      display: grid;
+      grid-template-columns: 1fr auto auto;
+    }
+    .nav > :global(a:first-child) {
+      grid-column: 1 / -1;
+      justify-self: start;
+    }
+    .pos {
+      margin-left: 8px;
+      white-space: nowrap;
     }
   }
 </style>

@@ -1,3 +1,4 @@
+import { shippingCostForSale } from "./supplyCompare.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { buildSections, type CopyDeps, type CopyFacts } from "./draftCopy.ts";
 import { classifyDetailImages, sharedImages, type ProductSpec } from "./detailPage.ts";
@@ -7,7 +8,7 @@ import { reviewDraft, reviewNote, type DraftReview, type ReviewDeps } from "./dr
 import { env } from "./env.ts";
 import { gradeKeyword, keywordShape, type GradeSignals, type KeywordGradeInput } from "./grade.ts";
 import { parseKeywordReasons, readKeywordReasons } from "./db.ts";
-import { buildReasons, gradeSignalsOf, readKeywordSignals, type KeywordSignal } from "./keywordSignals.ts";
+import { buildReasons, gradeSignalsOf, readKeywordSignals, supplyCountEvidence, type KeywordSignal } from "./keywordSignals.ts";
 import type { KeywordReason } from "../ui/src/lib/api/contract/keywords.ts";
 import { isBlocked, judge as legalJudge, type GateInput, type GateVerdict } from "./legalGate.ts";
 import { calcMargin, purchaseCost } from "./margin.ts";
@@ -280,11 +281,13 @@ async function completeDraft(ctx: CompleteContext): Promise<void> {
         //    못 정하면 비교를 못 한 것이다 — 조용히 넘기지 않고 실행 요약에 올린다.
         const bought = purchaseCost(r.data, m);
         if (!bought.ok) failures.push(`${short} — 검수: 원가 비교 불가 — ${bought.reason}`);
+        const ship = shippingCostForSale(r.data, m, deps.outboundShippingFee ?? 3_000);
+        if (!ship.ok) failures.push(`${short} — 검수: ${ship.reason}`);
         return {
           alive: r.data.inventory > 0,
           price: bought.ok ? bought.cost : null,
-          shipFee: r.data.shippingFee ?? null,
-          shipBearer: r.data.shippingBearer ?? null,
+          shipFee: ship.ok ? ship.fee : null,
+          shipBearer: ship.ok ? ship.bearer : null,
         };
       },
       fetchMarket: async (t, anchor) => {
@@ -594,6 +597,9 @@ export interface ScoreComponent {
   weight: number;
   /** 원본 수치 그대로 */
   raw: string;
+  /** 이전 저장분에는 없을 수 있다. 새로운 채점은 당시 출처·산식을 함께 저장한다. */
+  source?: string;
+  formula?: string;
 }
 
 export interface KeywordRecommendation {
@@ -769,6 +775,7 @@ export interface KeywordScoreSnapshot {
 /** 채점 풀 SQL 한 줄 — scoreKeywordSnapshot·poolKeywords 가 같은 행을 읽는다 */
 interface PoolRow {
   keyword: string;
+  snapshot_date: string;
   total_qc: number;
   depth: number | null;
   clicks: number;
@@ -783,6 +790,7 @@ interface PoolRow {
   mid: string | null;
   seed_path: string | null;
   supply_count: number | null;
+  supply_date: string | null;
 }
 
 // 🔴 JOIN 의 seed_universe.active = 1 과 WHERE 의 검색량 창·상품성 분류·광고 클릭은 poolExclusion 의 scope(꺼진 시드)·outOfRange·
@@ -791,14 +799,16 @@ interface PoolRow {
 function readPoolRows(db: DatabaseSync, snapshotDate: string): PoolRow[] {
   return db
     .prepare(
-      `SELECT d.keyword AS keyword, d.total_qc AS total_qc, d.pl_avg_depth AS depth,
+      `SELECT d.keyword AS keyword, d.snapshot_date, d.total_qc AS total_qc, d.pl_avg_depth AS depth,
               (COALESCE(d.mobile_clk, 0) + COALESCE(d.pc_clk, 0)) AS clicks,
               d.bid1 AS bid1, d.bid3 AS bid3, c.news_share AS news_share, c.adult AS adult,
               c.is_product AS is_product, c.sourcing_fit AS sourcing_fit, su.active AS seed_active,
               su.cat1 AS top, su.cat2 AS mid, su.path AS seed_path,
               (SELECT s.supply_count FROM supply_daily s
-                WHERE s.keyword = d.keyword AND s.market = 'supply'
-                ORDER BY s.snapshot_date DESC LIMIT 1) AS supply_count
+                WHERE s.keyword = d.keyword AND s.market = 'supply' AND s.snapshot_date <= d.snapshot_date
+                ORDER BY s.snapshot_date DESC LIMIT 1) AS supply_count,
+              (SELECT MAX(s.snapshot_date) FROM supply_daily s
+                WHERE s.keyword = d.keyword AND s.market = 'supply' AND s.snapshot_date <= d.snapshot_date) AS supply_date
          FROM keyword_daily d
          JOIN seed_universe su ON su.seed = d.seed AND su.active = 1
          JOIN keyword_category c ON c.keyword = d.keyword
@@ -814,18 +824,22 @@ function readPoolRows(db: DatabaseSync, snapshotDate: string): PoolRow[] {
 
 /** 풀 행의 gradeKeyword 입력 — 채점과 풀 판정(하드 게이트)이 같은 입력을 쓴다 */
 function gradeInputOf(row: PoolRow, stat: MarketStats | undefined, signals: GradeSignals | null): KeywordGradeInput {
+  const supply = supplyCountEvidence(row.supply_count, row.supply_date, row.snapshot_date);
   return {
     keyword: row.keyword,
     monthlyQc: row.total_qc,
     adDepth: row.depth,
     bid: row.bid3 ?? row.bid1,
-    supplyCount: row.supply_count,
+    supplyCount: supply.count,
+    supplyNote: supply.note,
     monthlyClicks: row.clicks,
     newsShare: row.news_share,
     adult: row.adult == null ? null : row.adult === 1,
     sourcingFit: true,
     reviewMedian: stat?.reviewMedian ?? null,
     marketMedianPrice: stat?.medianPrice ?? null,
+    marketPriceNote: stat?.priceNote,
+    marketReviewNote: stat?.reviewNote,
     signals,
   };
 }
@@ -843,6 +857,7 @@ function poolExclusionOf(row: PoolRow, blocked: string | null): { kind: PoolExcl
       // SQL 이 is_product=1·sourcing_fit=1 행만 올리므로 비상품 사유 꼬리가 쓰일 일이 없다
       productNote: null,
       seedPath: row.seed_path,
+      // 오래된 0의 재심사 정책은 별도다. 기존 공급 0 제외 게이트는 보존한다.
       supplyCount: row.supply_count,
       hardGate: blocked,
     },
@@ -897,7 +912,7 @@ export function scoreKeywordSnapshot(
   );
 
   const legal: { keyword: string; reason: string }[] = [];
-  const stats = readMarketStats(db, rows.map((r) => r.keyword));
+  const stats = readMarketStats(db, rows.map((r) => r.keyword), snapshotDate);
   const signals = signalsOverride ?? readKeywordSignals(db, snapshotDate);
   const scored: KeywordScoreRow[] = [];
   for (const row of rows) {
@@ -920,7 +935,7 @@ export function scoreKeywordSnapshot(
       top: row.top,
       mid: row.mid,
       monthlyQc: row.total_qc,
-      supplyCount: row.supply_count,
+      supplyCount: supplyCountEvidence(row.supply_count, row.supply_date, row.snapshot_date).count,
       verdictAuto: auto.verdict,
       verdictScreen: screen.verdict,
       reasonAuto: auto.reason,
@@ -931,6 +946,8 @@ export function scoreKeywordSnapshot(
         value: c.value,
         weight: c.weight,
         raw: c.raw,
+        source: c.source,
+        formula: c.formula,
       })),
       // 신호를 못 잰 키워드(신호 표 없음·채점 직전 계산 전)는 빈 배열 — 화면은 "사유 기록 없음"
       reasons: buildReasons(own),

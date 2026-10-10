@@ -12,18 +12,19 @@ import type {
   ReviewLine,
 } from "@/ui/src/lib/api/contract/drafts";
 import { applyDraftEdit, draftImagePool, draftSpecValues, type DraftEdit } from "../../../../lib/draftEdit.ts";
-import { renderDraft, searchTags } from "../../../../lib/draftRender.ts";
+import { renderDraft, searchTags, type DraftOverride } from "../../../../lib/draftRender.ts";
 import { draftCounts, draftNeighbors, judgeDraftSale, readDraft, searchDrafts, type ProductDraft } from "../../../../lib/productDraft.ts";
 import { lastAccessByTarget } from "../../../../lib/worker.ts";
 import type { SaleDecision } from "../../../../lib/margin.ts";
 import { draftMarketEvidence } from "./marketEvidence.ts";
+import { parseSaleComposition } from "../../../../ui/src/lib/api/contract/saleComposition.ts";
 
 /**
  * S7·S8 어댑터 모양(#28·#29·#34) — 순수 변환 + 읽기 전용 질의. 쓰기는 라우트가 한다.
  * 🔴 미리보기는 renderDraft 한 함수(쿠팡 등록 /api/products/create 와 같은 것) — 편집 중 미리보기도 편집을 적용한 복사본으로 같은 함수를 부른다.
  */
 
-export const DRAFT_STATUSES: readonly DraftStatus[] = ["ai_reviewed", "approved", "draft", "dropped", "listed"];
+export const DRAFT_STATUSES: readonly DraftStatus[] = ["ai_reviewed", "approved", "draft", "dropped", "listed", "trashed"];
 
 /** access_log action → 화면 말. 모르는 값은 그대로(빈칸으로 숨기지 않는다) — app/sourcing/drafts/page.tsx ACTION_LABEL 계승 */
 const ACTION_LABEL: Record<string, string> = {
@@ -33,6 +34,8 @@ const ACTION_LABEL: Record<string, string> = {
   "draft-edit": "편집",
   "draft-rebuild": "다시 읽기",
   "draft-create": "초안 만들기",
+  "draft-trash": "휴지통 이동",
+  "draft-restore": "휴지통 복원",
   register: "쿠팡 등록",
   "register-fail": "등록 실패",
 };
@@ -73,15 +76,16 @@ function hasTable(db: DatabaseSync, name: string): boolean {
 
 export function listRow(d: ProductDraft, handled: Handled | null): DraftListRow {
   const lines = reviewLines(d.reviewNotes);
+  const decision = draftDecision(d);
   return {
     id: d.id,
     keyword: d.keyword,
     title: d.title,
     supplySource: d.supplySource,
     supplyNo: d.supplyNo,
-    supplyCost: d.supplyCost,
+    supplyCost: draftCostOf(d).realCost,
     price: d.price,
-    marginRate: d.marginRate,
+    marginRate: decision.margin?.marginRate ?? null,
     priceBasis: d.priceBasis,
     status: d.status,
     heroImage: heroOf(d),
@@ -99,7 +103,7 @@ export function buildDraftList(
   status: DraftStatus,
   q: string | null,
 ): { counts: Record<DraftStatus, number>; rows: DraftListRow[]; total: number; truncated: boolean; lastRun: LastRun | null } {
-  const empty = { draft: 0, ai_reviewed: 0, approved: 0, listed: 0, dropped: 0 };
+  const empty = { draft: 0, ai_reviewed: 0, approved: 0, listed: 0, dropped: 0, trashed: 0 };
   if (!hasTable(db, "product_draft")) return { counts: empty, rows: [], total: 0, truncated: false, lastRun: null };
   const LIMIT = 500;
   const { drafts, total } = searchDrafts(db, { status, q, limit: LIMIT });
@@ -115,10 +119,11 @@ export function buildDraftList(
   return { counts: draftCounts(db), rows, total, truncated: total > rows.length, lastRun };
 }
 
-export function previewOf(draft: ProductDraft): DraftPreview {
-  const r = renderDraft(draft);
+export function previewOf(draft: ProductDraft, override?: DraftOverride): DraftPreview {
+  const r = renderDraft(draft, override);
   return {
     html: r.html,
+    htmlDigest: r.htmlDigest,
     heroImage: r.heroImage,
     detailImages: r.detailImages,
     spec: r.spec,
@@ -151,9 +156,17 @@ export function withEdit(draft: ProductDraft, edit: DraftEdit): { ok: true; draf
   return { ok: true, draft: { ...draft, sections: r.sections }, changed: r.changed };
 }
 
-/** 검수 화면의 판정 — 초안의 실질원가(supplyCost, 배송비 포함 · 배송 0)로 judgeDraftSale */
+/** 옛 C배송 기록의 shipBorne=0을 재사용하지 않는다. 원가 분해가 없으면 저장 원가만 알 수 있다. */
+function draftCostOf(d: ProductDraft): { unit: number | null; shipBorne: number | null; realCost: number } {
+  const cost = d.evidence.cost;
+  if (!cost) return { unit: null, shipBorne: null, realCost: d.supplyCost };
+  const shipBorne = cost.shipBearer === "S" ? 0 : cost.shipFee;
+  return { unit: cost.unit, shipBorne, realCost: cost.unit + shipBorne };
+}
+
+/** 검수 화면의 판정 — 저장 원가 분해에서 무료배송 판매자가 부담할 배송비를 다시 계산한다. */
 function draftDecision(d: ProductDraft): SaleDecision {
-  return judgeDraftSale(d, { cost: d.supplyCost, costNote: null, shippingFee: 0, shippingBearer: "C" });
+  return judgeDraftSale(d, { cost: draftCostOf(d).realCost, costNote: null, shippingFee: 0, shippingBearer: "C" });
 }
 
 /**
@@ -161,6 +174,7 @@ function draftDecision(d: ProductDraft): SaleDecision {
  * 원가 분해는 2026-09-24 이후 초안에만 있다(evidence.cost) — 옛 초안은 실질원가만 보인다.
  */
 export function draftSaleOf(d: ProductDraft, decision: SaleDecision = draftDecision(d)): DraftSaleView {
+  const cost = draftCostOf(d);
   // 초안 가격 자체가 판매가 근거가 아닌 경우(floor 최소마진가 임시 기입 · pool 옛 키워드 표본가)만 그 사실을 말한다.
   // 그 밖의 판매가 미상(예: 옛 confirmed 초안의 리뷰 0 등록가)은 judgeSale 의 근거 문구가 정확한 사유다 — 덮지 않는다.
   const draftPriceWhy =
@@ -170,9 +184,9 @@ export function draftSaleOf(d: ProductDraft, decision: SaleDecision = draftDecis
         ? "판매가 미상 — 이 초안 가격은 최소마진가를 임시로 적은 값입니다(판매가 근거 아님)"
         : null;
   return {
-    costUnit: d.evidence.cost?.unit ?? null,
-    shipBorne: d.evidence.cost?.shipBorne ?? null,
-    realCost: d.supplyCost,
+    costUnit: cost.unit,
+    shipBorne: cost.shipBorne,
+    realCost: cost.realCost,
     basis: decision.basis,
     basisLabel: decision.basis === "unknown" && draftPriceWhy ? draftPriceWhy : decision.basisLabel,
     price: d.price.mid,
@@ -192,10 +206,10 @@ export function detailOf(d: ProductDraft): DraftDetail {
     supplySource: d.supplySource,
     supplyNo: d.supplyNo,
     supplyUrl: d.supplyUrl,
-    supplyCost: d.supplyCost,
+    supplyCost: sale.realCost,
     priceBasis: d.priceBasis,
     price: d.price,
-    marginRate: d.marginRate,
+    marginRate: decision.margin?.marginRate ?? null,
     status: d.status,
     createdAt: d.createdAt,
     updatedAt: d.updatedAt,
@@ -208,6 +222,9 @@ export function detailOf(d: ProductDraft): DraftDetail {
     // 시장 근거 — 초안에 저장된 근거만(읽기 전용 · 외부 조회 0). 판정 문구는 위 sale 과 같은 문장
     marketEvidence: draftMarketEvidence({
       no: d.supplyNo,
+      sourceTitle: d.evidence.sourceTitle ?? d.title,
+      keyword: d.keyword,
+      cost: sale.costUnit ?? sale.realCost,
       market: d.supplySource === "도매꾹" ? "dome" : "supply",
       evidence: d.evidence,
       decision,
@@ -283,6 +300,20 @@ export function parseEdit(body: unknown): { ok: true; edit: DraftEdit } | { ok: 
     edit.hero = b.hero;
   }
   return { ok: true, edit };
+}
+
+/** 등록 화면의 입력을 create와 동일한 override로 미리 본다. */
+export function parseRegistrationPreview(raw: unknown): { ok: true; override?: DraftOverride } | { ok: false; reason: string } {
+  if (raw === undefined) return { ok: true };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, reason: "registration 은 객체여야 합니다" };
+  const b = raw as Record<string, unknown>;
+  if (typeof b.title !== "string" || b.title.length > 100) return { ok: false, reason: "registration.title 은 100자 이하 글자여야 합니다" };
+  if (b.supplier !== undefined && b.supplier !== null && typeof b.supplier !== "string") return { ok: false, reason: "registration.supplier 는 글자여야 합니다" };
+  const parsed = parseEdit({ spec: b.spec, images: b.images });
+  if (!parsed.ok) return parsed;
+  const composition = parseSaleComposition(b.saleComposition);
+  if (!composition.ok) return composition;
+  return { ok: true, override: { title: b.title, spec: parsed.edit.spec, detailImages: parsed.edit.images, supplier: b.supplier as string | null | undefined, saleComposition: composition.value } };
 }
 
 /** 경로 `/api/v2/drafts/{id}/…` 의 초안 id — 한 번만 디코드 */

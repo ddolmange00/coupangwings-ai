@@ -1,5 +1,5 @@
 import { supplyDetail, detailImages } from "@/lib/domeggook";
-import { buildDetailHtml, pickDetailImages, type ProductSpec } from "@/lib/detailPage";
+import { buildDetailHtml, pickDetailImages, type DetailPageInput, type ProductSpec } from "@/lib/detailPage";
 import { coupangGet, coupangWrite } from "@/lib/coupang";
 import { addListing } from "@/lib/listings";
 import { appendApprovalLog } from "@/lib/approvalsLog";
@@ -9,11 +9,15 @@ import { writeCost } from "@/lib/costs";
 import { buildOptionItems, commonAttributeValues, unitsPerSale, type AttributeMeta } from "@/lib/coupangAttributes";
 import { env } from "@/lib/env";
 import { purchaseCost } from "@/lib/margin";
+import { readSettings } from "@/lib/settings";
+import { shippingCostForSale } from "@/lib/supplyCompare";
 import { isBlocked, judge as legalJudge } from "@/lib/legalGate";
 import { CERT_EXEMPT_MIN, suggestTitle, titleProblems } from "@/ui/src/lib/api/contract/listingRules";
 import { checkDetailImages, inspectHero } from "@/lib/heroImage";
 import { readScan, scanGate } from "@/lib/imageClaims";
 import { outboundDays, vacationStop } from "@/lib/shippingLead";
+import { certificationOptions, certificationProblem, noticeProblems, noticeSuggestion, type NoticeInput } from "@/ui/src/lib/api/contract/productNotices";
+import { parseSaleComposition } from "@/ui/src/lib/api/contract/saleComposition";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -38,6 +42,7 @@ interface Body {
   certificationType?: string;
   /** 상품정보고시 그룹명 (카테고리 메타의 noticeCategories 중 하나) */
   noticeGroup: string;
+  notices?: NoticeInput[];
   /** 🔴 true 면 승인요청까지 간다 = 실제 판매 노출. 기본 false(임시저장) */
   requestApproval?: boolean;
   /**
@@ -59,6 +64,8 @@ interface Body {
    *    검수의 의미는 "검수한 것이 나간다"에 있다.
    */
   draftId?: string;
+  /** 새 검수 화면이 확인한 상세 HTML의 SHA-256. 달라지면 재확인을 요구한다. */
+  previewDigest?: string;
   /** 쿠팡 상품명 — 사람이 확인·수정한 것. 없으면 도매 원문을 쿠팡 규칙으로 다듬은 제안(listingRules suggestTitle). 어느 쪽이든 titleProblems 로 다시 본다 */
   title?: string;
   /** 사람이 확인했다고 표시한 법무 확인 항목 id(GATE·CERT·AGE) — 빠진 것이 있으면 거절 */
@@ -89,8 +96,9 @@ interface MetaBody {
   attributes?: (Partial<AttributeMeta> & { required?: string })[];
   noticeCategories?: {
     noticeCategoryName: string;
-    noticeCategoryDetailNames?: { noticeCategoryDetailName: string }[];
+    noticeCategoryDetailNames?: { noticeCategoryDetailName: string; required?: string }[];
   }[];
+  certifications?: unknown[];
 }
 
 /**
@@ -126,7 +134,7 @@ export async function POST(req: Request) {
    *    그것도 사람 손을 거친 값이고, 무엇을 덮었는지는 note 로 드러낸다.
    */
   let fromDraft: {
-    html: string;
+    input: DetailPageInput;
     heroImage: string | null;
     detailImages: string[];
     spec: ProductSpec;
@@ -150,6 +158,17 @@ export async function POST(req: Request) {
    *    상태가 dropped 면 검수가 "팔지 말라"고 한 것이므로 등록을 거부한다 —
    *    그걸 올리면 검수를 한 이유가 없어진다.
    */
+  // 초안 등록은 /api/v2/register 만 — 그 경로가 등록 잠금·미리보기 해시·등록 후 listed 기록을 함께 쥔다.
+  //    옛 화면(/products/new)처럼 해시 없이 초안 id 만 보내면 같은 초안이 두 번 올라갈 수 있다. 공급처 조회 전에 거른다.
+  if (b.draftId) {
+    const { draftRegistrationPending } = await import("@/lib/productDraft");
+    if (!b.previewDigest || !draftRegistrationPending(b.draftId)) {
+      return Response.json(
+        { error: "초안 등록은 검수·등록 화면에서 상세페이지 미리보기를 확인한 뒤에만 합니다", field: "preview" },
+        { status: 409 },
+      );
+    }
+  }
   // --- 재료 수집 -------------------------------------------------------------
   // ⚠️ 자기 상품번호로 다시 검색(searchSupply)하지 않는다 — 제목·배송비는 상세가 이미 준다
   //    (lib/domeggook.ts:264-265). 불필요한 단일 실패점이었다.
@@ -233,7 +252,7 @@ export async function POST(req: Request) {
         );
       }
       fromDraft = {
-        html: r.html,
+        input: r.input,
         heroImage: r.heroImage,
         detailImages: r.detailImages,
         spec: r.spec,
@@ -270,7 +289,9 @@ export async function POST(req: Request) {
   if (titleIssues.length) {
     return Response.json({ error: `상품명이 쿠팡 규칙에 맞지 않습니다 — ${titleIssues.join(" / ")}`, field: "title" }, { status: 400 });
   }
-  const shippingFee = detail.data.shippingFee;
+  const outboundShippingFee = readSettings().outboundShippingFee;
+  const shippingBase = shippingCostForSale(detail.data, market, outboundShippingFee);
+  if (!shippingBase.ok) return Response.json({ error: shippingBase.reason, field: "shipping" }, { status: 400 });
   // 원가 = lib/margin.ts purchaseCost(해당 시장·최소 주문 수량의 상세 공급가) — 초안·SKU 화면·등록 준비와 같은 함수.
   //    원가 장부·감시 기준가에만 쓴다(쿠팡으로 보내는 본문에는 안 들어간다). 못 정하면 null — 장부에 틀린 원가를 쓰지 않고 사유를 남긴다.
   const bought = purchaseCost(detail.data, market);
@@ -509,6 +530,17 @@ export async function POST(req: Request) {
     notes.push(`${detail.data.optionsError} — 옵션 상품인지 확인하지 못한 채 한 아이템으로 올림`);
   }
 
+  // 판매하는 각 구성 수량으로 배송비를 확인한다. 사입 입고비 배분·고객 출고비도 같은 공통 계산이다.
+  const shippingPlans: { units: number; fee: number; note: string }[] = [];
+  for (const units of new Set(optionPlan?.items.map((item) => item.units) ?? [perSale])) {
+    const plan = shippingCostForSale(detail.data, market, outboundShippingFee, units);
+    if (!plan.ok) return Response.json({ error: `${units}개 구성: ${plan.reason}`, field: "shipping" }, { status: 400 });
+    shippingPlans.push({ units, fee: plan.fee, note: plan.note });
+  }
+  const shippingFee = Math.max(...shippingPlans.map((plan) => plan.fee));
+  notes.push(...shippingPlans.map((plan) => plan.note));
+  if (detail.data.shippingBearer === "C") notes.push("고객 무료배송 — 공급처 발주 시 선불 선택 또는 판매자 배송비 정산이 필요합니다");
+
   // ── 🔴 등록 법무 검증 (SOURCING-REPORT §7 P2-6) ──────────────────────────
   //    화면에서 막아도 서버가 다시 막는다 — 여기가 최종 게이트다.
   const PLACEHOLDER = /상세\s*페이지\s*참조|상세정보\s*별도\s*표시|별도\s*표기|해당\s*없음/;
@@ -541,7 +573,7 @@ export async function POST(req: Request) {
 
   // ③ 🔴 KC 인증 유형 — 인증번호를 입력했는데 유형이 없으면 "인증대상 아님"으로 나간다.
   //    그건 사용자의 입력을 버리는 동시에 허위 신고가 된다. 유형을 고르게 막는다.
-  const certType = (b.certificationType ?? "").trim();
+  const certType = (b.certificationType ?? "").trim() || "NOT_REQUIRED";
   const certCode = (specIn.kcCert ?? "").trim();
   if (certCode && (!certType || certType === "NOT_REQUIRED")) {
     return Response.json(
@@ -553,19 +585,13 @@ export async function POST(req: Request) {
       { status: 400 },
     );
   }
-  // 유형을 골랐는데 번호가 없으면 빈 코드가 전송돼 반려 사유가 된다 — 미리 막는다
-  if (certType && certType !== "NOT_REQUIRED" && !certCode) {
-    return Response.json(
-      {
-        error: `인증 유형(${certType})을 선택했으면 인증번호(KC 인증번호 칸)를 입력해야 합니다.`,
-        field: "kcCert",
-      },
-      { status: 400 },
-    );
-  }
+  const certChoices = certificationOptions(metaBody?.certifications ?? []);
+  const certProblem = certificationProblem(certType, certCode, certChoices);
+  if (certProblem) return Response.json({ error: certProblem, field: "certificationType" }, { status: 400 });
+  const selectedCert = certChoices.find((option) => option.value === certType);
   const certifications =
     certType && certType !== "NOT_REQUIRED"
-      ? [{ certificationType: certType, certificationCode: certCode }]
+      ? [{ certificationType: certType, certificationCode: selectedCert?.dataType === "CODE" ? certCode : "" }]
       : [{ certificationType: "NOT_REQUIRED", certificationCode: "" }];
   // ④ 🔴 인증 대상(CERT)으로 걸렸는데 인증번호 없이 "인증대상 아님"으로 보내려면 이유가 있어야 한다 — 이유 없이 보내면 허위 신고가 될 수 있다
   const certExemptReason = (b.certExemptReason ?? "").trim();
@@ -582,42 +608,16 @@ export async function POST(req: Request) {
     notes.push(`인증대상 아님으로 등록 — 사유: ${certExemptReason}`);
   }
 
-  // ⚠️ `??` 가 아니라 `||` 다 — 화면에서 지운 필드는 ""(빈 문자열)로 오므로
-  //    `??` 로는 폴백이 걸리지 않고 빈 고시가 그대로 전송된다.
-  const noticeValue: Record<string, string> = {
-    "품명 및 모델명": `${title.slice(0, 40)} (모델명 ${specIn.modelNo})`,
-    "인증/허가 사항": certCode || "인증대상 아님",
-    "KC 인증정보": certCode || "인증대상 아님",
-    "제조국(원산지)": madeIn,
-    제조국: madeIn,
-    "제조자(수입자)": specIn.maker?.trim() || "상세페이지 참조",
-    "소비자상담 관련 전화번호": addr.companyContactNumber ?? "",
-    "A/S 책임자와 전화번호": addr.companyContactNumber ?? "",
-    "정격전압, 소비전력": specIn.power?.trim() || "상세페이지 참조",
-    "크기,용량,형태": specIn.size?.trim() || "상세페이지 참조",
-    크기: specIn.size?.trim() || "상세페이지 참조",
-    무게: specIn.weight?.trim() || "상세페이지 참조",
-  };
-  const notices = (group.noticeCategoryDetailNames ?? []).map((d) => ({
-    noticeCategoryName: b.noticeGroup,
-    noticeCategoryDetailName: d.noticeCategoryDetailName,
-    content: noticeValue[d.noticeCategoryDetailName] ?? "상세페이지 참조",
+  const noticeCategory = { name: group.noticeCategoryName, fields: (group.noticeCategoryDetailNames ?? []).map((field) => ({ name: field.noticeCategoryDetailName, required: field.required !== "OPTIONAL" })) };
+  if (b.notices !== undefined && (!Array.isArray(b.notices) || b.notices.length > 100 || b.notices.some((value) => !value || typeof value.name !== "string" || typeof value.content !== "string" || value.content.length > 1000 || (value.referenceImage !== undefined && typeof value.referenceImage !== "string")))) {
+    return Response.json({ error: "고시 항목 형식이 맞지 않습니다", field: "notices" }, { status: 400 });
+  }
+  // 명시한 빈 값도 보존한다. 알 수 없는 필수값을 자동 참조 문구로 채우지 않는다.
+  const noticeInputs: NoticeInput[] = b.notices ?? noticeCategory.fields.map((field) => ({
+    name: field.name,
+    content: noticeSuggestion(field.name, { title, spec: specIn, certification: certType === "NOT_REQUIRED" ? "인증대상 아님" : (certCode || selectedCert?.label || ""), contact: addr.companyContactNumber }),
   }));
-  // 폴백으로 나간 항목 수를 센다 — 몇 개가 빈 채로 올라갔는지 침묵하지 않는다
-  const fallbackNotices = notices.filter((n) => n.content === "상세페이지 참조").length;
-  if (fallbackNotices > 0) {
-    notes.push(
-      `고시 ${fallbackNotices}개 항목이 '상세페이지 참조'로 전송됨 — Wing에서 보완 권장`,
-    );
-  }
-  const emptyNotices = notices.filter((n) => !n.content.trim());
-  if (emptyNotices.length > 0) {
-    notes.push(
-      `고시 ${emptyNotices.length}개 항목이 빈 값으로 전송됨(${emptyNotices
-        .map((n) => n.noticeCategoryDetailName)
-        .join(", ")}) — 반품지 연락처 등 원본이 비어 있습니다`,
-    );
-  }
+  const notices = noticeInputs.filter((value) => value.content.trim()).map((value) => ({ noticeCategoryName: b.noticeGroup, noticeCategoryDetailName: value.name, content: value.content.trim() }));
 
   // 🔴 미리보기 = 실전송. 화면이 쓴 이미지 목록을 그대로 쓴다(같은 입력 → 같은 순수함수).
   let gallery: string[];
@@ -661,20 +661,23 @@ export async function POST(req: Request) {
    *    (예전에는 초안의 대표이미지와 무관하게 도매꾹 썸네일을 보냈다).
    */
   const heroUrl = fromDraft?.heroImage ?? detail.data.thumbOriginal;
+  const noticeIssues = noticeProblems(noticeCategory, noticeInputs, [heroUrl, ...gallery].filter((url): url is string => Boolean(url)));
+  if (noticeIssues.length) return Response.json({ error: `상품정보고시 확인 필요 — ${noticeIssues.join(" / ")}`, field: "notices" }, { status: 400 });
   const heroCheck = await inspectHero(heroUrl);
   if (heroCheck.problems.length) {
     return Response.json({ error: `대표이미지를 쿠팡이 받지 않습니다 — ${heroCheck.problems.join(" / ")}`, field: "heroImage" }, { status: 400 });
   }
   for (const w of heroCheck.warnings) notes.push(`대표이미지: ${w}`);
 
-  /**
-   * 🔴 **초안이 있으면 초안이 만든 HTML 을 그대로 쓴다.** 여기서 다시 만들면
-   *    검수한 것과 올라가는 것이 달라진다 — 검수의 의미가 사라진다.
-   *    초안이 없을 때만(수동 등록) 예전처럼 이 자리에서 만든다.
-   */
-  const html =
-    fromDraft?.html ??
-    buildDetailHtml({
+  // 구성 안내는 공급처 최신 옵션을 통과한 아이템에서만 만든다. 미리보기 본문의 옵션명은 신뢰하지 않는다.
+  const composition = parseSaleComposition(optionPlan?.items ?? [{
+    label: optionValues.find((a) => a.attributeTypeName === "색상")?.attributeValueName ?? "",
+    units: perSale,
+  }]);
+  if (!composition.ok) return Response.json({ error: composition.reason, field: "options" }, { status: 400 });
+  // 초안에서 병합·이미지 확인한 입력은 보존하고, 검증한 판매 구성만 더해 미리보기와 같은 렌더러를 쓴다.
+  const html = buildDetailHtml({
+    ...(fromDraft?.input ?? {
       title,
       heroImage: heroUrl,
       detailImages: gallery,
@@ -682,7 +685,16 @@ export async function POST(req: Request) {
       summary: b.summary,
       highlights: b.highlights,
       supplier: supplierName,
-    });
+    }),
+    saleComposition: composition.value,
+  });
+
+  if (fromDraft || b.previewDigest) {
+    const { detailHtmlDigest } = await import("@/lib/draftRender");
+    if (detailHtmlDigest(html) !== b.previewDigest) {
+      return Response.json({ error: "최종 상세페이지가 확인한 미리보기와 달라졌습니다 — 등록 정보를 다시 불러온 뒤 상세페이지를 확인하십시오", field: "preview" }, { status: 409 });
+    }
+  }
 
   // 필수 구매옵션 — 화면에서 받은 값을 규격대로 맞춘 것(optionValues)을 전부 싣는다. 비면 MOTA_V2(노출제한)가 된다.
   //    옵션 등록이면 아이템마다 옵션 값(optionPlan.items[].attributes)을 뒤에 더 붙인다.
@@ -758,12 +770,12 @@ export async function POST(req: Request) {
     deliveryCompanyCode: "CJGLS",
     // 🔴 무료배송(대표님 2026-10-01 "(라)") — 판매가에 공급사 배송비가 이미 들어 있다(lib/margin.ts 가 셀러 부담으로 뺀다).
     //    예전에는 고객에게 배송비를 또 받았다(NOT_FREE) — 같은 배송비를 두 번 받아 가격이 3,000원 비싸 보였다.
-    //    공급사가 착불(구매자 부담)이면 쿠팡도 착불(CHARGE_RECEIVED)로 둔다.
-    ...(detail.data.shippingBearer === "C" && shippingFee > 0
-      ? { deliveryChargeType: "CHARGE_RECEIVED", deliveryCharge: shippingFee, freeShipOverAmount: 0 }
-      : { deliveryChargeType: "FREE", deliveryCharge: 0, freeShipOverAmount: 0 }),
+    // 공급사 착불 표기도 고객에게 전가하지 않는다. 발주 시 선불 선택 비용을 판매원가에 포함한다(CP-30).
+    deliveryChargeType: "FREE",
+    deliveryCharge: 0,
+    freeShipOverAmount: 0,
     // 무료배송 상품 반품 때 고객이 내는 첫 배송비 — 실제로 낸 공급사 배송비
-    deliveryChargeOnReturn: shippingFee,
+    deliveryChargeOnReturn: shippingBase.outbound,
     remoteAreaDeliverable: "N",
     unionDeliveryType: "NOT_UNION_DELIVERY",
     returnCenterCode: ret.returnCenterCode,
@@ -773,7 +785,7 @@ export async function POST(req: Request) {
     returnAddress: addr.returnAddress ?? "",
     returnAddressDetail: addr.returnAddressDetail ?? "",
     // 반품 배송비(편도) — 공급사가 정한 반품비가 있으면 그것(예전에는 출고 배송비를 그대로 넣었다)
-    returnCharge: detail.data.returnShippingFee > 0 ? detail.data.returnShippingFee : shippingFee,
+    returnCharge: detail.data.returnShippingFee > 0 ? detail.data.returnShippingFee : shippingBase.outbound,
     outboundShippingPlaceCode: outbound.outboundShippingPlaceCode,
     vendorUserId,
     requested: Boolean(b.requestApproval),
@@ -794,6 +806,7 @@ export async function POST(req: Request) {
       // 옵션마다 실제로 보낸 값(키·이름·판매가) — before.sellPrice(기본 판매가)는 옵션 등록에서 쿠팡에 가지 않는다
       optionItems: optionPlan ? optionPlan.items.map((o) => ({ key: o.key, label: o.label, salePrice: o.salePrice, units: o.units })) : null,
       bundle: optionPlan?.bundle ?? false,
+      shippingPlans,
       deliveryChargeType: payload.deliveryChargeType,
     },
   } as const;
@@ -851,16 +864,18 @@ export async function POST(req: Request) {
       costSaved = `원가 장부 기록 안 함 — ${bought.reason} · 감시의 매입가 인상 경보도 기준가가 없어 돌지 않습니다`;
     } else {
       try {
-        // 마진 계산에 쓴 것과 같은 원가: 판매 한 건 원가 = 단가 × 보내는 개수(구매옵션 수량) + 셀러가 부담하는 배송비만
-        // (착불이면 구매자 부담이라 0 — lib/margin.ts:68 과 같은 규칙). 배송은 한 건에 한 번이다.
+        // 고객 무료배송: 사입 입고비 배분 + 고객 출고비, 위탁 공급처 배송비도 판매자 원가다.
         // 🔴 장부는 상품 단위 한 값 — 옵션 등록이면 buildOptionItems 가 낸 값(옵션 원가가 다르면 가장 비싼 옵션 기준)
         const ledgerCost = optionPlan?.ledgerCost ?? bought.cost * perSale;
         if (optionPlan?.costVaries) {
           costSaved = `옵션별 원가가 달라 가장 비싼 옵션 기준(한 건 ${ledgerCost.toLocaleString("ko-KR")}원)으로 원가 장부에 썼습니다 — 싼 옵션 주문의 실마진은 장부보다 큽니다`;
         }
+        if (new Set(shippingPlans.map((plan) => plan.fee)).size > 1) {
+          costSaved = [costSaved, `구성별 배송비가 달라 최대 ${shippingFee.toLocaleString("ko-KR")}원으로 원가 장부에 썼습니다`].filter(Boolean).join(" · ");
+        }
         writeCost(sellerProductId, {
           cost: ledgerCost,
-          shipping: detail.data.shippingBearer === "P" ? shippingFee : 0,
+          shipping: shippingFee,
           name: title,
         });
       } catch (e) {

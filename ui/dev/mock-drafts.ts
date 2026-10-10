@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { buildDetailHtml } from "../../lib/detailPage.ts";
+import { parseSaleComposition, type SaleComposition } from "../src/lib/api/contract/saleComposition.ts";
 import type {
   DecisionRes,
   DraftEditRes,
@@ -7,6 +10,7 @@ import type {
   DraftsRes,
   ImageScanRes,
   PreviewRes,
+  PreviewReq,
   RebuildRes,
   RegisterMarginReq,
   RegisterMarginRes,
@@ -21,7 +25,7 @@ import { judgeOf, mockMarket, mockSupply } from "./mock-skus.ts";
 
 /**
  * 가짜 S7·S8 응답(dev:mock 전용) — 초안 6건. 판정·편집은 메모리에만 남는다. 사진은 /api/img 가짜(색 네모 SVG).
- * 🔴 미리보기 HTML 은 흉내다 — 운영은 lib/draftRender.ts renderDraft(쿠팡 전송과 같은 함수). ui 는 루트 lib 를 import 하지 않는다.
+ * 미리보기 입력은 메모리 fixture이고 HTML은 운영의 순수 buildDetailHtml을 공유한다. 이 파일은 mock 개발 서버에서만 실행된다.
  * 판정(sale) 세 경우: 추천 = 0(동일상품) · 1(판매가 예측) / 판단 보류 = 2·3(판매가 미상) / 비추천 = 4.
  * 등록 준비(#33): 근거가 floor 인 초안(3, 승인됨)은 도매꾹 원가를 못 읽은 경우(원가 0 + costNote)를 흉내 낸다.
  */
@@ -65,18 +69,20 @@ function draftSpecValues(d: ProductDraft): Partial<Record<SpecKey, string>> {
 }
 const searchTags = (d: ProductDraft) => ((d.sections ?? []).find((s) => s.kind === "seo")?.body ?? "").split(",").map((t) => t.trim()).filter(Boolean);
 
-function renderDraft(d: ProductDraft) {
+function renderDraft(d: ProductDraft, registration?: { saleComposition?: SaleComposition; supplier?: string | null }) {
   const sec = d.sections ?? [];
   const pool = draftImagePool(d);
   const spec = draftSpecValues(d);
   const summary = sec.find((s) => s.kind === "hero")?.body ?? null;
   const hl = sec.find((s) => s.kind === "highlight");
-  const highlights = hl ? linesOf(hl.body) : sec.filter((s) => s.kind === "option" || s.kind === "caution").map((s) => linesOf(s.body)[0] ?? "").filter(Boolean);
+  const highlights = hl ? linesOf(hl.body) : sec.filter((s) => s.kind === "option" || s.kind === "caution").filter((s) => !(s.kind === "option" && s.from !== "human" && /^\d+가지 옵션 중에서 고르실 수 있습니다\.$/.test(s.body.trim()))).map((s) => linesOf(s.body)[0] ?? "").filter(Boolean);
   const missing: string[] = [];
   if (!pool.hero) missing.push("대표이미지 — 쿠팡은 대표이미지 없이 등록되지 않습니다");
   if (!spec.modelNo) missing.push("모델명 — 쿠팡 필수 항목(흉내 검사)");
-  const rows = Object.entries(spec).map(([k, v]) => `<tr><th style="padding:8px;background:#f7f7f8;border:1px solid #e5e5e7;text-align:left">${SPEC_LABEL[k as SpecKey]}</th><td style="padding:8px;border:1px solid #e5e5e7">${v}</td></tr>`).join("");
-  const html = `<div style="max-width:780px;margin:0 auto;font-family:sans-serif;color:#111"><h2 style="padding:24px 20px 8px">${d.title}</h2>${summary ? `<p style="padding:0 20px">${summary}</p>` : ""}${pool.hero ? `<img src="/api/img?u=${encodeURIComponent(pool.hero)}" style="width:100%">` : ""}${highlights.length ? `<ul style="padding:12px 40px">${highlights.map((h) => `<li>${h}</li>`).join("")}</ul>` : ""}<table style="margin:16px 20px;border-collapse:collapse;width:calc(100% - 40px)">${rows}</table>${pool.detail.map((u) => `<img src="/api/img?u=${encodeURIComponent(u)}" style="width:100%;display:block">`).join("")}<p style="margin:24px 20px;font-size:12px;color:#666">위탁판매 고지 — 흉내 미리보기(dev:mock)</p></div>`;
+  const localImage = (url: string) => `/api/img?u=${encodeURIComponent(url)}`;
+  const html = buildDetailHtml({ title: d.title, heroImage: pool.hero ? localImage(pool.hero) : "",
+    detailImages: pool.detail.map(localImage), spec, summary: summary ?? undefined, highlights,
+    supplier: registration?.supplier ?? "개발용 예시 공급사", saleComposition: registration?.saleComposition });
   return { html, heroImage: pool.hero, detailImages: pool.detail, spec, summary, highlights, missing, overriddenSpec: [] as string[] };
 }
 
@@ -91,7 +97,7 @@ function applyDraftEdit(d: ProductDraft, e: DraftEditReq): { ok: true; sections:
   }
   if (e.highlights !== undefined) {
     sec = sec.filter((s) => s.kind !== "highlight");
-    if (e.highlights.length) sec.push({ kind: "highlight", heading: "강조 문구", body: e.highlights.join("\n"), from: "human" });
+    sec.push({ kind: "highlight", heading: "강조 문구", body: e.highlights.join("\n"), from: "human" });
     changed.push("강조 문구");
   }
   if (e.spec) {
@@ -315,9 +321,9 @@ function row(d: ProductDraft): DraftListRow {
 
 const ordered = (status: DraftStatus) => drafts.filter((d) => d.status === status).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
-function preview(d: ProductDraft) {
-  const r = renderDraft(d);
-  return { html: r.html, heroImage: r.heroImage, detailImages: r.detailImages, spec: r.spec, summary: r.summary, highlights: r.highlights, missing: r.missing, overriddenSpec: r.overriddenSpec };
+function preview(d: ProductDraft, registration?: { saleComposition?: SaleComposition; supplier?: string | null }) {
+  const r = renderDraft(d, registration);
+  return { html: r.html, htmlDigest: createHash("sha256").update(r.html).digest("hex"), heroImage: r.heroImage, detailImages: r.detailImages, spec: r.spec, summary: r.summary, highlights: r.highlights, missing: r.missing, overriddenSpec: r.overriddenSpec };
 }
 
 function detail(d: ProductDraft): DraftRes {
@@ -373,18 +379,24 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
     const status = (url.searchParams.get("status") ?? "ai_reviewed") as DraftStatus;
     const q = url.searchParams.get("q");
     const rows = ordered(status).filter((d) => !q || d.title.includes(q) || d.keyword.includes(q) || d.id.includes(q)).map(row);
-    const counts = { draft: 0, ai_reviewed: 0, approved: 0, listed: 0, dropped: 0 };
+    const counts = { draft: 0, ai_reviewed: 0, approved: 0, listed: 0, dropped: 0, trashed: 0 };
     for (const d of drafts) counts[d.status] += 1;
     const res: DraftsRes = { ok: true, asOf: now(), status, q, counts, rows, total: rows.length, truncated: false, lastRun: { snapshotDate: "2026-09-24", startedAt: ago(5), finishedAt: ago(4.5), note: null } };
     return { status: 200, body: res };
   }
   if (method === "POST" && p === "/api/v2/register/preview") {
-    const b = JSON.parse(body || "{}") as { draftId?: string };
+    const b = JSON.parse(body || "{}") as PreviewReq;
     const d = drafts.find((x) => x.id === b.draftId);
     if (!d) return { status: 404, body: { ok: false, reason: "초안을 찾지 못했습니다" } };
-    const r = applyDraftEdit(d, b as DraftEditReq);
+    if (b.registration) {
+      const composition = parseSaleComposition(b.registration.saleComposition);
+      if (!composition.ok) return { status: 400, body: { ok: false, reason: composition.reason } };
+    }
+    const input = b.registration ? { ...d, title: b.registration.title || d.title } : d;
+    const edits = b.registration ? { spec: Object.fromEntries(Object.entries(b.registration.spec).filter(([, value]) => value?.trim())), images: b.registration.images } : b;
+    const r = applyDraftEdit(input, edits);
     if (!r.ok) return { status: 400, body: { ok: false, reason: r.reason } };
-    const res: PreviewRes = { ok: true, asOf: now(), preview: preview({ ...d, sections: r.sections }) };
+    const res: PreviewRes = { ok: true, asOf: now(), preview: preview({ ...input, sections: r.sections }, b.registration) };
     return { status: 200, body: res };
   }
   if (method === "GET" && p === "/api/v2/register/prepare") {
@@ -410,7 +422,8 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
             { name: "수량", hint: "EXPOSED · NUMBER · 단위 개", dataType: "NUMBER", basicUnit: "개", usableUnits: ["개", "박스", "세트"], inputValues: [] },
           ],
           noticeGroups: ["스포츠용품", "기타 재화"],
-          certifications: [{ value: "KC_SAFE", label: "안전확인 · OPTIONAL" }],
+          noticeCategories: ["스포츠용품", "기타 재화"].map((name) => ({ name, fields: [{ name: "품명 및 모델명", required: true }, { name: "제조국(원산지)", required: true }, { name: "재질", required: false }] })),
+          certifications: [{ value: "KC_SAFE", label: "안전확인 · OPTIONAL", dataType: "CODE", required: "OPTIONAL" }],
         },
         margin: cost.confirmed ? { margin: 2100, marginRate: d.marginRate ?? 0, grade: "B", breakEvenPrice: d.price.floor } : null,
         sellPrice: d.price.mid,
@@ -502,13 +515,22 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
     const res: RegisterRes = { ok: true, asOf: now(), created: true, sellerProductId: `15000${d.supplyNo}`, itemCount: b.options ? b.options.items.length : 1, requested: Boolean(b.requestApproval), note: "임시저장됐습니다(흉내)", notes: ["고시 3개 항목이 '상세페이지 참조'로 전송됨 — Wing에서 보완 권장"], listingWarning: null, costWarning: null, draftStatus: "listed", logReason: null };
     return { status: 200, body: res };
   }
-  const m = /^\/api\/v2\/drafts\/([^/]+)(\/(decision|rebuild))?$/.exec(p);
+  const m = /^\/api\/v2\/drafts\/([^/]+)(\/(decision|rebuild|restore))?$/.exec(p);
   if (!m) return null;
   const id = decodeURIComponent(m[1] ?? "");
   const d = drafts.find((x) => x.id === id);
   if (!d) return { status: 404, body: { ok: false, reason: `초안을 찾지 못했습니다 — ${id}` } };
   const sub = m[3] ?? "";
   if (method === "GET" && sub === "") return { status: 200, body: detail(d) };
+  if ((method === "DELETE" && sub === "") || (method === "POST" && sub === "restore")) {
+    if (d.status === "listed") return { status: 409, body: { ok: false, reason: "쿠팡 등록 이력은 휴지통으로 옮기지 않습니다" } };
+    if (sub === "restore" && d.status !== "trashed") return { status: 409, body: { ok: false, reason: "휴지통의 초안만 복원합니다" } };
+    d.status = sub === "restore" ? (d.reviewedAt ? "ai_reviewed" : "draft") : "trashed";
+    d.updatedAt = now();
+    log(d.id, sub === "restore" ? "휴지통 복원" : "휴지통 이동", null);
+    return { status: 200, body: { ok: true, asOf: now(), id: d.id, status: d.status, logReason: null } };
+  }
+  if (d.status === "trashed") return { status: 409, body: { ok: false, reason: "휴지통의 초안입니다 — 먼저 복원하십시오" } };
   if (method === "PATCH" && sub === "") {
     if (d.status === "listed" || d.status === "dropped") return { status: 409, body: { ok: false, reason: "등록·접은 초안은 고치지 않습니다" } };
     const r = applyDraftEdit(d, JSON.parse(body || "{}") as DraftEditReq);

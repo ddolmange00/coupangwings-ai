@@ -34,7 +34,7 @@ test("근거 줄 — 같은 상품·밴드가 없으면 그렇다고 말한다",
 });
 
 import type { RegisterPrepare } from "../src/lib/api/contract/drafts.ts";
-import { bundleQtyValue, canRegister, formFromPrepare, normalizeAttr, registerGate, unitsPerSale } from "../src/lib/review/register.ts";
+import { bundleQtyValue, canRegister, formFromPrepare, normalizeAttr, noticeInputs, registerGate, registrationComposition, registrationSelection, unitsPerSale } from "../src/lib/review/register.ts";
 
 const prep: RegisterPrepare = {
   draftId: "d", no: "1", market: "supply", title: "t", categoryCode: "100", predictedCategory: { id: "100", name: "의자" }, categoryPredictionError: null,
@@ -48,7 +48,8 @@ const prep: RegisterPrepare = {
       { name: "수량", hint: null, dataType: "NUMBER", basicUnit: "개", usableUnits: ["개", "박스", "세트"], inputValues: [] },
     ],
     noticeGroups: ["기타"],
-    certifications: [{ value: "KC", label: "KC" }],
+    noticeCategories: [{ name: "기타", fields: [{ name: "제품소재", required: false }] }],
+    certifications: [{ value: "KC", label: "KC", dataType: "CODE" }],
   },
   margin: null, sellPrice: 12000,
   sale: { basis: "same", basisLabel: "동일상품", minMarginPrice: 9000, minMarginRate: 0.1, resaleMinimum: null, judgement: "추천", reason: "동일상품가 12,000원 ≥ 최소마진가 9,000원" },
@@ -95,6 +96,29 @@ test("등록 게이트 — 필수옵션은 라벨이 같은 사양만 미리 채
   const g = registerGate(prep, { ...f, attrs: { ...f.attrs, 색상: "" } });
   assert.equal(canRegister(g), false);
   assert.match(g.find((i) => i.id === "attributes")?.why ?? "", /색상/);
+});
+
+test("고시 폼은 필수 누락을 막고, 사진 참조 확인과 인증 NONE을 반영한다", () => {
+  const p: RegisterPrepare = { ...prep, meta: { ...prep.meta!, certifications: [{ value: "NO_CODE", label: "번호 없는 유형", dataType: "NONE" }], noticeCategories: [{ name: "기타", fields: [{ name: "사용기한", required: true }, { name: "원문", required: false }] }] } };
+  const f = formFromPrepare(p);
+  const gate = () => registerGate(p, f).filter((item) => !item.ok).map((item) => item.id);
+  assert.deepEqual(gate(), ["notice"]);
+  f.noticeValues["사용기한"] = "상세페이지 참조";
+  assert.deepEqual(gate(), ["notice"]);
+  f.noticeReferences["사용기한"] = "h";
+  f.certType = "NO_CODE";
+  assert.deepEqual(gate(), []);
+  assert.equal(noticeInputs(p, f)[0]?.referenceImage, "h");
+  f.noticeValues["사용기한"] = "";
+  assert.deepEqual(gate(), ["notice"], "지운 필수 고시를 자동 생성하지 않는다");
+});
+
+test("묶음 가격은 수량별 사입 입고 배분비를 보존하고 미확인 배송비는 차단한다", () => {
+  const p: RegisterPrepare = { ...prep, market: "dome", source: { ...prep.source, shippingFee: 3300, shippingNote: "입고 300 + 출고 3,000", shippingBasis: { market: "dome", supplierFee: 3000, supplierBearer: "C", domeMoq: 10, outboundShippingFee: 3000 }, shippingByUnits: [{ units: 1, fee: 3300, reason: null }, { units: 3, fee: 3900, reason: null }] } };
+  const f = { ...formFromPrepare(p), bundleUnits: [1, 3] };
+  assert.equal(bundleLines(p, f)[1]?.sellPrice, 30000, "12,000 × 3 − 3,300 × 3 + 3,900");
+  const unknown: RegisterPrepare = { ...p, source: { ...p.source, shippingByUnits: [{ units: 1, fee: 3300, reason: null }, { units: 3, fee: null, reason: "규칙 미확인" }] } };
+  assert.equal(registerGate(unknown, f).find((item) => item.id === "shippingCost")?.ok, false);
 });
 
 test("구매옵션 값 규격 — 숫자는 단위와 함께, 글자 칸은 값 하나(쿠팡 '유효하지 않은 구매 옵션 값 혹은 단위' 사고 2026-09-25)", () => {
@@ -188,6 +212,39 @@ test("옵션 폼 — 팔 수 있는 조합만 기본 선택 · 판매가 = 권�
   const sized = { ...shirt, meta, options: { ...shirt.options!, sets: [{ name: "컬러", values: [] }, { name: "크기", values: [] }] } };
   assert.deepEqual(formFromPrepare(sized).options?.setAttributes, ["색상", "사이즈"]);
   assert.equal(formFromPrepare(prep).options, null, "옵션 없는 상품은 지금 그대로");
+});
+
+test("판매 구성은 실제 선택 옵션과 묶음 1·3개만: 등록 본문과 미리보기 입력이 같은 선택을 사용한다", () => {
+  const fifth = { ...shirt, options: { ...shirt.options!, items: [...shirt.options!.items, opt("02_00", ["레드", "95"])] } };
+  const f = formFromPrepare(fifth);
+  f.options!.picked = ["00_00", "00_01"];
+  f.bundleUnits = [1, 3];
+  const selection = registrationSelection(fifth, f);
+  const composition = registrationComposition(fifth, f);
+  assert.ok(composition.ok);
+  if (!composition.ok) return;
+  assert.deepEqual(composition.value, [
+    { label: "블랙/95", units: 1 }, { label: "블랙/95", units: 3 },
+    { label: "블랙/100", units: 1 }, { label: "블랙/100", units: 3 },
+  ]);
+  assert.deepEqual(selection.options?.items.map(({ label, units }) => ({ label, units })), composition.value);
+  f.options!.picked = ["00_00"];
+  assert.notDeepEqual(registrationComposition(fifth, f), composition, "옵션 해제는 미리보기 요청 입력을 바꾼다");
+  f.bundleUnits = [1, 2];
+  assert.deepEqual(registrationComposition(fifth, f), { ok: true, value: [{ label: "블랙/95", units: 1 }, { label: "블랙/95", units: 2 }] });
+  f.options!.picked = [];
+  assert.equal(registrationComposition(fifth, f).ok, false, "빈 선택을 기본 구성으로 꾸미지 않는다");
+});
+
+test("묶음 외 공통 수량·옵션 없는 묶음도 실제 구성 수량과 단일 색상을 반영한다", () => {
+  const f = formFromPrepare(prep);
+  f.attrs = { 색상: "검정", 수량: "4개" };
+  assert.deepEqual(registrationComposition(prep, f), { ok: true, value: [{ label: "검정", units: 4 }] });
+  f.bundleUnits = [1, 3];
+  assert.deepEqual(registrationComposition(prep, f), { ok: true, value: [{ label: "", units: 1 }, { label: "", units: 3 }] });
+  const options = formFromPrepare(shirt);
+  options.attrs.수량 = "4개";
+  assert.deepEqual(registrationComposition(shirt, options), { ok: true, value: [{ label: "블랙/95", units: 4 }, { label: "블랙/100", units: 4 }] });
 });
 
 test("옵션 게이트 — 품절·숨김 선택 거절 · 0개 · 같은 이름 두 단계 · 재판매가 미달 · 값 규격", () => {

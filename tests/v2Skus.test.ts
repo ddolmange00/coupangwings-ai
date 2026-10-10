@@ -7,8 +7,8 @@ import { judgeSale, saleView } from "../lib/margin.ts";
 /** S4 #17 · S5 #18 — SKU 한 행 · 레인 · 판매 방식별 최소마진 · 제외 요약 */
 
 const m = (no: string, patch: Record<string, unknown> = {}) => ({
-  id: Number(no), matched_date: "2026-09-23", keyword: "수저통", dome_no: no, dome_market: "supply", dome_name: `상품 ${no}`, dome_price: 5000,
-  deli_fee: 3000, deli_who: "C", market_source: "naver", market_name: "같은 수저통", market_price: 12000, similarity: 0.9,
+  id: Number(no), matched_date: "2026-09-23", keyword: "수저통", dome_no: no, dome_market: "supply", dome_name: "모벵스턴 스텐 수저통 원형", dome_price: 5000,
+  deli_fee: 3000, deli_who: "C", market_source: "naver", market_name: "모벵스턴 스텐 수저통 원형", market_price: 12000, similarity: 0.9,
   verdict: "matched", verdict_note: null, breakeven: null, margin: null, margin_rate: null,
   // 원가는 도매꾹 상세로 확정한 값(product_match.cost_source='detail')만 판정에 쓴다 — 아래 "원가 미확인" 시험이 반대쪽
   cost_source: "detail", predicted_price: null, predicted_n: null, predicted_samples: null,
@@ -28,7 +28,7 @@ test("레인 — 최소마진 이상 / 미달 / 판매가 미확인, 판매 방�
     legalOf: () => LEGAL_OK,
     competition: { 수저통: { value: 75 } },
     starred: new Set(["수저통"]),
-    drafts: new Map([["1", { id: "supply:1@x", status: "approved" as const }]]),
+    drafts: new Map([["supply:1", { id: "supply:1@x", status: "approved" as const }]]),
   });
   assert.deepEqual(excluded, { outOfFocus: 1, legal: 1 });
   assert.deepEqual(rows.map((r) => `${r.no}:${r.lane}:${r.verdict}`), ["1:pass:S급", "2:below:탈락", "3:unpriced:관찰", "4:below:탈락"]);
@@ -41,7 +41,7 @@ test("레인 — 최소마진 이상 / 미달 / 판매가 미확인, 판매 방�
   assert.equal(rows[2]?.judge.judgement, "판단 보류");
   assert.equal(rows[0]?.judge.judgement, "추천");
   assert.equal(rows[1]?.judge.judgement, "비추천");
-  assert.match(rows[1]?.judge.reason ?? "", /동일상품가 6,000원 < 최소마진가 6,683원\(최소마진 10%\)/);
+  assert.match(rows[1]?.judge.reason ?? "", /동일상품가 6,000원 < 최소마진가 10,256원\(최소마진 10%\)/);
   // [등록 준비]는 판정과 무관하게 모든 행에 있다 — 판정·사유를 실어 초안 화면이 경고로 보인다
   for (const r of rows) assert.match(r.registerHref ?? "", /^\/review\/new\?origin=(supply|dome)&no=\d+&keyword=/);
   assert.match(rows[1]!.registerHref ?? "", /judgement=%EB%B9%84%EC%B6%94%EC%B2%9C/, "비추천도 주소가 있다");
@@ -90,7 +90,7 @@ test("SKU 경로 · 판정", () => {
     no: "1",
     keyword: "수저통",
     judgement: "비추천",
-    reason: "동일상품가 6,000원 < 최소마진가 6,683원(최소마진 10%)",
+    reason: "동일상품가 6,000원 < 최소마진가 6,410원(최소마진 10%)",
   });
   assert.doesNotMatch(registerHrefOf("dome", "2", null, good), /keyword=/, "키워드가 없으면 싣지 않는다");
 });
@@ -99,7 +99,7 @@ test("🔴 상품명 법무 — 차단·규칙표 못 읽음이면 행은 남기
   const seen: [string, string][] = [];
   const { rows, excluded } = buildSkuList({
     ...EMPTY,
-    matches: [m("21", { dome_name: "사시미칼 회칼" }), m("22", { dome_name: "스텐 수저통" }), m("23", { dome_name: "주방 가위" })],
+    matches: [m("21", { dome_name: "사시미칼 회칼" }), m("22"), m("23", { dome_name: "주방 가위" })],
     legalOf: (name, keyword) => {
       seen.push([name, keyword]);
       if (name.includes("사시미칼")) return { blocked: true, reason: null, summary: "취급 불가 · 도검류 (\"사시미칼\") — 등록 불가" };
@@ -126,7 +126,8 @@ test("🔴 표본 JSON 이 깨진 행만 판정 보류 + 사유 — 목록 전�
     ...EMPTY,
     matches: [
       m("31", { verdict: "ambiguous", market_price: null, predicted_price: 12_000, predicted_n: 5, predicted_samples: "not json" }),
-      m("32", { verdict: "ambiguous", market_price: null, predicted_price: 12_000, predicted_n: 5, predicted_samples: '[{"title":"비슷한 수저통","price":12000}]' }),
+      m("32", { verdict: "ambiguous", market_price: null, predicted_price: 12_000, predicted_n: 5,
+        predicted_samples: JSON.stringify(Array.from({ length: 5 }, (_, i) => ({ title: "스텐 수저통 원형", price: 12_000, mall: `판매처${i}` }))) }),
     ],
   });
   assert.equal(rows.length, 2, "깨진 행도 숨기지 않는다");
@@ -154,7 +155,8 @@ test("🔴 동일상품 짝이어도 리뷰 0(판매 흔적 없음)이면 판매
     ...EMPTY,
     matches: [
       m("41", { market_review_count: 0 }),
-      m("42", { market_review_count: 0, predicted_price: 12_000, predicted_n: 6, predicted_sold_n: 6 }),
+      m("42", { market_review_count: 0, predicted_price: 12_000, predicted_n: 6, predicted_sold_n: 6,
+        predicted_samples: JSON.stringify(Array.from({ length: 6 }, (_, i) => ({ title: "스텐 수저통 원형", price: 12_000, mall: `판매처${i}`, reviewCount: 5 }))) }),
       m("43", { market_review_count: null }),
     ],
   });

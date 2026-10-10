@@ -1,5 +1,6 @@
-import { calcMargin } from "./margin.ts";
+import { calcMargin, priceEvidenceOf } from "./margin.ts";
 import { marketLink } from "./marketLinks.ts";
+import { offerComparisonIssue } from "./marketOffer.ts";
 import type { ShopItem } from "./marketSearch.ts";
 
 export type MatchVerdict = "matched" | "ambiguous" | "no_match";
@@ -137,7 +138,7 @@ const BUNDLE =
   /(\d+\s*(종|pcs?|p)\s*(세트|set)?|세트|셋트|SET|패키지|풀세트|기획전|\d+개\s*세트|\d+종)/i;
 export function isBundle(title: string): boolean {
   // "2개입"·"3개 묶음" 은 같은 물건을 여러 개 파는 것이라 세트와 다르다 — 수량은 여기서 안 본다.
-  return BUNDLE.test(title.replace(/\d+\s*(개입|개\s*묶음)/g, " "));
+  return BUNDLE.test(title.replace(/\d+\s*(개입|개\s*묶음)/g, " ")) || /\d+\s*\+\s*\d+/.test(title);
 }
 
 /**
@@ -158,9 +159,10 @@ export function matchSignal(
   const b = leadBrand(candidate, anchor);
   const generic = a != null && corpus != null && headIsGeneric(a, corpus);
   const brandHit = !generic && a != null && b != null && a === b;
+  if (offerComparisonIssue(source, candidate)) return { similarity, brandHit, confidence: null };
   // 🔴 수량이 다르면 유사도가 아무리 높아도 짝이 아니다 — 30캔 값과 1캔 값을 비교하게 된다.
   //    아래 quantityVerdict 주석에 실측 2건이 있다.
-  if (quantityVerdict(source, candidate) === "different") {
+  if (quantityVerdict(source, candidate) !== "same") {
     return { similarity, brandHit, confidence: null };
   }
   // 🔴 제목이 거의 같아도 **크기·규격 수치가 다르면 다른 상품**이다 — 같은 종류(comparable)로만 쓴다.
@@ -178,14 +180,14 @@ export function matchSignal(
   // 🔴 제목이 짧고 **브랜드도 안 맞으면** "같은 상품"까지는 못 간다 — 근처 시세로만 쓴다(band).
   //    브랜드가 맞으면 짧아도 근거가 있다("모벵스턴 스텐레스 수저통" ↔ "모벵스턴 스텐 수저통 홀더").
   const confidence =
-    raw === "same" && ((!brandHit && tooGenericToConfirm(source)) || specDiff !== null) ? "comparable" : raw;
+    raw === "same" && ((!brandHit && tooGenericToConfirm(source)) || specDiff !== null || isBundle(source) !== isBundle(candidate)) ? "comparable" : raw;
   return { similarity, brandHit, confidence };
 }
 
 /** "13.5x11.5cm"·"260×160" — 가로x세로(첫 두 수치) */
-const DIMS_RE = /(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)/g;
+const DIMS_RE = /(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)\s*(cm|mm|인치|inch)?/g;
 /** 규격 수치 — 길이·호수·롤·단·구·전력·전압·배터리. 용량(g·ml)·개수는 quantityVerdict 가 본다 */
-const SPEC_UNIT_RE = /(\d+(?:\.\d+)?)\s*(cm|mm|인치|inch|호|롤|단|구|w|v|mah|kw)(?![a-z가-힣])/g;
+const SPEC_UNIT_RE = /(\d+(?:\.\d+)?)\s*(cm|mm|인치|inch|호|롤|단|구|종|w|v|mah|kw)(?![a-z가-힣])/g;
 
 /**
  * 두 제목의 **크기·규격 수치가 서로 어긋나는가** — 양쪽에 같은 종류 수치가 있는데 겹치는 값이 하나도 없으면 그 차이를 돌려준다.
@@ -194,16 +196,33 @@ const SPEC_UNIT_RE = /(\d+(?:\.\d+)?)\s*(cm|mm|인치|inch|호|롤|단|구|w|v|m
 export function specConflict(a: string, b: string): string | null {
   const A = a.toLowerCase();
   const B = b.toLowerCase();
-  const dims = (s: string) => new Set([...s.matchAll(DIMS_RE)].map((m) => `${Number(m[1])}x${Number(m[2])}`));
+  // 판매자 SKU일 수도 있으므로 다른 코드가 같은 제품이라고 추정하지 않는다.
+  // 2026-10-07 운영 #1407: ABC0339 계산기에 카시오 FX-991CW가 붙어 70.8% 마진으로 기록됐다.
+  const models = (s: string) => new Set([...s.matchAll(/(?<![a-z0-9])([a-z]{2,}[- ]?\d{2,}[a-z0-9]*(?:[-/][a-z0-9]+)*)(?![a-z0-9])/g)]
+    .map((m) => m[1].replace(/[- /]/g, "")));
+  const ma = models(A), mb = models(B);
+  if (ma.size && mb.size && ![...ma].some((m) => mb.has(m))) return `모델/상품코드 ${[...ma][0]} vs ${[...mb][0]}`;
+  // 일반 사칙연산 계산기는 공학 계산 기능의 가격 근거가 아니다. 표기가 빠진 경우도 기능 확인 전에는 섞지 않는다.
+  if (/계산기/.test(A) && /계산기/.test(B) && /공학/.test(A) !== /공학/.test(B)) return "공학 계산 기능 확인 불일치";
+  const dims = (s: string) => [...s.matchAll(DIMS_RE)].map((m) => ({ x: Number(m[1]), y: Number(m[2]), unit: m[3], raw: `${Number(m[1])}x${Number(m[2])}` }));
   const da = dims(A);
   const db = dims(B);
-  if (da.size > 0 && db.size > 0 && ![...da].some((d) => db.has(d))) return `크기 ${[...da][0]} vs ${[...db][0]}`;
+  const lengthScale = (unit: string | undefined) => unit === "cm" ? 10 : /^(inch|인치)$/.test(unit ?? "") ? 25.4 : 1;
+  const dimensionMatches = da.some((left) => db.some((right) => {
+    // 단위가 생략된 쪽에 cm/mm를 지어내지 않는다. 양쪽 표기 때만 환산한다.
+    const ls = left.unit && right.unit ? lengthScale(left.unit) : 1;
+    const rs = left.unit && right.unit ? lengthScale(right.unit) : 1;
+    return Math.abs(left.x * ls - right.x * rs) < 0.001 && Math.abs(left.y * ls - right.y * rs) < 0.001;
+  }));
+  if (da.length && db.length && !dimensionMatches) return `크기 ${da[0].raw} vs ${db[0].raw}`;
   const units = (s: string) => {
     const byUnit = new Map<string, Set<number>>();
     for (const m of s.matchAll(SPEC_UNIT_RE)) {
-      const unit = m[2] === "inch" ? "인치" : m[2];
+      const rawUnit = m[2];
+      const unit = /^(cm|mm|inch|인치)$/.test(rawUnit) ? "mm" : rawUnit === "kw" ? "w" : rawUnit;
+      const scale = rawUnit === "cm" ? 10 : /^(inch|인치)$/.test(rawUnit) ? 25.4 : rawUnit === "kw" ? 1000 : 1;
       const set = byUnit.get(unit) ?? new Set<number>();
-      set.add(Number(m[1]));
+      set.add(Math.round(Number(m[1]) * scale * 1000) / 1000);
       byUnit.set(unit, set);
     }
     return byUnit;
@@ -221,11 +240,17 @@ export function evaluateProductMatch(
   sourceName: string,
   items: ShopItem[],
   input: { cost: number; shippingFee: number; shippingBearer: string },
+  anchor?: string,
 ): ProductMatchEvaluation {
-  let best: { item: ShopItem; similarity: number } | null = null;
+  const corpus = items.map((item) => item.title);
+  const rank = (signal: MatchSignal) => signal.confidence === "same" ? 2 : signal.confidence === "comparable" ? 1 : 0;
+  let best: { item: ShopItem; similarity: number; signal: MatchSignal } | null = null;
   for (const item of items) {
-    const similarity = productSimilarity(sourceName, item.title);
-    if (!best || similarity > best.similarity) best = { item, similarity };
+    if (!Number.isFinite(item.lowestPrice) || item.lowestPrice <= 0) continue;
+    const signal = matchSignal(sourceName, item.title, anchor, corpus);
+    if (!best || rank(signal) > rank(best.signal) || (rank(signal) === rank(best.signal) && (Number(signal.brandHit) > Number(best.signal.brandHit) || (signal.brandHit === best.signal.brandHit && signal.similarity > best.similarity)))) {
+      best = { item, similarity: signal.similarity, signal };
+    }
   }
   if (!best) {
     return {
@@ -245,33 +270,16 @@ export function evaluateProductMatch(
   }
 
   const similarity = Math.round(best.similarity * 1000) / 1000;
-  // 🔴 matched 문턱 0.58→0.75 상향(대표님 2026-08-26): 67% 유사도가 "같은 상품"으로
-  //    통과해 아반떼 키워드에 쏘나타 쿠션 마진이 붙었다. 같은 상품 주장은 강한 근거에서만.
-  //
-  // 🔴 유사도보다 먼저 보는 것이 두 가지 있다 — 수량과 제목 길이. 유사도는 이 둘을 못 본다.
-  //    "175ml x 30캔" 이 "175ml" 와 0.95 로 붙고, "남자 헬스장 신발" 이 브랜드 운동화와
-  //    1.0 으로 붙었다(실측, product_match). 둘 다 marketPrice 를 그대로 마진에 넣었다.
-  const quantityOff = quantityVerdict(sourceName, best.item.title) === "different";
-  // 머리 브랜드가 서로 같으면 짧은 제목도 근거가 된다 — 다르면 유사도만 남는데 그걸론 부족하다.
-  const lead = leadBrand(sourceName);
-  const brandHit = lead != null && lead === leadBrand(best.item.title);
-  const tooShort = !brandHit && tooGenericToConfirm(sourceName);
-  const verdict: MatchVerdict = quantityOff
-    ? "no_match"
-    : similarity >= 0.75 && !tooShort
-      ? "matched"
-      : similarity >= 0.5
-        ? "ambiguous"
-        : "no_match";
-  const margin =
-    verdict === "matched" && Number.isFinite(input.cost) && input.cost > 0
-      ? calcMargin({
-          sellPrice: best.item.lowestPrice,
-          costPrice: input.cost,
-          shippingFee: input.shippingFee,
-          shippingBearer: input.shippingBearer === "P" ? "P" : "C",
-        })
-      : null;
+  const quantity = quantityVerdict(sourceName, best.item.title);
+  const spec = specConflict(sourceName, best.item.title);
+  const offerIssue = offerComparisonIssue(sourceName, best.item.title);
+  const verdict: MatchVerdict = best.signal.confidence === "same" ? "matched"
+    : best.signal.confidence === "comparable" ? "ambiguous" : "no_match";
+  const reviewed = priceEvidenceOf(best.item.reviewCount ?? null) === "sold";
+  const marketShip = best.item.shippingFee != null && Number.isFinite(best.item.shippingFee) && best.item.shippingFee >= 0 ? best.item.shippingFee : null;
+  const margin = verdict === "matched" && reviewed && Number.isFinite(input.cost) && input.cost > 0
+    ? calcMargin({ sellPrice: best.item.lowestPrice + (marketShip ?? 0), costPrice: input.cost,
+      shippingFee: input.shippingFee, shippingBearer: input.shippingBearer }) : null;
 
   return {
     verdict,
@@ -285,14 +293,17 @@ export function evaluateProductMatch(
     margin: margin?.margin ?? null,
     marginRate: margin?.marginRate ?? null,
     breakeven: margin?.breakEvenPrice ?? null,
-    note: quantityOff
-      ? `수량·용량이 다릅니다 — 내 상품 ${packSpec(sourceName).count}개, 후보 ${packSpec(best.item.title).count}개. 같은 값으로 비교할 수 없습니다`
+    note: offerIssue ? `${offerIssue} — 이 가격으로 마진을 계산하지 않습니다`
+      : quantity !== "same"
+      ? quantity === "unknown" ? "수량 표기가 여러 뜻으로 읽혀 비교를 보류합니다 — 옵션·묶음 구성을 확인하십시오"
+        : `수량·용량이 다릅니다 — 내 상품 ${packSpec(sourceName).count}개, 후보 ${packSpec(best.item.title).count}개. 같은 값으로 비교할 수 없습니다`
+      : spec ? `규격이 다릅니다 — ${spec}. 동일상품 마진을 계산하지 않습니다`
       : verdict === "matched"
-        ? "상품명 유사도가 기준을 통과했습니다 — 최종 동일 상품 여부는 링크·규격을 확인하십시오"
+        ? reviewed
+          ? "자동 대조와 같은 상품명·브랜드·규격 기준을 통과했습니다. 게시가와 확인된 배송비 합계 기준이며 실제 거래가격은 미확인입니다"
+          : "동일상품 후보이나 리뷰 활동이 확인되지 않아 이 게시가의 마진을 확정하지 않습니다"
         : verdict === "ambiguous"
-          ? tooShort
-            ? "상품명이 일반명사뿐이라 유사도만으로는 같은 상품이라 할 수 없습니다 — 규격 확인이 필요합니다"
-            : "유사 후보는 있으나 동일 상품 확정 전 규격 확인이 필요합니다"
+          ? "유사 후보는 있으나 동일 상품 확정 전 규격 확인이 필요합니다"
           : "검색 결과 중 동일 상품으로 볼 만한 후보가 없습니다",
   };
 }
@@ -313,23 +324,36 @@ export function evaluateProductMatch(
 export interface PackSpec {
   /** 몇 개 묶음인가. 표기가 없으면 1. */
   count: number;
+  /** 서로 다른 개수 표기 사이 곱셈/별칭 관계를 확정할 수 없는가 */
+  ambiguous?: boolean;
   /** 용량 — 단위를 g·ml 로 통일한 값. 표기가 없으면 null. */
   amount: { value: number; unit: "g" | "ml" } | null;
 }
 
 /** "x 30캔"·"100입"·"8봉"·"24개입" 처럼 **묶음 개수**로 읽히는 표기. */
-const COUNT_RE = /(\d{1,4})\s*(?:개입|개|입|캔|봉|팩|매|장|병|포|정|pcs|t|p)(?![a-z가-힣])/gi;
+const COUNT_RE = /(\d{1,4})\s*(?:개입|개|입|캔|봉|팩|매|장|병|포|정|세트|셋트|sets?|pcs|t|p)(?![a-z가-힣])/gi;
 /** "900g"·"2500ml"·"1.5l"·"2kg" */
 const AMOUNT_RE = /(\d+(?:\.\d+)?)\s*(kg|g|ml|l|리터)(?![a-z가-힣])/gi;
 
 export function packSpec(title: string): PackSpec {
   const text = title.toLowerCase();
-  let count = 1;
-  for (const m of text.matchAll(COUNT_RE)) {
+  const counts = [...text.matchAll(COUNT_RE)];
+  const promotions = [...text.matchAll(/(?:^|[\s([])(\d{1,3})\s*\+\s*(\d{1,3})(?=$|[\s)\]]|개|기획|구성|증정)/g)];
+  const groups: number[] = promotions.map((m) => Number(m[1]) + Number(m[2]));
+  let end = 0;
+  for (const m of counts) {
+    if (promotions.some((p) => m.index >= p.index && m.index < p.index + p[0].length)) continue;
     const n = Number(m[1]);
-    // 🔴 "100T x8봉" 은 100 과 8 을 **곱해야** 실제 개수가 된다. 큰 쪽만 보면 8봉을 놓친다.
-    if (Number.isFinite(n) && n > 0 && n <= 5000) count *= n;
+    if (!Number.isFinite(n) || n <= 0 || n > 5000) continue;
+    const between = text.slice(end, m.index);
+    // 명시된 곱셈만 곱한다. "100매 100장" 같은 별칭 반복은 10,000개가 아니다.
+    if (groups.length && /^\s*[x×*]\s*$/.test(between)) groups[groups.length - 1] *= n;
+    else groups.push(n);
+    end = m.index + m[0].length;
   }
+  const distinct = [...new Set(groups)];
+  const count = distinct.length ? Math.max(...distinct) : 1;
+  const ambiguous = distinct.length > 1;
   let amount: PackSpec["amount"] = null;
   for (const m of text.matchAll(AMOUNT_RE)) {
     const raw = Number(m[1]);
@@ -340,7 +364,7 @@ export function packSpec(title: string): PackSpec {
     // 첫 표기만 쓴다 — 뒤따르는 숫자는 대개 부속·옵션이다.
     if (!amount) amount = { value, unit: kind };
   }
-  return { count, amount };
+  return { count, amount, ...(ambiguous ? { ambiguous: true } : {}) };
 }
 
 /**
@@ -349,9 +373,10 @@ export function packSpec(title: string): PackSpec {
  * 용량은 5% 오차까지 같다고 본다(반올림·표기 차이). 한쪽만 용량을 말하면 용량은 안 따진다 —
  * 개수는 위 규칙대로 표기 없음을 1로 보므로 항상 비교된다.
  */
-export function quantityVerdict(a: string, b: string): "same" | "different" {
+export function quantityVerdict(a: string, b: string): "same" | "different" | "unknown" {
   const x = packSpec(a);
   const y = packSpec(b);
+  if (x.ambiguous || y.ambiguous) return "unknown";
   if (x.count !== y.count) return "different";
   if (x.amount && y.amount) {
     if (x.amount.unit !== y.amount.unit) return "different";
@@ -374,6 +399,6 @@ export const MIN_TOKENS_TO_CONFIRM = 4;
 export function tooGenericToConfirm(title: string): boolean {
   const tokens = normalized(title)
     .split(/\s+/)
-    .filter((token) => token.length >= 2);
+    .filter((token) => token.length >= 2 && !/(당일|무료)(발송|배송)|국내발송|한국당일발송/.test(token));
   return new Set(tokens).size < MIN_TOKENS_TO_CONFIRM;
 }

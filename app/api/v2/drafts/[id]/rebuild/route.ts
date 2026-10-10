@@ -25,6 +25,7 @@ export async function POST(req: NextRequest) {
   const db = new DatabaseSync(DB_PATH);
   try {
     ensureSourcingSchema(db);
+    if (readDraft(db, parsed.id)?.status === "trashed") return fail("휴지통의 초안입니다 — 먼저 복원하십시오", 409);
     const r = await rebuildDraft(db, parsed.id, realRunDeps());
     invalidate("sourcing");
     if (r.ok || r.status === "ai_reviewed") {

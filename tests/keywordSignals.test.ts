@@ -76,9 +76,9 @@ test("가격 여유 — 판매 흔적 중앙값 − 위탁 최소마진가(도�
   assert.match(s.evidence, /판매 흔적 상품 3개 중앙 15,000원 − 최소마진가/);
   // 배송비가 한 주문에 한 번이라 묶음이 여유가 크다 — 문장에만 싣는다
   assert.match(s.evidence, /개 묶음이면 여유/);
-  // 구매자 부담(C)이면 묶음 차이가 없다
+  // 공급처 C도 무료배송 판매이므로 주문당 배송비를 셀러가 부담한다
   const buyerPays = priceRoomSignal({ soldPrices: [14_000, 15_000, 16_000], marketDate: "2026-09-12", supply: { ...supply, shipBearer: "C" } });
-  assert.doesNotMatch(buyerPays.evidence, /묶음/);
+  assert.match(buyerPays.evidence, /묶음/);
   // 판매 흔적 가격이 최소마진가 아래면 음수 여유 · 점수 0
   const under = priceRoomSignal({ soldPrices: [5_000, 5_000, 5_000], marketDate: "2026-09-12", supply });
   assert.ok(under.value! < 0);
@@ -336,7 +336,8 @@ test("내 판매 결과 — 등록 초안 제목(앞 100자) = 주문 상품명�
       price_floor, evidence_json, status, created_at, updated_at)
       VALUES ('d1', '수저통', '스텐 수저통', '도매매', '1', 'u', 1000, 'band', 1, 1, 1, 1, '{}', 'listed', 't', 't');
     INSERT INTO ops_order_line(order_id, order_date, seller_product_name, quantity) VALUES
-      ('o1', '2026-09-20', '스텐 수저통', 2), ('o2', '2026-09-21', '스텐 수저통', 1), ('o3', '2026-07-01', '스텐 수저통', 9), ('o4', '2026-09-21', '다른 상품', 5);
+      ('o1', '2026-09-20', '스텐 수저통', 2), ('o2', '2026-09-21', '스텐 수저통', 1), ('o3', '2026-07-01', '스텐 수저통', 9), ('o4', '2026-09-21', '다른 상품', 5),
+      ('future', '2026-09-26', '스텐 수저통', 100), ('outside-30-days', '2026-08-26', '스텐 수저통', 100);
   `);
   const mine = computeKeywordSignals(db, "2026-09-25", ["수저통"]).get("수저통")!.find((s) => s.signal === "myResults")!;
   assert.equal(mine.value, 3);

@@ -172,7 +172,7 @@ export type Quadrant =
 export type NewListingViability = "strong" | "viable" | "watch" | "uncompetitive" | "floor_only";
 
 /** lib/productDraft.ts:35-45 DraftStatus */
-export type DraftStatus = "draft" | "ai_reviewed" | "approved" | "listed" | "dropped";
+export type DraftStatus = "draft" | "ai_reviewed" | "approved" | "listed" | "dropped" | "trashed";
 
 // ─────────────────────────────────────────────────────────────────────────
 // #8 POST /api/v2/collect — 본문 없음

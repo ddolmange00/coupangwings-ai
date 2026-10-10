@@ -20,7 +20,7 @@ import {
 } from "../../../../lib/productResolve.ts";
 import { judgeSale, minMarginPrice } from "../../../../lib/margin.ts";
 import { minMarginRateFor } from "../../../../lib/sourcingPolicy.ts";
-import { parseSamples } from "./skuList.ts";
+import { parseSamples, revalidateStoredProductEvidence, storedSameSignal } from "../../../../lib/storedProductEvidence.ts";
 import { legalJudgement, NO_EXTERNAL_REASON } from "./keywordDetail.ts";
 
 /**
@@ -108,6 +108,7 @@ interface MatchRow {
   predicted_samples: string | null;
   /** 2026-09-26 가산 — 동일상품 리뷰 수·예측 표본 중 판매 흔적 수(판정 입력). NULL = 모름 */
   market_review_count: number | null;
+  market_shipping_fee: number | null;
   predicted_sold_n: number | null;
 }
 
@@ -116,15 +117,22 @@ function readMatches(db: DatabaseSync, keyword: string): MatchRow[] {
   if (!tableExists(db, "product_match")) return [];
   // 2026-09-24 가산 열 — 아직 없는 옛 DB(읽기 전용)는 NULL = 원가 미확인·예측 없음으로 읽는다
   const cols = new Set((db.prepare("PRAGMA table_info(product_match)").all() as { name: string }[]).map((c) => c.name));
-  const extra = ["cost_source", "predicted_price", "predicted_n", "predicted_samples", "market_review_count", "predicted_sold_n"].map((c) => (cols.has(c) ? c : `NULL AS ${c}`)).join(", ");
-  return db
+  const extra = ["cost_source", "predicted_price", "predicted_n", "predicted_samples", "market_review_count", "market_shipping_fee", "predicted_sold_n"].map((c) => (cols.has(c) ? c : `NULL AS ${c}`)).join(", ");
+  const rows = db
     .prepare(
       `SELECT dome_no, dome_market, dome_name, dome_price, deli_fee, deli_who, market_source, market_name, market_price,
               similarity, verdict, verdict_note, margin, margin_rate, matched_date, ${extra}
          FROM product_match
-        WHERE keyword = ? AND matched_date = (SELECT MAX(matched_date) FROM product_match WHERE keyword = ?)`,
+        WHERE keyword = ? AND matched_date = (SELECT MAX(matched_date) FROM product_match WHERE keyword = ?) ORDER BY rowid DESC`,
     )
     .all(keyword, keyword) as unknown as MatchRow[];
+  const seen = new Set<string>();
+  return rows.filter((m) => {
+    const key = `${m.dome_market === "dome" ? "dome" : "supply"}:${m.dome_no}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 interface CachedPayload {
@@ -174,13 +182,13 @@ function readMarketSample(db: DatabaseSync, keyword: string): { date: string; n:
 const DRAFT_ORIGIN: Record<string, SkuOrigin> = { 도매매: "supply", 도매꾹: "dome" };
 
 /** SKU → 최신 초안. product_draft.supply_source(도매매·도매꾹) + supply_no 로 잇는다(초안 id 규칙 lib/productDraft.ts:204) */
-function readDrafts(db: DatabaseSync, nos: string[]): Map<string, { id: string; status: DraftStatus; updatedAt: string }> {
+export function readSkuDrafts(db: DatabaseSync, nos: string[]): Map<string, { id: string; status: DraftStatus; updatedAt: string }> {
   const out = new Map<string, { id: string; status: DraftStatus; updatedAt: string }>();
   if (!nos.length || !tableExists(db, "product_draft")) return out;
   const rows = db
     .prepare(
       `SELECT id, supply_source, supply_no, status, updated_at FROM product_draft
-        WHERE supply_no IN (${nos.map(() => "?").join(",")}) ORDER BY updated_at DESC`,
+         WHERE supply_no IN (${nos.map(() => "?").join(",")}) AND status <> 'trashed' ORDER BY updated_at DESC`,
     )
     .all(...nos) as { id: string; supply_source: string; supply_no: string; status: string; updated_at: string }[];
   for (const row of rows) {
@@ -266,38 +274,36 @@ function fromCandidate(c: ProductCandidate, image: string | null, checkedAt: str
 }
 
 /** 배치 대조 verdict_note 의 머리 — matched · ambiguous · no_match 세 모양(lib/sourcingPipeline.ts summarizeAutoMatch) */
-const BATCH_NOTE = /^(확정 짝\(|같은 상품은 못 찾았고|시장에서 비슷한 상품조차)/;
 
 /**
  * 상품단위 대조 결과를 겹친다 — 원가(cost_source)·동일상품가·판매가 예측을 판정 단일 규칙(judgeSale)에 넣는다.
  * 목록(#17)·SKU 상세(#18)와 같은 입력·같은 함수다.
  */
-function applyMatch(row: Draftless, m: MatchRow): Draftless {
-  const note = m.verdict_note ?? "";
+function applyMatch(row: Draftless, m: MatchRow, keyword: string): Draftless {
   const costConfirmed = m.cost_source === "detail";
-  const samples = parseSamples(m.predicted_samples);
+  let samples: ReturnType<typeof parseSamples> = [];
+  let broken: string | null = null;
+  try { samples = parseSamples(m.predicted_samples); }
+  catch (error) { broken = `저장 예측 표본 JSON 손상 — ${error instanceof Error ? error.message : String(error)}`; }
+  const evidence = revalidateStoredProductEvidence({
+    sourceTitle: m.dome_name, keyword, cost: m.dome_price,
+    same: m.verdict === "matched" && m.market_price != null && m.market_price > 0
+      ? { title: m.market_name ?? "", price: m.market_price, label: `${m.market_source ?? "시장"} ${m.market_name ?? ""}`.trim(), reviewCount: m.market_review_count, shippingFee: m.market_shipping_fee } : null,
+    band: !broken && (m.predicted_price != null || samples.length > 0) ? { sampleN: m.predicted_n, samples } : null,
+  });
+  if (broken) evidence.notes.push(broken);
   const decision = judgeSale({
     cost: costConfirmed ? m.dome_price : null,
     costNote: LIST_COST_NOTE,
     shippingFee: m.deli_fee ?? 0,
     shippingBearer: m.deli_who ?? "C",
     minMarginRate: row.minMarginRate,
-    same:
-      m.verdict === "matched" && m.market_price != null
-        ? { price: m.market_price, label: `${m.market_source ?? "시장"} ${m.market_name ?? ""}${m.similarity != null ? ` · 유사도 ${m.similarity.toFixed(2)}` : ""}`.trim(), reviewCount: m.market_review_count }
-        : null,
-    predicted:
-      m.predicted_price != null && m.predicted_price > 0
-        ? { price: m.predicted_price, sampleN: m.predicted_n ?? samples.length, soldN: m.predicted_sold_n, samples, label: `같은 종류 상품 ${m.predicted_n ?? samples.length}건 중앙값(${samples.map((x) => `${x.title.slice(0, 16)} ${won(x.price)}`).join(" · ")})` }
-        : null,
+    same: evidence.same,
+    predicted: evidence.predicted,
   });
   const exact = decision.basis === "same";
   // 판매가가 같은 종류 예측이면 짝(matched)이 있어도 신규등록 경로다 — 판매 흔적 없는 짝 + 예측 판정이 "unknown"으로 떨어지지 않게
-  const quadrant: Quadrant = exact ? "confirmed" : decision.basis === "predicted" || m.verdict === "ambiguous" ? "band" : "unknown";
-  // 배치 대조의 verdict_note(lib/sourcingPipeline.ts summarizeAutoMatch)는 "사실 · [근거 문구 · ]판정 — 사유" 모양이다 —
-  // 뒤쪽은 저장 당시의 판정 문구라 지금 판정(decision — 같은 저장 행으로 다시 낸다)과 겹친다. 첫 토막(짝·표본 사실)만 붙인다.
-  // 단건 대조(app/api/product-match) 문구는 판정을 싣지 않으므로 그대로 둔다.
-  const noteRest = BATCH_NOTE.test(note) ? note.split(" · ")[0]! : note;
+  const quadrant: Quadrant = exact ? "confirmed" : decision.basis === "predicted" ? "band" : "unknown";
   return {
     ...row,
     quadrant,
@@ -313,10 +319,10 @@ function applyMatch(row: Draftless, m: MatchRow): Draftless {
     sale: {
       basis: exact ? "same" : decision.basis === "predicted" ? "band" : "none",
       price: decision.price,
-      label: `${decision.basisLabel}${noteRest ? ` — ${noteRest}` : ""}`,
+      label: [decision.basisLabel, ...evidence.notes].join(" · "),
       matchTitle: exact ? m.market_name : null,
       matchUrl: null,
-      similarity: exact ? m.similarity : null,
+      similarity: exact ? storedSameSignal(m.dome_name, m.market_name ?? "", keyword).similarity : null,
       market: null,
       viability: null,
     },
@@ -328,6 +334,7 @@ function applyMatch(row: Draftless, m: MatchRow): Draftless {
     missing: [
       ...row.missing.filter((x) => x.field !== "sale" && x.field !== "cost"),
       ...(costConfirmed ? [] : [{ field: "cost", reason: LIST_COST_NOTE }]),
+      ...evidence.notes.map((reason) => ({ field: "sale", reason })),
     ],
   };
 }
@@ -472,12 +479,13 @@ export async function buildSkus(
   const matches = readMatches(db, keyword);
   if (matches.length) {
     const count = (v: string) => matches.filter((m) => m.verdict === v).length;
+    const currentSame = matches.filter((m) => m.verdict === "matched" && storedSameSignal(m.dome_name, m.market_name ?? "", keyword).confidence === "same").length;
     sources.push({
       source: "match",
       label: "상품단위 대조",
       ok: true,
       count: matches.length,
-      reason: `같은 상품 ${count("matched")} · 비슷한 상품 ${count("ambiguous")} · 못 찾음 ${count("no_match")}`,
+      reason: `현재 기준 같은 상품 ${currentSame} · 저장 연결 재확인 필요 ${count("matched") - currentSame} · 저장 유사후보 ${count("ambiguous")} · 못 찾음 ${count("no_match")}`,
       checkedAt: matches[0].matched_date,
       stale: false,
     });
@@ -573,7 +581,7 @@ export async function buildSkus(
   for (const m of matches) {
     const id = `${m.dome_market === "dome" ? "dome" : "supply"}:${m.dome_no}`;
     const row = rows.get(id);
-    if (row) rows.set(id, applyMatch(row, m));
+    if (row) rows.set(id, applyMatch(row, m, keyword));
   }
   if (detailResult && extraction) {
     const finishedAt = extraction.finishedAt ?? extraction.startedAt;
@@ -590,7 +598,7 @@ export async function buildSkus(
   }
 
   // ⑤ 초안·법무·판정
-  const drafts = readDrafts(db, [...new Set([...rows.values()].map((r) => r.no))]);
+  const drafts = readSkuDrafts(db, [...new Set([...rows.values()].map((r) => r.no))]);
   const out: SkuRow[] = [...rows.values()].map((row) => {
     const withLegal = {
       ...row,
