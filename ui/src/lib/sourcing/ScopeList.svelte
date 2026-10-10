@@ -2,7 +2,6 @@
   import { resolve } from "$app/paths";
   import type { TreeRes } from "../api/contract/keywords";
   import type { CallFail } from "../api/client";
-  import { formatAsOf } from "../shell/time";
   import Button from "../ui/Button.svelte";
   import Skeleton from "../ui/Skeleton.svelte";
   import { enabledMarkets, marketEntries, marketOf, partQuery, ratioText } from "./filters";
@@ -13,7 +12,7 @@
    * 켜진 범위 = E-1 "위치"(accent-tint 면 + 700). 항목은 링크라 뒤로가기로 돌아온다(S2 완료 조건 ②).
    * 트리를 못 읽어도 여기에만 사유를 쓰고, 추천·★·검색은 그대로 동작한다(S2 빈 상태).
    * 🔴 시장은 늘 한 줄 — 같은 상위 이름을 다시 그리거나 목록 안에서 중위를 펼치지 않는다(대표님 2026-10-10 "중복·부자연스러운 펼침").
-   *    시장 안 세부 분류는 표 위 칩(ExploreList)으로 고른다 — filters.ts marketEntries.
+   *    시장을 누르면 그 시장 기준 분류 경로 아래 키워드만(#10 market) — 줄의 수 = 표 행 수. 시장 안 칸은 표 위 칩(ExploreList)으로 고른다 — filters.ts marketEntries.
    */
   let {
     tree,
@@ -54,26 +53,18 @@
   {:else if markets}
     <ul class="markets">
       {#each entries as m (m.label)}
-        {@const first = m.parts[0]}
         {@const on = current?.label === m.label}
         <li>
-          {#if first}
-            <a
-              class="item"
-              class:on
-              aria-current={on ? "page" : undefined}
-              href={hrefFor(partQuery(query, m, first))}
-              title={m.note ? `${m.note}` : m.label}
-            >
-              <span class="name">{m.label}</span>
-              <span class="n num" title="통과 / 전체 키워드">{ratioText(m.passed, m.keywords)}</span>
-            </a>
-          {:else}
-            <p class="item off" title={m.note}>
-              <span class="name">{m.label}</span>
-              <span class="n">요약 전</span>
-            </p>
-          {/if}
+          <a
+            class="item"
+            class:on
+            aria-current={on ? "page" : undefined}
+            href={hrefFor(partQuery(query, m, m.parts[0]))}
+            title={m.note ? `${m.note}` : m.label}
+          >
+            <span class="name">{m.label}</span>
+            <span class="n num" title="통과 / 전체 키워드">{ratioText(m.passed, m.keywords)}</span>
+          </a>
         </li>
       {:else}
         <li><p class="note">켜진 시장이 없습니다 — 기준에서 수집 시장을 켜십시오</p></li>
@@ -89,8 +80,8 @@
     {#if tree.settingsReason}
       <p class="legend warn">{tree.settingsReason}</p>
     {/if}
-    {#if tree.summaryComputedAt}
-      <p class="legend">요약 {formatAsOf(tree.summaryComputedAt).text}</p>
+    {#if tree.snapshotDate}
+      <p class="legend">수집 {tree.snapshotDate} 기준</p>
     {/if}
   {/if}
 </nav>
@@ -121,10 +112,6 @@
     font-size: var(--fs-table);
     text-decoration: none;
     transition: background-color var(--dur-hover) var(--ease-out-quart);
-  }
-  .item.off {
-    margin: 0;
-    color: var(--ink-3);
   }
   .item:hover {
     background: var(--hover);

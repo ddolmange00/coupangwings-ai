@@ -95,35 +95,51 @@ test("후보 상품 있는 것만 — 주소에 남고 #10 요청에는 실리�
   assert.equal(DEFAULT_QUERY.cand, false);
 });
 
-test("좌측 시장 — 시장마다 한 줄(같은 상위 이름 줄을 다시 그리지 않는다) · 세부 분류는 칩 · 통과 많은 순", () => {
-  const top = (name: string, mids: [string, boolean][], passed: number) => ({ name, keywords: 100, passed, mids: mids.map(([m, partial]) => ({ name: m, keywords: 50, passed: 5, partial })) });
+test("좌측 시장 — 시장마다 한 줄 · 누르면 시장 범위(앵커 경로 아래만) · 칸은 기준 분류 · 통과 많은 순", () => {
+  const node = (path: string, keywords: number, passed: number | null) => ({ label: path.split(" > ").at(-1)!, path, keywords, passed });
   const markets: TreeMarket[] = [
-    { label: "수납/정리", note: "", enabled: true, anchors: ["생활용품 > 수납/정리"], keywords: 84, passed: 25, tops: [top("생활용품", [["수납/정리", false]], 25)] },
-    { label: "주방용품", note: "", enabled: true, anchors: ["주방용품"], keywords: 623, passed: 155, tops: [top("주방용품", [["수저/컵/식기", false], ["취사도구", false]], 155)] },
-    { label: "파티", note: "", enabled: true, anchors: ["가구/홈데코 > 원예 > 이벤트꽃", "문구/오피스 > 문구 > 파티"], keywords: 524, passed: 70, tops: [top("가구/홈데코", [["원예", true]], 34), top("문구/오피스", [["문구", true]], 36)] },
-    { label: "원예", note: "", enabled: true, anchors: ["가구/홈데코 > 원예"], keywords: 50, passed: 5, tops: [top("가구/홈데코", [["원예", false]], 5)] },
-    { label: "꺼짐", note: "", enabled: false, anchors: [], keywords: 1, passed: 999, tops: [] },
+    { label: "수납/정리", note: "", enabled: true, anchors: ["생활용품 > 수납/정리"], keywords: 88, passed: 25, nodes: [node("생활용품 > 수납/정리 > 행거", 6, 1)] },
+    { label: "주방용품", note: "", enabled: true, anchors: ["주방용품"], keywords: 648, passed: 156, nodes: [node("주방용품 > 수저/컵/식기", 100, 19), node("주방용품 > 취사도구", 84, 29)] },
+    {
+      label: "파티/이벤트", note: "", enabled: true, anchors: ["문구/오피스 > 문구/학용품 > 포장/파티용품", "가구/홈데코 > 원예/가드닝 > 이벤트꽃"], keywords: 28, passed: 6,
+      nodes: [node("문구/오피스 > 문구/학용품 > 포장/파티용품", 28, 6), node("가구/홈데코 > 원예/가드닝 > 이벤트꽃", 0, 0)],
+    },
+    { label: "원예", note: "", enabled: true, anchors: ["가구/홈데코 > 원예/가드닝"], keywords: 315, passed: null, nodes: [] },
+    { label: "꺼짐", note: "", enabled: false, anchors: [], keywords: 1, passed: 999, nodes: [] },
   ];
   const e = marketEntries(markets);
-  assert.deepEqual(e.map((x) => x.label), ["주방용품", "파티", "수납/정리", "원예"], "시장 이름만, 한 번씩");
+  assert.deepEqual(e.map((x) => x.label), ["주방용품", "수납/정리", "파티/이벤트", "원예"], "켜진 시장만, 한 번씩, 통과 많은 순(모름은 뒤)");
   assert.deepEqual(e[0]?.parts.map((p) => p.label), ["전체", "수저/컵/식기", "취사도구"]);
-  assert.deepEqual(e[0]?.parts[0], { top: "주방용품", mid: null, label: "전체", partial: false, passed: 155, keywords: 100 });
-  assert.deepEqual(e[1]?.parts.map((p) => `${p.top}|${p.mid}|${p.label}`), ["가구/홈데코|원예|원예 ·일부", "문구/오피스|문구|문구 ·일부"]);
-  assert.deepEqual(e[2]?.parts.map((p) => p.mid), ["수납/정리"]);
-  // 같은 중위(가구/홈데코›원예)를 두 시장이 덮는다 — 누른 시장(m)을 따른다, 없으면 통과 많은 시장
-  const viaParty = partQuery(DEFAULT_QUERY, e[1]!, e[1]!.parts[0]!);
-  assert.equal(viaParty.market, "파티");
-  assert.equal(marketOf(e, viaParty)?.label, "파티");
-  assert.equal(marketOf(e, { ...viaParty, market: "원예" })?.label, "원예");
-  assert.equal(marketOf(e, { ...viaParty, market: null })?.label, "파티");
-  assert.equal(marketOf(e, DEFAULT_QUERY), null, "추천 범위는 시장 선택 없음");
-  assert.equal(partOn(e[1]!.parts[0]!, viaParty), true);
-  assert.equal(partOn(e[1]!.parts[1]!, viaParty), false);
-  assert.equal(scopeTitle(viaParty), "파티 › 원예");
-  assert.equal(scopeTitle(partQuery(DEFAULT_QUERY, e[2]!, e[2]!.parts[0]!)), "수납/정리");
-  // 시장 이름은 주소에 남고 #10 요청에는 실리지 않는다
-  assert.match(toSearchParams(viaParty).toString(), /m=/);
-  assert.doesNotMatch(apiParams(viaParty), /m=/);
+  assert.deepEqual(e[0]?.parts[0], { market: "주방용품", path: null, label: "전체", passed: 156, keywords: 648 });
+  const party = e[2]!;
+  assert.deepEqual(party.parts.map((p) => `${p.label}|${p.keywords}|${p.passed}`), ["전체|28|6", "포장/파티용품|28|6", "이벤트꽃|0|0"], "앵커가 여럿이면 앵커마다 · 0 개 칸도 그대로");
+  assert.deepEqual(e[3]?.parts.map((p) => p.label), ["전체"], "칸이 없어도 시장 전체로는 간다");
+
+  // 시장을 누르면 market 범위 — 시장 이름(m)이 주소와 #10 요청 둘 다에 실린다
+  const whole = partQuery(DEFAULT_QUERY, party, party.parts[0]);
+  assert.equal(whole.scope, "market");
+  assert.equal(whole.market, "파티/이벤트");
+  assert.equal(whole.sub, null);
+  assert.equal(apiParams(whole), new URLSearchParams({ scope: "market", m: "파티/이벤트" }).toString());
+  assert.equal(marketOf(e, whole)?.label, "파티/이벤트");
+  assert.equal(partOn(party.parts[0], whole), true);
+  assert.equal(partOn(party.parts[1]!, whole), false);
+  assert.equal(scopeTitle(whole), "파티/이벤트");
+  // 칸 — 그 경로를 sub 로
+  const deco = partQuery(whole, party, party.parts[1]!);
+  assert.equal(deco.sub, "문구/오피스 > 문구/학용품 > 포장/파티용품");
+  assert.match(apiParams(deco), /(^|&)m=/);
+  assert.match(apiParams(deco), /sub=%EB%AC%B8%EA%B5%AC%2F/);
+  assert.equal(partOn(party.parts[1]!, deco), true);
+  assert.equal(partOn(e[0]!.parts[0], deco), false, "다른 시장의 전체 칸이 아니다");
+  assert.equal(scopeTitle(deco), "파티/이벤트 › 포장/파티용품");
+  // 주소로 돌아도 같다(뒤로가기 복원)
+  const back = parseExplore(toSearchParams(deco));
+  assert.deepEqual(back.problems, []);
+  assert.deepEqual(back.query, deco);
+  // 시장이 아닌 범위는 시장 선택 없음 — S3 "같은 중위 보기"(cat)도
+  assert.equal(marketOf(e, DEFAULT_QUERY), null);
+  assert.equal(marketOf(e, { ...DEFAULT_QUERY, scope: "cat", top: "주방용품", mid: "취사도구" }), null);
 });
 
 // ── S7 ──

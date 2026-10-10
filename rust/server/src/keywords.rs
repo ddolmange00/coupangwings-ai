@@ -1,4 +1,4 @@
-//! #10 공용 키워드 표 — 저장분만 읽어 네 범위(recommend·cat·starred·search)를 **같은 행**으로 만든다.
+//! #10 공용 키워드 표 — 저장분만 읽어 다섯 범위(recommend·cat·market·starred·search)를 **같은 행**으로 만든다.
 //! 계약: ui/src/lib/api/contract/keywords.ts. TS 가 정본인 이식:
 //!   keywordLineageSql lib/db.ts:176-196 · productFilter :112-121 · SCOPE_SQL/REPORT_SCOPE_LABEL :849-850 ·
 //!   categoryKeywords :1108-1187 · keywordScores :1060-1102 · starredPortfolio :503-513 · portfolioVerdict lib/topicStats.ts:42-58 ·
@@ -458,12 +458,72 @@ pub struct CategoryKeywordRow {
     pub match_n: Option<i64>,
 }
 
+/// 범위 모집단을 고르는 기준 — 카테고리 범위(cat)와 시장 범위(market)가 같은 모집단 식(스냅샷 · SCOPE_SQL · 비상품 제외)을 쓴다.
+pub enum CatPick<'a> {
+    /// 소속 상위 = cat1, 중위 = cat2(NO_CAT2 = 중위 없음)
+    TopMid { cat1: &'a str, cat2: Option<&'a str> },
+    /// 소속 경로(lineage path)가 include 중 하나와 같거나 그 아래(" > " 경계) — exclude 아래는 뺀다(큐레이션 시장 앵커·제외)
+    Paths { include: &'a [String], exclude: &'a [String] },
+}
+
+/// 경로 접두 일치 SQL — curated::under_path 와 같은 규칙(같은 경로 또는 `prefix > ` 로 시작). LIKE 를 쓰지 않아 경로 글자를 이스케이프할 일이 없다.
+fn under_path_sql(path_expr: &str, param: usize) -> String {
+    format!("({path_expr} = ?{param} OR substr({path_expr}, 1, length(?{param}) + 3) = ?{param} || ' > ')")
+}
+
+/// 모집단 WHERE 조각 — 스냅샷과 고르는 기준의 인자를 params 뒤에 붙인다.
+fn pick_where(lin: &Lineage, snapshot: &str, pick: &CatPick, params: &mut Vec<SqlValue>) -> Vec<String> {
+    params.push(SqlValue::Text(snapshot.into()));
+    let mut where_ = vec![format!("k.snapshot_date = ?{}", params.len()), scope_sql()];
+    match pick {
+        CatPick::TopMid { cat1, cat2 } => {
+            params.push(SqlValue::Text((*cat1).into()));
+            where_.push(format!("{} = ?{}", lin.top, params.len()));
+            if let Some(c2) = cat2 {
+                if *c2 == NO_CAT2 {
+                    where_.push(format!("TRIM(COALESCE({},'')) = ''", lin.mid));
+                } else {
+                    params.push(SqlValue::Text((*c2).into()));
+                    where_.push(format!("TRIM(COALESCE({},'')) = ?{}", lin.mid, params.len()));
+                }
+            }
+        }
+        CatPick::Paths { include, exclude } => {
+            if include.is_empty() {
+                where_.push("0".into());
+            } else {
+                let mut any = Vec::new();
+                for p in include.iter() {
+                    params.push(SqlValue::Text(p.clone()));
+                    any.push(under_path_sql(&lin.path, params.len()));
+                }
+                where_.push(format!("({})", any.join(" OR ")));
+            }
+            for p in exclude.iter() {
+                params.push(SqlValue::Text(p.clone()));
+                where_.push(format!("NOT {}", under_path_sql(&lin.path, params.len())));
+            }
+        }
+    }
+    where_
+}
+
 /// categoryKeywords(cat1, cat2) — `limit` 이 None 이면 상한 없이 전부(정렬: 월 검색↓ · 키워드↑ — 같은 검색량의 순서를 고정한다).
 pub fn category_keywords(
     conn: &Connection,
     snapshot: &str,
     cat1: &str,
     cat2: Option<&str>,
+    limit: Option<i64>,
+) -> R<Vec<CategoryKeywordRow>> {
+    pick_keywords(conn, snapshot, &CatPick::TopMid { cat1, cat2 }, limit)
+}
+
+/// 고른 모집단의 키워드 행(categoryKeywords 와 같은 열·정렬)
+pub fn pick_keywords(
+    conn: &Connection,
+    snapshot: &str,
+    pick: &CatPick,
     limit: Option<i64>,
 ) -> R<Vec<CategoryKeywordRow>> {
     let has_match = table_exists(conn, "product_match")?;
@@ -474,21 +534,9 @@ pub fn category_keywords(
     } else {
         "NULL AS match_n"
     };
-    let mut where_ = vec![
-        format!("{} = ?1", lin.top),
-        "k.snapshot_date = ?2".to_string(),
-        scope_sql(),
-        format!("1=1{}", product_filter(conn, "c")?),
-    ];
-    let mut params: Vec<SqlValue> = vec![SqlValue::Text(cat1.into()), SqlValue::Text(snapshot.into())];
-    if let Some(c2) = cat2 {
-        if c2 == NO_CAT2 {
-            where_.push(format!("TRIM(COALESCE({},'')) = ''", lin.mid));
-        } else {
-            params.push(SqlValue::Text(c2.into()));
-            where_.push(format!("TRIM(COALESCE({},'')) = ?{}", lin.mid, params.len()));
-        }
-    }
+    let mut params: Vec<SqlValue> = Vec::new();
+    let mut where_ = pick_where(&lin, snapshot, pick, &mut params);
+    where_.push(format!("1=1{}", product_filter(conn, "c")?));
     let limit_sql = match limit {
         Some(n) => {
             params.push(SqlValue::Integer(n));
@@ -548,17 +596,14 @@ pub fn category_keywords(
 
 /// 비상품 제외를 빼고 센 카테고리 모집단 수 — "비상품으로 빠진 수" = 이것 − categoryKeywords 행 수
 pub fn category_count(conn: &Connection, snapshot: &str, cat1: &str, cat2: Option<&str>) -> R<i64> {
+    pick_count(conn, snapshot, &CatPick::TopMid { cat1, cat2 })
+}
+
+/// 비상품 제외를 빼고 센 모집단 수 — "비상품으로 빠진 수" = 이것 − pick_keywords 행 수
+pub fn pick_count(conn: &Connection, snapshot: &str, pick: &CatPick) -> R<i64> {
     let lin = lineage(conn, "k")?;
-    let mut where_ = vec![format!("{} = ?1", lin.top), "k.snapshot_date = ?2".to_string(), scope_sql()];
-    let mut params: Vec<SqlValue> = vec![SqlValue::Text(cat1.into()), SqlValue::Text(snapshot.into())];
-    if let Some(c2) = cat2 {
-        if c2 == NO_CAT2 {
-            where_.push(format!("TRIM(COALESCE({},'')) = ''", lin.mid));
-        } else {
-            params.push(SqlValue::Text(c2.into()));
-            where_.push(format!("TRIM(COALESCE({},'')) = ?3", lin.mid));
-        }
-    }
+    let mut params: Vec<SqlValue> = Vec::new();
+    let where_ = pick_where(&lin, snapshot, pick, &mut params);
     conn.query_row(
         &format!(
             "SELECT COUNT(*) FROM keyword_daily k {joins} WHERE {where_}",
@@ -569,6 +614,61 @@ pub fn category_count(conn: &Connection, snapshot: &str, cat1: &str, cat2: Optio
         |r| r.get(0),
     )
     .map_err(e2s)
+}
+
+/// 시장 트리 재료 한 줄 — 모집단(pick_keywords 와 같은 스냅샷·SCOPE_SQL·비상품 제외) 키워드의 소속 경로와 채점 통과 여부
+pub struct PathRow {
+    pub path: String,
+    /// 채점 스냅샷의 통과(법무·범위 제외 아님)
+    pub passed: bool,
+}
+
+/// 소속 경로가 있는 모집단 전부 — 시장 트리가 Rust 에서 시장·노드별로 나눈다(한 번만 읽는다).
+pub fn population_paths(conn: &Connection, snapshot: &str, scored: Option<&str>) -> R<Vec<PathRow>> {
+    let lin = lineage(conn, "k")?;
+    let mut params: Vec<SqlValue> = vec![SqlValue::Text(snapshot.into())];
+    let where_ = [
+        "k.snapshot_date = ?1".to_string(),
+        scope_sql(),
+        format!("{} IS NOT NULL", lin.path),
+        format!("1=1{}", product_filter(conn, "c")?),
+    ];
+    let (score_join, passed) = match scored {
+        Some(s) if table_exists(conn, "keyword_score")? => {
+            params.push(SqlValue::Text(s.into()));
+            let scope = if column_exists(conn, "keyword_score", "scope_blocked")? {
+                " AND s.scope_blocked = 0"
+            } else {
+                ""
+            };
+            (
+                format!("LEFT JOIN keyword_score s ON s.snapshot_date = ?{} AND s.keyword = k.keyword", params.len()),
+                format!("CASE WHEN s.verdict_screen = '통과' AND s.legal_blocked = 0{scope} THEN 1 ELSE 0 END"),
+            )
+        }
+        _ => (String::new(), "0".to_string()),
+    };
+    let sql = format!(
+        "SELECT {path} AS path, {passed} AS passed
+           FROM keyword_daily k
+           LEFT JOIN keyword_category c ON c.keyword = k.keyword
+           {joins}
+           {score_join}
+          WHERE {where_}",
+        path = lin.path,
+        joins = lin.joins,
+        where_ = where_.join(" AND "),
+    );
+    let mut stmt = conn.prepare(&sql).map_err(e2s)?;
+    let rows = stmt
+        .query_map(params_from_iter(params.iter()), |r| {
+            Ok(PathRow {
+                path: r.get(0)?,
+                passed: r.get::<_, i64>(1)? == 1,
+            })
+        })
+        .map_err(e2s)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(e2s)
 }
 
 /// categoryKeywords 의 cat2s — 범위 안에 실제로 키워드가 있는 중분류(이름순)
@@ -1525,6 +1625,9 @@ pub fn assemble(d: &RowData, grader: Option<&Grader>) -> KeywordRow {
 pub struct Filters {
     pub top: Option<String>,
     pub mid: Option<String>,
+    /// market 범위의 시장 이름(m)과 그 안 기준 분류 경로(sub)
+    pub market: Option<String>,
+    pub sub: Option<String>,
     pub q: Option<String>,
     pub verdict: Option<String>,
     pub min_qc: Option<f64>,
@@ -1537,6 +1640,8 @@ pub struct Filters {
 pub struct FiltersOut {
     pub top: Option<String>,
     pub mid: Option<String>,
+    pub market: Option<String>,
+    pub sub: Option<String>,
     pub q: Option<String>,
     pub verdict: Option<String>,
     pub min_qc: Option<f64>,
@@ -1702,6 +1807,8 @@ fn filters_out(f: &Filters) -> FiltersOut {
     FiltersOut {
         top: f.top.clone(),
         mid: f.mid.clone(),
+        market: f.market.clone(),
+        sub: f.sub.clone(),
         q: f.q.clone(),
         verdict: f.verdict.clone(),
         min_qc: f.min_qc,
@@ -1715,6 +1822,47 @@ fn cap(mut rows: Vec<KeywordRow>, max_rows: usize) -> (Vec<KeywordRow>, usize, b
     let truncated = total > max_rows;
     rows.truncate(max_rows);
     (rows, total, truncated)
+}
+
+/// cat·market 범위의 행 — 같은 모집단 식(pick_keywords)·같은 행 조립·같은 제외 집계
+struct Picked {
+    rows: Vec<KeywordRow>,
+    excluded: ExcludedSummary,
+    scored: Option<String>,
+    grader: Option<Grader>,
+    scored_at: Option<String>,
+}
+
+fn picked_rows(conn: &Connection, q: &Query, snap: &str, pick: &CatPick, skip_top_mid: bool) -> R<Picked> {
+    let population = pick_keywords(conn, snap, pick, None)?;
+    let unfiltered = pick_count(conn, snap, pick)?;
+    let scored = latest_scored(conn)?;
+    let keywords: Vec<String> = population.iter().map(|r| r.keyword.clone()).collect();
+    let mut data = load_rows(conn, Some(snap), scored.as_deref(), &keywords)?;
+    judge_pool(&mut data, &q.legal)?;
+    let grader = match &scored {
+        Some(s) => Some(grader(conn, s)?),
+        None => None,
+    };
+    let all: Vec<KeywordRow> = data.iter().map(|d| assemble(d, grader.as_ref())).collect();
+    let mut excluded = ExcludedSummary::count(&all);
+    excluded.non_product += unfiltered - population.len() as i64;
+    excluded.retotal();
+    let rows: Vec<KeywordRow> = all
+        .into_iter()
+        .filter(|r| passes(r, &q.filters, skip_top_mid, false))
+        .collect();
+    let scored_at = match &scored {
+        Some(s) => scored_at(conn, s)?,
+        None => None,
+    };
+    Ok(Picked {
+        rows,
+        excluded,
+        scored,
+        grader,
+        scored_at,
+    })
 }
 
 /// #10 — 범위별 행 조립. 검증된 입력만 들어온다(scope·숫자 해석은 호출자).
@@ -1830,28 +1978,11 @@ pub fn keywords(conn: &Connection, q: &Query, now_iso: &str) -> R<Outcome> {
             let Some(snap) = kd_snapshot else {
                 return Ok(Outcome::Fail(409, "아직 수집된 스냅샷이 없습니다".into()));
             };
-            let population = category_keywords(conn, &snap, &top, f.mid.as_deref(), None)?;
-            let unfiltered = category_count(conn, &snap, &top, f.mid.as_deref())?;
-            let scored = latest_scored(conn)?;
-            let keywords: Vec<String> = population.iter().map(|r| r.keyword.clone()).collect();
-            let mut data = load_rows(conn, Some(&snap), scored.as_deref(), &keywords)?;
-            judge_pool(&mut data, &q.legal)?;
-            let g = match &scored {
-                Some(s) => Some(grader(conn, s)?),
-                None => None,
+            let pick = CatPick::TopMid {
+                cat1: &top,
+                cat2: f.mid.as_deref(),
             };
-            let all: Vec<KeywordRow> = data.iter().map(|d| assemble(d, g.as_ref())).collect();
-            let mut excluded = ExcludedSummary::count(&all);
-            excluded.non_product += unfiltered - population.len() as i64;
-            excluded.retotal();
-            let rows: Vec<KeywordRow> = all
-                .into_iter()
-                .filter(|r| passes(r, f, true, false))
-                .collect();
-            let scored_at_v = match &scored {
-                Some(s) => scored_at(conn, s)?,
-                None => None,
-            };
+            let p = picked_rows(conn, q, &snap, &pick, true)?;
             let label = format!(
                 "{top}{} · {}",
                 f.mid.as_ref().map(|m| format!(" › {m}")).unwrap_or_default(),
@@ -1860,12 +1991,75 @@ pub fn keywords(conn: &Connection, q: &Query, now_iso: &str) -> R<Outcome> {
             Ok(body(
                 "cat",
                 Some(snap),
-                scored,
-                scored_at_v,
+                p.scored,
+                p.scored_at,
                 label,
-                rows,
-                excluded,
-                g.as_ref(),
+                p.rows,
+                p.excluded,
+                p.grader.as_ref(),
+                None,
+                None,
+            ))
+        }
+        "market" => {
+            let Some(name) = f.market.clone() else {
+                return Ok(Outcome::Fail(400, "scope=market 에는 m(시장 이름)이 필요합니다".into()));
+            };
+            let markets = crate::curated::load_markets(&q.legal.markets)?;
+            let Some(market) = markets.iter().find(|m| m.label == name) else {
+                let known: Vec<&str> = markets.iter().map(|m| m.label.as_str()).collect();
+                return Ok(Outcome::Fail(
+                    400,
+                    format!("모르는 시장 '{name}' — 큐레이션 시장 목록에 없습니다(있는 시장: {})", known.join(", ")),
+                ));
+            };
+            let anchors = market.anchor_paths();
+            let sub = match &f.sub {
+                Some(raw) => {
+                    let s = crate::curated::norm_path(raw);
+                    if !anchors.iter().any(|a| crate::curated::under_path(&s, a)) {
+                        return Ok(Outcome::Fail(
+                            400,
+                            format!(
+                                "sub '{raw}' 는 {name} 시장의 기준 분류 안이 아닙니다 — 기준 분류: {}",
+                                anchors.join(" · ")
+                            ),
+                        ));
+                    }
+                    Some(s)
+                }
+                None => None,
+            };
+            let Some(snap) = kd_snapshot else {
+                return Ok(Outcome::Fail(409, "아직 수집된 스냅샷이 없습니다".into()));
+            };
+            let include = match &sub {
+                Some(s) => vec![s.clone()],
+                None => anchors,
+            };
+            let exclude = market.exclude_paths();
+            let pick = CatPick::Paths {
+                include: &include,
+                exclude: &exclude,
+            };
+            let p = picked_rows(conn, q, &snap, &pick, false)?;
+            let label = format!(
+                "{name}{} · {}",
+                sub.as_deref()
+                    .and_then(|s| s.rsplit(" > ").next())
+                    .map(|last| format!(" › {last}"))
+                    .unwrap_or_default(),
+                report_scope_label()
+            );
+            Ok(body(
+                "market",
+                Some(snap),
+                p.scored,
+                p.scored_at,
+                label,
+                p.rows,
+                p.excluded,
+                p.grader.as_ref(),
                 None,
                 None,
             ))
@@ -2020,7 +2214,7 @@ pub fn keywords(conn: &Connection, q: &Query, now_iso: &str) -> R<Outcome> {
         }
         other => Ok(Outcome::Fail(
             400,
-            format!("scope 는 recommend|starred|cat|search 중 하나여야 합니다 — {other}"),
+            format!("scope 는 recommend|starred|cat|market|search 중 하나여야 합니다 — {other}"),
         )),
     }
 }

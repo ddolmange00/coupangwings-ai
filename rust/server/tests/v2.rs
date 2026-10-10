@@ -2,8 +2,8 @@
 //! (s) #1·#2·#3 이름 게이트 — 쿠키·access_log·거절 사유·기록 실패(logReason)
 //! (p) /v2 SPA — 캐시 규칙·SPA 되돌림·_app 404·빌드 없음 503
 //! (e) #5 SSE — 첫 값·바뀔 때만·asOf 무시·ping·Node 실패·마지막 연결이 끊기면 읽기 멈춤
-//! (t) #9 트리 — 시장·상위·중위·partial·수동 제외·passed·켜짐·모르는 라벨·요약 준비 전
-//! (k) #10 키워드 표 — 네 범위·행 규칙·풀 판정·검색 합치기·필터·오류 코드·사유 카드(있음·빈 배열·옛 행·손상·열 없음)
+//! (t) #9 트리 — 시장·기준 분류 칸·앵커 경로 아래만·수동 제외·passed·켜짐·모르는 라벨·채점 전·스냅샷 없음
+//! (k) #10 키워드 표 — 다섯 범위(시장 범위 = 트리 수와 같은 행)·행 규칙·풀 판정·검색 합치기·필터·오류 코드·사유 카드(있음·빈 배열·옛 행·손상·열 없음)
 //! (w) #13 ★/숨김 — 기존 줄·새 줄(수집분·조회분)·법무 거절·저장분 없음·기록
 
 use std::path::{Path, PathBuf};
@@ -400,44 +400,59 @@ async fn t_tree_markets_and_counts() {
     let markets = t["markets"].as_array().expect("markets");
     assert_eq!(markets.len(), 16);
     let market = |label: &str| markets.iter().find(|m| m["label"] == label).expect("market");
+    let nodes = |m: &Value| -> Vec<(String, String, i64, Option<i64>)> {
+        m["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .map(|n| (n["label"].as_str().expect("l").into(), n["path"].as_str().expect("p").into(), n["keywords"].as_i64().expect("k"), n["passed"].as_i64()))
+            .collect()
+    };
 
+    // 기대값은 픽스처 행에서 손으로 센 상수다(제품 식을 테스트에 다시 쓰지 않는다 — 독립 오라클).
+    // 모집단 = 스냅샷 2026-09-23 · 월 1,000회 이상 · 광고 클릭 있음 · 비상품(is_product=0·sourcing_fit=0) 아님 · 소속 경로가 앵커 아래.
+    //   취사도구 7 = 냄비1(자기 시드 계보 '주방용품 > 취사도구 > 냄비1') · 냄비3·4·5·6·8 · 옛시드1. 냄비2(판정 실패 → 경로 없음)·냄비7(월 800회) 제외.
+    //     통과 3 = 냄비1 · 냄비3 · 냄비8(채점 통과·법무/범위 제외 아님). 냄비4(확인 대기)·냄비5(법무)·냄비6(채점 없음) 아님.
+    //   보관/밀폐용기 4 = 밀폐용기1·2·3·5(밀폐용기4 비상품). 통과 2 = 밀폐용기1 · 밀폐용기5.
     let kitchen = market("주방용품");
     assert_eq!(kitchen["enabled"], true);
-    let mids: Vec<(String, i64, i64, bool)> = kitchen["tops"][0]["mids"]
-        .as_array()
-        .expect("mids")
-        .iter()
-        .map(|m| (m["name"].as_str().expect("n").into(), m["keywords"].as_i64().expect("k"), m["passed"].as_i64().expect("p"), m["partial"].as_bool().expect("pt")))
-        .collect();
-    // keywords = 카테고리 리포트(요약), passed = 채점 통과를 카드와 같은 소속(쿠팡 판정 → 키워드 자신인 시드)으로 센 수.
-    // 기대값은 픽스처 행에서 손으로 센 상수다(제품 식을 테스트에 다시 쓰지 않는다 — 독립 오라클):
-    //   취사도구 통과 3 = 냄비1(자기 시드 계보) · 냄비3 · 냄비8(쿠팡 판정). 냄비2(판정 실패 → 분류 대기)·냄비4(확인 대기)·냄비5(법무) 제외.
-    //   보관/밀폐용기 통과 2 = 밀폐용기1 · 밀폐용기5. 밀폐용기2(확인 대기) 제외. keywords(7·4)는 screen_summary categoryReport 그대로.
-    let mut sorted = mids.clone();
-    sorted.sort();
+    assert_eq!(kitchen["anchors"], json!(["주방용품"]));
+    assert_eq!((kitchen["keywords"].clone(), kitchen["passed"].clone()), (json!(11), json!(5)));
+    // 앵커가 하나면 그 바로 아래 분류가 칸(키워드 많은 순)
     assert_eq!(
-        sorted,
-        vec![("보관/밀폐용기".to_string(), 4, 2, false), ("취사도구".to_string(), 7, 3, false)]
+        nodes(kitchen),
+        vec![
+            ("취사도구".to_string(), "주방용품 > 취사도구".to_string(), 7, Some(3)),
+            ("보관/밀폐용기".to_string(), "주방용품 > 보관/밀폐용기".to_string(), 4, Some(2)),
+        ]
     );
-    assert_eq!(kitchen["keywords"], mids.iter().map(|m| m.1).sum::<i64>());
+    // 앵커가 중위보다 깊다 — 그 경로 아래만 센다(예전엔 중위 '인테리어용품' 전체 5개 = 수납함1 까지 셌다)
+    let deco = market("인테리어소품");
+    assert_eq!((deco["keywords"].clone(), deco["passed"].clone()), (json!(4), json!(2)));
+    assert_eq!(nodes(deco), vec![], "앵커 자리에 바로 붙은 키워드뿐 — 더 깊은 칸 없음");
+    assert_eq!(market("문구/오피스")["keywords"], 0);
+    assert_eq!(market("캠핑")["enabled"], false);
+    // 캠핑의자1·2·4·5·6(캠핑의자3 은 생활용품 경로) · 통과 = 캠핑의자1
+    assert_eq!(
+        nodes(market("캠핑")),
+        vec![("캠핑의자".to_string(), "스포츠/레져 > 캠핑 > 캠핑의자".to_string(), 5, Some(1))]
+    );
     let conn = env.conn();
 
-    // 앵커가 중위보다 깊다 → partial
-    let deco = market("인테리어소품");
-    assert_eq!(deco["tops"][0]["name"], "가구/홈데코");
-    assert_eq!(deco["tops"][0]["mids"][0]["name"], "인테리어용품");
-    assert_eq!(deco["tops"][0]["mids"][0]["partial"], true);
-    // 수동 제외(문구/오피스 > 사무기기)는 중위째 뺀다
-    assert_eq!(market("문구/오피스")["tops"], json!([]));
-    assert_eq!(market("캠핑")["enabled"], false);
-    assert_eq!(market("캠핑")["tops"][0]["mids"][0]["name"], "캠핑");
-
-    // 요약 준비 전 — 수는 null, 시장은 그대로(켜기/끄기 화면이 쓴다)
-    conn.execute("DELETE FROM screen_summary", []).expect("del");
+    // 채점 전 — 키워드 수는 그대로, 통과는 null(0 이 아니라 모름)
+    conn.execute("DELETE FROM keyword_score", []).expect("del");
     let (_, t) = get_json(&format!("{}/api/v2/sourcing/tree", env.base), None).await;
-    assert_eq!(t["countsReason"], "요약 준비 중 — 오늘 수집이 끝나면 계산됩니다");
+    assert!(t["countsReason"].as_str().expect("r").starts_with("채점 전입니다"));
+    let kitchen = t["markets"].as_array().expect("m").iter().find(|m| m["label"] == "주방용품").expect("k").clone();
+    assert_eq!((kitchen["keywords"].clone(), kitchen["passed"].clone()), (json!(11), Value::Null));
+    assert_eq!(kitchen["nodes"][0]["passed"], Value::Null);
+
+    // 스냅샷 없음 — 수는 null, 시장은 그대로(켜기/끄기 화면이 쓴다)
+    conn.execute("DELETE FROM keyword_daily", []).expect("del");
+    let (_, t) = get_json(&format!("{}/api/v2/sourcing/tree", env.base), None).await;
+    assert_eq!(t["countsReason"], "아직 수집된 스냅샷이 없습니다 — 수집이 끝나면 셉니다");
     assert_eq!(t["markets"][0]["keywords"], Value::Null);
-    assert_eq!(t["markets"][0]["tops"], json!([]));
+    assert_eq!(t["markets"][0]["nodes"], json!([]));
 
     // 시장 파일이 없으면 사유(빈 트리로 숨기지 않는다)
     std::fs::remove_file(env.root.join(".next/standalone/defaults/curated_markets.json")).expect("rm");
@@ -614,7 +629,7 @@ async fn k_search_starred_and_errors() {
     assert_eq!(keywords_of(&s).last().map(String::as_str), Some("옛키워드"), "월 검색 null 은 뒤");
 
     // 오류 — 조용히 무시하지 않는다
-    for q in ["scope=bad", "minCoverage=60", "minQc=abc", "verdict=%EC%88%A8%EA%B9%80", "scope=cat", "scope=search", "limit=0"] {
+    for q in ["scope=bad", "minCoverage=60", "minQc=abc", "verdict=%EC%88%A8%EA%B9%80", "scope=cat", "scope=market", "scope=search", "limit=0"] {
         let (st, v) = get_json(&url(q), None).await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "{q}: {v}");
         assert!(v["reason"].is_string());
@@ -623,6 +638,123 @@ async fn k_search_starred_and_errors() {
     let empty = setup(false).await;
     let (st, _) = get_json(&format!("{}/api/v2/sourcing/keywords", empty.base), None).await;
     assert_eq!(st, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn k_market_scope_rows_match_tree() {
+    let env = setup(true).await;
+    let conn = env.conn();
+    // 시장 경계를 시험할 행 — 소속은 쿠팡 판정 경로
+    for (kw, path) in [
+        ("젖병1", "주방용품 > 이유/유아식기 > 젖병"),                                 // 주방용품 수동 제외 아래
+        ("주방용품세트1", "주방용품세트 > 기타"),                                       // 이름만 앞이 같다 — " > " 경계가 아니다
+        ("파티픽1", "문구/오피스 > 문구/학용품 > 포장/파티용품 > 파티용품 > 파티픽"), // 파티/이벤트 앵커 아래
+        ("파티픽2", "문구/오피스 > 문구/학용품 > 포장/파티용품 > 파티용품 > 파티픽"),
+        ("연필1", "문구/오피스 > 문구/학용품 > 필기구/필통 > 연필"),                  // 문구/오피스 이지만 파티/이벤트 아님
+        ("코팅기1", "문구/오피스 > 사무기기 > 코팅기"),                               // 문구/오피스 수동 제외 아래
+    ] {
+        conn.execute(
+            "INSERT INTO keyword_daily(snapshot_date, keyword, total_qc, mobile_clk, pc_clk, seed) VALUES('2026-09-23', ?1, 5000, 3, 1, '냄비')",
+            [kw],
+        )
+        .expect("kd");
+        conn.execute("INSERT INTO keyword_category(keyword, is_product, sourcing_fit) VALUES(?1, 1, 1)", [kw])
+            .expect("cat");
+        let segs: Vec<&str> = path.split(" > ").collect();
+        conn.execute(
+            "INSERT INTO keyword_category_predict(keyword, category_id, category_path, top_category, mid_category, predicted_at, status)
+             VALUES(?1, '900', ?2, ?3, ?4, '2026-09-23', 'ok')",
+            rusqlite::params![kw, path, segs[0], segs.get(1)],
+        )
+        .expect("predict");
+    }
+    let url = |q: &str| format!("{}/api/v2/sourcing/keywords?{q}", env.base);
+    let market_url = |m: &str, sub: Option<&str>| {
+        url(&format!(
+            "scope=market&m={}{}",
+            enc(m),
+            sub.map(|s| format!("&sub={}", enc(s))).unwrap_or_default()
+        ))
+    };
+
+    // 주방용품 — 앵커(상위 전체) 아래 · 수동 제외 아래는 뺀다 · 이름 접두만 같은 경로는 아니다
+    let (st, k) = get_json(&market_url("주방용품", None), None).await;
+    assert_eq!(st, StatusCode::OK, "{k}");
+    assert_eq!(k["scope"], "market");
+    assert_eq!(k["filters"]["market"], "주방용품");
+    assert_eq!(k["total"], 11, "트리 손셈과 같다(젖병1·주방용품세트1 빠짐)");
+    let kws = keywords_of(&k);
+    assert!(!kws.contains(&"젖병1".to_string()));
+    assert!(!kws.contains(&"주방용품세트1".to_string()));
+    assert_eq!(k["excluded"]["nonProduct"], 1, "밀폐용기4 — 비상품 제외로 목록에서 빠진 수(cat 과 같은 규칙)");
+    assert_eq!(k["populationLabel"], "주방용품 · 월 1,000회 이상 · 광고 클릭이 있는 탐색 키워드");
+    // cat 과 같은 행 규칙(같은 함수)
+    assert_eq!(row(&k, "냄비5")["excludedKind"], "legal");
+    assert_eq!(row(&k, "밀폐용기3")["lane"], "통과", "채점 행 없는 확정(confirmed)도 cat 처럼 통과");
+
+    // 칸(sub) — 한 칸만
+    let (_, k) = get_json(&market_url("주방용품", Some("주방용품 > 보관/밀폐용기")), None).await;
+    let mut kws = keywords_of(&k);
+    kws.sort();
+    assert_eq!(kws, ["밀폐용기1", "밀폐용기2", "밀폐용기3", "밀폐용기5"]);
+    assert_eq!(k["populationLabel"], "주방용품 › 보관/밀폐용기 · 월 1,000회 이상 · 광고 클릭이 있는 탐색 키워드");
+
+    // 파티/이벤트 — 앵커 두 곳(문구/학용품 전체가 아니라 포장/파티용품 아래만)
+    let (_, k) = get_json(&market_url("파티/이벤트", None), None).await;
+    let mut kws = keywords_of(&k);
+    kws.sort();
+    assert_eq!(kws, ["파티픽1", "파티픽2"]);
+    // 문구/오피스 — 사무기기(수동 제외) 아래는 없다
+    let (_, k) = get_json(&market_url("문구/오피스", None), None).await;
+    let mut kws = keywords_of(&k);
+    kws.sort();
+    assert_eq!(kws, ["연필1", "파티픽1", "파티픽2"]);
+
+    // 공통 필터는 cat 과 같다
+    let (_, k) = get_json(&format!("{}&verdict={}", market_url("주방용품", None), enc("제외")), None).await;
+    assert!(k["rows"].as_array().expect("rows").iter().all(|x| x["lane"] == "제외"));
+
+    // 🔴 트리 수 = 목록 행 수 — 모든 시장 · 모든 칸
+    let (_, t) = get_json(&format!("{}/api/v2/sourcing/tree", env.base), None).await;
+    let party = t["markets"].as_array().expect("m").iter().find(|m| m["label"] == "파티/이벤트").expect("party");
+    assert_eq!(
+        party["nodes"],
+        json!([
+            { "label": "포장/파티용품", "path": "문구/오피스 > 문구/학용품 > 포장/파티용품", "keywords": 2, "passed": 0 },
+            { "label": "이벤트꽃", "path": "가구/홈데코 > 원예/가드닝 > 이벤트꽃", "keywords": 0, "passed": 0 },
+        ])
+    );
+    for m in t["markets"].as_array().expect("markets") {
+        let label = m["label"].as_str().expect("label");
+        let (st, k) = get_json(&market_url(label, None), None).await;
+        assert_eq!(st, StatusCode::OK, "{label}: {k}");
+        assert_eq!(k["total"], m["keywords"], "{label} 트리 수 ≠ 목록 행 수");
+        // 통과 = 채점 행이 있는 '통과' 행 수(채점 없는 확정 ★ 통과는 표에만 — 계약 머리말)
+        let scored_pass = k["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .filter(|r| r["lane"] == "통과" && !r["score"].is_null())
+            .count();
+        assert_eq!(json!(scored_pass), m["passed"], "{label} 통과 수");
+        for n in m["nodes"].as_array().expect("nodes") {
+            let (_, k) = get_json(&market_url(label, n["path"].as_str()), None).await;
+            assert_eq!(k["total"], n["keywords"], "{label} › {} 칸 수 ≠ 목록 행 수", n["path"]);
+        }
+    }
+
+    // 오류 — 조용히 넘기지 않는다
+    let (st, v) = get_json(&url("scope=market"), None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(v["reason"], "scope=market 에는 m(시장 이름)이 필요합니다");
+    let (st, v) = get_json(&market_url("없는시장", None), None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(v["reason"].as_str().expect("r").starts_with("모르는 시장 '없는시장'"), "{v}");
+    let (st, v) = get_json(&market_url("주방용품", Some("생활용품 > 수납/정리")), None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(v["reason"].as_str().expect("r").contains("기준 분류 안이 아닙니다"), "{v}");
+    let (st, _) = get_json(&market_url("주방용품", Some("주방용품세트")), None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "이름 접두만 같은 경로는 시장 안이 아니다");
 }
 
 #[tokio::test]

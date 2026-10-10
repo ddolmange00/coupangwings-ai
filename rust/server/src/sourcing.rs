@@ -9,15 +9,15 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::curated::{self, CuratedMarket, under_path};
-use crate::db::{column_exists, table_exists};
-use crate::keywords::{self, KeywordRow, NO_CAT2};
+use crate::db::table_exists;
+use crate::keywords::{self, KeywordRow};
 use crate::session::append_access_log;
 use crate::worker::{self, js_trim};
-use crate::{AppState, api::SUMMARY_NOT_READY, fail, json_bytes};
+use crate::{AppState, fail, json_bytes};
 
 fn ok_body<T: Serialize>(body: &T) -> Response {
     match serde_json::to_vec(body) {
@@ -63,11 +63,17 @@ fn number(q: &HashMap<String, String>, key: &str) -> Result<Option<f64>, String>
     }
 }
 
+/// sub(시장 안 기준 분류 경로) — 깊은 경로는 100자를 넘을 수 있어 text() 처럼 자르지 않는다(값은 keywords 가 시장 앵커 안인지 검사한다)
+fn sub_path(q: &HashMap<String, String>) -> Option<String> {
+    let v = js_trim(q.get("sub")?);
+    if v.is_empty() { None } else { Some(v.to_string()) }
+}
+
 fn parse_query(q: &HashMap<String, String>, legal: keywords::LegalFiles) -> Result<keywords::Query, String> {
     let scope = text(q, "scope").unwrap_or_else(|| "recommend".to_string());
-    if !matches!(scope.as_str(), "recommend" | "starred" | "cat" | "search") {
+    if !matches!(scope.as_str(), "recommend" | "starred" | "cat" | "market" | "search") {
         return Err(format!(
-            "scope 는 recommend|starred|cat|search 중 하나여야 합니다 — '{scope}'"
+            "scope 는 recommend|starred|cat|market|search 중 하나여야 합니다 — '{scope}'"
         ));
     }
     let verdict = text(q, "verdict");
@@ -94,6 +100,8 @@ fn parse_query(q: &HashMap<String, String>, legal: keywords::LegalFiles) -> Resu
         filters: keywords::Filters {
             top: text(q, "top"),
             mid: text(q, "mid"),
+            market: text(q, "m"),
+            sub: sub_path(q),
             q: text(q, "q"),
             verdict,
             min_qc: number(q, "minQc")?,
@@ -148,40 +156,14 @@ pub async fn keywords(
 // #9
 // ─────────────────────────────────────────────────────────────────────────
 
-#[derive(Deserialize)]
-struct ReportMid {
-    name: String,
-    keywords: i64,
-}
-
-#[derive(Deserialize)]
-struct ReportGroup {
-    name: String,
-    cat2: Vec<ReportMid>,
-}
-
-/// screen_summary 'categoryReport' payload 중 트리가 쓰는 칸(lib/db.ts CategoryReport)
-#[derive(Deserialize)]
-struct Report {
-    groups: Vec<ReportGroup>,
-}
-
+/// 시장 안 기준 분류 한 칸 — 표 위 칩. path 로 #10 scope=market&sub= 를 부르면 keywords 행이 나온다.
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct TreeMid {
-    pub name: String,
+pub struct TreeNode {
+    pub label: String,
+    pub path: String,
     pub keywords: i64,
     pub passed: Option<i64>,
-    pub partial: bool,
-}
-
-#[derive(Serialize, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct TreeTop {
-    pub name: String,
-    pub keywords: i64,
-    pub passed: Option<i64>,
-    pub mids: Vec<TreeMid>,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -193,7 +175,7 @@ pub struct TreeMarket {
     pub anchors: Vec<String>,
     pub keywords: Option<i64>,
     pub passed: Option<i64>,
-    pub tops: Vec<TreeTop>,
+    pub nodes: Vec<TreeNode>,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -202,7 +184,6 @@ pub struct TreeBody {
     pub ok: bool,
     pub as_of: String,
     pub snapshot_date: Option<String>,
-    pub summary_computed_at: Option<String>,
     pub scored_snapshot_date: Option<String>,
     pub scope_label: String,
     pub counts_reason: Option<String>,
@@ -211,91 +192,66 @@ pub struct TreeBody {
     pub settings_reason: Option<String>,
 }
 
-/// DB 에서 읽은 트리 재료
+/// DB 에서 읽은 트리 재료 — #10 market 범위와 같은 모집단(keywords::population_paths)
 #[derive(Default)]
 pub struct TreeCounts {
-    report: Option<(Option<String>, String, Report)>,
+    snapshot: Option<String>,
     scored: Option<String>,
-    passed: HashMap<(String, String), i64>,
+    rows: Vec<keywords::PathRow>,
 }
 
-fn read_tree_counts(conn: &Connection) -> Result<TreeCounts, String> {
-    let mut out = TreeCounts::default();
-    if table_exists(conn, "screen_summary")? {
-        let row: Option<(Option<String>, String, String)> = conn
-            .query_row(
-                "SELECT snapshot_date, computed_at, payload FROM screen_summary WHERE key = 'categoryReport'",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        if let Some((snap, computed, payload)) = row {
-            let report: Report = serde_json::from_str(&payload)
-                .map_err(|e| format!("categoryReport 요약 JSON 해석 실패: {e}"))?;
-            out.report = Some((snap, computed, report));
+pub fn read_tree_counts(conn: &Connection) -> Result<TreeCounts, String> {
+    let snapshot = keywords::latest_snapshot(conn)?;
+    let scored = keywords::latest_scored(conn)?;
+    let rows = match &snapshot {
+        Some(s) => keywords::population_paths(conn, s, scored.as_deref())?,
+        None => Vec::new(),
+    };
+    Ok(TreeCounts { snapshot, scored, rows })
+}
+
+/// 시장 하나의 칸 — 앵커가 하나면 그 바로 아래 분류들(키워드 많은 순), 여럿이면 앵커마다 하나(파일 순서, 0 도 그대로).
+/// 앵커 자리에 바로 붙은 키워드(더 깊은 경로 없음)는 칸 없이 시장 전체 수에만 들어간다.
+fn market_nodes(anchors: &[String], rows: &[&keywords::PathRow], scored: bool) -> Vec<TreeNode> {
+    let passed = |n: i64| scored.then_some(n);
+    if let [anchor] = anchors {
+        let mut children: Vec<(String, i64, i64)> = Vec::new();
+        let mut at: HashMap<String, usize> = HashMap::new();
+        for r in rows {
+            let Some(rest) = r.path.strip_prefix(anchor.as_str()).and_then(|x| x.strip_prefix(" > ")) else {
+                continue;
+            };
+            let child = rest.split(" > ").next().unwrap_or(rest).to_string();
+            let i = *at.entry(child.clone()).or_insert_with(|| {
+                children.push((child, 0, 0));
+                children.len() - 1
+            });
+            children[i].1 += 1;
+            children[i].2 += i64::from(r.passed);
         }
-    }
-    out.scored = keywords::latest_scored(conn)?;
-    if let Some(snap) = &out.scored {
-        let scope = if column_exists(conn, "keyword_score", "scope_blocked")? {
-            " AND s.scope_blocked = 0"
-        } else {
-            ""
-        };
-        // 통과 수도 카드 수(categoryReport)와 같은 소속 식(keywords::lineage — 쿠팡 판정 → 키워드 자신인 시드)으로 센다.
-        // keyword_score.top/mid_category 도 같은 식으로 적히지만 채점·계보 교체 시점의 값이다 — 그 뒤 확정된 쿠팡 판정(직접 검색)까지
-        // 카드와 같게 반영하려고 지금의 소속 식으로 다시 읽는다.
-        let lin = keywords::lineage(conn, "k")?;
-        let mut stmt = conn
-            .prepare(&format!(
-                "SELECT {top} AS top, COALESCE(NULLIF(TRIM({mid}),''), ?2) AS mid, COUNT(*)
-                   FROM keyword_score s
-                   JOIN keyword_daily k ON k.snapshot_date = s.snapshot_date AND k.keyword = s.keyword
-                   {joins}
-                  WHERE s.snapshot_date = ?1 AND s.legal_blocked = 0{scope} AND s.verdict_screen = '통과'
-                    AND {top} IS NOT NULL
-                  GROUP BY 1, 2",
-                top = lin.top,
-                mid = lin.mid,
-                joins = lin.joins,
-            ))
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(params![snap, NO_CAT2], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+        children.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        return children
+            .into_iter()
+            .map(|(label, k, p)| TreeNode {
+                path: format!("{anchor} > {label}"),
+                label,
+                keywords: k,
+                passed: passed(p),
             })
-            .map_err(|e| e.to_string())?;
-        for row in rows {
-            let (top, mid, n) = row.map_err(|e| e.to_string())?;
-            out.passed.insert((top, mid), n);
-        }
+            .collect();
     }
-    Ok(out)
-}
-
-/// 시장 앵커가 (상위, 중위)를 덮는가 — Some(partial)
-fn covers(market: &CuratedMarket, top: &str, mid: &str) -> Option<bool> {
-    let mut hit: Option<bool> = None;
-    for anchor in &market.anchors {
-        let segs: Vec<&str> = anchor.split(" > ").map(str::trim).collect();
-        let partial = match segs.as_slice() {
-            [a] if *a == top => Some(false),
-            [a, b] if *a == top && *b == mid => Some(false),
-            [a, b, _, ..] if *a == top && *b == mid => Some(true),
-            _ => None,
-        };
-        if let Some(p) = partial {
-            hit = Some(hit.map_or(p, |h| h && p));
-        }
-    }
-    let path = format!("{top} > {mid}");
-    // 수동 제외가 중위(또는 상위) 전체를 가리키면 뺀다. 하위 단위 제외는 행의 "제외" 판정이 보여 준다.
-    let excluded = market
-        .exclude
+    anchors
         .iter()
-        .any(|e| e.path.split(" > ").count() <= 2 && under_path(&path, &e.path));
-    if excluded { None } else { hit }
+        .map(|a| {
+            let under: Vec<_> = rows.iter().filter(|r| under_path(&r.path, a)).collect();
+            TreeNode {
+                label: a.rsplit(" > ").next().unwrap_or(a).to_string(),
+                path: a.clone(),
+                keywords: under.len() as i64,
+                passed: passed(under.iter().filter(|r| r.passed).count() as i64),
+            }
+        })
+        .collect()
 }
 
 /// 트리 조립(순수 함수 — 테스트 대상)
@@ -307,80 +263,57 @@ pub fn build_tree(
     now_iso: &str,
 ) -> TreeBody {
     let (enabled, unknown) = curated::resolve_focus(&focus.labels, markets);
-    let report = counts.and_then(|c| c.report.as_ref());
+    let snapshot = counts.and_then(|c| c.snapshot.clone());
     let scored = counts.and_then(|c| c.scored.clone());
     let counts_reason = db_reason.or_else(|| {
-        if report.is_none() {
-            Some(SUMMARY_NOT_READY.to_string())
+        if snapshot.is_none() {
+            Some("아직 수집된 스냅샷이 없습니다 — 수집이 끝나면 셉니다".to_string())
         } else if scored.is_none() {
             Some("채점 전입니다 — 통과 수를 셀 저장된 채점이 없습니다(수집이 끝나면 채점됩니다)".to_string())
         } else {
             None
         }
     });
-    let passed_of = |top: &str, mid: &str| -> Option<i64> {
-        let c = counts?;
-        c.scored.as_ref()?;
-        Some(*c.passed.get(&(top.to_string(), mid.to_string())).unwrap_or(&0))
-    };
-    let sum = |values: &mut dyn Iterator<Item = Option<i64>>| -> Option<i64> {
-        let mut total = 0;
-        for v in values {
-            total += v?;
-        }
-        Some(total)
+    let rows: &[keywords::PathRow] = match (counts, &snapshot) {
+        (Some(c), Some(_)) => &c.rows,
+        _ => &[],
     };
     let tree_markets = markets
         .iter()
         .map(|market| {
-            let mut tops: Vec<TreeTop> = Vec::new();
-            if let Some((_, _, rep)) = report {
-                for group in &rep.groups {
-                    let mids: Vec<TreeMid> = group
-                        .cat2
-                        .iter()
-                        .filter_map(|m| {
-                            covers(market, &group.name, &m.name).map(|partial| TreeMid {
-                                name: m.name.clone(),
-                                keywords: m.keywords,
-                                passed: passed_of(&group.name, &m.name),
-                                partial,
-                            })
-                        })
-                        .collect();
-                    if mids.is_empty() {
-                        continue;
-                    }
-                    tops.push(TreeTop {
-                        name: group.name.clone(),
-                        keywords: mids.iter().map(|m| m.keywords).sum(),
-                        passed: sum(&mut mids.iter().map(|m| m.passed)),
-                        mids,
-                    });
-                }
-            }
+            let anchors = market.anchor_paths();
+            let excludes = market.exclude_paths();
+            let (keywords, passed, nodes) = if snapshot.is_some() {
+                let mine: Vec<&keywords::PathRow> = rows
+                    .iter()
+                    .filter(|r| curated::in_market(&anchors, &excludes, &r.path))
+                    .collect();
+                let passed = scored
+                    .is_some()
+                    .then(|| mine.iter().filter(|r| r.passed).count() as i64);
+                (
+                    Some(mine.len() as i64),
+                    passed,
+                    market_nodes(&anchors, &mine, scored.is_some()),
+                )
+            } else {
+                (None, None, Vec::new())
+            };
             TreeMarket {
                 label: market.label.clone(),
                 note: market.note.clone(),
                 enabled: enabled.contains(&market.label),
-                anchors: market.anchors.clone(),
-                keywords: report.map(|_| tops.iter().map(|t| t.keywords).sum()),
-                passed: if report.is_some() {
-                    sum(&mut tops.iter().map(|t| t.passed))
-                } else {
-                    None
-                },
-                tops,
+                anchors,
+                keywords,
+                passed,
+                nodes,
             }
         })
         .collect();
     TreeBody {
         ok: true,
-        as_of: report
-            .map(|(_, computed, _)| computed.clone())
-            .unwrap_or_else(|| now_iso.to_string()),
-        snapshot_date: report.and_then(|(snap, _, _)| snap.clone()),
-        summary_computed_at: report.map(|(_, computed, _)| computed.clone()),
+        as_of: now_iso.to_string(),
+        snapshot_date: snapshot,
         scored_snapshot_date: scored,
         scope_label: keywords::report_scope_label(),
         counts_reason,

@@ -40,6 +40,33 @@ test("범위를 바꾸면 범위에 딸린 것만 비우고 공통 필터는 남
   assert.equal(filtersActive(clearFilters(next)), false);
 });
 
+test("시장 범위 주소 — m·sub 를 싣고, m 이 없으면 알리고 추천으로 · 범위를 바꾸면 시장·칸을 비운다", () => {
+  const sp = new URLSearchParams({ scope: "market", m: "여행용품", sub: "패션의류잡화 > 유니섹스/남녀공용 패션 > 공용 잡화 > 여행파우치/소품", verdict: "통과" });
+  const { query, problems } = parseExplore(sp);
+  assert.deepEqual(problems, []);
+  assert.equal(query.scope, "market");
+  assert.equal(query.sub, "패션의류잡화 > 유니섹스/남녀공용 패션 > 공용 잡화 > 여행파우치/소품", "깊은 경로도 그대로(text 기본 100자가 아니라 300자까지 읽는다)");
+  assert.equal(toSearchParams(query).toString(), new URLSearchParams({ scope: "market", verdict: "통과", m: "여행용품", sub: query.sub! }).toString());
+  const api = new URLSearchParams(apiParams(query));
+  assert.equal(api.get("scope"), "market");
+  assert.equal(api.get("m"), "여행용품");
+  assert.equal(api.get("sub"), query.sub);
+  assert.equal(scopeTitle(query), "여행용품 › 여행파우치/소품");
+
+  const missing = parseExplore(new URLSearchParams("scope=market&sub=주방용품"));
+  assert.equal(missing.query.scope, "recommend");
+  assert.equal(missing.query.sub, null);
+  assert.deepEqual(missing.problems, ["시장 범위에 시장 이름이 없습니다 — 오늘 추천으로 봅니다"]);
+  // 다른 범위에서는 m·sub 를 읽지도 보내지도 않는다
+  const cat = parseExplore(new URLSearchParams("scope=cat&top=주방용품&m=주방용품&sub=주방용품 > 취사도구")).query;
+  assert.equal(cat.market, null);
+  assert.doesNotMatch(apiParams(cat), /(^|&)(m|sub)=/);
+  const next = withScope(query, "cat", { top: "주방용품", mid: "취사도구" });
+  assert.equal(next.market, null);
+  assert.equal(next.sub, null);
+  assert.equal(next.verdict, "통과", "공통 필터는 남는다");
+});
+
 test("필터 칩 — 숫자는 기본 문턱으로 켜고 끄며, 판정은 하나만", () => {
   const on = toggleNum(DEFAULT_QUERY, "minQc");
   assert.equal(on.minQc, 10000);

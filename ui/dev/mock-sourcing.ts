@@ -82,34 +82,52 @@ function allRows(): KeywordRow[] {
   return [...SEEDS.map(row), UNCLASSIFIED, ...EXCLUDED];
 }
 
+/**
+ * 가짜 큐레이션 시장 — 실제 규칙(rust/server/src/sourcing.rs build_tree)과 같은 모양: 소속 경로 = "상위 > 중위"(가짜 행은 두 단계뿐).
+ * 앵커가 하나면 칸 = 그 아래 분류, 여럿이면 앵커마다(0 개 칸도 그대로 — 홈 인테리어의 조명).
+ */
+const MARKETS: { label: string; note: string; enabled: boolean; anchors: string[]; exclude: string[] }[] = [
+  { label: "생활·수납", note: "생활용품 전체", enabled: true, anchors: ["생활용품"], exclude: [] },
+  { label: "레저", note: "스포츠/레저", enabled: true, anchors: ["스포츠/레저"], exclude: [] },
+  { label: "홈 인테리어", note: "가구/인테리어 중 수납가구·의자·조명만", enabled: true, anchors: ["가구/인테리어 > 수납가구", "가구/인테리어 > 의자", "가구/인테리어 > 조명"], exclude: [] },
+  { label: "가전", note: "가전/디지털", enabled: true, anchors: ["가전/디지털"], exclude: ["가전/디지털 > 대형가전"] },
+  { label: "식품", note: "꺼짐", enabled: false, anchors: ["식품"], exclude: [] },
+];
+
+const pathOf = (r: KeywordRow) => (r.top === null ? null : r.mid ? `${r.top} > ${r.mid}` : r.top);
+const under = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix} > `);
+const inMarket = (m: (typeof MARKETS)[number], r: KeywordRow) => {
+  const path = pathOf(r);
+  return path !== null && m.anchors.some((a) => under(path, a)) && !m.exclude.some((e) => under(path, e));
+};
+/** 통과 = 채점 행이 있는 통과(계약 TreeMarket.passed) */
+const passedOf = (rows: KeywordRow[]) => rows.filter((r) => r.lane === "통과" && r.score !== null).length;
+
 function tree(): TreeRes {
-  const tops = new Map<string, Map<string, { k: number; p: number }>>();
-  for (const s of SEEDS) {
-    const mids = tops.get(s[1]) ?? new Map();
-    const m = mids.get(s[2]) ?? { k: 0, p: 0 };
-    m.k += 12 + s[3] % 30;
-    if (s[9] === "통과") m.p += 3;
-    mids.set(s[2], m);
-    tops.set(s[1], mids);
-  }
-  const topRows = [...tops].map(([name, mids]) => ({
-    name,
-    keywords: [...mids.values()].reduce((a, b) => a + b.k, 0),
-    passed: [...mids.values()].reduce((a, b) => a + b.p, 0),
-    mids: [...mids].map(([n, v]) => ({ name: n, keywords: v.k, passed: v.p, partial: n === "영상가전" })),
-  }));
+  const rows = allRows();
   return ok({
     snapshotDate: "2026-09-24",
-    summaryComputedAt: new Date(Date.now() - 6 * 3600_000).toISOString(),
     scoredSnapshotDate: "2026-09-24",
     scopeLabel: "월 1,000회 이상 · 광고 클릭이 있는 탐색 키워드",
     countsReason: null,
-    markets: [
-      { label: "생활·수납", note: "생활용품 전체", enabled: true, anchors: ["생활용품"], keywords: 120, passed: 11, tops: topRows.filter((t) => t.name === "생활용품" || t.name === "가구/인테리어") },
-      { label: "레저", note: "스포츠/레저", enabled: true, anchors: ["스포츠/레저"], keywords: 90, passed: 6, tops: topRows.filter((t) => t.name === "스포츠/레저") },
-      { label: "가전", note: "가전/디지털", enabled: true, anchors: ["가전/디지털"], keywords: 40, passed: 0, tops: topRows.filter((t) => t.name === "가전/디지털") },
-      { label: "식품", note: "꺼짐", enabled: false, anchors: ["식품"], keywords: null, passed: null, tops: [] },
-    ],
+    markets: MARKETS.map((m) => {
+      const mine = rows.filter((r) => inMarket(m, r));
+      const [single] = m.anchors;
+      const nodes =
+        m.anchors.length === 1 && single !== undefined
+          ? [...new Set(mine.map((r) => pathOf(r)!).filter((p) => p.startsWith(`${single} > `)).map((p) => p.slice(single.length + 3).split(" > ")[0]!))]
+              .map((label) => {
+                const path = `${single} > ${label}`;
+                const rs = mine.filter((r) => under(pathOf(r)!, path));
+                return { label, path, keywords: rs.length, passed: passedOf(rs) };
+              })
+              .sort((x, y) => y.keywords - x.keywords || x.label.localeCompare(y.label))
+          : m.anchors.map((a) => {
+              const rs = mine.filter((r) => under(pathOf(r)!, a));
+              return { label: a.split(" > ").at(-1)!, path: a, keywords: rs.length, passed: passedOf(rs) };
+            });
+      return { label: m.label, note: m.note, enabled: m.enabled, anchors: m.anchors, keywords: mine.length, passed: passedOf(mine), nodes };
+    }),
     unknownFocus: [],
     settingsReason: null,
   });
@@ -120,7 +138,16 @@ function keywords(sp: URLSearchParams): KeywordsRes | Fail {
   const top = sp.get("top");
   const mid = sp.get("mid");
   const q = sp.get("q");
+  const m = sp.get("m");
+  const sub = sp.get("sub");
   let rows = allRows();
+  if (scope === "market") {
+    const market = MARKETS.find((x) => x.label === m);
+    if (!m) return { ok: false, reason: "scope=market 에는 m(시장 이름)이 필요합니다" };
+    if (!market) return { ok: false, reason: `모르는 시장 '${m}' — 큐레이션 시장 목록에 없습니다` };
+    if (sub && !market.anchors.some((a) => under(sub, a))) return { ok: false, reason: `sub '${sub}' 는 ${m} 시장의 기준 분류 안이 아닙니다` };
+    rows = rows.filter((r) => inMarket(market, r) && (!sub || under(pathOf(r)!, sub)));
+  }
   if (scope === "recommend") rows = rows.filter((r) => r.lane === "통과" || r.lane === "확인 대기");
   if (scope === "starred") rows = rows.filter((r) => watch.get(r.keyword) === "starred");
   if (scope === "search") {
@@ -146,8 +173,8 @@ function keywords(sp: URLSearchParams): KeywordsRes | Fail {
     snapshotDate: "2026-09-24",
     scoredSnapshotDate: "2026-09-24",
     scoredAt: new Date(Date.now() - 6 * 3600_000).toISOString(),
-    populationLabel: scope === "cat" ? `${top}${mid ? ` › ${mid}` : ""} · 월 1,000회 이상 · 광고 클릭이 있는 탐색 키워드` : scope === "starred" ? "★ 확정한 키워드 전부" : scope === "search" ? `저장분에서 ‘${q}’ 을(를) 포함하는 키워드` : "채점 스냅샷의 추천 풀(법무·범위 제외 뺀 저장분)",
-    filters: { top, mid, q, verdict: (v as KeywordRow["lane"]) ?? null, minQc: null, minSupply: null, minCoverage: null },
+    populationLabel: scope === "market" ? `${m}${sub ? ` › ${sub.split(" > ").at(-1)}` : ""} · 월 1,000회 이상 · 광고 클릭이 있는 탐색 키워드` : scope === "cat" ? `${top}${mid ? ` › ${mid}` : ""} · 월 1,000회 이상 · 광고 클릭이 있는 탐색 키워드` : scope === "starred" ? "★ 확정한 키워드 전부" : scope === "search" ? `저장분에서 ‘${q}’ 을(를) 포함하는 키워드` : "채점 스냅샷의 추천 풀(법무·범위 제외 뺀 저장분)",
+    filters: { top, mid, market: scope === "market" ? m : null, sub: scope === "market" ? sub : null, q, verdict: (v as KeywordRow["lane"]) ?? null, minQc: null, minSupply: null, minCoverage: null },
     rows,
     total: rows.length,
     truncated: false,
@@ -296,7 +323,7 @@ export function handleSourcing(method: string, url: URL, body: string, jar: Map<
   const p = url.pathname;
   const mode = jar.get("mock_sourcing") ?? "ok";
   if (method === "GET" && p === "/api/v2/sourcing/tree") {
-    if (mode === "treefail") return { status: 500, body: { ok: false, reason: "카테고리 리포트 요약을 읽지 못했습니다 — screen_summary 표가 없습니다" } };
+    if (mode === "treefail") return { status: 500, body: { ok: false, reason: "저장소 조회 실패 — sourcing.db 가 잠겨 있습니다(SQLITE_BUSY)" } };
     return { status: 200, body: tree() };
   }
   if (method === "GET" && p === "/api/v2/sourcing/keyword-economics") {

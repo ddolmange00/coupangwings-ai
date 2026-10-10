@@ -37,12 +37,18 @@ export function toggleVerdict(query: ExploreQuery, lane: Lane): ExploreQuery {
   return { ...query, verdict: query.verdict === lane ? null : lane };
 }
 
+/** 분류 경로의 끝 마디 — "문구/오피스 > 문구/학용품 > 포장/파티용품" → "포장/파티용품" */
+export function lastSegment(path: string): string {
+  const parts = path.split(">").map((x) => x.trim()).filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
+
 /** 범위 제목 — 표 위 한 줄과 화면 읽기 글에 쓴다 */
 export function scopeTitle(query: ExploreQuery): string {
   if (query.scope === "recommend") return "오늘 추천";
   if (query.scope === "starred") return "★ 확정";
   if (query.scope === "search") return query.q ? `검색 ‘${query.q}’` : "검색";
-  if (query.market) return query.mid && query.mid !== query.market ? `${query.market} › ${query.mid}` : query.market;
+  if (query.scope === "market") return query.sub ? `${query.market ?? "시장"} › ${lastSegment(query.sub)}` : (query.market ?? "시장");
   return query.mid ? `${query.top} › ${query.mid}` : (query.top ?? "카테고리");
 }
 
@@ -81,19 +87,19 @@ export function enabledMarkets(markets: readonly TreeMarket[]): { on: TreeMarket
 
 /**
  * 좌측 범위 목록 = 켜진 시장 **한 줄씩**(대표님 2026-10-10 "중복되는 게 있고 펼쳐지는 게 부자연스럽다").
- * 예전에는 상위가 여럿인 시장(파티/이벤트 = 문구/오피스›문구/학용품 일부 + 가구/홈데코›원예/가드닝 일부)이 그 상위 이름 줄을 따로 그려
- * "문구/오피스"가 두 번, "가구/홈데코 33/318"이 "원예 33/318"과 같은 줄로 보였고, 상위를 누르면 목록 안에서 중위가 밀려 내려왔다.
- * 이제 시장은 늘 한 줄(이름 = 시장 이름)이고, 그 시장 안 세부 분류(parts)는 표 위 칩으로 고른다(목록이 움직이지 않는다).
- *   parts — 시장이 상위 하나 전체면 [전체(상위) · 중위들], 아니면 덮는 (상위, 중위)마다 하나. 첫 칸 = 시장을 누르면 가는 곳.
- *   🔴 키워드 표(#10 cat)는 상위·중위 두 단계로만 거른다 — 시장 기준이 중위보다 깊으면(partial) 그 중위 전체가 보인다(칩 제목에 적는다).
+ * 시장은 늘 한 줄(이름 = 시장 이름)이고, 누르면 #10 market 범위로 간다 — 시장 기준 분류(앵커) 경로 아래 키워드만, 수동 제외는 빼고
+ * (대표님 2026-10-11 "상위 목록 밑에 하위목록을 세팅해 두고 제한"). 그래서 좌측 수 = 표 행 수다(예전 cat 범위는 중위 전체를 보여
+ * 파티/이벤트가 문구/학용품 전체 558개로 보였다).
+ *   parts — 첫 칸 = 전체(시장 전체), 그 뒤 #9 nodes(앵커가 하나면 그 바로 아래 분류, 여럿이면 앵커마다). 표 위 칩으로 고른다.
  * 순서 = 통과 수 많은 순(모르면 뒤) — 어디에 볼 키워드가 많은지 먼저.
  */
 export interface MarketPart {
-  top: string;
-  mid: string | null;
-  /** 칩 글자 — "전체" · 중위 이름(일부면 " ·일부") */
+  /** 이 칸이 속한 시장 이름 */
+  market: string;
+  /** 기준 분류 전체 경로(#10 sub) — null = 시장 전체 */
+  path: string | null;
+  /** 칩 글자 — "전체" · 경로 끝 마디 */
   label: string;
-  partial: boolean;
   passed: number | null;
   keywords: number | null;
 }
@@ -103,22 +109,15 @@ export interface MarketEntry {
   note: string;
   passed: number | null;
   keywords: number | null;
-  /** 비었으면 요약 준비 전(갈 곳 없음) */
-  parts: MarketPart[];
+  /** 첫 칸은 늘 전체 */
+  parts: [MarketPart, ...MarketPart[]];
 }
 
-function partsOf(m: TreeMarket): MarketPart[] {
-  const wholeTop = m.tops.length === 1 && m.anchors.some((a) => !a.includes(">") && a.trim() === m.tops[0]?.name);
-  const out: MarketPart[] = [];
-  for (const t of m.tops) {
-    if (wholeTop) out.push({ top: t.name, mid: null, label: "전체", partial: false, passed: t.passed, keywords: t.keywords });
-    for (const mid of t.mids) {
-      out.push({ top: t.name, mid: mid.name, label: `${mid.name}${mid.partial ? " ·일부" : ""}`, partial: mid.partial, passed: mid.passed, keywords: mid.keywords });
-    }
-    // 중위 요약이 없는 상위(드묾) — 상위로 간다
-    if (!wholeTop && t.mids.length === 0) out.push({ top: t.name, mid: null, label: t.name, partial: false, passed: t.passed, keywords: t.keywords });
-  }
-  return out;
+function partsOf(m: TreeMarket): [MarketPart, ...MarketPart[]] {
+  return [
+    { market: m.label, path: null, label: "전체", passed: m.passed, keywords: m.keywords },
+    ...m.nodes.map((n) => ({ market: m.label, path: n.path, label: n.label, passed: n.passed, keywords: n.keywords })),
+  ];
 }
 
 export function marketEntries(markets: readonly TreeMarket[]): MarketEntry[] {
@@ -131,24 +130,18 @@ export function marketEntries(markets: readonly TreeMarket[]): MarketEntry[] {
 
 /** 이 칩이 지금 주소인가 */
 export function partOn(part: MarketPart, query: ExploreQuery): boolean {
-  return query.scope === "cat" && query.top === part.top && (query.mid ?? null) === part.mid;
+  return query.scope === "market" && query.market === part.market && (query.sub ?? null) === part.path;
 }
 
-/**
- * 지금 주소가 어느 시장인가 — 주소에 시장 이름(m)이 있고 그 시장이 이 칸을 덮으면 그것, 없으면 이 칸을 덮는 첫 시장(통과 많은 순).
- * 같은 중위를 두 시장이 덮을 수 있다(원예 · 파티/이벤트) — 그래서 누른 시장 이름을 주소에 싣는다.
- */
+/** 지금 주소가 어느 시장인가 — market 범위의 시장 이름(m). 다른 범위(같은 중위 보기 cat 포함)는 시장 선택 없음 */
 export function marketOf(entries: readonly MarketEntry[], query: ExploreQuery): MarketEntry | null {
-  if (query.scope !== "cat") return null;
-  const covers = (e: MarketEntry) => e.parts.some((p) => partOn(p, query));
-  const named = query.market === null ? undefined : entries.find((e) => e.label === query.market);
-  if (named && covers(named)) return named;
-  return entries.find(covers) ?? null;
+  if (query.scope !== "market" || query.market === null) return null;
+  return entries.find((e) => e.label === query.market) ?? null;
 }
 
 /** 시장(또는 그 안 칩)으로 가는 주소 상태 — 공통 필터는 남긴다 */
 export function partQuery(query: ExploreQuery, market: MarketEntry, part: MarketPart): ExploreQuery {
-  return withScope(query, "cat", { top: part.top, mid: part.mid, market: market.label });
+  return withScope(query, "market", { market: market.label, sub: part.path });
 }
 
 /** "통과/전체" — 모르면 "—" */

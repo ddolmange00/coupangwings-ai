@@ -20,8 +20,10 @@ export interface ExploreQuery {
   limit: number | null;
   /** 화면 안 조건 — 후보 상품(대표 후보)이 있는 키워드만. #10 에는 보내지 않는다(#17k 를 화면이 붙인다) */
   cand: boolean;
-  /** cat 범위를 어느 시장에서 눌렀나(주소 m) — 같은 중위를 두 시장이 덮을 때 좌측 선택·세부 칩을 정한다. #10 에는 보내지 않는다 */
+  /** market 범위의 시장 이름(주소·#10 m) — 시장 앵커 경로 아래 키워드만(contract/keywords.ts market) */
   market: string | null;
+  /** market 범위 안 기준 분류 칸의 전체 경로(주소·#10 sub, #9 nodes[].path). null = 시장 전체 */
+  sub: string | null;
 }
 
 export const DEFAULT_QUERY: ExploreQuery = {
@@ -36,9 +38,10 @@ export const DEFAULT_QUERY: ExploreQuery = {
   limit: null,
   cand: false,
   market: null,
+  sub: null,
 };
 
-const SCOPES: readonly KeywordScope[] = ["recommend", "starred", "cat", "search"];
+const SCOPES: readonly KeywordScope[] = ["recommend", "starred", "cat", "market", "search"];
 const LANES: readonly Lane[] = ["통과", "확인 대기", "제외"];
 
 function text(sp: URLSearchParams, name: string, max = 100): string | null {
@@ -86,6 +89,11 @@ export function parseExplore(sp: URLSearchParams): { query: ExploreQuery; proble
     problems.push("카테고리 범위에 상위 분류가 없습니다 — 오늘 추천으로 봅니다");
     scope = "recommend";
   }
+  const market = text(sp, "m");
+  if (scope === "market" && market === null) {
+    problems.push("시장 범위에 시장 이름이 없습니다 — 오늘 추천으로 봅니다");
+    scope = "recommend";
+  }
   const query: ExploreQuery = {
     scope,
     top,
@@ -97,7 +105,9 @@ export function parseExplore(sp: URLSearchParams): { query: ExploreQuery; proble
     minCoverage: wholeNumber(sp, "minCoverage", "근거 %", 0, 100, problems),
     limit: scope === "recommend" ? wholeNumber(sp, "limit", "행 수", 1, 300, problems) : null,
     cand: sp.get("cand") === "1",
-    market: scope === "cat" ? text(sp, "m") : null,
+    market: scope === "market" ? market : null,
+    // 깊은 분류 경로는 100자를 넘을 수 있다 — 서버가 시장 앵커 안인지 검사한다
+    sub: scope === "market" ? text(sp, "sub", 300) : null,
   };
   return { query, problems };
 }
@@ -115,7 +125,8 @@ export function toSearchParams(query: ExploreQuery): URLSearchParams {
   if (query.minCoverage !== null) sp.set("minCoverage", String(query.minCoverage));
   if (query.scope === "recommend" && query.limit !== null) sp.set("limit", String(query.limit));
   if (query.cand) sp.set("cand", "1");
-  if (query.scope === "cat" && query.market) sp.set("m", query.market);
+  if (query.scope === "market" && query.market) sp.set("m", query.market);
+  if (query.scope === "market" && query.market && query.sub) sp.set("sub", query.sub);
   return sp;
 }
 
@@ -131,16 +142,19 @@ export function apiParams(query: ExploreQuery): string {
   if (query.minSupply !== null) sp.set("minSupply", String(query.minSupply));
   if (query.minCoverage !== null) sp.set("minCoverage", String(query.minCoverage / 100));
   if (query.scope === "recommend" && query.limit !== null) sp.set("limit", String(query.limit));
+  if (query.scope === "market" && query.market) sp.set("m", query.market);
+  if (query.scope === "market" && query.market && query.sub) sp.set("sub", query.sub);
   return sp.toString();
 }
 
-/** 범위를 바꾼다 — 범위에 딸린 것(상위·중위·검색어·행 수)은 비우고 공통 필터는 남긴다(A-4 규칙 5). */
+/** 범위를 바꾼다 — 범위에 딸린 것(상위·중위·검색어·행 수·시장·칸)은 비우고 공통 필터는 남긴다(A-4 규칙 5). */
 export function withScope(
   query: ExploreQuery,
   scope: KeywordScope,
-  extra: { top?: string | null; mid?: string | null; q?: string | null; market?: string | null } = {},
+  extra: { top?: string | null; mid?: string | null; q?: string | null; market?: string | null; sub?: string | null } = {},
 ): ExploreQuery {
-  return { ...query, scope, top: extra.top ?? null, mid: extra.mid ?? null, q: extra.q ?? null, limit: null, market: scope === "cat" ? (extra.market ?? null) : null };
+  const market = scope === "market" ? (extra.market ?? null) : null;
+  return { ...query, scope, top: extra.top ?? null, mid: extra.mid ?? null, q: extra.q ?? null, limit: null, market, sub: market === null ? null : (extra.sub ?? null) };
 }
 
 export function filtersActive(query: ExploreQuery): boolean {

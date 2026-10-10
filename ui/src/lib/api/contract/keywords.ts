@@ -1,7 +1,7 @@
 /**
  * S2 소싱 탐색 — Rust 네이티브(rust/server/src/sourcing.rs).
- *   #9  GET  /api/v2/sourcing/tree                    좌측 범위 목록(큐레이션 시장 › 상위 › 중위)
- *   #10 GET  /api/v2/sourcing/keywords                공용 키워드 표 — 네 범위가 같은 행·같은 판정어
+ *   #9  GET  /api/v2/sourcing/tree                    좌측 범위 목록(큐레이션 시장 › 기준 분류 칸)
+ *   #10 GET  /api/v2/sourcing/keywords                공용 키워드 표 — 다섯 범위가 같은 행·같은 판정어
  *   #13 POST /api/v2/sourcing/keywords/{kw}/watch     ★ 확정 / 숨김 / 해제
  *
  * 🔴 GET(#9·#10)은 저장분만 읽는다 — 외부 호출 0 · DB 쓰기 0. 검색 조회·적재는 Node #11 이다.
@@ -109,6 +109,10 @@ export interface KeywordReason {
  *              점수·판정도 스냅샷 날짜의 채점을 쓴다(채점 전이면 200 Fail). 제외 행은 행에 없고 excluded 수만 있다.
  *   cat        lib/db.ts categoryKeywords 그대로 — 소속 상위 = top(필수)·중위 = mid, 범위 = 카테고리 리포트와 같은 SCOPE_SQL(월 1,000회 이상·
  *              광고 클릭 있음)·비상품 제외. 점수는 lib/db.ts keywordScores 처럼 채점 스냅샷에서 읽는다.
+ *   market     큐레이션 시장 m(필수, 시장 이름) — cat 과 같은 모집단 식·행 규칙·제외 집계에 소속 상위·중위 대신 **소속 경로**로 고른다:
+ *              소속 경로(쿠팡 판정 category_path, 없으면 키워드 자신인 시드의 경로)가 시장 앵커와 같거나 그 아래(" > " 경계)이고
+ *              시장 수동 제외(exclude) 아래가 아닌 키워드. sub(선택) = 그 시장 앵커 안의 한 경로(#9 nodes[].path) — 그 아래만.
+ *              m 없음 · 모르는 시장 · 앵커 밖 sub → 400 Fail(사유). 행 수(total)는 #9 의 그 시장·칸 keywords 와 같다.
  *   starred    watchlist.status='starred' 전부(★ 확정). 스냅샷에 없는 키워드도 행으로 싣는다(값은 null). portfolio 에 쏠림 경고.
  *   search     저장분만 — ① 채점 스냅샷 keyword_score 에서 keyword 가 q 를 포함하는 키워드(행 값은 채점 스냅샷 기준)
  *              ② keyword_lookup(#11 조회 저장분)에서 keyword 가 q 를 포함하는 행의 row_json.
@@ -132,11 +136,14 @@ export interface KeywordReason {
  *       starred = 월 검색↓(null 뒤)·키워드↑.
  * 상태 코드: 스냅샷 없음 409 Fail · 채점 전(recommend) 200 Fail · 표·열 부재 등 저장소 오류 500 Fail.
  */
-export type KeywordScope = "recommend" | "starred" | "cat" | "search";
+export type KeywordScope = "recommend" | "starred" | "cat" | "market" | "search";
 
 export interface KeywordFilters {
   top: string | null;
   mid: string | null;
+  /** market 범위의 시장 이름(m)·기준 분류 경로(sub). 다른 범위는 null */
+  market: string | null;
+  sub: string | null;
   q: string | null;
   verdict: Lane | null;
   minQc: number | null;
@@ -148,7 +155,7 @@ export interface KeywordFilters {
  * 표 아래 "제외 N건" — 이 범위(필터 적용 전)에서 제외된 수. total = 제외 종류 합(분류 대기는 제외가 아니라 넣지 않는다).
  * recommend: legal·scope = recommendKeywords totals 그대로, nonProduct = 풀 창 안에서 분류가 비상품·부적합으로 끝난 수,
  *   unclassified = totals.unclassified, hardGate·noSupply·outOfRange·rejected = null(추천 범위는 풀 밖 전수를 세지 않는다 — 0 이 아니라 모름).
- * cat: nonProduct 에 카테고리 목록이 비상품 제외로 뺀 수(lib/db.ts productFilter)도 더한다.
+ * cat·market: nonProduct 에 목록이 비상품 제외로 뺀 수(lib/db.ts productFilter)도 더한다.
  */
 export interface ExcludedSummary {
   total: number;
@@ -212,52 +219,49 @@ export type KeywordsRes = Res<{
 // ─────────────────────────────────────────────────────────────────────────
 
 /**
- * 큐레이션 시장(defaults/curated_markets.json — lib/sourcingSeeds.ts CURATED_MARKETS 와 같은 파일) › 상위 › 중위.
+ * 큐레이션 시장(defaults/curated_markets.json — lib/sourcingSeeds.ts CURATED_MARKETS 와 같은 파일)과 시장 안 기준 분류 칸.
  * 켜짐 = settings.json sourcingFocus(lib/settings.ts readSettings 규칙: 파일·필드가 없으면 전 시장).
- * 상위·중위와 keywords 는 카테고리 리포트 요약(screen_summary 'categoryReport' — 수집 끝에 계산)에서,
- * passed 는 채점 스냅샷 keyword_score 의 통과(법무·범위 제외 뺀 verdict_screen='통과', 굳힌 top/mid_category)에서 센다
- * = #10 recommend 범위에 top·mid 를 걸었을 때의 통과 수(쿼터 전)와 같은 모집단.
- * 시장 ↔ 중위: 앵커가 상위면 그 상위의 중위 전부, 앵커가 중위면 그 중위, 앵커가 중위보다 깊으면 그 중위(partial=true).
- * 시장의 수동 제외(exclude)가 중위 전체를 가리키면 그 중위는 뺀다. 하위(depth3)·규칙표 보정은 쿠팡 카테고리 트리가 있어야 해서 여기 없다.
+ * 수는 #10 market 범위와 **같은 모집단**에서 지금 센다(최신 keyword_daily 스냅샷 · SCOPE_SQL · 비상품 제외 · 소속 경로가 앵커 아래 ·
+ * 수동 제외 아래 아님) → 시장의 keywords = scope=market&m= 의 total, 칸의 keywords = scope=market&m=&sub=path 의 total.
+ * 앵커가 여럿이면 합집합(한 키워드는 한 번만 센다).
+ * passed = 그 키워드 가운데 채점 스냅샷 keyword_score 가 통과(법무·범위 제외 아님)인 수 = 표의 "통과" 중 채점 행이 있는 것.
+ *   표의 "통과"에는 채점 행 없이 확정(watchlist confirmed·starred)된 키워드도 들어갈 수 있어 표가 조금 더 많을 수 있다.
+ * 칸(nodes): 앵커가 하나면 그 바로 아래 분류들(키워드 많은 순 — 예: 주방용품 → 수저/컵/식기 · 취사도구 …), 앵커가 여럿이면 앵커마다 하나
+ *   (파일 순서, 0 개도 그대로 — 예: 파티/이벤트 → 포장/파티용품 · 이벤트꽃). 앵커 자리에 바로 붙은 키워드(더 깊은 경로 없음)는 칸 없이
+ *   시장 전체 수에만 들어간다.
  */
-export interface TreeMid {
-  name: string;
+export interface TreeNode {
+  /** 경로 끝 마디 */
+  label: string;
+  /** 전체 경로 — #10 sub 로 그대로 보낸다 */
+  path: string;
   keywords: number;
   /** 채점 전이면 null(0 이 아니라 모름) */
   passed: number | null;
-  /** 시장 앵커가 이 중위보다 깊다 — 이 중위의 일부만 그 시장이다 */
-  partial: boolean;
-}
-
-export interface TreeTop {
-  name: string;
-  keywords: number;
-  passed: number | null;
-  mids: TreeMid[];
 }
 
 export interface TreeMarket {
   label: string;
   note: string;
   enabled: boolean;
+  /** 시장 기준 분류 경로(정리된 모양, 중복 없음) */
   anchors: string[];
-  /** 요약 준비 전이면 null */
+  /** 스냅샷이 없으면 null */
   keywords: number | null;
-  /** 요약 준비 전·채점 전이면 null */
+  /** 스냅샷이 없거나 채점 전이면 null */
   passed: number | null;
-  /** 카테고리 리포트 순서(기회 강도순). 요약 준비 전이면 빈 배열 + countsReason */
-  tops: TreeTop[];
+  /** 스냅샷이 없으면 빈 배열 + countsReason */
+  nodes: TreeNode[];
 }
 
 export type TreeRes = Res<{
-  /** 카테고리 리포트의 스냅샷·계산 시각. 요약 준비 전이면 null */
+  /** 수를 센 수집 스냅샷(keyword_daily 최신). 없으면 null */
   snapshotDate: string | null;
-  summaryComputedAt: string | null;
   /** passed 를 센 채점 스냅샷. 채점 전이면 null(passed 는 전부 null + countsReason) */
   scoredSnapshotDate: string | null;
-  /** 리포트 범위 말 — lib/db.ts REPORT_SCOPE_LABEL */
+  /** 모집단 말 — lib/db.ts REPORT_SCOPE_LABEL */
   scopeLabel: string;
-  /** keywords·passed 를 못 센 사유(요약 준비 전·채점 전). null 이면 수치가 유효하다 */
+  /** keywords·passed 를 못 센 사유(스냅샷 없음·채점 전). null 이면 수치가 유효하다 */
   countsReason: string | null;
   /** CURATED_MARKETS 순서, 켜진 것·꺼진 것 모두 */
   markets: TreeMarket[];

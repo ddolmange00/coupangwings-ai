@@ -140,3 +140,38 @@ pub fn under_path(path: &str, prefix: &str) -> bool {
             .strip_prefix(prefix)
             .is_some_and(|rest| rest.starts_with(" > "))
 }
+
+/// 경로 정리 — " > " 로 나눈 마디의 앞뒤 공백을 지우고 빈 마디를 뺀 뒤 " > " 로 잇는다(소속 경로 lineage path 와 같은 모양).
+pub fn norm_path(path: &str) -> String {
+    path.split('>')
+        .map(js_trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" > ")
+}
+
+impl CuratedMarket {
+    /// 시장 기준 분류(앵커) — 정리한 경로, 중복 없이 파일 순서
+    pub fn anchor_paths(&self) -> Vec<String> {
+        let mut seen = HashSet::new();
+        self.anchors
+            .iter()
+            .map(|a| norm_path(a))
+            .filter(|a| !a.is_empty() && seen.insert(a.clone()))
+            .collect()
+    }
+
+    /// 수동 제외 경로 — 그 아래 키워드는 이 시장이 아니다
+    pub fn exclude_paths(&self) -> Vec<String> {
+        self.exclude
+            .iter()
+            .map(|e| norm_path(&e.path))
+            .filter(|p| !p.is_empty())
+            .collect()
+    }
+}
+
+/// 소속 경로가 시장인가 — 앵커와 같거나 그 아래이고 제외 아래가 아니다(keywords::CatPick::Paths 의 SQL 과 같은 규칙)
+pub fn in_market(anchors: &[String], excludes: &[String], path: &str) -> bool {
+    anchors.iter().any(|a| under_path(path, a)) && !excludes.iter().any(|e| under_path(path, e))
+}

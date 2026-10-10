@@ -48,7 +48,7 @@
   const econ = $derived(explorer.economics);
   const econOk = $derived(econ?.ok ? econ : null);
   const econOf = (kw: string) => explorer.econOf(kw);
-  /** 지금 시장(카테고리 범위) — 세부 분류가 둘 이상이면 표 위 칩으로 고른다(좌측 목록은 움직이지 않는다) */
+  /** 지금 시장(market 범위) — 기준 분류 칸이 있으면 표 위 칩으로 고른다(좌측 목록은 움직이지 않는다) */
   const market = $derived(explorer.tree?.ok ? marketOf(marketEntries(explorer.tree.markets), query) : null);
   const hasCandidate = (r: KeywordRow) => {
     const e = explorer.econOf(r.keyword);
@@ -58,7 +58,7 @@
   const withCandidate = $derived(ok && econOk ? ok.rows.filter(hasCandidate).length : null);
   const groups = $derived(ok ? groupRows(shownRows) : null);
   // 추천·카테고리만 판정별로 묶는다. 검색·★ 는 사람이 고른 것이라 한 표로 모두 보인다.
-  const grouped = $derived(query.verdict === null && (query.scope === "recommend" || query.scope === "cat"));
+  const grouped = $derived(query.verdict === null && (query.scope === "recommend" || query.scope === "cat" || query.scope === "market"));
   const openFolds = $derived(groups !== null && groups.pass.length === 0);
   const excluded = $derived(ok ? excludedParts(ok.excluded) : null);
   const NUMS: readonly NumFilter[] = ["minQc", "minSupply", "minCoverage"];
@@ -103,11 +103,11 @@
 {#if market && market.parts.length > 1 && !narrow}
   <div class="subcats" role="group" aria-label="{market.label} 세부 분류">
     <span class="flabel">{market.label}</span>
-    {#each market.parts as p (`${p.top}|${p.mid ?? ""}`)}
+    {#each market.parts as p (p.path ?? "")}
       <FilterChip
         label={p.label}
         count={p.passed}
-        title="통과 {p.passed ?? '—'} / 전체 {p.keywords ?? '—'} 키워드{p.partial ? ` — 이 분류의 일부만 ${market.label} 시장입니다(표는 분류 전체를 보입니다)` : ''}"
+        title="통과 {p.passed ?? '—'} / 전체 {p.keywords ?? '—'} 키워드 — {p.path ?? `${market.label} 시장 전체`}"
         on={partOn(p, query)}
         onchange={() => go(partQuery(query, market, p))}
       />
