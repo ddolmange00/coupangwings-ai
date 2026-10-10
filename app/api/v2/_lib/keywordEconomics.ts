@@ -54,24 +54,26 @@ export function supplyKeyOfDraft(row: Pick<DraftListRow, "supplySource" | "suppl
 
 const RANK: Readonly<Record<SaleJudgement, number>> = { 추천: 0, 비추천: 1, "판단 보류": 2 };
 
-/** 대표 후보 고르기 — 추천 → 비추천 → 판단 보류, 같은 판정 안에서는 1개당 남는 돈 큰 순(모르면 뒤), 같으면 초안 먼저 */
+/** 후보 순서 — 추천 → 비추천 → 판단 보류, 같은 판정 안에서는 1개당 남는 돈 큰 순(모르면 뒤), 같으면 초안 먼저. 음수 = a 가 앞 */
+export function compareCandidates(a: KeywordCandidate, b: KeywordCandidate): number {
+  const byJudge = RANK[a.judgement] - RANK[b.judgement];
+  if (byJudge !== 0) return byJudge;
+  const ua = a.marginUnit ?? -Infinity;
+  const ub = b.marginUnit ?? -Infinity;
+  if (ua !== ub) return ua > ub ? -1 : 1;
+  if (a.source !== b.source) return a.source === "draft" ? -1 : 1;
+  return 0;
+}
+
+/** 대표 후보 고르기 — compareCandidates 첫째(같으면 먼저 온 것) */
 export function pickBest(list: readonly KeywordCandidate[]): KeywordCandidate | null {
   let best: KeywordCandidate | null = null;
-  for (const c of list) {
-    if (best === null) {
-      best = c;
-      continue;
-    }
-    const byJudge = RANK[c.judgement] - RANK[best.judgement];
-    if (byJudge < 0) best = c;
-    else if (byJudge === 0) {
-      const a = c.marginUnit ?? -Infinity;
-      const b = best.marginUnit ?? -Infinity;
-      if (a > b || (a === b && c.source === "draft" && best.source !== "draft")) best = c;
-    }
-  }
+  for (const c of list) if (best === null || compareCandidates(c, best) < 0) best = c;
   return best;
 }
+
+/** 키워드 펼침에 싣는 상품 수 상한 — 나머지는 후보 SKU 화면에서 본다 */
+export const KEYWORD_ITEMS_MAX = 10;
 
 /**
  * 키워드별 요약. 같은 공급 상품이 SKU·초안 둘 다면 초안을 쓴다. drafts 는 (행, 판정) 짝 — 열쇠는 supplyKeyOfDraft.
@@ -102,9 +104,9 @@ export function summarizeKeywordEconomics(
   }
   const out: KeywordEconomics[] = [];
   for (const [keyword, m] of byKeyword) {
-    const list = [...m.values()];
-    const best = pickBest(list);
-    if (best === null) continue;
+    const list = [...m.values()].sort(compareCandidates);
+    const best = list[0];
+    if (best === undefined) continue;
     out.push({
       keyword,
       candidates: list.length,
@@ -112,6 +114,7 @@ export function summarizeKeywordEconomics(
       below: list.filter((c) => c.judgement === "비추천").length,
       unpriced: list.filter((c) => c.judgement === "판단 보류").length,
       best,
+      items: list.slice(0, KEYWORD_ITEMS_MAX),
     });
   }
   return out.sort((a, b) => a.keyword.localeCompare(b.keyword, "ko"));

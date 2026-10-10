@@ -348,7 +348,7 @@ export type OverseasSkuRes = Res<{ sku: OverseasSku }>;
 // ─────────────────────────────────────────────────────────────────────────
 
 /**
- * 키워드 표(S2)에 붙이는 **상품 단위** 돈 요약 — 대표님 2026-10-10 "이 키워드로 팔면 얼마에 팔아 1개당 얼마 남나"가 표에서 보여야 한다.
+ * 키워드 표(S2)에 붙이는 **찾은 상품** 요약 — 키워드 행에는 상품 수·판정별 수만, 돈은 펼침의 상품 목록(items)에서 상품마다.
  * 🔴 키워드 평균가로 마진을 만들지 않는다(PRODUCT.md "Final economics belong to a concrete SKU"). 숫자는 전부 **구체 상품 하나**의 것이다:
  *   ① 상품단위 대조 SKU(#17 과 같은 함수 — app/api/v2/_lib/skuList.ts buildSkuList, 판정 lib/margin.ts judgeSale)
  *   ② 상세페이지 초안(휴지통·접음 제외 — app/api/v2/_lib/drafts.ts listRow·draftSaleOf, 초안 화면과 같은 판정)
@@ -387,8 +387,13 @@ export interface KeywordEconomics {
   recommended: number;
   below: number;
   unpriced: number;
-  /** 대표 후보 = 추천 중 1개당 남는 돈 최대 → 없으면 비추천 중 최대 → 없으면 판단 보류 첫 것 */
+  /** 대표 후보 = 추천 중 1개당 남는 돈 최대 → 없으면 비추천 중 최대 → 없으면 판단 보류 첫 것. 🔴 표 칸에 돈으로 올리지 않는다(결론 판정에만) */
   best: KeywordCandidate;
+  /**
+   * 이 키워드로 찾은 상품들(best 와 같은 순서 — 추천 → 비추천 → 보류, 남는 돈 큰 순), 최대 10개. 매입가·판매가·남는 돈은 **상품마다** 이 목록에서만 보인다 —
+   * 대표님 2026-10-10 "키워드 내에 상품이 몇십개 몇백개일텐데 키워드만 보고 그걸 어캐 아냐" → 키워드 행에는 상품 수·판정별 수만.
+   */
+  items: KeywordCandidate[];
 }
 
 export interface KeywordCompetition {

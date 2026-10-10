@@ -58,6 +58,8 @@ test("키워드별 요약 — 같은 공급 상품의 SKU·초안은 하나로(�
   assert.equal(s?.below, 1);
   assert.equal(s?.best.source, "draft");
   assert.equal(s?.best.marginUnit, 7000);
+  assert.deepEqual(s?.items.map((c) => c.judgement), ["추천", "비추천"], "펼침 상품 목록 = 대표 후보부터 같은 순서");
+  assert.equal(s?.items[0], s?.best);
   const d = rows.find((r) => r.keyword === "도마");
   assert.equal(d?.best.cost, null, "원가 미확인 SKU 는 매입가를 만들지 않는다");
   assert.equal(supplyKeyOfDraft({ supplySource: "도매꾹", supplyNo: "5" }), "dome:5");

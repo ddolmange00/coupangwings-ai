@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { KeywordReason, KeywordRow, KeywordsRes, TreeMarket } from "../src/lib/api/contract/keywords.ts";
 import type { JobState } from "../src/lib/api/contract/status.ts";
-import { countLine, enabledMarkets, foldAfter, numChipLabel, ratioText, recommendLine, scopeTitle, toggleNum, toggleVerdict, topExpanded, topToggle } from "../src/lib/sourcing/filters.ts";
+import { countLine, enabledMarkets, numChipLabel, ratioText, recommendLine, scopeTitle, toggleNum, toggleVerdict } from "../src/lib/sourcing/filters.ts";
 import { NO_REASONS, costWarning, excludedParts, linePoints, periodLabel, reasonAsOf, reasonSummary, saleJudgeView, searchCategoryView, skuSpaPath, trendView, vsMinText } from "../src/lib/sourcing/format.ts";
 import type { SearchCategory } from "../src/lib/api/contract/keywordDetail.ts";
 import { keywordJobs, runningKinds, settleJobs } from "../src/lib/sourcing/jobs.ts";
@@ -108,37 +108,6 @@ test("긴 작업 — 이 키워드 것만 고르고, 끝나거나 사라지면 �
   assert.deepEqual(settleJobs([], [{ id: "x", seen: true }]).finished, [{ id: "x", job: null }]);
   const done = settleJobs([j({ running: false, lastError: "시간 초과" })], [{ id: "j1", seen: true }]);
   assert.equal(done.finished[0]?.job?.lastError, "시간 초과");
-});
-
-test("범위 목록 상위 — 펼쳐진 상위를 다시 누르면 접히고, 접힌 지금 상위를 누르면 이동 없이 편다", () => {
-  const atTop = withScope(DEFAULT_QUERY, "cat", { top: "생활용품" });
-  assert.equal(topExpanded(atTop, "생활용품", null), true);
-  // 펼쳐진 지금 상위 → 접기(이동 없음)
-  const folded = topToggle(atTop, "생활용품", null);
-  assert.deepEqual(folded, { go: null, fold: { top: "생활용품", armed: true } });
-  assert.equal(topExpanded(atTop, "생활용품", folded.fold), false);
-  // 접힌 지금 상위 → 이동 없이 다시 펴기
-  assert.deepEqual(topToggle(atTop, "생활용품", { top: "생활용품", armed: true }), { go: null, fold: null });
-  // 중위를 보던 중 상위를 누르면 접으면서 상위로 올라간다(숨긴 중위가 선택된 채 남지 않게)
-  const atMid = withScope(DEFAULT_QUERY, "cat", { top: "생활용품", mid: "침구" });
-  const up = topToggle(atMid, "생활용품", null);
-  assert.deepEqual(up.fold, { top: "생활용품", armed: false });
-  assert.equal(up.go?.top, "생활용품");
-  assert.equal(up.go?.mid, null);
-  // 이동 중(주소가 아직 중위) 접힘은 유지, 상위 주소에 닿으면 armed
-  assert.equal(foldAfter(atMid, up.fold), up.fold);
-  const landed = foldAfter(atTop, up.fold);
-  assert.deepEqual(landed, { top: "생활용품", armed: true });
-  assert.equal(topExpanded(atTop, "생활용품", landed), false);
-  // 뒤로가기로 top=X&mid=Y 에 돌아오면 접힘을 풀고 편다(선택된 중위가 숨지 않게)
-  assert.equal(topExpanded(atMid, "생활용품", landed), true);
-  assert.equal(foldAfter(atMid, landed), null);
-  // 다른 상위 → 그 상위로 가서 편다
-  const other = topToggle(atTop, "가구/인테리어", { top: "생활용품", armed: true });
-  assert.equal(other.fold, null);
-  assert.equal(other.go?.top, "가구/인테리어");
-  assert.equal(foldAfter(withScope(DEFAULT_QUERY, "cat", { top: "가구/인테리어" }), landed), null);
-  assert.equal(topExpanded(DEFAULT_QUERY, "생활용품", null), false, "추천 범위에서는 어느 상위도 펼치지 않는다");
 });
 
 test("검색 팝업 카테고리 — 확정은 쿠팡 경로, 실패는 사유를 그대로(빈칸 금지)", () => {

@@ -4,7 +4,7 @@ import type { KeywordReason, KeywordRow, TreeMarket } from "../src/lib/api/contr
 import type { KeywordCandidate, KeywordEconomics } from "../src/lib/api/contract/skus.ts";
 import type { DraftListRow } from "../src/lib/api/contract/drafts.ts";
 import { keywordDecision, priceRatioAlert, rankWithin, reasonLine, type EconState } from "../src/lib/sourcing/decision.ts";
-import { marketEntries } from "../src/lib/sourcing/filters.ts";
+import { marketEntries, marketOf, partOn, partQuery, scopeTitle } from "../src/lib/sourcing/filters.ts";
 import { DEFAULT_QUERY, apiParams, clearFilters, filtersActive, parseExplore, toSearchParams } from "../src/lib/sourcing/query.ts";
 import { STATUS_TABS, filterDrafts, marginBand, runNote, sortDrafts, triageCounts, triageDraft, unitProfit } from "../src/lib/review/labels.ts";
 
@@ -20,7 +20,7 @@ function cand(x: Partial<KeywordCandidate> & Pick<KeywordCandidate, "judgement">
 
 const econ = (e: Partial<KeywordEconomics> & Pick<KeywordEconomics, "best">): EconState => ({
   kind: "ok",
-  row: { keyword: "k", candidates: 1, recommended: 1, below: 0, unpriced: 0, ...e },
+  row: { keyword: "k", candidates: 1, recommended: 1, below: 0, unpriced: 0, items: [e.best], ...e },
   competition: null,
 });
 const none: EconState = { kind: "ok", row: null, competition: null };
@@ -28,8 +28,8 @@ const none: EconState = { kind: "ok", row: null, competition: null };
 test("결론 — 남는 후보가 있으면 팔 만함, 없으면 '아직 상품을 안 찾음'(0 이 아니라 안 찾음)", () => {
   const go = keywordDecision(kw("a", "통과", 90), econ({ best: cand({ judgement: "추천" }), recommended: 2 }));
   assert.equal(go.tone, "go");
-  assert.equal(go.head, "팔 만함 · 남는 후보 2개");
-  assert.match(go.next, /1개당 6,000원/);
+  assert.equal(go.head, "팔 만함 · 남는 상품 2개");
+  assert.doesNotMatch(go.next, /원/, "키워드 결론에 상품 하나의 돈을 싣지 않는다");
   const empty = keywordDecision(kw("a", "통과", 90), none);
   assert.equal(empty.tone, "wait");
   assert.match(empty.head, /아직 상품을 안 찾음/);
@@ -37,8 +37,8 @@ test("결론 — 남는 후보가 있으면 팔 만함, 없으면 '아직 상품
 });
 
 test("결론 — 미달·값 확인 전·제외·분류 대기·읽기 실패를 각자 말한다", () => {
-  assert.equal(keywordDecision(kw("a", "통과", 90), econ({ best: cand({ judgement: "비추천" }), recommended: 0, below: 2, candidates: 2 })).head, "후보 2개 최소마진 미달");
-  assert.equal(keywordDecision(kw("a", "통과", 90), econ({ best: cand({ judgement: "판단 보류", marginUnit: null }), recommended: 0, unpriced: 3, candidates: 3 })).head, "후보 3개 · 원가·판매가 확인 전");
+  assert.equal(keywordDecision(kw("a", "통과", 90), econ({ best: cand({ judgement: "비추천" }), recommended: 0, below: 2, candidates: 2 })).head, "찾은 상품 2개 최소마진 미달");
+  assert.equal(keywordDecision(kw("a", "통과", 90), econ({ best: cand({ judgement: "판단 보류", marginUnit: null }), recommended: 0, unpriced: 3, candidates: 3 })).head, "찾은 상품 3개 · 원가·판매가 확인 전");
   const stop = keywordDecision(kw("a", "제외", null), none);
   assert.equal(stop.tone, "stop");
   assert.equal(stop.head, "팔지 않음 — 법무 차단");
@@ -56,6 +56,9 @@ test("🔴 판매가가 매입가의 5배 이상이면 '팔 만함'으로 세우
   const d = keywordDecision(kw("a", "통과", 90), econ({ best: sus }));
   assert.equal(d.tone, "check");
   assert.match(d.next, /같은 상품/);
+  // 남는 상품 중 판매가가 정상인 것이 하나라도 있으면 팔 만함
+  const ok = keywordDecision(kw("a", "통과", 90), econ({ best: sus, items: [sus, cand({ judgement: "추천", id: "d2" })], recommended: 2, candidates: 2 }));
+  assert.equal(ok.tone, "go");
 });
 
 test("사유 한 줄 — 좋은 점 문장을 자르지 않고, 주의·미확인 수를 따로 센다", () => {
@@ -92,19 +95,35 @@ test("후보 상품 있는 것만 — 주소에 남고 #10 요청에는 실리�
   assert.equal(DEFAULT_QUERY.cand, false);
 });
 
-test("좌측 시장 한 줄 — 중위 하나면 그 중위, 상위 전체면 그 상위, 여럿이면 묶음 · 통과 많은 순", () => {
-  const top = (name: string, mids: string[], passed: number) => ({ name, keywords: 100, passed, mids: mids.map((m) => ({ name: m, keywords: 50, passed: 5, partial: false })) });
+test("좌측 시장 — 시장마다 한 줄(같은 상위 이름 줄을 다시 그리지 않는다) · 세부 분류는 칩 · 통과 많은 순", () => {
+  const top = (name: string, mids: [string, boolean][], passed: number) => ({ name, keywords: 100, passed, mids: mids.map(([m, partial]) => ({ name: m, keywords: 50, passed: 5, partial })) });
   const markets: TreeMarket[] = [
-    { label: "수납/정리", note: "", enabled: true, anchors: [], keywords: 84, passed: 25, tops: [top("생활용품", ["수납/정리"], 25)] },
-    { label: "주방용품", note: "", enabled: true, anchors: [], keywords: 623, passed: 155, tops: [top("주방용품", ["수저/컵/식기", "취사도구"], 155)] },
-    { label: "파티", note: "", enabled: true, anchors: [], keywords: 524, passed: 70, tops: [top("가구/홈데코", ["원예"], 34), top("문구/오피스", ["문구"], 36)] },
+    { label: "수납/정리", note: "", enabled: true, anchors: ["생활용품 > 수납/정리"], keywords: 84, passed: 25, tops: [top("생활용품", [["수납/정리", false]], 25)] },
+    { label: "주방용품", note: "", enabled: true, anchors: ["주방용품"], keywords: 623, passed: 155, tops: [top("주방용품", [["수저/컵/식기", false], ["취사도구", false]], 155)] },
+    { label: "파티", note: "", enabled: true, anchors: ["가구/홈데코 > 원예 > 이벤트꽃", "문구/오피스 > 문구 > 파티"], keywords: 524, passed: 70, tops: [top("가구/홈데코", [["원예", true]], 34), top("문구/오피스", [["문구", true]], 36)] },
+    { label: "원예", note: "", enabled: true, anchors: ["가구/홈데코 > 원예"], keywords: 50, passed: 5, tops: [top("가구/홈데코", [["원예", false]], 5)] },
     { label: "꺼짐", note: "", enabled: false, anchors: [], keywords: 1, passed: 999, tops: [] },
   ];
   const e = marketEntries(markets);
-  assert.deepEqual(e.map((x) => x.label), ["주방용품", "파티", "수납/정리"]);
-  assert.deepEqual(e[0]?.target, { top: "주방용품", mid: null, partial: false });
-  assert.equal(e[1]?.target, null);
-  assert.deepEqual(e[2]?.target, { top: "생활용품", mid: "수납/정리", partial: false });
+  assert.deepEqual(e.map((x) => x.label), ["주방용품", "파티", "수납/정리", "원예"], "시장 이름만, 한 번씩");
+  assert.deepEqual(e[0]?.parts.map((p) => p.label), ["전체", "수저/컵/식기", "취사도구"]);
+  assert.deepEqual(e[0]?.parts[0], { top: "주방용품", mid: null, label: "전체", partial: false, passed: 155, keywords: 100 });
+  assert.deepEqual(e[1]?.parts.map((p) => `${p.top}|${p.mid}|${p.label}`), ["가구/홈데코|원예|원예 ·일부", "문구/오피스|문구|문구 ·일부"]);
+  assert.deepEqual(e[2]?.parts.map((p) => p.mid), ["수납/정리"]);
+  // 같은 중위(가구/홈데코›원예)를 두 시장이 덮는다 — 누른 시장(m)을 따른다, 없으면 통과 많은 시장
+  const viaParty = partQuery(DEFAULT_QUERY, e[1]!, e[1]!.parts[0]!);
+  assert.equal(viaParty.market, "파티");
+  assert.equal(marketOf(e, viaParty)?.label, "파티");
+  assert.equal(marketOf(e, { ...viaParty, market: "원예" })?.label, "원예");
+  assert.equal(marketOf(e, { ...viaParty, market: null })?.label, "파티");
+  assert.equal(marketOf(e, DEFAULT_QUERY), null, "추천 범위는 시장 선택 없음");
+  assert.equal(partOn(e[1]!.parts[0]!, viaParty), true);
+  assert.equal(partOn(e[1]!.parts[1]!, viaParty), false);
+  assert.equal(scopeTitle(viaParty), "파티 › 원예");
+  assert.equal(scopeTitle(partQuery(DEFAULT_QUERY, e[2]!, e[2]!.parts[0]!)), "수납/정리");
+  // 시장 이름은 주소에 남고 #10 요청에는 실리지 않는다
+  assert.match(toSearchParams(viaParty).toString(), /m=/);
+  assert.doesNotMatch(apiParams(viaParty), /m=/);
 });
 
 // ── S7 ──

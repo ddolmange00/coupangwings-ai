@@ -1,11 +1,11 @@
 import type { KeywordReason, KeywordRow } from "../api/contract/keywords";
 import type { KeywordCandidate, KeywordEconomics } from "../api/contract/skus";
-import { EXCLUDED_KIND_LABEL, won } from "./format.ts";
+import { EXCLUDED_KIND_LABEL } from "./format.ts";
 
 /**
  * S2 키워드 표의 "한 줄 결론" — 순수 함수(시험 대상). 대표님 2026-10-10: "뭘 알아볼 수가 없어" →
- * 행마다 ① 팔 만한가(결론) ② 왜(사유 한 줄, 전문은 펼침) ③ 대표 후보 상품의 매입가 → 판매가 → 1개당 남는 돈을 보인다.
- * 🔴 돈 숫자는 **구체 상품 하나**(SKU·초안 — contract/skus.ts KeywordEconomics)의 것만. 키워드 평균으로 만들지 않는다.
+ * 행마다 ① 팔 만한가(결론) ② 왜(사유 한 줄, 전문은 펼침) ③ 찾은 상품 수를 보인다.
+ * 🔴 키워드 줄에 돈 숫자를 두지 않는다(대표님 2026-10-10 "키워드 내에 상품이 몇십개 몇백개") — 돈은 펼침의 상품별 목록(KeywordEconomics.items).
  *    후보가 없으면 "후보 상품 없음"(0 이 아니라 아직 안 찾음), 못 읽었으면 "못 읽음 — 사유".
  */
 
@@ -62,16 +62,17 @@ export function keywordDecision(row: KeywordRow, econ: EconState): Decision {
   }
   const b = e.best;
   if (b.judgement === "추천") {
-    const alert = priceRatioAlert(b);
-    if (alert) return { tone: "check", head: "남는 후보 있음 · 판매가 확인 필요", next: alert };
-    const unit = b.marginUnit === null ? "" : ` 대표 후보는 1개당 ${won(b.marginUnit)} 남습니다.`;
-    return { tone: "go", head: `팔 만함 · 남는 후보 ${e.recommended}개`, next: `최소마진을 넘는 후보 ${e.recommended}개.${unit} 대표 후보를 열어 등록을 준비하십시오` };
+    // 남는 상품이 전부 "판매가가 매입가의 5배 이상"(다른 상품과 짝지어진 판매가일 수 있음)이면 아직 믿을 수 없다
+    const winners = (e.items ?? [b]).filter((c) => c.judgement === "추천");
+    const clean = winners.filter((c) => priceRatioAlert(c) === null).length;
+    if (clean === 0) return { tone: "check", head: "남는 상품 있음 · 판매가 확인 필요", next: priceRatioAlert(b) ?? "판매가 근거를 확인하십시오" };
+    return { tone: "go", head: `팔 만함 · 남는 상품 ${e.recommended}개`, next: `최소마진을 넘는 상품 ${e.recommended}개 — 줄을 펼쳐 상품별 매입가·판매가·남는 돈을 보고 등록할 상품을 고르십시오` };
   }
   if (b.judgement === "비추천") {
     const rest = e.unpriced > 0 ? ` · ${e.unpriced}개는 값 확인 전` : "";
-    return { tone: "check", head: `후보 ${e.below}개 최소마진 미달${rest}`, next: "더 싼 매입처를 찾거나 다른 키워드로 넘어가십시오" };
+    return { tone: "check", head: `찾은 상품 ${e.below}개 최소마진 미달${rest}`, next: "더 싼 매입처를 찾거나 다른 키워드로 넘어가십시오" };
   }
-  return { tone: "check", head: `후보 ${e.candidates}개 · 원가·판매가 확인 전`, next: "후보 상품을 열어 시장가 대조를 하십시오" };
+  return { tone: "check", head: `찾은 상품 ${e.candidates}개 · 원가·판매가 확인 전`, next: "상품을 열어 시장가 대조를 하십시오" };
 }
 
 /**
@@ -121,10 +122,4 @@ function tierOf(rank: number, n: number): string {
   if (p < 0.5) return "중상";
   if (p < 0.75) return "중하";
   return "하위 25%";
-}
-
-/** 대표 후보 칸 아래 줄 — "후보 3개 · 초안 승인함" 처럼 몇 개 중 무엇인지 */
-export function candidateNote(e: KeywordEconomics, draftLabel: (s: NonNullable<KeywordCandidate["draftStatus"]>) => string): string {
-  const where = e.best.source === "draft" && e.best.draftStatus ? `초안 ${draftLabel(e.best.draftStatus)}` : "상품 대조";
-  return `후보 ${e.candidates}개 · ${where}`;
 }

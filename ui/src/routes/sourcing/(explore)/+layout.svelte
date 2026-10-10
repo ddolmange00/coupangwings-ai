@@ -26,7 +26,7 @@
 
   /**
    * S2 소싱 탐색 + S3 키워드 상세가 함께 쓰는 틀(A-4 규칙 6). 목록 상태(Explorer)는 여기 하나 — S3 를 오가도 표를 다시 받지 않는다.
-   * 범위·필터는 주소 쿼리, 연 키워드는 경로(/sourcing/k/:keyword). ≥1440px 는 목록 옆에 상세, 좁으면 상세가 목록 자리를 대신한다.
+   * 범위·필터는 주소 쿼리, 연 키워드는 경로(/sourcing/k/:keyword). ≥1024px 는 좁은 목록(순위·키워드만) 옆에 넓은 상세, 좁으면 상세가 목록 자리를 대신한다.
    * 🔴 진입만으로 쓰기 0(C-4): 검색 조회(#11)는 Enter, 수집(#8)은 버튼에서만.
    * 검색 결과는 팝업(KeywordSearchPopup)으로 바로 보인다 — 판정이 제외여도 숨지 않는다. 도매·시장가는 팝업의 버튼에서만.
    */
@@ -187,7 +187,8 @@
 
 <KeywordSearchPopup bind:open={searchPopup} search={explorer.search} detailHref={(kw) => detailHref(kw, query)} onretry={(q) => void retrySearch(q)} />
 
-<SplitView open={keyword !== null} detailLabel={keyword ? `키워드 ${keyword} 상세` : "키워드 상세"} onclose={() => void close()}>
+<!-- 키워드를 열면 목록은 순위·키워드만 남기고(좁은 칸) 상세가 나머지 폭을 다 쓴다 — 대표님 2026-10-10 "패널이 너무 좁아" -->
+<SplitView open={keyword !== null} detailLabel={keyword ? `키워드 ${keyword} 상세` : "키워드 상세"} onclose={() => void close()} listWidth="clamp(260px, 22vw, 340px)" wideMin={1024}>
   {#snippet list()}
     <div class="explore" class:detail-open={keyword !== null}>
       {#if compact.current}
@@ -201,7 +202,7 @@
         </div>
       {/if}
       <section class="table" aria-label="{scopeTitle(query)} 키워드">
-        <ExploreList bind:this={listView} {explorer} {query} selectedKeyword={keyword} {go} onopen={open} {collectAction} />
+        <ExploreList bind:this={listView} {explorer} {query} selectedKeyword={keyword} {go} onopen={open} {collectAction} narrow={keyword !== null} />
       </section>
     </div>
   {/snippet}

@@ -20,18 +20,27 @@
     onclose,
     list,
     detail,
+    listWidth = null,
+    wideMin = 1440,
   }: {
     open: boolean;
     detailLabel: string;
     onclose: () => void;
     list: Snippet;
     detail: Snippet;
+    /**
+     * 상세가 열렸을 때 목록 칸 폭(예 "320px") — 주면 목록은 이 폭으로 줄고 상세가 나머지를 다 쓴다(목록이 핵심 열만 보일 때).
+     * 없으면 목록이 넓고 상세는 380~480px(기본).
+     */
+    listWidth?: string | null;
+    /** 목록 옆에 상세를 두는 최소 화면 폭(px). 이보다 좁으면 상세가 목록 자리를 대신한다 */
+    wideMin?: number;
   } = $props();
 
-  const wide = new MediaQuery("min-width: 1440px");
+  const wide = $derived(new MediaQuery(`min-width: ${wideMin}px`));
 </script>
 
-<div class="split" class:wide={wide.current}>
+<div class="split" class:wide={wide.current} class:lead={listWidth !== null} style:--list-w={listWidth}>
   <div class="list" hidden={open && !wide.current}>
     {@render list()}
   </div>
@@ -59,6 +68,10 @@
   /* 칸은 상세가 DOM 에 있는 동안 유지한다 — 닫힘 전환(out:fly) 중에 상세가 목록 아래 줄로 떨어지지 않게 */
   .split.wide:has(> .detail) {
     grid-template-columns: minmax(0, 1fr) minmax(380px, 480px);
+  }
+  /* 목록이 핵심 열만 남는 화면(소싱 키워드) — 목록은 좁게, 상세가 나머지 폭을 다 쓴다 */
+  .split.wide.lead:has(> .detail) {
+    grid-template-columns: var(--list-w) minmax(0, 1fr);
   }
   .list {
     min-width: 0;

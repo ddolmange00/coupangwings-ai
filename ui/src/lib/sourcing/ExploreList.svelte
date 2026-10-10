@@ -9,7 +9,7 @@
   import Skeleton from "../ui/Skeleton.svelte";
   import type { SortState } from "../ui/dataTable";
   import type { Explorer } from "./explorer.svelte";
-  import { NUM_CHIP_HELP, numChipLabel, recommendLine, scopeTitle, toggleNum, toggleVerdict, VERDICT_CHIPS, type NumFilter } from "./filters";
+  import { marketEntries, marketOf, NUM_CHIP_HELP, numChipLabel, partOn, partQuery, recommendLine, scopeTitle, toggleNum, toggleVerdict, VERDICT_CHIPS, type NumFilter } from "./filters";
   import { count, excludedParts } from "./format";
   import KeywordTable from "./KeywordTable.svelte";
   import { DUR_FAST, easeOut, ms } from "../ui/motion";
@@ -27,6 +27,7 @@
     go,
     onopen,
     collectAction,
+    narrow = false,
   }: {
     explorer: Explorer;
     query: ExploreQuery;
@@ -34,6 +35,8 @@
     go: (q: ExploreQuery) => void;
     onopen: (row: KeywordRow) => void;
     collectAction: Snippet;
+    /** 상세가 옆에 열린 좁은 목록 — 조건·정렬·목록 기준을 숨기고 표는 순위·키워드만 */
+    narrow?: boolean;
   } = $props();
 
   $effect(() => {
@@ -45,6 +48,8 @@
   const econ = $derived(explorer.economics);
   const econOk = $derived(econ?.ok ? econ : null);
   const econOf = (kw: string) => explorer.econOf(kw);
+  /** 지금 시장(카테고리 범위) — 세부 분류가 둘 이상이면 표 위 칩으로 고른다(좌측 목록은 움직이지 않는다) */
+  const market = $derived(explorer.tree?.ok ? marketOf(marketEntries(explorer.tree.markets), query) : null);
   const hasCandidate = (r: KeywordRow) => {
     const e = explorer.econOf(r.keyword);
     return e.kind === "ok" && e.row !== null;
@@ -67,10 +72,10 @@
   let sort = $state<SortState | null>(null);
   const SORTS: readonly { id: string; label: string; state: SortState | null }[] = [
     { id: "score", label: "추천 점수 순", state: null },
-    { id: "profit", label: "남는 돈 큰 순", state: { id: "profit", dir: "desc" } },
+    { id: "products", label: "남는 상품 많은 순", state: { id: "products", dir: "desc" } },
     { id: "qc", label: "월 검색 많은 순", state: { id: "qc", dir: "desc" } },
   ];
-  const sortId = $derived(sort === null ? "score" : sort.dir === "desc" && (sort.id === "profit" || sort.id === "qc") ? sort.id : null);
+  const sortId = $derived(sort === null ? "score" : sort.dir === "desc" && (sort.id === "products" || sort.id === "qc") ? sort.id : null);
 
   async function onwatch(kw: string, status: WatchStatus): Promise<string | null> {
     const r = await setWatch(kw, status);
@@ -90,12 +95,27 @@
     <details class="fold disclosure" open={openFolds || rows.some((r) => r.keyword === selectedKeyword)}>
       <summary><Icon name="chevron-right" size={16} /><span>{title} <span class="num">{rows.length.toLocaleString("ko-KR")}</span>개</span></summary>
       {#if note}<p class="note">{note}</p>{/if}
-      <KeywordTable {rows} label={title} selectedKey={selectedKeyword} {onopen} {econOf} {onwatch} bind:sort maxHeight="560px" />
+      <KeywordTable {rows} label={title} selectedKey={selectedKeyword} {onopen} {econOf} {onwatch} {narrow} bind:sort maxHeight="560px" />
     </details>
   {/if}
 {/snippet}
 
-<div class="tools">
+{#if market && market.parts.length > 1 && !narrow}
+  <div class="subcats" role="group" aria-label="{market.label} 세부 분류">
+    <span class="flabel">{market.label}</span>
+    {#each market.parts as p (`${p.top}|${p.mid ?? ""}`)}
+      <FilterChip
+        label={p.label}
+        count={p.passed}
+        title="통과 {p.passed ?? '—'} / 전체 {p.keywords ?? '—'} 키워드{p.partial ? ` — 이 분류의 일부만 ${market.label} 시장입니다(표는 분류 전체를 보입니다)` : ''}"
+        on={partOn(p, query)}
+        onchange={() => go(partQuery(query, market, p))}
+      />
+    {/each}
+  </div>
+{/if}
+
+<div class="tools" hidden={narrow}>
   <div class="filters" role="group" aria-label="조건">
     {#each VERDICT_CHIPS as lane (lane)}
       <FilterChip label={lane} title={VERDICT_HELP[lane]} on={query.verdict === lane} onchange={() => go(toggleVerdict(query, lane))} />
@@ -103,7 +123,7 @@
     <span class="gap" aria-hidden="true"></span>
     <FilterChip
       label="후보 상품 있는 것만"
-      title="매입가·판매가를 계산한 상품(초안·상품 대조)이 하나라도 있는 키워드만"
+      title="이 키워드로 찾은 상품(초안·상품 대조)이 하나라도 있는 키워드만"
       count={withCandidate}
       on={query.cand}
       onchange={() => go({ ...query, cand: !query.cand })}
@@ -130,13 +150,13 @@
       {count(shownRows.length)}개{#if groups}&nbsp;— 통과 {count(groups.pass.length)} · 확인 대기 {count(groups.pending.length)}{#if groups.unclassified.length > 0}&nbsp;· 분류 대기 {count(groups.unclassified.length)}{/if}{/if}{#if withCandidate !== null}&nbsp;· <span class="cand">후보 상품 있는 키워드 {count(withCandidate)}</span>{/if}
       {#if explorer.loading}<span class="loading">새로 받는 중</span>{/if}
     </p>
-    <details class="basis">
+    <details class="basis" hidden={narrow}>
       <summary>이 목록은 어떻게 골랐나</summary>
       <ul>
         <li>{ok.populationLabel}{#if ok.scoredSnapshotDate}&nbsp;· 채점 {ok.scoredSnapshotDate}{/if}</li>
         {#if recommendLine(ok)}<li>{recommendLine(ok)}</li>{/if}
         <li>순위 = 이 표 안에서 추천 점수가 높은 순서. 등급(A~D)은 전체 후보 기준이라{ok.gradeBasis === "reference" ? "(표본 20건 미만 — 기준표로 매김)" : ""} 펼침에만 둡니다.</li>
-        <li>매입가·판매가·남는 돈 = 그 키워드로 찾은 상품 하나(상세페이지 초안·상품 대조)의 값입니다. 키워드 평균으로 계산하지 않습니다.</li>
+        <li>키워드 줄에는 찾은 상품 수만 둡니다. 매입가·판매가·남는 돈은 상품마다 다르니 줄을 펼쳐 상품별로 봅니다.</li>
       </ul>
     </details>
   </div>
@@ -150,7 +170,7 @@
     <p class="warnline" role="status"><Icon name="alert" size={16} />조건에 맞는 {ok.total.toLocaleString("ko-KR")}행 중 앞 400행만 보입니다 — 조건을 좁히십시오</p>
   {/if}
   {#if econ && !econ.ok}
-    <p class="warnline" role="status"><Icon name="alert" size={16} />후보 상품 정보(매입가·판매가·남는 돈)를 못 읽었습니다 — {econ.reason}. 키워드 판정은 그대로 보입니다.</p>
+    <p class="warnline" role="status"><Icon name="alert" size={16} />찾은 상품 정보를 못 읽었습니다 — {econ.reason}. 키워드 판정은 그대로 보입니다.</p>
   {:else if econOk && (econOk.skuReason || econOk.draftReason)}
     <p class="warnline" role="status"><Icon name="alert" size={16} />후보 상품 일부만 셌습니다 — {[econOk.skuReason, econOk.draftReason].filter(Boolean).join(" · ")}</p>
   {/if}
@@ -196,10 +216,10 @@
         <EmptyState kind="first-use" title="이 범위에 보일 키워드가 없습니다" body="팔지 않는 키워드는 아래 접힘에서 건수와 사유를 봅니다." />
       {/if}
     {:else if !grouped}
-      <KeywordTable bind:this={passTable} rows={shownRows} label="{scopeTitle(query)}{query.verdict ? ` · ${query.verdict}` : ''}" selectedKey={selectedKeyword} {onopen} {econOf} {onwatch} bind:sort />
+      <KeywordTable bind:this={passTable} rows={shownRows} label="{scopeTitle(query)}{query.verdict ? ` · ${query.verdict}` : ''}" selectedKey={selectedKeyword} {onopen} {econOf} {onwatch} {narrow} bind:sort />
     {:else}
       {#if groups.pass.length > 0}
-        <KeywordTable bind:this={passTable} rows={groups.pass} label="{scopeTitle(query)} · 통과" selectedKey={selectedKeyword} {onopen} {econOf} {onwatch} bind:sort />
+        <KeywordTable bind:this={passTable} rows={groups.pass} label="{scopeTitle(query)} · 통과" selectedKey={selectedKeyword} {onopen} {econOf} {onwatch} {narrow} bind:sort />
       {:else}
         <p class="none">통과한 키워드가 없습니다 — 확인 대기·분류 대기를 펼쳐 보십시오</p>
       {/if}
@@ -220,7 +240,7 @@
           <p class="note">분류 대기 {ok.excluded.unclassified.toLocaleString("ko-KR")}개는 제외가 아닙니다 — 상품성 분류 뒤 추천 풀에 들어옵니다</p>
         {/if}
         {#if grouped && groups.excluded.length > 0}
-          <KeywordTable rows={groups.excluded} label="제외" selectedKey={selectedKeyword} {onopen} {econOf} bind:sort maxHeight="480px" />
+          <KeywordTable rows={groups.excluded} label="제외" selectedKey={selectedKeyword} {onopen} {econOf} {narrow} bind:sort maxHeight="480px" />
         {:else if grouped && ok.scope === "recommend"}
           <p class="note">추천 범위는 제외된 행을 싣지 않고 건수만 셉니다. 행은 왼쪽 카테고리에서 봅니다.</p>
         {/if}
@@ -230,6 +250,19 @@
 {/if}
 
 <style>
+  .tools[hidden],
+  .basis[hidden] {
+    display: none;
+  }
+  .subcats {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-1);
+    margin-bottom: var(--sp-1);
+    padding-bottom: var(--sp-1);
+    border-bottom: var(--line);
+  }
   .tools {
     display: flex;
     flex-wrap: wrap;

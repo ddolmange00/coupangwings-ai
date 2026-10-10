@@ -20,6 +20,8 @@ export interface ExploreQuery {
   limit: number | null;
   /** 화면 안 조건 — 후보 상품(대표 후보)이 있는 키워드만. #10 에는 보내지 않는다(#17k 를 화면이 붙인다) */
   cand: boolean;
+  /** cat 범위를 어느 시장에서 눌렀나(주소 m) — 같은 중위를 두 시장이 덮을 때 좌측 선택·세부 칩을 정한다. #10 에는 보내지 않는다 */
+  market: string | null;
 }
 
 export const DEFAULT_QUERY: ExploreQuery = {
@@ -33,6 +35,7 @@ export const DEFAULT_QUERY: ExploreQuery = {
   minCoverage: null,
   limit: null,
   cand: false,
+  market: null,
 };
 
 const SCOPES: readonly KeywordScope[] = ["recommend", "starred", "cat", "search"];
@@ -94,6 +97,7 @@ export function parseExplore(sp: URLSearchParams): { query: ExploreQuery; proble
     minCoverage: wholeNumber(sp, "minCoverage", "근거 %", 0, 100, problems),
     limit: scope === "recommend" ? wholeNumber(sp, "limit", "행 수", 1, 300, problems) : null,
     cand: sp.get("cand") === "1",
+    market: scope === "cat" ? text(sp, "m") : null,
   };
   return { query, problems };
 }
@@ -111,6 +115,7 @@ export function toSearchParams(query: ExploreQuery): URLSearchParams {
   if (query.minCoverage !== null) sp.set("minCoverage", String(query.minCoverage));
   if (query.scope === "recommend" && query.limit !== null) sp.set("limit", String(query.limit));
   if (query.cand) sp.set("cand", "1");
+  if (query.scope === "cat" && query.market) sp.set("m", query.market);
   return sp;
 }
 
@@ -133,9 +138,9 @@ export function apiParams(query: ExploreQuery): string {
 export function withScope(
   query: ExploreQuery,
   scope: KeywordScope,
-  extra: { top?: string | null; mid?: string | null; q?: string | null } = {},
+  extra: { top?: string | null; mid?: string | null; q?: string | null; market?: string | null } = {},
 ): ExploreQuery {
-  return { ...query, scope, top: extra.top ?? null, mid: extra.mid ?? null, q: extra.q ?? null, limit: null };
+  return { ...query, scope, top: extra.top ?? null, mid: extra.mid ?? null, q: extra.q ?? null, limit: null, market: scope === "cat" ? (extra.market ?? null) : null };
 }
 
 export function filtersActive(query: ExploreQuery): boolean {

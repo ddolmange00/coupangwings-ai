@@ -7,14 +7,16 @@
   import type { Column, SortState } from "../ui/dataTable";
   import Icon from "../ui/Icon.svelte";
   import VerdictBadge from "../ui/VerdictBadge.svelte";
-  import { candidateNote, keywordDecision, priceRatioAlert, rankWithin, reasonLine, type EconState, type Tone } from "./decision";
+  import { keywordDecision, priceRatioAlert, rankWithin, reasonLine, type EconState, type Tone } from "./decision";
   import { DRAFT_STATUS_LABEL, NO_REASONS, categoryCell, count, laneTitle, percent, won } from "./format";
   import ReasonCard from "./ReasonCard.svelte";
 
   /**
    * 공용 키워드 표(A-4 규칙 1) — 추천·★·카테고리·검색 네 범위가 이 표 하나를 쓴다. 대표님 2026-10-10 "뭘 알아볼 수가 없어" 개편:
-   *   순위(이 표 안 · 점수순) · 키워드(+분류) · 한 줄 결론 + 사유 두 줄 · 월 검색(+판매처 경쟁) · 대표 후보 매입가 → 판매가 · 1개당 남는 돈(+마진율).
-   * 결론·돈은 lib/sourcing/decision.ts — 돈은 **구체 상품 하나**(SKU·초안)의 것만, 후보가 없으면 "후보 상품 없음".
+   *   순위(이 표 안 · 점수순) · 키워드(+분류) · 한 줄 결론 + 사유 두 줄 · 월 검색(+판매처 경쟁) · 찾은 상품 수(판정별).
+   * 🔴 키워드 줄에 매입가·판매가·남는 돈을 두지 않는다 — 대표님 2026-10-10 "키워드 내에 상품이 몇십개 몇백개일텐데 키워드만 보고 그걸 어캐 아냐".
+   *    돈은 펼침의 "찾은 상품" 목록에서 **상품마다** 보인다(SKU·초안 — contract/skus.ts KeywordEconomics.items).
+   * narrow = 상세가 옆에 열린 좁은 목록 — 순위·키워드만(펼침 없음).
    * 클릭단가·도매 매물·근거 비율·점수·등급은 펼침의 "세부 지표"로 내리고 뜻을 함께 적는다(표에 내부 용어 열을 두지 않는다).
    * 행 누름 = 상세(S3). 끝 칸 단추(또는 →) = 펼침: 사유 전부 · 다음 행동 · 세부 지표.
    */
@@ -29,6 +31,7 @@
     empty,
     maxHeight,
     foldBelow = 720,
+    narrow = false,
   }: {
     rows: readonly KeywordRow[];
     label: string;
@@ -41,6 +44,7 @@
     empty?: Snippet;
     maxHeight?: string;
     foldBelow?: number;
+    narrow?: boolean;
   } = $props();
 
   let table = $state<DataTable<KeywordRow> | null>(null);
@@ -51,9 +55,9 @@
   /** 한 표에 판정이 섞였나(검색·★ 범위) — 그때만 키워드 옆에 판정어 배지(A-4 ④ 판정어를 잃지 않게) */
   const mixed = $derived(new Set(rows.map((r) => r.lane)).size > 1);
   const ranks = $derived(rankWithin(rows, (r) => r.keyword, (r) => r.score));
-  const best = (r: KeywordRow) => {
+  const econRow = (r: KeywordRow) => {
     const e = econOf(r.keyword);
-    return e.kind === "ok" && e.row ? e.row.best : null;
+    return e.kind === "ok" ? e.row : null;
   };
   const appHref = (path: string) => `${resolve("/")}${path.slice(1)}`;
 
@@ -64,8 +68,7 @@
     return "아직 이 키워드로 찾은 상품이 없습니다 — 상세에서 [빠른 조회]";
   };
 
-  const columns: Column<KeywordRow>[] = [
-    {
+  const rankCol: Column<KeywordRow> = {
       id: "rank",
       header: "순위",
       value: (r) => ranks.get(r.keyword)?.rank ?? null,
@@ -75,8 +78,11 @@
       wrap: true,
       help: "이 표 안에서 추천 점수가 높은 순서. 등급(A~D)은 전체 후보 기준이라 오늘 목록에선 거의 모두 A 라 순위로 구별합니다",
       missing: () => "점수가 없어 순위를 매기지 않았습니다",
-    },
-    { id: "keyword", header: "키워드", value: (r) => r.keyword, rowHeader: true, core: true, cell: kwCell, width: "15%", wrap: true },
+  };
+  const kwCol: Column<KeywordRow> = { id: "keyword", header: "키워드", value: (r) => r.keyword, rowHeader: true, core: true, cell: kwCell, width: "15%", wrap: true };
+  const fullColumns: Column<KeywordRow>[] = [
+    rankCol,
+    kwCol,
     {
       id: "decision",
       header: "결론 · 이유",
@@ -97,29 +103,24 @@
       missing: () => "검색량 미확인",
     },
     {
-      id: "price",
-      header: "매입가 → 판매가",
-      value: (r) => best(r)?.sellPrice ?? null,
-      numeric: true,
-      cell: priceCell,
-      width: "148px",
-      wrap: true,
-      help: "대표 후보 상품 1개의 매입가(배송비 부담분 포함) → 판매가. 키워드 평균이 아니라 실제 상품 하나의 값입니다",
-      missing: noCandidate,
-    },
-    {
-      id: "profit",
-      header: "1개당 남는 돈",
-      value: (r) => best(r)?.marginUnit ?? null,
+      id: "products",
+      header: "찾은 상품",
+      // 정렬 = 남는 상품 수 → 찾은 상품 수
+      value: (r) => {
+        const e = econRow(r);
+        return e ? e.recommended * 10_000 + e.candidates : null;
+      },
       numeric: true,
       core: true,
-      cell: profitCell,
-      width: "124px",
+      cell: productsCell,
+      width: "132px",
       wrap: true,
-      help: "대표 후보를 그 판매가로 1개 팔면 수수료·배송비를 빼고 남는 돈. 아래 줄은 마진율(남는 돈 ÷ 판매가)",
+      help: "이 키워드로 찾은 상품(상세페이지 초안·상품 대조) 수. 아래 줄은 최소마진을 넘는 것 · 미달 · 값 확인 전. 돈은 상품마다 달라 줄을 펼쳐 상품별로 봅니다",
       missing: noCandidate,
     },
   ];
+  // 좁은 목록(상세가 옆에 열림) — 순위·키워드만, 둘 다 핵심 열(접히는 열 없음)
+  const columns = $derived<Column<KeywordRow>[]>(narrow ? [{ ...rankCol, core: true }, { ...kwCol, width: undefined }] : fullColumns);
 
   // 펼침의 ★·숨김 — 행마다 진행·실패 사유
   let watchBusy = $state<{ kw: string; status: WatchStatus } | null>(null);
@@ -173,11 +174,13 @@
       {#if mixed && r.lane}<span class="lane"><VerdictBadge verdict={r.lane} /></span>{/if}
     </span>
     <span class="sub cat" title={c.title}>{c.text ?? "분류 없음"}</span>
-    <!-- 좁은 칸(결론 열이 접힘)에서만 — 키워드 아래 결론 한 줄 + 사유 한 줄 -->
-    <span class="inline-dec" aria-hidden="true">
-      <span class="head {d.tone}">{@render mark(d.tone)}<span>{d.head}</span></span>
-      <span class="sub">{why ? why.text : "사유 기록 없음"}</span>
-    </span>
+    <!-- 좁은 칸(결론 열이 접힘)에서만 — 키워드 아래 결론 한 줄 + 사유 한 줄. 상세가 옆에 열린 좁은 목록에는 싣지 않는다(상세에 다 있다) -->
+    {#if !narrow}
+      <span class="inline-dec" aria-hidden="true">
+        <span class="head {d.tone}">{@render mark(d.tone)}<span>{d.head}</span></span>
+        <span class="sub">{why ? why.text : "사유 기록 없음"}</span>
+      </span>
+    {/if}
   </span>
 {/snippet}
 
@@ -205,36 +208,21 @@
   </span>
 {/snippet}
 
-{#snippet priceCell(r: KeywordRow)}
+{#snippet productsCell(r: KeywordRow)}
   {@const e = econOf(r.keyword)}
   {#if e.kind === "ok" && e.row}
-    {@const b = e.row.best}
+    {@const x = e.row}
     <span class="stack">
-      <span class="v">{b.cost === null ? "원가 ?" : count(b.cost)} → <b>{b.sellPrice === null ? "판매가 ?" : won(b.sellPrice)}</b></span>
-      <span class="sub" title={candidateNote(e.row, (s) => DRAFT_STATUS_LABEL[s])}>후보 {e.row.candidates}개 · {b.source === "draft" ? "초안" : "상품 대조"}</span>
-    </span>
-  {:else}
-    <span class="stack">
-      <span class="v none">{e.kind === "loading" ? "…" : e.kind === "failed" ? "못 읽음" : "후보 없음"}</span>
-      <span class="sub">{e.kind === "failed" ? "아래 펼침에 사유" : e.kind === "ok" ? "아직 안 찾음" : "받는 중"}</span>
-    </span>
-  {/if}
-{/snippet}
-
-{#snippet profitCell(r: KeywordRow)}
-  {@const b = best(r)}
-  {#if b && b.marginUnit !== null}
-    {@const alert = priceRatioAlert(b)}
-    <span class="stack">
-      <span class="money" class:loss={b.marginUnit < 0} class:alert={alert !== null}>{b.marginUnit >= 0 ? "+" : "−"}{won(Math.abs(b.marginUnit))}</span>
-      <span class="sub" class:bad={b.judgement === "비추천"}>
-        {#if alert}<span title={alert}>값 확인 필요</span>{:else}마진 {percent(b.marginRate, 1)}{#if b.judgement === "비추천"} · 미달{/if}{/if}
+      <span class="v"><b>{count(x.candidates)}</b>개</span>
+      <span class="sub" title="최소마진 이상 {x.recommended} · 미달 {x.below} · 값 확인 전 {x.unpriced}">
+        {#if x.recommended > 0}<span class="okt">남음 {x.recommended}</span>{/if}{#if x.below > 0}{x.recommended > 0 ? " · " : ""}미달 {x.below}{/if}{#if x.unpriced > 0}{x.recommended + x.below > 0 ? " · " : ""}확인 전 {x.unpriced}{/if}
       </span>
     </span>
-  {:else if b}
-    <span class="stack"><span class="v none">계산 전</span><span class="sub">{b.cost === null ? "원가 미확인" : "판매가 미확인"}</span></span>
   {:else}
-    <span class="none" title={noCandidate(r)}>—</span>
+    <span class="stack">
+      <span class="v none">{e.kind === "loading" ? "…" : e.kind === "failed" ? "못 읽음" : "없음"}</span>
+      <span class="sub">{e.kind === "failed" ? "아래 펼침에 사유" : e.kind === "ok" ? "아직 안 찾음" : "받는 중"}</span>
+    </span>
   {/if}
 {/snippet}
 
@@ -246,9 +234,6 @@
     <p class="next"><b>다음 할 일</b> · {d.next}</p>
     <div class="acts">
       <Button kind="primary" iconEnd="chevron-right" onclick={() => onopen(r)}>후보 상품 보기</Button>
-      {#if e.kind === "ok" && e.row}
-        <Button kind="secondary" href={appHref(e.row.best.path)}>대표 후보 열기</Button>
-      {/if}
       {#if onwatch}
         {@const busy = watchBusy?.kw === r.keyword ? watchBusy.status : null}
         {#if r.watch === "starred"}
@@ -271,19 +256,27 @@
     </section>
 
     {#if e.kind === "ok" && e.row}
-      {@const b = e.row.best}
-      {@const alert = priceRatioAlert(b)}
-      <section class="part" aria-label="대표 후보">
-        <h4>대표 후보 — {b.title}</h4>
-        <dl>
-          <div><dt>판정</dt><dd>{b.judgement} · {b.reason}</dd></div>
-          <div><dt>판매가 근거</dt><dd>{b.basisLabel}</dd></div>
-          <div><dt>후보 수</dt><dd>{e.row.candidates}개 — 최소마진 이상 {e.row.recommended} · 미달 {e.row.below} · 값 확인 전 {e.row.unpriced}</dd></div>
-          {#if alert}<div><dt>확인</dt><dd class="warnt"><Icon name="alert" size={14} />{alert}</dd></div>{/if}
-        </dl>
+      {@const x = e.row}
+      <section class="part" aria-label="찾은 상품">
+        <h4>찾은 상품 {count(x.candidates)}개 <span class="h4note">— 매입가·판매가·남는 돈은 상품마다 다릅니다{x.candidates > x.items.length ? ` · 남는 순 ${x.items.length}개만` : ""}</span></h4>
+        <ul class="items">
+          {#each x.items as c (c.id)}
+            {@const alert = priceRatioAlert(c)}
+            <li>
+              <a class="it-title" href={appHref(c.path)} title={c.title}>{c.title}</a>
+              <span class="it-src">{c.source === "draft" ? `초안${c.draftStatus ? ` · ${DRAFT_STATUS_LABEL[c.draftStatus]}` : ""}` : "상품 대조"}</span>
+              <span class="it-price">{c.cost === null ? "원가 ?" : won(c.cost)} → <b>{c.sellPrice === null ? "판매가 ?" : won(c.sellPrice)}</b></span>
+              <span class="it-money" class:loss={c.marginUnit !== null && c.marginUnit < 0} class:alert={alert !== null}>
+                {#if c.marginUnit === null}<span class="none">계산 전</span>{:else}{c.marginUnit >= 0 ? "+" : "−"}{won(Math.abs(c.marginUnit))}{/if}
+              </span>
+              <span class="it-judge" class:bad={c.judgement === "비추천"}>{c.judgement === "추천" ? "남음" : c.judgement === "비추천" ? "미달" : "확인 전"}{#if c.marginRate !== null}&nbsp;· {percent(c.marginRate, 1)}{/if}</span>
+              {#if alert}<span class="it-alert"><Icon name="alert" size={14} />{alert}</span>{/if}
+            </li>
+          {/each}
+        </ul>
       </section>
     {:else if e.kind === "failed"}
-      <p class="err">후보 상품 정보를 못 읽었습니다 — {e.reason}</p>
+      <p class="err">찾은 상품 정보를 못 읽었습니다 — {e.reason}</p>
     {/if}
 
     <section class="part" aria-label="세부 지표">
@@ -311,10 +304,10 @@
   {empty}
   {maxHeight}
   {foldBelow}
-  {detail}
-  detailLabel="이유·다음 할 일"
-  minWidth="880px"
-  rowHeight={76}
+  detail={narrow ? undefined : detail}
+  detailLabel="이유·찾은 상품"
+  minWidth={narrow ? undefined : "880px"}
+  rowHeight={narrow ? 56 : 76}
 />
 
 <style>
@@ -467,18 +460,69 @@
   .v {
     white-space: nowrap;
   }
-  .money {
-    font-size: 16px;
-    font-weight: 700;
+  .okt {
+    color: var(--ok);
+    font-weight: 600;
+  }
+  .h4note {
+    color: var(--ink-2);
+    font-weight: 400;
+  }
+  .items {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .items li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto 7.5em 7em;
+    align-items: baseline;
+    gap: 2px var(--sp-2);
+    padding: 6px 0;
+    border-top: var(--line);
+    font-size: 13px;
+  }
+  .it-title {
+    overflow: hidden;
+    color: var(--ink);
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .money.loss {
+  .it-src {
+    color: var(--ink-3);
+    font-size: var(--fs-aux);
+    white-space: nowrap;
+  }
+  .it-price,
+  .it-money,
+  .it-judge {
+    text-align: right;
+    white-space: nowrap;
+  }
+  .it-money {
+    font-weight: 700;
+  }
+  .it-money.loss {
     color: var(--danger);
   }
-  .money.alert {
+  .it-money.alert {
     color: var(--ink-2);
     font-weight: 500;
     text-decoration: line-through dotted var(--warn);
+  }
+  .it-judge {
+    color: var(--ink-2);
+  }
+  .it-judge.bad {
+    color: var(--danger);
+  }
+  .it-alert {
+    display: flex;
+    grid-column: 1 / -1;
+    gap: var(--sp-icon);
+    align-items: center;
+    color: var(--warn);
   }
   .none {
     color: var(--ink-3);
@@ -542,6 +586,16 @@
     font-size: 13px;
   }
   @media (max-width: 767.98px) {
+    .items li {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .it-title {
+      grid-column: 1 / -1;
+      white-space: normal;
+    }
+    .it-src {
+      grid-column: 1 / -1;
+    }
     dl > div {
       grid-template-columns: 1fr;
       gap: 0;

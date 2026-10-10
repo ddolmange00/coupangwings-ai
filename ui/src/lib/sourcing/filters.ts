@@ -1,4 +1,4 @@
-import type { KeywordsRes, Lane, TreeMarket, TreeTop } from "../api/contract/keywords";
+import type { KeywordsRes, Lane, TreeMarket } from "../api/contract/keywords";
 import { withScope, type ExploreQuery } from "./query.ts";
 import { count } from "./format.ts";
 
@@ -42,6 +42,7 @@ export function scopeTitle(query: ExploreQuery): string {
   if (query.scope === "recommend") return "오늘 추천";
   if (query.scope === "starred") return "★ 확정";
   if (query.scope === "search") return query.q ? `검색 ‘${query.q}’` : "검색";
+  if (query.market) return query.mid && query.mid !== query.market ? `${query.market} › ${query.mid}` : query.market;
   return query.mid ? `${query.top} › ${query.mid}` : (query.top ?? "카테고리");
 }
 
@@ -79,75 +80,78 @@ export function enabledMarkets(markets: readonly TreeMarket[]): { on: TreeMarket
 }
 
 /**
- * 좌측 범위 목록의 시장 한 줄 — 대표님 2026-10-10 "카테고리 목록이 길고 시끄럽다": 시장 이름 + 같은 상위 이름이 두 줄씩 반복됐다
- * (예: "수납/정리" 아래 "생활용품 25/84"). 시장이 상위 하나·중위 하나로 끝나면 그 중위로 가는 **한 줄**, 상위 하나 전체면 그 상위로 가는 한 줄,
- * 상위가 여럿이면 target null(시장 이름 아래 상위 줄들). 순서 = 통과 수 많은 순(모르면 뒤) — 어디에 볼 키워드가 많은지 먼저.
+ * 좌측 범위 목록 = 켜진 시장 **한 줄씩**(대표님 2026-10-10 "중복되는 게 있고 펼쳐지는 게 부자연스럽다").
+ * 예전에는 상위가 여럿인 시장(파티/이벤트 = 문구/오피스›문구/학용품 일부 + 가구/홈데코›원예/가드닝 일부)이 그 상위 이름 줄을 따로 그려
+ * "문구/오피스"가 두 번, "가구/홈데코 33/318"이 "원예 33/318"과 같은 줄로 보였고, 상위를 누르면 목록 안에서 중위가 밀려 내려왔다.
+ * 이제 시장은 늘 한 줄(이름 = 시장 이름)이고, 그 시장 안 세부 분류(parts)는 표 위 칩으로 고른다(목록이 움직이지 않는다).
+ *   parts — 시장이 상위 하나 전체면 [전체(상위) · 중위들], 아니면 덮는 (상위, 중위)마다 하나. 첫 칸 = 시장을 누르면 가는 곳.
+ *   🔴 키워드 표(#10 cat)는 상위·중위 두 단계로만 거른다 — 시장 기준이 중위보다 깊으면(partial) 그 중위 전체가 보인다(칩 제목에 적는다).
+ * 순서 = 통과 수 많은 순(모르면 뒤) — 어디에 볼 키워드가 많은지 먼저.
  */
+export interface MarketPart {
+  top: string;
+  mid: string | null;
+  /** 칩 글자 — "전체" · 중위 이름(일부면 " ·일부") */
+  label: string;
+  partial: boolean;
+  passed: number | null;
+  keywords: number | null;
+}
+
 export interface MarketEntry {
   label: string;
   note: string;
   passed: number | null;
   keywords: number | null;
-  target: { top: string; mid: string | null; partial: boolean } | null;
-  tops: TreeTop[];
+  /** 비었으면 요약 준비 전(갈 곳 없음) */
+  parts: MarketPart[];
+}
+
+function partsOf(m: TreeMarket): MarketPart[] {
+  const wholeTop = m.tops.length === 1 && m.anchors.some((a) => !a.includes(">") && a.trim() === m.tops[0]?.name);
+  const out: MarketPart[] = [];
+  for (const t of m.tops) {
+    if (wholeTop) out.push({ top: t.name, mid: null, label: "전체", partial: false, passed: t.passed, keywords: t.keywords });
+    for (const mid of t.mids) {
+      out.push({ top: t.name, mid: mid.name, label: `${mid.name}${mid.partial ? " ·일부" : ""}`, partial: mid.partial, passed: mid.passed, keywords: mid.keywords });
+    }
+    // 중위 요약이 없는 상위(드묾) — 상위로 간다
+    if (!wholeTop && t.mids.length === 0) out.push({ top: t.name, mid: null, label: t.name, partial: false, passed: t.passed, keywords: t.keywords });
+  }
+  return out;
 }
 
 export function marketEntries(markets: readonly TreeMarket[]): MarketEntry[] {
-  const out = markets
+  return markets
     .filter((m) => m.enabled)
-    .map((m): MarketEntry => {
-      const only = m.tops.length === 1 ? m.tops[0] : undefined;
-      const mid = only && only.mids.length === 1 ? only.mids[0] : undefined;
-      const target = only ? { top: only.name, mid: mid ? mid.name : null, partial: mid?.partial ?? false } : null;
-      return { label: m.label, note: m.note, passed: m.passed, keywords: m.keywords, target, tops: m.tops };
-    });
-  return out
-    .map((e, i) => ({ e, i }))
+    .map((m, i) => ({ e: { label: m.label, note: m.note, passed: m.passed, keywords: m.keywords, parts: partsOf(m) } satisfies MarketEntry, i }))
     .sort((a, b) => (b.e.passed ?? -1) - (a.e.passed ?? -1) || a.i - b.i)
     .map((x) => x.e);
+}
+
+/** 이 칩이 지금 주소인가 */
+export function partOn(part: MarketPart, query: ExploreQuery): boolean {
+  return query.scope === "cat" && query.top === part.top && (query.mid ?? null) === part.mid;
+}
+
+/**
+ * 지금 주소가 어느 시장인가 — 주소에 시장 이름(m)이 있고 그 시장이 이 칸을 덮으면 그것, 없으면 이 칸을 덮는 첫 시장(통과 많은 순).
+ * 같은 중위를 두 시장이 덮을 수 있다(원예 · 파티/이벤트) — 그래서 누른 시장 이름을 주소에 싣는다.
+ */
+export function marketOf(entries: readonly MarketEntry[], query: ExploreQuery): MarketEntry | null {
+  if (query.scope !== "cat") return null;
+  const covers = (e: MarketEntry) => e.parts.some((p) => partOn(p, query));
+  const named = query.market === null ? undefined : entries.find((e) => e.label === query.market);
+  if (named && covers(named)) return named;
+  return entries.find(covers) ?? null;
+}
+
+/** 시장(또는 그 안 칩)으로 가는 주소 상태 — 공통 필터는 남긴다 */
+export function partQuery(query: ExploreQuery, market: MarketEntry, part: MarketPart): ExploreQuery {
+  return withScope(query, "cat", { top: part.top, mid: part.mid, market: market.label });
 }
 
 /** "통과/전체" — 모르면 "—" */
 export function ratioText(passed: number | null, total: number | null): string {
   return `${passed === null ? "—" : count(passed)}/${total === null ? "—" : count(total)}`;
-}
-
-/**
- * 사람이 접은 상위(화면 안 상태). armed = 접은 상위 주소(중위 없음)에 닿았나 —
- * 중위를 보다가 상위를 눌러 접으면 주소가 아직 중위인 채로 접힘이 먼저 생긴다(이동 중). 그때는 false.
- */
-export interface TopFold {
-  top: string;
-  armed: boolean;
-}
-
-/**
- * 좌측 범위 목록의 상위 한 줄 — 펼침은 주소(scope=cat&top)와 화면 안 접힘(fold) 둘로 정한다.
- * 지금 보는 상위라도 사람이 접었으면 중위를 숨긴다. 단 주소에 중위가 있으면 편다(선택된 중위가 숨은 채 aria-current 로 남지 않게).
- */
-export function topExpanded(query: ExploreQuery, top: string, fold: TopFold | null): boolean {
-  return query.scope === "cat" && query.top === top && !(fold?.top === top && query.mid === null);
-}
-
-/**
- * 상위 한 줄을 눌렀을 때 — go = 갈 주소 상태(null 이면 이동하지 않는다) · fold = 누른 뒤의 접힘.
- *   다른 상위 → 그 상위로 가서 펼친다.
- *   펼쳐진 상위 → 접는다. 그 아래 중위를 보던 중이면 상위로 올라간다(숨긴 중위가 선택된 채 남지 않게).
- *   접어 둔 지금 상위(중위 없는 주소) → 이동 없이 다시 편다.
- */
-export function topToggle(query: ExploreQuery, top: string, fold: TopFold | null): { go: ExploreQuery | null; fold: TopFold | null } {
-  if (!(query.scope === "cat" && query.top === top)) return { go: withScope(query, "cat", { top }), fold: null };
-  if (fold?.top === top && query.mid === null) return { go: null, fold: null };
-  return query.mid === null ? { go: null, fold: { top, armed: true } } : { go: withScope(query, "cat", { top }), fold: { top, armed: false } };
-}
-
-/**
- * 주소가 바뀐 뒤의 접힘 — 다른 상위로 가면 푼다. 접은 상위 주소에 닿으면 armed.
- * armed 뒤에 주소에 다시 중위가 오면(뒤로가기로 top=X&mid=Y · 중위 누름) 푼다. 바뀔 것이 없으면 같은 값을 돌려준다.
- */
-export function foldAfter(query: ExploreQuery, fold: TopFold | null): TopFold | null {
-  if (fold === null) return null;
-  if (!(query.scope === "cat" && query.top === fold.top)) return null;
-  if (query.mid === null) return fold.armed ? fold : { top: fold.top, armed: true };
-  return fold.armed ? null : fold;
 }

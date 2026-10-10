@@ -277,8 +277,16 @@ function economics(): KeywordEconomicsRes {
     { keyword: "선반", candidates: 1, recommended: 1, below: 0, unpriced: 0, best: c("선반", { judgement: "추천", cost: 6300, sellPrice: 121000, marginUnit: 96330, marginRate: 0.796, basisLabel: "동일상품 · 진공 사료통 121,000원" }) },
     { keyword: "행거", candidates: 4, recommended: 0, below: 0, unpriced: 4, best: c("행거", { judgement: "판단 보류", cost: null, sellPrice: 15900, marginUnit: null, marginRate: null, basisLabel: "판매가 예측 · 표본 3건", reason: "원가 미확인 — 도매꾹 목록가뿐입니다" }) },
   ];
+  // 펼침 상품 목록 — 요가매트는 여러 상품(남음 2 · 미달 1), 나머지는 대표 하나
+  const extra: Record<string, EconCandidate[]> = {
+    요가매트: [
+      c("요가매트", { id: "supply:2@2026-10-09", title: "NBR 요가매트 10mm 스트랩", judgement: "추천", cost: 6400, sellPrice: 15900, marginUnit: 2850, marginRate: 0.179 }),
+      c("요가매트", { id: "supply:3@2026-10-09", source: "sku", title: "라텍스 요가매트", judgement: "비추천", cost: 11200, sellPrice: 13500, marginUnit: 820, marginRate: 0.061, draftStatus: null }),
+    ],
+  };
+  const withItems = rows.map((r) => ({ ...r, items: [r.best, ...(extra[r.keyword] ?? [])] }));
   return ok({
-    rows,
+    rows: withItems,
     competition: { 요가매트: { label: "경쟁 치열", value: 74, note: "출처 12곳 · 가격격차 80% · 리뷰 중앙 3,120" }, 경추베개: { label: "경쟁 보통", value: 52, note: "출처 8곳 · 가격격차 60% · 리뷰 중앙 842" }, 캠핑의자: { label: "경쟁 여유", value: 31, note: "출처 4곳 · 가격격차 35% · 리뷰 중앙 120" } },
     skuReason: null,
     draftReason: null,
