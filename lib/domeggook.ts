@@ -569,6 +569,9 @@ export function htmlText(html: string): string {
     .replace(/<br\s*\/?>|<\/(p|div|li|tr|h\d)>/gi, "\n")
     .replace(/<[^>]+>/g, " ")
     .replace(/&nbsp;/g, " ")
+    // 숫자 문자 참조(&#160; · &#x27;) — 실측(2026-10-11 운영 공급사 상세): "&#160; &#160;- 기본 배송비 …" 가 글에 그대로 남았다
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec: string) => String.fromCodePoint(Number(dec)))
     .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")

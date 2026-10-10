@@ -13,8 +13,6 @@ import { readImageText, type ScanDeps } from "./imageClaims.ts";
  */
 
 export const READ_SECTIONS: readonly DetailSectionKey[] = ["item", "deli", "event"];
-/** 사진 한 장의 조각 상한 — 세로 15,000px 상세(가로 860px)가 조각 13개다. 넘으면 그 사진은 '못 읽음'(끝까지 못 읽은 것을 읽었다고 하지 않는다) */
-export const MAX_TILES_PER_IMAGE = 60;
 
 export interface SupplierImageRead {
   url: string;
@@ -71,7 +69,8 @@ export async function runSupplierRead(supplyNo: string, market: Market, deps: Su
       images.push({ ...t, ok: false, lines: [], error: "요청이 끊겨 읽지 않았습니다", readAt: now() });
       continue;
     }
-    const r = await readImageText(t.url, deps, { left: MAX_TILES_PER_IMAGE });
+    // 사진당 조각 상한(imageClaims MAX_TILES_PER_IMAGE)을 넘으면 그 사진은 '못 읽음' — 끝까지 못 읽은 것을 읽었다고 하지 않는다
+    const r = await readImageText(t.url, deps);
     if (r.model) model = r.model;
     images.push({ ...t, ok: r.ok, lines: r.lines, error: r.ok ? null : r.problems.join(" · ").slice(0, 300) || "읽지 못했습니다", readAt: now() });
   }

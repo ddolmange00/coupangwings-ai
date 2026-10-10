@@ -624,3 +624,102 @@ test("사진 글자 읽기(readImageText) — 받기 실패는 페이지 없이 
   assert.deepEqual(scan.lines.map((p) => p.url), ["ok"], "받지 못한 사진은 페이지가 없다");
   assert.match(scan.error ?? "", /사진을 받지 못했습니다/);
 });
+
+// ─────────────────────────────────────────────────────────────────────────
+// 2026-10-11 운영 일괄 뒤 — 공급사 상세 글 사실 · 다른 상품 목록·정책 문단 빼기 · 큰 사진 조각내기
+// ─────────────────────────────────────────────────────────────────────────
+
+test("공급사 상세 글 '라벨: 값' — 라벨이 정확히 같을 때만(안감 재질 ✕), 출처 '공급사 상세 글'", async () => {
+  const { descFacts, productDescLines } = await import("../lib/registrationAutofill.ts");
+  // 운영 supply:68173981 desc_json 그대로
+  const text = "재질: 캔버스\n유행 요소: 자수, 배색\n안감 재질: 안감 천 없음";
+  const f = descFacts(productDescLines(text));
+  assert.deepEqual(f.material, { value: "캔버스", line: "재질: 캔버스" });
+  assert.equal(Object.keys(f).length, 1, "'유행 요소'·'안감 재질'은 항목이 아니다");
+  assert.equal(descFacts(["안감 재질: 폴리"]).material, undefined);
+  assert.equal(descFacts(["제조국: 중국  재질: PU | 색상: 블랙"]).madeIn?.value, "중국");
+  assert.equal(descFacts(["원산지: 중국산 제품"]).madeIn, undefined, "나라 이름과 정확히 같아야");
+  assert.equal(descFacts(["출시: 미정"]).release, undefined, "출시는 날짜여야");
+  assert.equal(descFacts(["출시년월: 2024.03"]).release?.value, "2024.03");
+  const bag = prep({ groups: [GROUP.bag, GROUP.other], spec: { madeIn: "중국" }, source: { categoryPath: ["가방"] } });
+  const supplier: SupplierReadView = { ...FULL, desc: [{ key: "item", text }] };
+  const r = run(bag, null, { ocr: PHOTOS_READ, supplier });
+  assert.equal(r.registration.notice?.values["소재"], "캔버스");
+  assert.equal(r.registration.auto?.["notice.values.소재"]?.source, '공급사 상세 글 "재질: 캔버스"');
+  // 제조자·원산지도 공급사 상세 글에서(공급사 원문이 비었을 때)
+  const p2 = prep({ spec: {}, source: { supplierFacts: { countryRaw: "수입산__", countryName: "수입산", manufacturer: "", model: "" } } });
+  const r2 = run(p2, null, { supplier: { ...FULL, desc: [{ key: "item", text: "제조사: (주)한담컴퍼니\n원산지: 베트남" }] } });
+  assert.equal(r2.registration.spec.maker, "(주)한담컴퍼니");
+  assert.equal(r2.registration.spec.madeIn, "베트남");
+  assert.match(r2.registration.auto?.["spec.madeIn"]?.source ?? "", /^공급사 상세 글/);
+});
+
+test("다른 상품 목록·교환·반품·배송 안내는 상품 사실이 아니다(운영 supply:36398481 · 36144599 · 29606839)", async () => {
+  const { productDescLines, descFacts } = await import("../lib/registrationAutofill.ts");
+  const reco = "상품공급사 추천상품\n01\n51594838\n[시즌오프] 겨울 필수품 방한 니트 바라클라바\n1550 원\n02\n42128717\n[시즌오프] 투톤 여성 니트 장갑 재질: 울\n4500 원\n재질: PU\n색상: 블랙";
+  assert.deepEqual(productDescLines(reco), ["재질: PU", "색상: 블랙"]);
+  assert.equal(descFacts(productDescLines(reco)).material?.value, "PU", "다른 상품 이름 속 '재질: 울'은 쓰지 않는다");
+  const policy = "○ 소비자의 단순변심, 구매착오에 따른 청약철회/교환시 왕복배송비 소비자 부담\n&#160; &#160;- 기본 배송비 외에 추가 배송비를 저희(공급업체)가 지불했을 시에는\n○ 고객님 임의반품 금지";
+  assert.deepEqual(productDescLines(policy), []);
+  assert.deepEqual(productDescLines("당일 오후 4시 이전 주문건에 한해서 당일 로젠택배를 이용해서 발송 처리가 됩니다.\n교환이나 반품시 운임비는 고객 부담입니다.\n구매일로 부터 6개월 이내인 경우 무상 AS 가능하나"), []);
+  assert.deepEqual(productDescLines("크기:&#160;30cm"), ["크기: 30cm"], "숫자 문자 참조는 풀어 둔다");
+  // 정책 문단은 '주의사항' 표기로도 보지 않는다 → 다 읽었으면 미제공
+  const bag = prep({ groups: [GROUP.bag, GROUP.other], spec: { madeIn: "중국", material: "PU", size: "30cm" }, source: { categoryPath: ["가방"] } });
+  const r = run(bag, null, { ocr: PHOTOS_READ, supplier: { ...FULL, desc: [{ key: "item", text: policy }] } });
+  assert.equal(r.registration.notice?.values["취급시 주의사항"], NOT_PROVIDED);
+});
+
+test("큰·긴 상세 사진 조각내기 — 가로 768~1024px · 세로 1,200px 이하 · 겹침 · 투명 배경은 흰색(로컬 이미지)", async () => {
+  const sharp = (await import("sharp")).default;
+  const { sliceImage, isBlankTile, TILE_MAX_HEIGHT, TILE_MAX_WIDTH, TILE_MIN_WIDTH } = await import("../lib/imageClaims.ts");
+  const dims = async (b64: string) => sharp(Buffer.from(b64, "base64")).metadata();
+  // 운영 s11.jpg 와 같은 800×21,615 통짜 상세
+  const tall = await sharp({ create: { width: 800, height: 21_615, channels: 3, background: "#ffffff" } }).jpeg().toBuffer();
+  const tiles = await sliceImage(tall);
+  assert.equal(tiles.length, 19);
+  for (const t of tiles) {
+    const m = await dims(t);
+    assert.ok((m.width ?? 0) >= TILE_MIN_WIDTH && (m.width ?? 0) <= TILE_MAX_WIDTH && (m.height ?? 0) <= TILE_MAX_HEIGHT, `${m.width}×${m.height}`);
+  }
+  assert.equal(await isBlankTile(tiles[0]!), true, "흰 여백 조각");
+  // 넓은 사진은 줄인다 · 작은 PNG(330×330, 투명)는 키우고 흰 바탕
+  const wide = await sliceImage(await sharp({ create: { width: 3000, height: 1000, channels: 3, background: "#336699" } }).png().toBuffer());
+  assert.deepEqual([wide.length, (await dims(wide[0]!)).width], [1, 1024]);
+  const clear = await sliceImage(await sharp({ create: { width: 330, height: 330, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toBuffer());
+  const m = await dims(clear[0]!);
+  assert.deepEqual([m.width, m.height], [768, 768]);
+  const px = await sharp(Buffer.from(clear[0]!, "base64")).raw().toBuffer();
+  assert.ok(px[0]! > 240, "투명 배경은 흰색으로(검은 바탕 위 검은 글자가 되지 않게)");
+  // 무늬가 있는 조각은 비어 있지 않다
+  const noise = Buffer.alloc(200 * 200 * 3);
+  for (let i = 0; i < noise.length; i++) noise[i] = (i * 37) % 256;
+  const busy = await sliceImage(await sharp(noise, { raw: { width: 200, height: 200, channels: 3 } }).png().toBuffer());
+  assert.equal(await isBlankTile(busy[0]!), false);
+});
+
+test("조각 읽기 — 형식 오류는 엄격한 말로 한 번 더, 시간 초과가 되풀이되면 반으로 나눠 다시, 사진당 30조각 넘으면 일부만 읽음, 여백은 묻지 않는다", async () => {
+  const { readImageText, MAX_TILES_PER_IMAGE } = await import("../lib/imageClaims.ts");
+  const prompts: string[] = [];
+  const base = { blank: async (t: string) => t === "blank", split: async (t: string) => (t === "big" ? ["big-top", "big-bottom"] : []) };
+  const ask = async (prompt: string, tile: string) => {
+    prompts.push(`${tile}:${prompt.includes("반드시") ? "strict" : "normal"}`);
+    if (tile === "dense" && !prompt.includes("반드시")) return { ok: true as const, text: '{"lines":["잘린', model: "m" };
+    if (tile === "big") return { ok: false as const, reason: "비전 모델(qwen3.5:9b) 응답 없음 — 시간 초과" };
+    if (tile === "big-bottom-bad") return { ok: false as const, reason: "시간 초과" };
+    return { ok: true as const, text: `{"lines":["${tile}"]}`, model: "m" };
+  };
+  const r = await readImageText("u", { ...base, ask, tiles: async () => ["blank", "dense", "big"] });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.lines, ["dense", "big-top", "big-bottom"]);
+  assert.ok(!prompts.some((p) => p.startsWith("blank")), "여백 조각은 묻지 않는다");
+  assert.ok(prompts.includes("dense:strict"), "형식 오류 → 엄격한 말");
+  assert.equal(prompts.filter((p) => p === "big:normal").length, 2, "시간 초과는 한 번 더 묻고 그다음 반으로");
+  // 반 중 하나라도 못 읽으면 그 사진은 ok 아님
+  const half = await readImageText("u", { ask, blank: async () => false, split: async () => ["big-top", "big-bottom-bad"], tiles: async () => ["big"] });
+  assert.equal(half.ok, false);
+  assert.match(half.problems[0] ?? "", /반으로 나눠도/);
+  // 사진당 조각 상한
+  const many = await readImageText("u", { ask, blank: async () => false, tiles: async () => Array.from({ length: MAX_TILES_PER_IMAGE + 5 }, (_, i) => `t${i}`) });
+  assert.equal(many.ok, false);
+  assert.match(many.problems[0] ?? "", /35개 중 30개만/);
+});

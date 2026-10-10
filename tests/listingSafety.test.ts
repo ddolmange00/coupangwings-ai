@@ -102,7 +102,7 @@ test("이미지 문구 검사 — 읽기 실패·조각 상한은 통과로 두�
       : { ok: true as const, text: '{"lines":["항균 99.9%"]}', model: "m" };
   };
   const r = await scanImages("hero", ["long"], { ask, tiles }, () => new Date("2026-10-01T00:00:00Z"));
-  assert.equal(calls, 1 + 40 + 1, "대표 1 + 상세 조각 상한 40 + 실패한 조각 t3 한 번 더");
+  assert.equal(calls, 1 + 30 + 1, "대표 1 + 사진당 조각 상한 30(2026-10-11 — 사진 한 장이 상품 전체 조각 상한 40 을 다 쓰지 않게) + 실패한 조각 t3 한 번 더");
   assert.match(r.error ?? "", /시간 초과/);
   assert.match(r.error ?? "", /상한/);
   // 39개 조각이 같은 줄을 냈어도 규칙마다 한 번 — "항균 99.9%"는 효능 주장(항균)·시험 주장(99.9%) 두 규칙에 걸린다

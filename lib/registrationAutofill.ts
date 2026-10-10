@@ -368,14 +368,102 @@ function scanRead(p: RegisterPrepare, facts: AutofillFacts): SourceRead {
   return { name, ok: true, why: null };
 }
 
-/** 공급사 상품 설명(item 칸)의 글·사진 글자 줄 — 이 상품의 정보 */
+/** 공급사 상품 설명(item 칸)의 글·사진 글자 줄 — 이 상품의 정보(다른 상품 목록·교환·반품·배송 안내는 뺀다) */
 function supplierItemLines(s: AutofillFacts["supplier"]): string[] {
   if (!s) return [];
-  return [
-    ...s.desc.filter((d) => d.key === "item").flatMap((d) => d.text.split("\n")),
-    ...s.images.filter((i) => i.section === "item").flatMap((i) => i.lines),
-  ];
+  return [...supplierDescLines(s), ...s.images.filter((i) => i.section === "item").flatMap((i) => i.lines)];
 }
+
+/** 공급사 상세 **글**(item 칸)의 줄 — 다른 상품 목록·정책 문단을 뺀 것 */
+function supplierDescLines(s: AutofillFacts["supplier"]): string[] {
+  return s ? s.desc.filter((d) => d.key === "item").flatMap((d) => productDescLines(d.text)) : [];
+}
+
+/** 다른 상품 목록의 머리말 — "상품공급사 추천상품" · "추천상품" · "함께 본 상품" · "다른 상품" … */
+const OTHER_PRODUCTS_HEAD = /^(?:상품\s*)?공급사\s*추천\s*상품|^추천\s*상품|^함께\s*(?:본|보면\s*좋은|구매한)\s*상품|^다른\s*상품|^연관\s*상품|^관련\s*상품|^이\s*상품과\s*함께/;
+/** 교환·반품·배송·AS 안내 — 상품 사실이 아니다(공급사 공통 정책 문단) */
+const POLICY_LINE = /교환|반품|환불|청약\s*철회|배송비|왕복|택배|발송|출고|운임|주문\s*건|A\/?S|무상|유상|고객\s*부담|소비자\s*부담|임의\s*반품|공급\s*업체|공급사에게/;
+
+/**
+ * 공급사 상세 글 → 이 상품의 줄. 🔴 실측(2026-10-11 운영 supply:36398481): item 칸이 "상품공급사 추천상품 / 01 / 51594838 / [시즌오프] … / 1550 원 …"
+ * 처럼 **다른 상품 목록**으로 시작했다 — 머리말부터 목록 줄(순번 · 상품번호 · 그 다음 줄 상품명 · 가격)이 끝날 때까지 뺀다.
+ * 교환·반품·배송 안내 문단(supply:29606839 "교환이나 반품시 운임비는 고객 부담입니다")도 상품 사실이 아니라 뺀다. 숫자 문자 참조(&#160;)는 풀어 둔다.
+ */
+export function productDescLines(text: string): string[] {
+  const lines = text
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec: string) => String.fromCodePoint(Number(dec)))
+    .replace(/&nbsp;/g, " ")
+    .split("\n")
+    .map((l) => l.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (OTHER_PRODUCTS_HEAD.test(line)) {
+      // 목록 줄 건너뛰기 — 순번(01) · 상품번호(6~10자리 숫자, 다음 줄은 그 상품명) · 가격(1,550 원)
+      let j = i + 1;
+      for (;;) {
+        const l = lines[j];
+        if (l === undefined) break;
+        if (/^\d{1,3}$/.test(l) || /^[\d,]+\s*원$/.test(l)) j++;
+        else if (/^\d{6,10}$/.test(l)) j += 2;
+        else break;
+      }
+      i = j - 1;
+      continue;
+    }
+    if (POLICY_LINE.test(line)) continue;
+    out.push(line);
+  }
+  return out;
+}
+
+/** 공급사 상세 글의 "라벨: 값" — 라벨이 **정확히** 이 말일 때만("안감 재질"은 재질이 아니다) */
+const DESC_LABELS: Readonly<Record<DescKey, readonly string[]>> = {
+  material: ["재질", "소재", "원단", "제품재질", "제품소재", "주요소재", "겉감", "겉감재질"],
+  size: ["크기", "사이즈", "규격", "제품크기", "제품사이즈", "치수"],
+  color: ["색상", "컬러", "칼라", "색깔"],
+  maker: ["제조사", "제조자", "제조원", "제조업체"],
+  madeIn: ["원산지", "제조국", "제조국(원산지)", "원산국"],
+  composition: ["구성", "구성품", "제품구성", "세트구성", "구성내용"],
+  caution: ["주의사항", "취급주의", "취급시주의사항", "취급주의사항", "사용시주의사항"],
+  release: ["출시년월", "출시연월", "출시일", "출시"],
+};
+type DescKey = "material" | "size" | "color" | "maker" | "madeIn" | "composition" | "caution" | "release";
+
+/** 값 검사 — 맞으면 넣을 값 */
+const DESC_VALID: Readonly<Record<DescKey, (v: string) => string | null>> = {
+  material: (v) => (isRealSpecValue(v) && [...v].length <= 60 ? v : null),
+  size: (v) => (isRealSpecValue(v) && [...v].length <= 80 ? v : null),
+  color: (v) => (isRealSpecValue(v) && [...v].length <= 80 ? v : null),
+  maker: (v) => makerValue(v),
+  madeIn: (v) => countryExact(v),
+  composition: (v) => (isRealSpecValue(v) && [...v].length <= 200 ? v : null),
+  caution: (v) => (isRealSpecValue(v) && [...v].length >= 4 ? v : null),
+  // 출시는 날짜여야 한다(숫자 있음)
+  release: (v) => (/\d/.test(v) && isRealSpecValue(v) && [...v].length <= 30 ? v : null),
+};
+
+/** 공급사 상세 글의 사실 — "라벨: 값"(사진 글자와 같은 엄격한 자르기 — cutOcrValue) */
+export function descFacts(lines: readonly string[]): Partial<Record<DescKey, { value: string; line: string }>> {
+  const out: Partial<Record<DescKey, { value: string; line: string }>> = {};
+  for (const line of lines) {
+    for (const seg of segments(line)) {
+      const m = /^([^:：]{1,20}?)\s*[:：]\s*(.+)$/.exec(seg);
+      if (!m) continue;
+      const label = m[1]!.replace(/\s+/g, "");
+      const key = (Object.keys(DESC_LABELS) as DescKey[]).find((k) => DESC_LABELS[k].includes(label));
+      if (!key || out[key]) continue;
+      const cut = cutOcrValue(m[2]!);
+      const v = cut ? DESC_VALID[key](cut) : null;
+      if (v) out[key] = { value: v, line: line.trim() };
+    }
+  }
+  return out;
+}
+
+const descSource = (line: string) => `공급사 상세 글 "${line.length > 60 ? `${line.slice(0, 60)}…` : line}"`;
 
 /** 사진 글자의 주의 문구 줄 — 주의·경고·취급·보관 줄(라벨만 있는 줄은 뺀다) */
 // 🔴 '보관'은 잡화 홍보 문구에 흔하다("소지품을 따로따로 보관해 보세요" — 운영 보스턴백 사진 실측) — 보관 방법·장소·금지일 때만 주의 문구로 본다
@@ -436,6 +524,8 @@ export function autofillRegistration(p: RegisterPrepare, saved: DraftRegistratio
   const title = (reg.title ?? p.titleCheck.suggested).trim();
   const spec = () => ({ ...p.spec, ...reg.spec });
   const supplier = p.source.supplierFacts ?? null;
+  /** 공급사 상세 글의 "라벨: 값" 사실(다른 상품 목록·정책 문단 뺀 것) */
+  const desc = descFacts(supplierDescLines(facts.supplier));
   /** 사람이 저장한 사양 — 바꾸지 않는다. 이상해 보이면 경고만 */
   const savedSpec = (key: "madeIn" | "modelNo" | "maker", label: string, valid: (v: string) => boolean): boolean => {
     const v = reg.spec[key]?.trim();
@@ -448,10 +538,14 @@ export function autofillRegistration(p: RegisterPrepare, saved: DraftRegistratio
   if (!savedSpec("madeIn", "원산지", (v) => countryExact(v) !== null)) {
     if (!isRealSpecValue(spec().madeIn)) {
       const fromSupplier = supplier ? countryExact(supplier.countryName) : null;
-      const fromPhoto = fromSupplier ? null : ocrValue(facts.ocr, /제조\s*국\s*(?:\(\s*원산지\s*\))?|원산지/, madeInValue);
+      const fromDesc = fromSupplier ? null : desc.madeIn ?? null;
+      const fromPhoto = fromSupplier || fromDesc ? null : ocrValue(facts.ocr, /제조\s*국\s*(?:\(\s*원산지\s*\))?|원산지/, madeInValue);
       if (fromSupplier) {
         reg.spec.madeIn = fromSupplier;
         put("spec.madeIn", "원산지", fromSupplier, `도매꾹 공급사 원산지(원문 '${supplier!.countryRaw}')`);
+      } else if (fromDesc) {
+        reg.spec.madeIn = fromDesc.value;
+        put("spec.madeIn", "원산지", fromDesc.value, descSource(fromDesc.line));
       } else if (fromPhoto) {
         reg.spec.madeIn = fromPhoto.value;
         put("spec.madeIn", "원산지", fromPhoto.value, ocrSource(fromPhoto.line));
@@ -489,10 +583,15 @@ export function autofillRegistration(p: RegisterPrepare, saved: DraftRegistratio
     const raw = supplier?.manufacturer.trim() ?? "";
     const fromSupplier = raw && makerValue(raw) ? raw : null;
     if (raw && !fromSupplier && isRealSpecValue(raw)) makerNotReal = raw;
-    const fromPhoto = fromSupplier ? null : ocrValue(facts.ocr, /제조\s*(?:자|사|원|업체)(?:\s*\(\s*수입\s*자\s*\))?/, makerValue);
+    const fromDesc = fromSupplier ? null : desc.maker ?? null;
+    const fromPhoto = fromSupplier || fromDesc ? null : ocrValue(facts.ocr, /제조\s*(?:자|사|원|업체)(?:\s*\(\s*수입\s*자\s*\))?/, makerValue);
     if (fromSupplier) {
       reg.spec.maker = fromSupplier;
       put("spec.maker", "제조자", fromSupplier, "도매꾹 공급사 제조사");
+    } else if (fromDesc) {
+      reg.spec.maker = fromDesc.value;
+      put("spec.maker", "제조자", fromDesc.value, descSource(fromDesc.line));
+      makerNotReal = null;
     } else if (fromPhoto) {
       reg.spec.maker = fromPhoto.value;
       put("spec.maker", "제조자", fromPhoto.value, ocrSource(fromPhoto.line));
@@ -504,7 +603,7 @@ export function autofillRegistration(p: RegisterPrepare, saved: DraftRegistratio
 
   if (sameCategory) {
     fillAttributes(p, reg, title, put, leave);
-    fillNotice(p, reg, title, facts, reads, makerNotReal, put, leave);
+    fillNotice(p, reg, title, facts, reads, makerNotReal, desc, put, leave);
   }
 
   // 출처 표시 — 저장돼 있던 표시 중 값이 그대로인 것 + 이번 것
@@ -636,6 +735,7 @@ function fillNotice(
   facts: AutofillFacts,
   reads: ReturnType<typeof sourceReads>,
   makerNotReal: string | null,
+  desc: ReturnType<typeof descFacts>,
   put: (field: string, label: string, value: string, source: string) => void,
   leave: (field: string, label: string, reason: string, retry?: boolean) => void,
 ): void {
@@ -694,12 +794,19 @@ function fillNotice(
       else leave(field_, name, "쿠팡 카테고리 이름을 모릅니다 — 등록 화면에서 카테고리를 확인하십시오");
       continue;
     }
-    if (/^(소재|재질|제품소재|주요소재)$/.test(key) && isRealSpecValue(spec.material)) { set(spec.material!.trim(), "사양 · 재질"); continue; }
-    if (/^(크기|치수)$/.test(key) && isRealSpecValue(spec.size)) { set(spec.size!.trim(), "사양 · 크기"); continue; }
+    const materialField = /^(소재|재질|제품소재|주요소재)$/.test(key);
+    const sizeField = /^(크기|치수)$/.test(key);
+    if (materialField && isRealSpecValue(spec.material)) { set(spec.material!.trim(), "사양 · 재질"); continue; }
+    if (sizeField && isRealSpecValue(spec.size)) { set(spec.size!.trim(), "사양 · 크기"); continue; }
+    // 공급사 상세 글의 "라벨: 값"(라벨이 정확히 같을 때만 — '안감 재질'은 재질이 아니다)
+    if (materialField && desc.material) { set(desc.material.value, descSource(desc.material.line)); continue; }
+    if (sizeField && desc.size) { set(desc.size.value, descSource(desc.size.line)); continue; }
+    if (/출시/.test(key) && desc.release) { set(desc.release.value, descSource(desc.release.line)); continue; }
     if (key === "색상") {
       if (p.optionsError !== null) { leave(field_, name, `옵션을 못 읽음(${p.optionsError.slice(0, 80)}) · 다시 시도`, true); continue; }
       if (optionColors.length) { set(optionColors.join(", ").slice(0, 1000), "매입처 옵션 값"); continue; }
       if (isRealSpecValue(spec.color)) { set(spec.color!.trim(), "사양 · 색상"); continue; }
+      if (desc.color) { set(desc.color.value, descSource(desc.color.line)); continue; }
     }
     if (/품질보증기준/.test(key)) { set(QUALITY_STANDARD, "표준 문구(소비자분쟁해결기준)"); continue; }
     const only = onlyForDecision(name, carGoods);
@@ -718,12 +825,14 @@ function fillNotice(
       set(facts.detail.composition.lines.join(" / ").slice(0, 1000), facts.detail.composition.from === "human" ? "상세 내용 · 구성품(사람이 쓴 것)" : "상세 내용 · 구성품(사진 글자 근거)");
       continue;
     }
-    // 취급시 주의사항 — 초안 사진 글자 · 공급사 상품 설명(글·사진 글자)의 주의·경고·취급·보관 줄을 그대로
+    if (/구성/.test(key) && desc.composition) { set(desc.composition.value, descSource(desc.composition.line)); continue; }
+    // 취급시 주의사항 — 공급사 상세 글 "주의사항: …" → 초안 사진 글자 → 공급사 상품 설명(글·사진 글자)의 주의·경고·취급·보관 줄을 그대로
     if (caution) {
+      if (desc.caution) { set(desc.caution.value, descSource(desc.caution.line)); continue; }
       const fromScan = cautionLines(facts.ocr);
       const fromSupplier = fromScan.length ? [] : cautionLines([{ url: "supplier", lines: itemLines }]);
       const lines = fromScan.length ? fromScan : fromSupplier;
-      if (lines.length) { set(lines.join(" / ").slice(0, 1000), `사진 글자(주의·경고·취급·보관 줄 ${lines.length}개${fromScan.length ? "" : " · 공급사 상세"})`); continue; }
+      if (lines.length) { set(lines.join(" / ").slice(0, 1000), fromScan.length ? `사진 글자(주의·경고·취급·보관 줄 ${lines.length}개)` : `공급사 상세 글·사진 글자(주의·경고·취급·보관 줄 ${lines.length}개)`); continue; }
     }
     // 상품정보고시 사진에 그 항목이 적혀 있으면 '상세페이지 참조' + 그 사진(고시 상세 참조 규칙 — noticeProblems 가 사진을 확인한다)
     const ref = NO_REFERENCE.test(name) ? undefined : REF_LABEL.find((r) => r.field.test(key));

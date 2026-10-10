@@ -98,6 +98,9 @@ const OCR_PROMPT =
   "이 이미지는 한국 쇼핑몰 상품 상세페이지의 일부입니다. 이미지에 **보이는 글자를 줄 단위로 전부 그대로** 옮겨 적으세요. " +
   "홍보 문구·인증·특허·수치·연락처·주소·쇼핑몰 이름도 빠짐없이. 고치거나 요약하거나 지어내지 마세요. 글자가 없으면 빈 배열.";
 const OCR_SCHEMA = { type: "object", properties: { lines: { type: "array", items: { type: "string" } } }, required: ["lines"] } as const;
+/** 응답 형식이 깨졌을 때 한 번 더 — JSON 하나만 · 같은 줄 반복 금지(긴 상세 조각에서 모델이 줄을 되풀이하다 잘린 응답이 실측 형식 오류였다) */
+const OCR_STRICT_PROMPT =
+  OCR_PROMPT + ' 반드시 {"lines":["첫 줄","둘째 줄"]} 모양의 JSON 하나만 출력하세요. 설명·코드블록·다른 글은 쓰지 마세요. 같은 줄을 되풀이하지 마세요.';
 
 const HERO_PROMPT =
   "이 이미지는 쇼핑몰 상품 대표이미지입니다. 상품 자체에 인쇄된 글자(상품 포장·본체의 글씨)는 빼고, 이미지 위에 **덧붙인** " +
@@ -121,7 +124,21 @@ export interface ScanDeps {
   ask: Ask;
   /** 이미지 → 위에서 아래로 자른 조각(base64). 기본 = tilesTopDown */
   tiles?: (url: string) => Promise<string[]>;
+  /** 조각 → 위·아래 두 조각(두 번 못 읽은 조각을 반으로 나눠 다시 읽는다). 기본 = splitTile · 나눌 수 없으면 빈 배열 */
+  split?: (tileB64: string) => Promise<string[]>;
+  /** 글자가 있을 수 없는 빈 조각인가(한 가지 색 — 긴 상세의 여백). 기본 = isBlankTile · 판정 못 하면 false */
+  blank?: (tileB64: string) => Promise<boolean>;
 }
+
+/** 조각 규격 — 가로는 768~1024px 로 맞추고(작은 글자는 키우고 큰 사진은 줄인다) 세로는 1,200px 이하, 위아래 60px 겹침 */
+export const TILE_MIN_WIDTH = 768;
+export const TILE_MAX_WIDTH = 1024;
+export const TILE_MAX_HEIGHT = 1200;
+export const TILE_OVERLAP = 60;
+/** 사진 한 장의 조각 상한 — 넘으면 그 사진은 일부만 읽은 것(ok 아님) */
+export const MAX_TILES_PER_IMAGE = 30;
+/** 조각 한 번 묻기의 시간 상한 — 실측(2026-10-11 운영 일괄): 240초 시간 초과가 같은 사진에서 되풀이됐다. 줄이고, 안 되면 반으로 나눠 다시 읽는다 */
+export const TILE_TIMEOUT_MS = 150_000;
 
 export interface ScanResult {
   scannedAt: string;
@@ -134,28 +151,74 @@ export interface ScanResult {
   error: string | null;
 }
 
-/** 긴 상세 이미지를 **위에서 아래로** 겹쳐 자른다 — 홍보 문구는 대개 위쪽에 있다(사양 판독의 아래쪽 조각과 반대) */
+/**
+ * 긴 상세 이미지를 **위에서 아래로** 겹쳐 자른다 — 홍보 문구는 대개 위쪽에 있다(사양 판독의 아래쪽 조각과 반대).
+ * 🔴 실측(2026-10-11 운영 일괄): 800×21,615 · 860×21,500 같은 통짜 상세와 투명 배경 PNG 에서 판독이 매번 시간 초과·형식 오류였다.
+ *    가로를 768~1024px 로 맞추고 세로 1,200px 이하로 자르며, 투명 배경은 흰색으로 깐다(검은 배경 위 검은 글자가 되지 않게).
+ */
 export async function tilesTopDown(url: string): Promise<string[]> {
   const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" }, cache: "no-store", signal: AbortSignal.timeout(30_000) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const buf = Buffer.from(await res.arrayBuffer());
+  if (!buf.length) throw new Error("빈 응답");
+  return sliceImage(buf);
+}
+
+/** 이미지 버퍼 → 조각(base64 JPEG). 가로 TILE_MIN_WIDTH~TILE_MAX_WIDTH · 세로 TILE_MAX_HEIGHT 이하 · TILE_OVERLAP 겹침 */
+export async function sliceImage(buf: Buffer): Promise<string[]> {
   const sharp = (await import("sharp")).default;
-  const meta = await sharp(buf).metadata();
+  const meta = await sharp(buf, { limitInputPixels: false }).metadata();
   const w = meta.width ?? 0;
   const h = meta.height ?? 0;
   if (!w || !h) throw new Error("이미지 크기를 읽지 못했습니다");
-  const width = Math.min(Math.max(w, 900), 1400); // 작은 글자를 키우고, 너무 큰 것은 줄인다
-  const sliceH = Math.min(Math.round(w * 1.4), h);
-  const step = Math.round(sliceH * 0.9); // 10% 겹치게 — 줄이 조각 경계에서 잘리지 않게
+  const outW = Math.min(Math.max(w, TILE_MIN_WIDTH), TILE_MAX_WIDTH);
+  const scale = outW / w;
+  // 원본 좌표의 조각 높이·겹침 — 줄인(키운) 뒤 세로가 TILE_MAX_HEIGHT 를 넘지 않게
+  const tileH = Math.max(1, Math.floor(TILE_MAX_HEIGHT / scale));
+  const overlap = Math.floor(TILE_OVERLAP / scale);
+  const step = Math.max(1, tileH - overlap);
   const out: string[] = [];
   for (let top = 0; top < h; top += step) {
-    const height = Math.min(sliceH, h - top);
-    if (height < 60 && out.length) break;
-    const t = await sharp(buf).extract({ left: 0, top, width: w, height }).resize({ width }).jpeg({ quality: 88 }).toBuffer();
+    const height = Math.min(tileH, h - top);
+    if (height < Math.ceil(60 / scale) && out.length) break;
+    const t = await sharp(buf, { limitInputPixels: false })
+      .extract({ left: 0, top, width: w, height })
+      .resize({ width: outW, height: Math.max(1, Math.min(TILE_MAX_HEIGHT, Math.round(height * scale))), fit: "fill" })
+      .flatten({ background: "#ffffff" })
+      .jpeg({ quality: 85 })
+      .toBuffer();
     out.push(t.toString("base64"));
     if (top + height >= h) break;
   }
   return out;
+}
+
+/** 조각을 위·아래 반(40px 겹침)으로 — 너무 작으면 나누지 않는다(빈 배열) */
+export async function splitTile(tileB64: string): Promise<string[]> {
+  try {
+    const sharp = (await import("sharp")).default;
+    const buf = Buffer.from(tileB64, "base64");
+    const { width = 0, height = 0 } = await sharp(buf).metadata();
+    if (!width || height < 240) return [];
+    const half = Math.ceil(height / 2);
+    const top = await sharp(buf).extract({ left: 0, top: 0, width, height: Math.min(height, half + 20) }).jpeg({ quality: 85 }).toBuffer();
+    const bottomTop = Math.max(0, half - 20);
+    const bottom = await sharp(buf).extract({ left: 0, top: bottomTop, width, height: height - bottomTop }).jpeg({ quality: 85 }).toBuffer();
+    return [top.toString("base64"), bottom.toString("base64")];
+  } catch {
+    return [];
+  }
+}
+
+/** 한 가지 색뿐인 조각(긴 상세의 여백) — 글자가 있을 수 없다. 판정 못 하면 false(읽는다) */
+export async function isBlankTile(tileB64: string): Promise<boolean> {
+  try {
+    const sharp = (await import("sharp")).default;
+    const stats = await sharp(Buffer.from(tileB64, "base64")).stats();
+    return stats.channels.slice(0, 3).every((c) => c.stdev < 2 && c.max - c.min < 24);
+  } catch {
+    return false;
+  }
 }
 
 function parseJson<T>(text: string): T | null {
@@ -188,28 +251,53 @@ export async function readImageText(
   }
   const page: string[] = [];
   let model: string | null = null;
-  for (const tile of tiles) {
+  if (tiles.length > MAX_TILES_PER_IMAGE) problems.push(`사진(${url.slice(-40)}) 조각 ${tiles.length}개 중 ${MAX_TILES_PER_IMAGE}개만 읽었습니다(사진당 상한)`);
+  for (const tile of tiles.slice(0, MAX_TILES_PER_IMAGE)) {
     if (budget.left <= 0) {
       problems.push(`조각 ${MAX_SCAN_TILES}개 상한에 걸려 뒤쪽 사진 일부를 읽지 못했습니다`);
       break;
     }
     budget.left--;
-    // 한 번 실패하면 한 번 더 — 코인 봇과 모델을 교대하는 순간(10~20초)에 걸린 일시 실패가 대부분이다(실측 2026-10-01 11건 중 6건)
-    let r = await deps.ask(OCR_PROMPT, tile, { format: OCR_SCHEMA, numPredict: 1_200 });
-    if (!r.ok) r = await deps.ask(OCR_PROMPT, tile, { format: OCR_SCHEMA, numPredict: 1_200 });
-    if (!r.ok) {
-      problems.push(`사진 판독 실패(${url.slice(-40)}) — ${r.reason}`);
-      continue;
-    }
-    model = r.model;
-    const j = parseJson<{ lines?: unknown }>(r.text);
-    if (!j || !Array.isArray(j.lines)) {
-      problems.push(`사진 판독 응답 형식이 맞지 않습니다(${url.slice(-40)})`);
-      continue;
-    }
-    page.push(...j.lines.filter((l): l is string => typeof l === "string"));
+    // 한 가지 색뿐인 여백 조각은 묻지 않는다(글자가 있을 수 없다 — 읽은 것으로 센다)
+    if (await (deps.blank ?? isBlankTile)(tile)) continue;
+    const r = await readTile(tile, deps, 0);
+    if (r.model) model = r.model;
+    page.push(...r.lines);
+    if (!r.ok) problems.push(`사진 판독 실패(${url.slice(-40)}) — ${r.why}`);
   }
   return { ok: problems.length === 0, fetched: true, lines: page, problems, model, tiles: tiles.length };
+}
+
+/** 조각 하나 읽기 — 실패하면 한 번 더 · 형식이 깨지면 엄격한 말로 한 번 더 · 그래도 안 되면 반으로 나눠 각각(한 단계만) */
+async function readTile(tile: string, deps: ScanDeps, depth: number): Promise<{ ok: boolean; why: string; lines: string[]; model: string | null }> {
+  const opts = { format: OCR_SCHEMA, numPredict: 1_200, timeoutMs: TILE_TIMEOUT_MS };
+  // 한 번 실패하면 한 번 더 — 코인 봇과 모델을 교대하는 순간(10~20초)에 걸린 일시 실패가 대부분이다(실측 2026-10-01 11건 중 6건)
+  let r = await deps.ask(OCR_PROMPT, tile, opts);
+  if (!r.ok) r = await deps.ask(OCR_PROMPT, tile, opts);
+  let why: string;
+  let model: string | null = null;
+  if (r.ok) {
+    model = r.model;
+    const j = parseJson<{ lines?: unknown }>(r.text);
+    if (j && Array.isArray(j.lines)) return { ok: true, why: "", lines: j.lines.filter((l): l is string => typeof l === "string"), model };
+    // 형식 오류 — 엄격한 말로 한 번 더(응답 길이도 조금 더)
+    const strict = await deps.ask(OCR_STRICT_PROMPT, tile, { ...opts, numPredict: 1_600 });
+    const j2 = strict.ok ? parseJson<{ lines?: unknown }>(strict.text) : null;
+    if (strict.ok && j2 && Array.isArray(j2.lines)) return { ok: true, why: "", lines: j2.lines.filter((l): l is string => typeof l === "string"), model: strict.model };
+    why = "응답 형식이 맞지 않습니다";
+  } else why = r.reason;
+  // 반으로 나눠 다시 — 글이 빽빽하거나 큰 조각은 반이면 응답이 짧고 빨라진다. 둘 다 읽어야 그 조각을 읽은 것이다
+  if (depth === 0) {
+    const halves = await (deps.split ?? splitTile)(tile);
+    if (halves.length === 2) {
+      const parts = [await readTile(halves[0]!, deps, 1), await readTile(halves[1]!, deps, 1)];
+      const lines = parts.flatMap((x) => x.lines);
+      const m = parts.find((x) => x.model)?.model ?? model;
+      const bad = parts.find((x) => !x.ok);
+      return bad ? { ok: false, why: `${why} · 반으로 나눠도 ${bad.why}`, lines, model: m } : { ok: true, why: "", lines, model: m };
+    }
+  }
+  return { ok: false, why, lines: [], model };
 }
 
 /**
