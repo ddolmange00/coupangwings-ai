@@ -1,0 +1,273 @@
+{
+  "date": "2026-10-09",
+  "fileOpen": [
+    {
+      "page": "explore",
+      "heading": "키워드 탐색",
+      "rendered": true,
+      "externalResourceCount": 0
+    },
+    {
+      "page": "sku",
+      "heading": "투명 적층 수납함 12L",
+      "rendered": true,
+      "externalResourceCount": 0
+    },
+    {
+      "page": "editor",
+      "heading": "상세페이지 검수",
+      "rendered": true,
+      "externalResourceCount": 0
+    }
+  ],
+  "narrowIndex": [
+    {
+      "width": 390,
+      "scrollWidth": 375,
+      "overflow": false,
+      "imagesLoaded": true
+    },
+    {
+      "width": 320,
+      "scrollWidth": 305,
+      "overflow": false,
+      "imagesLoaded": true
+    }
+  ],
+  "contrast": [
+    {
+      "theme": "light",
+      "accent": "plum",
+      "pair": "ink/surface",
+      "ratio": 16.86,
+      "passesAA": true
+    },
+    {
+      "theme": "light",
+      "accent": "plum",
+      "pair": "muted/surface",
+      "ratio": 7.11,
+      "passesAA": true
+    },
+    {
+      "theme": "light",
+      "accent": "plum",
+      "pair": "accent-strong/surface",
+      "ratio": 8.36,
+      "passesAA": true
+    },
+    {
+      "theme": "light",
+      "accent": "plum",
+      "pair": "accent-strong/selected",
+      "ratio": 7.28,
+      "passesAA": true
+    },
+    {
+      "theme": "light",
+      "accent": "plum",
+      "pair": "ok/ok-bg",
+      "ratio": 4.66,
+      "passesAA": true
+    },
+    {
+      "theme": "light",
+      "accent": "plum",
+      "pair": "warn/warn-bg",
+      "ratio": 6.03,
+      "passesAA": true
+    },
+    {
+      "theme": "light",
+      "accent": "plum",
+      "pair": "bad/bad-bg",
+      "ratio": 5.82,
+      "passesAA": true
+    },
+    {
+      "theme": "light",
+      "accent": "plum",
+      "pair": "primary button",
+      "ratio": 6.23,
+      "passesAA": true
+    },
+    {
+      "theme": "light",
+      "accent": "teal",
+      "pair": "ink/surface",
+      "ratio": 16.86,
+      "passesAA": true
+    },
+    {
+      "theme": "light",
+      "accent": "teal",
+      "pair": "muted/surface",
+      "ratio": 7.11,
+      "passesAA": true
+    },
+    {
+      "theme": "light",
+      "accent": "teal",
+      "pair": "accent-strong/surface",
+      "ratio": 7.58,
+      "passesAA": true
+    },
+    {
+      "theme": "light",
+      "accent": "teal",
+      "pair": "accent-strong/selected",
+      "ratio": 6.72,
+      "passesAA": true
+    },
+    {
+      "theme": "light",
+      "accent": "teal",
+      "pair": "ok/ok-bg",
+      "ratio": 4.66,
+      "passesAA": true
+    },
+    {
+      "theme": "light",
+      "accent": "teal",
+      "pair": "warn/warn-bg",
+      "ratio": 6.03,
+      "passesAA": true
+    },
+    {
+      "theme": "light",
+      "accent": "teal",
+      "pair": "bad/bad-bg",
+      "ratio": 5.82,
+      "passesAA": true
+    },
+    {
+      "theme": "light",
+      "accent": "teal",
+      "pair": "primary button",
+      "ratio": 5.47,
+      "passesAA": true
+    },
+    {
+      "theme": "dark",
+      "accent": "plum",
+      "pair": "ink/surface",
+      "ratio": 14.55,
+      "passesAA": true
+    },
+    {
+      "theme": "dark",
+      "accent": "plum",
+      "pair": "muted/surface",
+      "ratio": 8.58,
+      "passesAA": true
+    },
+    {
+      "theme": "dark",
+      "accent": "plum",
+      "pair": "accent-strong/surface",
+      "ratio": 9.52,
+      "passesAA": true
+    },
+    {
+      "theme": "dark",
+      "accent": "plum",
+      "pair": "accent-strong/selected",
+      "ratio": 8.19,
+      "passesAA": true
+    },
+    {
+      "theme": "dark",
+      "accent": "plum",
+      "pair": "ok/ok-bg",
+      "ratio": 7.38,
+      "passesAA": true
+    },
+    {
+      "theme": "dark",
+      "accent": "plum",
+      "pair": "warn/warn-bg",
+      "ratio": 8.36,
+      "passesAA": true
+    },
+    {
+      "theme": "dark",
+      "accent": "plum",
+      "pair": "bad/bad-bg",
+      "ratio": 8.03,
+      "passesAA": true
+    },
+    {
+      "theme": "dark",
+      "accent": "plum",
+      "pair": "primary button",
+      "ratio": 8.07,
+      "passesAA": true
+    },
+    {
+      "theme": "dark",
+      "accent": "teal",
+      "pair": "ink/surface",
+      "ratio": 14.55,
+      "passesAA": true
+    },
+    {
+      "theme": "dark",
+      "accent": "teal",
+      "pair": "muted/surface",
+      "ratio": 8.58,
+      "passesAA": true
+    },
+    {
+      "theme": "dark",
+      "accent": "teal",
+      "pair": "accent-strong/surface",
+      "ratio": 10.7,
+      "passesAA": true
+    },
+    {
+      "theme": "dark",
+      "accent": "teal",
+      "pair": "accent-strong/selected",
+      "ratio": 8.02,
+      "passesAA": true
+    },
+    {
+      "theme": "dark",
+      "accent": "teal",
+      "pair": "ok/ok-bg",
+      "ratio": 7.38,
+      "passesAA": true
+    },
+    {
+      "theme": "dark",
+      "accent": "teal",
+      "pair": "warn/warn-bg",
+      "ratio": 8.36,
+      "passesAA": true
+    },
+    {
+      "theme": "dark",
+      "accent": "teal",
+      "pair": "bad/bad-bg",
+      "ratio": 8.03,
+      "passesAA": true
+    },
+    {
+      "theme": "dark",
+      "accent": "teal",
+      "pair": "primary button",
+      "ratio": 9.08,
+      "passesAA": true
+    }
+  ],
+  "otherChecks": [
+    {
+      "name": "All original spec fields retained and preview reflects color",
+      "passed": true
+    },
+    {
+      "name": "200% text uses one editor column at 720px",
+      "passed": true
+    }
+  ]
+}

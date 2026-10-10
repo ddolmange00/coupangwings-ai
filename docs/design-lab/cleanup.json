@@ -1,0 +1,20 @@
+{
+  "date": "2026-10-09",
+  "status": "blocked_by_automatic_approval_review",
+  "target": "C:/Users/ddolm/orca/coupangwings-ai/docs/design-lab/.qa",
+  "ownership": "Created only for this design-lab verification task",
+  "files_remaining": 1026,
+  "bytes_remaining": 159984699,
+  "bytes_reclaimed": 0,
+  "temporary_http_server_pid_stopped": 2264,
+  "temporary_chrome_pid_stopped": 24228,
+  "temporary_moli_pid_stopped": 41684,
+  "review_ui_vite_pids_stopped": [17628, 21244, 35280, 6528],
+  "review_ui_chrome_pid_stopped": 39016,
+  "remeasured_at": "2026-10-09T18:44:01+09:00",
+  "owned_browser_processes_remaining": 0,
+  "denied_action": "Remove-Item -LiteralPath 'C:\\Users\\ddolm\\orca\\coupangwings-ai\\docs\\design-lab\\.qa' -Recurse -Force",
+  "review_reason_returned": "blocked by policy",
+  "git_exclusion": "docs/design-lab/.gitignore excludes .qa/",
+  "note": "Recursive removal was not retried through another tool. Manual cleanup or approval-policy change is required for this remaining temporary directory."
+}

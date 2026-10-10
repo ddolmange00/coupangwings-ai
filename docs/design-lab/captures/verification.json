@@ -1,0 +1,205 @@
+{
+  "browser": "Installed Chrome, raw CDP",
+  "date": "2026-10-09",
+  "screens": [
+    {
+      "page": "explore",
+      "viewport": 1440,
+      "geometry": {
+        "width": 1440,
+        "scroll": 1425,
+        "h1": "키워드 탐색",
+        "buttons": 23
+      }
+    },
+    {
+      "page": "explore",
+      "viewport": 390,
+      "geometry": {
+        "width": 390,
+        "scroll": 375,
+        "overflow": false
+      }
+    },
+    {
+      "page": "explore",
+      "viewport": 320,
+      "geometry": {
+        "width": 320,
+        "scroll": 305,
+        "overflow": false
+      }
+    },
+    {
+      "page": "sku",
+      "viewport": 1440,
+      "geometry": {
+        "width": 1440,
+        "scroll": 1425,
+        "h1": "투명 적층 수납함 12L",
+        "buttons": 6
+      }
+    },
+    {
+      "page": "sku",
+      "viewport": 390,
+      "geometry": {
+        "width": 390,
+        "scroll": 375,
+        "overflow": false
+      }
+    },
+    {
+      "page": "sku",
+      "viewport": 320,
+      "geometry": {
+        "width": 320,
+        "scroll": 305,
+        "overflow": false
+      }
+    },
+    {
+      "page": "editor",
+      "viewport": 1440,
+      "geometry": {
+        "width": 1440,
+        "scroll": 1425,
+        "h1": "상세페이지 검수",
+        "buttons": 37
+      }
+    },
+    {
+      "page": "editor",
+      "viewport": 390,
+      "geometry": {
+        "width": 390,
+        "scroll": 375,
+        "overflow": false
+      }
+    },
+    {
+      "page": "editor",
+      "viewport": 320,
+      "geometry": {
+        "width": 320,
+        "scroll": 305,
+        "overflow": false
+      }
+    }
+  ],
+  "checks": [
+    {
+      "name": "A search narrows to one row",
+      "passed": true
+    },
+    {
+      "name": "A no results offers recovery",
+      "passed": true
+    },
+    {
+      "name": "A reset restores six branch rows",
+      "passed": true
+    },
+    {
+      "name": "A selection reflected in URL",
+      "passed": true
+    },
+    {
+      "name": "A arrow key changes detail tab",
+      "passed": true
+    },
+    {
+      "name": "A keyboard toggles confirmed state",
+      "passed": true
+    },
+    {
+      "name": "A partial sources named",
+      "passed": true
+    },
+    {
+      "name": "A error offers retry",
+      "passed": true
+    },
+    {
+      "name": "B baseline assumption arithmetic",
+      "passed": true
+    },
+    {
+      "name": "B loss shown as signed amount",
+      "passed": true
+    },
+    {
+      "name": "B blank cost is not zero",
+      "passed": true
+    },
+    {
+      "name": "B missing cost blocks calculation",
+      "passed": true
+    },
+    {
+      "name": "B legal block exposes reason",
+      "passed": true
+    },
+    {
+      "name": "C input updates preview",
+      "passed": true
+    },
+    {
+      "name": "C failed save preserves input",
+      "passed": true
+    },
+    {
+      "name": "C dirty navigation asks to preserve edit",
+      "passed": true
+    },
+    {
+      "name": "C Escape cancels dirty navigation",
+      "passed": true
+    },
+    {
+      "name": "C save enables review continuity",
+      "passed": true
+    },
+    {
+      "name": "C deletion default focus is safe cancel",
+      "passed": true
+    },
+    {
+      "name": "C modal tab stays inside",
+      "passed": true
+    },
+    {
+      "name": "C Escape keeps record",
+      "passed": true
+    },
+    {
+      "name": "C deletion removes only selected record",
+      "passed": true
+    },
+    {
+      "name": "C deleted row focus moves to remaining row",
+      "passed": true
+    },
+    {
+      "name": "C undo restores deleted draft",
+      "passed": true
+    },
+    {
+      "name": "C approved edit reopens review",
+      "passed": true
+    },
+    {
+      "name": "Reduced motion disables transitions",
+      "passed": true
+    },
+    {
+      "name": "200% text at 720px has no page overflow",
+      "passed": true
+    }
+  ],
+  "limitations": [
+    "Moli 1.1.9 was used for initial rendering. Native dialog and textarea behavior was checked again in installed Chrome."
+  ],
+  "exceptions": [],
+  "externalRequests": []
+}
