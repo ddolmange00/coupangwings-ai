@@ -9,6 +9,7 @@
   import { elapsed, stale, won } from "$lib/today/format";
   import Button from "$lib/ui/Button.svelte";
   import EmptyState from "$lib/ui/EmptyState.svelte";
+  import Funnel from "$lib/today/Funnel.svelte";
   import Icon from "$lib/ui/Icon.svelte";
   import type { IconName } from "$lib/ui/icons";
   import Skeleton from "$lib/ui/Skeleton.svelte";
@@ -20,9 +21,10 @@
   /**
    * S1 오늘(2026-10-10 개편) — "지금 무엇을 어디서 처리하나"를 방식(국내 위탁 · 해외 구매대행 · 해외 사입)까지 나눠 한 화면에.
    *   넓은 화면: 방식별 운영 줄(세 방식 나란히 — 할 일 · 경고 · 올린 상품 · 30일 주문·매출, 이름 → 그 방식의 일하는 곳)
+   *             + 판매 퍼널 띠(키워드 → 후보 → 초안 → 등록 준비 → 쿠팡 등록 → 판매 · 단계마다 머문 수 · 넘어온 비율 · 막힘 칩 — $lib/today/Funnel.svelte)
    *             + 지금 할 일 목록(오늘 8행 + 방식 할 일, 급한 순서, 0건은 아래에 흐리게) | 이번 달 목표 · 소싱.
-   *   좁은 화면: 지금 할 일 카드(처리할 일만, 급한 것 맨 위 · 0건은 한 줄로) → 방식 3칸(누르면 그 방식으로) → 목표 · 소싱.
-   * 요청: 오늘(#7) 1회 → 방식별 요약 1회(+page.ts). 요약이 오기 전 방식 칸은 자리 막대, 실패면 "모름" + 사유 한 줄.
+   *   좁은 화면: 지금 할 일 카드(처리할 일만, 급한 것 맨 위 · 0건은 한 줄로) → 방식 3칸(누르면 그 방식으로) → 판매 퍼널 세로 단계표 → 목표 · 소싱.
+   * 요청: 오늘(#7) 1회 → 방식별 요약 1회 + 판매 퍼널 1회(+page.ts — 퍼널은 저장분만, 쿠팡 호출 없음). 요약이 오기 전 방식 칸은 자리 막대, 실패면 "모름" + 사유 한 줄.
    * 모션: 새로고침으로 건수·매출이 바뀌면 200ms 에 새 값으로 흐르고, 할 일 순서가 바뀌면 행이 200ms 에 새 자리로 미끄러진다.
    */
   let { data }: PageProps = $props();
@@ -158,6 +160,8 @@
         {/each}
       </ul>
     </section>
+
+    <div class="funnel-slot"><Funnel promise={data.funnel} /></div>
 
     <div class="board">
       <section class="tasks" aria-labelledby="todo-title">
@@ -650,6 +654,9 @@
       order: 1;
     }
     .modes {
+      order: 2;
+    }
+    .funnel-slot {
       order: 2;
     }
     .side {

@@ -15,6 +15,7 @@ import {
   type SellerProduct,
 } from "@/lib/coupangOps";
 import { matchSummary, watchAlerts } from "@/lib/db";
+import { storedListingTallies } from "@/lib/listingCheckStore";
 import { env } from "@/lib/env";
 import { checkFloor } from "@/lib/priceFloor";
 import { readSettings } from "@/lib/settings";
@@ -86,6 +87,10 @@ export async function GET() {
         return { count: open.length, oldestAt: oldest(open.map((a) => a.created_at)) };
       })()
     : { error: alerts.reason };
+  // 반려된 상품 · 가격 조정 제안 — 저장된 마지막 점검(쿠팡 호출 0)
+  const listingTallies = storedListingTallies(now);
+  tallies.rejected = listingTallies.rejected;
+  tallies.priceCheck = listingTallies.price;
 
   // ── 쿠팡(업체코드가 있을 때만, 순차) ──
   let sales: number | null = null;

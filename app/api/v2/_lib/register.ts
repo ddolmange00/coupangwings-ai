@@ -7,6 +7,7 @@ import { isUsableModel } from "../../../../lib/domeggook.ts";
 import { cleanSpecValue, isRealModel } from "../../../../ui/src/lib/api/contract/specValues.ts";
 import { MAX_EXTRA_IMAGES, MAX_GENERAL_NAME } from "../../../../ui/src/lib/api/contract/registration.ts";
 import { parseDetailPolicy } from "../../../../ui/src/lib/api/contract/detailContent.ts";
+import type { TrademarkHit } from "../../../../ui/src/lib/api/contract/trademark.ts";
 import { draftMarketEvidence, type SideInput } from "./marketEvidence.ts";
 import { certificationOptions, type NoticeCategory, type NoticeInput } from "../../../../ui/src/lib/api/contract/productNotices.ts";
 
@@ -294,6 +295,14 @@ export function parseRegister(body: unknown): { ok: true; req: RegisterReq } | {
   if (b.certExemptReason !== undefined && typeof b.certExemptReason !== "string") return { ok: false, reason: "certExemptReason 은 글자여야 합니다" };
   if (b.claimAck !== undefined && typeof b.claimAck !== "boolean") return { ok: false, reason: "claimAck 는 true·false 여야 합니다" };
   if (b.imageRightsAck !== undefined && typeof b.imageRightsAck !== "boolean") return { ok: false, reason: "imageRightsAck 는 true·false 여야 합니다" };
+  if (
+    b.trademarkAck !== undefined &&
+    (!Array.isArray(b.trademarkAck) ||
+      b.trademarkAck.length > 50 ||
+      b.trademarkAck.some((a) => !a || typeof a !== "object" || typeof (a as { id?: unknown }).id !== "string" || typeof (a as { reason?: unknown }).reason !== "string" || (a as { reason: string }).reason.length > 300))
+  ) {
+    return { ok: false, reason: "trademarkAck 는 [{ id, reason }] 배열이어야 합니다(이유 300자 이하)" };
+  }
   if (b.generalProductName !== undefined && (typeof b.generalProductName !== "string" || b.generalProductName.length > MAX_GENERAL_NAME)) {
     return { ok: false, reason: `generalProductName 은 ${MAX_GENERAL_NAME}자 이하 글자여야 합니다` };
   }
@@ -322,6 +331,9 @@ export function parseRegister(body: unknown): { ok: true; req: RegisterReq } | {
       certExemptReason: typeof b.certExemptReason === "string" ? b.certExemptReason.trim() : "",
       claimAck: b.claimAck === true,
       ...(b.imageRightsAck === true ? { imageRightsAck: true } : {}),
+      ...(Array.isArray(b.trademarkAck) && b.trademarkAck.length
+        ? { trademarkAck: (b.trademarkAck as { id: string; reason: string }[]).map((a) => ({ id: a.id, reason: a.reason.trim() })) }
+        : {}),
       ...(typeof b.generalProductName === "string" && b.generalProductName.trim() ? { generalProductName: b.generalProductName.trim() } : {}),
       ...(Array.isArray(b.extraImages) ? { extraImages: b.extraImages as string[] } : {}),
       ...(policy.value ? { policy: policy.value } : {}),
@@ -384,6 +396,14 @@ export function rejection(status: number, j: Record<string, unknown>) {
     missing: Array.isArray(j.missing) ? j.missing.filter((m): m is string => typeof m === "string") : [],
     payload: j.payload ?? null,
     httpStatus: status,
+    // 상표 거절이면 걸린 항목 그대로(화면이 확인 이유 칸을 띄운다) — 모양이 아니면 버린다
+    ...(Array.isArray(j.trademarkHits)
+      ? {
+          trademarkHits: (j.trademarkHits as unknown[]).filter(
+            (h): h is TrademarkHit => Boolean(h) && typeof (h as TrademarkHit).id === "string" && typeof (h as TrademarkHit).brand === "string" && Array.isArray((h as TrademarkHit).evidence),
+          ),
+        }
+      : {}),
   };
 }
 

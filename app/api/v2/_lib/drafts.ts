@@ -21,6 +21,8 @@ import { parseSaleComposition } from "../../../../ui/src/lib/api/contract/saleCo
 import { parseRegistration, type DraftRegistration } from "../../../../ui/src/lib/api/contract/registration.ts";
 import { isDetailBlock, parseDetailPolicy, type DetailBlock } from "../../../../ui/src/lib/api/contract/detailContent.ts";
 import { contentStatus } from "../../../../lib/draftDetailContent.ts";
+import { trademarkBadges, trademarkTitles } from "../../../../lib/trademarkStore.ts";
+import type { TrademarkBadge } from "../../../../ui/src/lib/api/contract/trademark.ts";
 
 /**
  * S7·S8 어댑터 모양(#28·#29·#34) — 순수 변환 + 읽기 전용 질의. 쓰기는 라우트가 한다.
@@ -81,7 +83,7 @@ function hasTable(db: DatabaseSync, name: string): boolean {
   return db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name) !== undefined;
 }
 
-export function listRow(d: ProductDraft, handled: Handled | null): DraftListRow {
+export function listRow(d: ProductDraft, handled: Handled | null, trademark: TrademarkBadge | null = null): DraftListRow {
   const lines = reviewLines(d.reviewNotes);
   const decision = draftDecision(d);
   return {
@@ -102,6 +104,7 @@ export function listRow(d: ProductDraft, handled: Handled | null): DraftListRow 
     handled,
     createdAt: d.createdAt,
     updatedAt: d.updatedAt,
+    trademark,
   };
 }
 
@@ -116,7 +119,9 @@ export function buildDraftList(
   const LIMIT = 500;
   const { drafts, total } = searchDrafts(db, { status, q, limit: LIMIT });
   const handled = hasTable(db, "access_log") ? lastAccessByTarget(db, drafts.map((d) => d.id)) : new Map();
-  const rows = drafts.map((d) => listRow(d, handledOf(handled, d.id)));
+  // 상표 의심 배지 — 등록 준비·등록과 같은 판정(lib/trademarkStore.ts) · 상품명 + 저장된 사진 글자·로고만(네트워크 없음)
+  const tm = trademarkBadges(db, drafts.map((d) => ({ id: d.id, titles: trademarkTitles(d.title, d.registration?.title) })));
+  const rows = drafts.map((d) => listRow(d, handledOf(handled, d.id), tm.get(d.id) ?? null));
   let lastRun: LastRun | null = null;
   if (hasTable(db, "collect_run")) {
     const last = db

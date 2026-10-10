@@ -12,6 +12,7 @@ import { supplierDetailContent } from "@/lib/domeggook";
 import { readScanLines } from "@/lib/draftDetailContent";
 import { renderDraft } from "@/lib/draftRender";
 import { readScan } from "@/lib/imageClaims";
+import { readLogo } from "@/lib/trademarkLogo";
 import { draftModeOf, draftRegistrationPending, readDraft, searchDrafts, type ProductDraft } from "@/lib/productDraft";
 import { autofillRegistration, gateSummary, summarizeAutofill, type AutofillFacts } from "@/lib/registrationAutofill";
 import { ensureSourcingSchema } from "@/lib/sourcingSchema";
@@ -164,11 +165,15 @@ export async function runningJob(): Promise<string | null> {
   }
 }
 
-/** 초안 사진 검사를 (다시) 해야 하나 — 없음 · 오류 · 검사 뒤 사진이 바뀜 */
+/** 초안 사진 검사를 (다시) 해야 하나 — 없음 · 오류 · 로고 판독 없음·전부 실패(상표 판독 — 검사가 함께 묻는다) · 검사 뒤 사진이 바뀜 */
 function scanNeed(db: DatabaseSync, draft: ProductDraft): string | null {
   const scan = readScan(db, draft.id);
   if (!scan) return "검사 없음";
   if (scan.error) return "지난 검사에 못 읽은 부분이 있음";
+  // 로고 질문이 생기기 전에 검사한 초안 · 로고를 한 장도 못 읽은 초안 — 등록이 사람 확인을 요구하므로 다시 묻는다('로고 없음'으로 두지 않는다)
+  const logo = readLogo(db, draft.id);
+  if (!logo) return "상표 로고 판독 안 함";
+  if (!logo.images.some((i) => i.ok)) return "지난 상표 로고 판독이 전부 실패";
   const r = renderDraft(draft);
   const bare = (u: string) => u.replace(/^https?:/i, "");
   const scanned = new Set(scan.urls.map(bare));

@@ -21,6 +21,7 @@ import type { SaleBasisKind, SaleJudgement } from "./skus";
 import type { CertificationOption, NoticeCategory, NoticeInput } from "./productNotices";
 import type { DraftRegistration } from "./registration";
 import type { DetailBlock, DetailPolicy } from "./detailContent";
+import type { TrademarkAck, TrademarkBadge, TrademarkHit, TrademarkVerdict } from "./trademark";
 import type { CoupangModeFields, OverseasCostLineView, OverseasDraftSource, OverseasLegalView, OverseasSameInput, SourcingMode } from "./overseas";
 export type { DraftRegistration } from "./registration";
 
@@ -82,6 +83,8 @@ export interface DraftListRow {
   handled: Handled | null;
   createdAt: string;
   updatedAt: string;
+  /** 상표 의심(lib/trademarkStore.ts trademarkBadges — 상품명·저장된 사진 글자·로고). 없으면 null · 옛 서버 응답엔 없다 */
+  trademark?: TrademarkBadge | null;
 }
 
 export interface LastRun {
@@ -492,6 +495,11 @@ export interface RegisterPrepare {
   hero: { url: string; width: number | null; height: number | null; problems: string[]; warnings: string[] };
   /** 이미지 문구 검사 결과(없으면 null — 등록 전에 돌려야 한다) */
   imageScan: ImageScan | null;
+  /**
+   * 상표 판독(lib/trademark.ts — 상품명·공급사 글·사진 글자·사진 로고·KIPRIS 저장분). BLOCK = 등록 거절 · GATE = 이유를 적은 확인(RegisterReq.trademarkAck) 필요 · IP = 호환 표기 경고.
+   * create 가 같은 함수로 다시 판정한다. 옛 서버 응답엔 없다(undefined).
+   */
+  trademark?: TrademarkVerdict | null;
   /** 카테고리를 어디서 정했나 — saved = 초안에 저장된 등록 입력 · param = 화면이 고른 코드 · predicted = 이번에 쿠팡 추천을 받음 */
   categorySource?: "saved" | "param" | "predicted" | null;
   /**
@@ -570,7 +578,7 @@ export interface ImageScan {
 }
 
 /** POST /api/v2/drafts/[id]/image-scan — 초안의 대표이미지·상세 사진을 읽어 문구를 검사한다(수십 초~수 분) */
-export type ImageScanRes = Res<{ id: string; scan: ImageScan; logReason: string | null }>;
+export type ImageScanRes = Res<{ id: string; scan: ImageScan; logReason: string | null; /** 검사와 함께 물은 로고·KIPRIS 를 반영한 상표 판정(옛 서버 응답엔 없다) */ trademark?: TrademarkVerdict }>;
 
 /** 매입처 옵션 조합 한 줄 — 도매꾹 selectOpt.data 한 칸 */
 export interface SupplyOptionItem {
@@ -729,6 +737,8 @@ export interface RegisterReq {
   claimAck: boolean;
   /** 해외 초안 — 사진 사용권을 사람이 확인했다(직접 촬영 · 판매처 허락). 해외면 없으면 등록 거절 */
   imageRightsAck?: boolean;
+  /** 상표 확인(RegisterPrepare.trademark 의 GATE 항목) — 항목 id 와 사람이 적은 이유(TRADEMARK_ACK_MIN 자 이상). 빠지면 등록 거절 */
+  trademarkAck?: TrademarkAck[];
   /** 쿠팡 상품군 이름(generalProductName) — 비우면 보내지 않는다 */
   generalProductName?: string;
   /** 쿠팡 추가 이미지(DETAIL) — 초안 사진 안에서 최대 9장. 서버가 쿠팡 규격으로 다시 보고 안 맞는 것은 빼고 notes 에 남긴다 */
@@ -766,6 +776,8 @@ export type RegisterRes = Res<
       /** 쿠팡에 보낸 본문(쿠팡이 거절했을 때만) */
       payload: unknown | null;
       httpStatus: number;
+      /** 상표 거절(field trademark·trademarkAck)이면 걸린 항목 — 화면이 다시 불러오지 않고 확인 이유 칸을 띄운다. 옛 서버 응답엔 없다 */
+      trademarkHits?: TrademarkHit[];
     }
 >;
 

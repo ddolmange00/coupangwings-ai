@@ -81,6 +81,8 @@ const KNOWN_KEYS = [
   "OLLAMA_VISION_MODEL",
   // 소싱 절대 이익 하한(원) — lib/sourcingRun.ts minAbsProfitKrw. 없으면 기본 1,000원.
   "SOURCING_MIN_PROFIT_KRW",
+  // KIPRIS Plus 상표 검색 키(선택) — lib/kipris.ts. 없으면 상표 판독은 사전·사진만 본다(부르지 않는다).
+  "KIPRIS_SERVICE_KEY",
 ] as const;
 
 export const EDITABLE_ENV_KEYS = [
@@ -102,6 +104,7 @@ export const EDITABLE_ENV_KEYS = [
   "SERPAPI_API_KEY",
   "DOMEGGOOK_API_KEY",
   "EXA_API_KEY",
+  "KIPRIS_SERVICE_KEY",
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_MODEL",
   "OLLAMA_BASE_URL",

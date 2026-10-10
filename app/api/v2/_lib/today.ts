@@ -33,13 +33,16 @@ const ROWS: readonly { id: TodayRowId; label: string; href: string; spa: boolean
   { id: "blocked", label: "노출제한 상품", href: "/products?filter=blocked", spa: true, note: "지금 판매 노출이 막힌 상품", coupang: true },
   { id: "supplier", label: "공급사 경보 미해소", href: "/products?filter=alert", spa: true, note: "품절·가격변동·상품 사라짐", coupang: false },
   { id: "floor", label: "손익분기 미달 상품", href: "/products?filter=belowFloor", spa: true, note: "판매가 < 원가 장부 손익분기가", coupang: true },
+  // 저장된 마지막 점검(listing_check · lib/listingCheckStore.ts storedListingTallies) — 오늘 화면은 쿠팡을 더 부르지 않는다
+  { id: "rejected", label: "반려된 상품", href: "/products?filter=rejected", spa: true, note: "쿠팡 승인 반려 · 사유 보고 Wing 에서 고치기", coupang: true },
+  { id: "priceCheck", label: "가격 조정 제안", href: "/products?filter=priceCheck", spa: true, note: "최소마진 미달 · 같은 상품 시세와 10% 넘게 차이", coupang: true },
 ];
 
 export function isCoupangRow(id: TodayRowId): boolean {
   return ROWS.find((r) => r.id === id)?.coupang ?? false;
 }
 
-/** 8행 — 순서 고정. 쿠팡 업체코드가 없으면 쿠팡 행은 싣지 않는다(화면이 "업체코드 미설정" 1줄을 대신 그린다) */
+/** 10행(주문·응대 8행 + 등록 상태·가격 점검 2행) — 순서 고정. 쿠팡 업체코드가 없으면 쿠팡 행은 싣지 않는다(화면이 "업체코드 미설정" 1줄을 대신 그린다) */
 export function buildRows(tallies: Partial<Record<TodayRowId, Tally>>, vendorSet: boolean): TodayRow[] {
   const out: TodayRow[] = [];
   for (const def of ROWS) {

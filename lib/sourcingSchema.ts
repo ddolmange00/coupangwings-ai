@@ -59,9 +59,40 @@ export function ensureSignalTables(db: DatabaseSync): void {
   `);
 }
 
+/**
+ * 등록 상품 상태 점검(lib/listingCheckStore.ts) — 이 앱이 쿠팡에 올린 상품의 **마지막으로 읽은** 쿠팡 상태. 상품당 한 줄.
+ *   status_name·status_at  상품 조회 statusName · 그 상태가 된 시각(상태 이력 최신 줄)
+ *   reject_reason·reject_at 반려면 이력의 반려 줄 설명(쿠팡 응답에 반려 사유 칸이 따로 없다)
+ *   history_json           상태 이력(새것 먼저, 최대 20줄) · items_json 옵션(옵션ID·이름·판매가) — 가격 점검이 이 판매가를 쓴다
+ *   category_code          상품 조회의 displayCategoryCode(판매수수료 경로)
+ *   checked_at             마지막으로 쿠팡을 읽은 시각 · error·error_at 마지막 조회 실패(그 전 상태는 지우지 않는다)
+ *   approval_requested_*   이 앱에서 승인요청을 보낸 시각·사람(쿠팡 쓰기 원장은 approvals.log — 여기는 화면 표시용 사본)
+ * 쓰는 곳은 상태 점검 실행(POST /api/v2/products/checks)과 승인요청(POST …/approval) 두 곳. 읽는 쪽(내 상품·오늘)은 표가 없으면 "점검 전"으로 본다.
+ */
+export function ensureListingCheckTable(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS listing_check (
+      seller_product_id TEXT PRIMARY KEY,
+      status_name TEXT,
+      status_at TEXT,
+      reject_reason TEXT,
+      reject_at TEXT,
+      history_json TEXT,
+      items_json TEXT,
+      category_code TEXT,
+      checked_at TEXT,
+      error TEXT,
+      error_at TEXT,
+      approval_requested_at TEXT,
+      approval_requested_by TEXT
+    );
+  `);
+}
+
 /** 소싱 화면이 소비하는 T2~T5 영속 스키마. 기존 Python DB와 새 설치 DB를 모두 마이그레이션한다. */
 export function ensureSourcingSchema(db: DatabaseSync): void {
   ensureSignalTables(db);
+  ensureListingCheckTable(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS watchlist (
       keyword TEXT PRIMARY KEY,
@@ -333,6 +364,29 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
       total INTEGER NOT NULL,
       covered INTEGER NOT NULL,
       model TEXT,
+      error TEXT
+    );
+
+    /**
+     * 상표 판독(lib/trademark.ts) 중 **비전 결과만** 남긴다 — 사진 로고 질문(lib/trademarkLogo.ts, 대표 + 상세 앞 4장).
+     * 글자 대조(상품명·공급사 글·사진 글자)는 사전이 바뀌면 달라지므로 저장하지 않고 매번 다시 판정한다.
+     * logo_json = [{url, ok, names, error}] — ok false 는 '판독 못 함'(없음 아님). 행이 없거나 logo_checked_at NULL = 아직 안 물어봄.
+     */
+    CREATE TABLE IF NOT EXISTS draft_trademark (
+      draft_id TEXT PRIMARY KEY,
+      logo_checked_at TEXT,
+      logo_model TEXT,
+      logo_json TEXT
+    );
+
+    /**
+     * KIPRIS 상표 조회 저장(lib/kipris.ts) — 같은 낱말을 30일 동안 다시 묻지 않는다. registered NULL = 조회 실패(error) — '없음' 아님.
+     */
+    CREATE TABLE IF NOT EXISTS kipris_lookup (
+      term TEXT PRIMARY KEY,
+      checked_at TEXT NOT NULL,
+      registered INTEGER,
+      marks_json TEXT,
       error TEXT
     );
 

@@ -76,8 +76,10 @@ const TODAY_RANK: Readonly<Record<TodayRowId, number>> = {
   inquiry: 40,
   return: 45,
   review: 50,
+  rejected: 55,
   blocked: 60,
   supplier: 70,
+  priceCheck: 75,
   floor: 80,
 };
 

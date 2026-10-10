@@ -39,10 +39,11 @@ export const GROUPS: readonly { id: KeyGroup["id"]; title: string; note: string;
   {
     id: "supply",
     title: "공급·해외",
-    note: "도매꾹 = 도매 매물·상세 · Exa = 해외 교차 확인(유료 검색).",
+    note: "도매꾹 = 도매 매물·상세 · Exa = 해외 교차 확인(유료 검색) · KIPRIS = 특허청 상표 검색(무료 · plus.kipris.or.kr 가입 후 '상표' 서비스 신청 · 없으면 상표 판독은 사전·사진만).",
     fields: [
       { key: "DOMEGGOOK_API_KEY", label: "도매꾹 API Key", secret: true },
       { key: "EXA_API_KEY", label: "Exa API Key", secret: true },
+      { key: "KIPRIS_SERVICE_KEY", label: "KIPRIS 상표 검색 키(선택)", secret: true },
     ],
   },
   {

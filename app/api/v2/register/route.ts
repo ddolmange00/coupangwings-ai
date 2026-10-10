@@ -74,6 +74,7 @@ export async function POST(req: NextRequest) {
           certExemptReason: r.certExemptReason,
           claimAck: r.claimAck,
           ...(r.imageRightsAck ? { imageRightsAck: true } : {}),
+          ...(r.trademarkAck ? { trademarkAck: r.trademarkAck } : {}),
           ...(r.generalProductName ? { generalProductName: r.generalProductName } : {}),
           ...(r.extraImages ? { extraImages: r.extraImages } : {}),
           ...(r.policy ? { policy: r.policy } : {}),

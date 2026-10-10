@@ -31,7 +31,9 @@ test("상품 표 — 같은 상품 한 번 · 노출제한 유형 · 경보 · �
   assert.equal(a?.costSet, true);
   assert.equal(b?.registration.via, "external");
   assert.equal(b?.floor.reason, "판정 불가 — 목록 응답에 판매가 없음");
-  assert.deepEqual(countsOf(rows), { all: 2, blocked: 1, alert: 1, belowFloor: 1 });
+  assert.deepEqual(countsOf(rows), { all: 2, blocked: 1, alert: 1, belowFloor: 1, priceCheck: 0, rejected: 0 });
+  assert.equal(a?.chip, "approved", "승인완료 + 노출낮음(노출제한 아님) = 승인완료");
+  assert.equal(a?.check, null, "점검 기록을 넘기지 않으면 null");
   assert.equal(matchesFilter(a!, "blocked"), false, "노출낮음은 노출제한 필터에 들지 않는다");
   assert.equal(a?.mode, "domestic", "장부에 방식이 없으면 옛 도매 등록분 — 국내 위탁");
   assert.equal(b?.mode, null, "장부에 없는 상품은 방식 모름(국내로 간주하지 않는다)");
@@ -77,4 +79,37 @@ test("쓰기 기록 — 결과가 있으면 결과만(시도의 변경값을 붙
 test("경로의 상품ID — 숫자만", () => {
   assert.equal(productIdFromPath("/api/v2/products/123/items/9"), "123");
   assert.equal(productIdFromPath("/api/v2/products/abc"), null);
+});
+
+test("등록 상태 칩 · 가격 점검 필터 · 반려 필터 · 승인요청 쓰기 기록", () => {
+  const rows = buildProductRows({
+    products: [
+      { sellerProductId: 1, statusName: "승인반려" },
+      { sellerProductId: 2, statusName: "승인완료" },
+      { sellerProductId: 3, statusName: "임시저장" },
+    ],
+    violations: [{ code: "MOTA_V2", label: "필수 구매옵션 미입력", severity: "노출제한", ids: new Set(["2"]) }],
+    openAlerts: [],
+    listings: [],
+    costs: {},
+    registrations: new Map(),
+    floor: () => ({ status: "unknown", floor: null, price: null, reason: "" }),
+    checks: new Map([["3", { needsPrice: true, priceAction: "raise" as const, priceHeadline: "최소마진 미달 — 올림", rejectReason: null, checkedAt: "2026-10-11T00:00:00Z" }]]),
+  });
+  assert.deepEqual(rows.map((r) => r.chip), ["rejected", "limited", "draft"]);
+  assert.equal(matchesFilter(rows[0]!, "rejected"), true);
+  assert.equal(matchesFilter(rows[2]!, "priceCheck"), true);
+  assert.equal(matchesFilter(rows[1]!, "priceCheck"), false);
+  assert.equal(countsOf(rows).priceCheck, 1);
+  const w = writesFor(
+    [
+      { at: "2026-10-11T01:00:00Z", action: "product-approval-request", worker: "민수", target: "3", result: "attempt", before: { statusName: "임시저장" } },
+      { at: "2026-10-11T01:00:01Z", action: "product-approval-request", worker: "민수", target: "3", result: "ok" },
+    ],
+    "3",
+    [],
+  );
+  assert.equal(w.length, 1);
+  assert.equal(w[0]?.action, "승인요청");
+  assert.equal(w[0]?.result, "ok");
 });

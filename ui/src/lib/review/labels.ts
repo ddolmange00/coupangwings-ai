@@ -160,11 +160,21 @@ export interface DraftTriage {
   notes: string[];
 }
 
-type TriageInput = Pick<DraftListRow, "price" | "marginRate" | "marginRateAtPrice" | "supplyCost" | "priceBasis" | "blockers" | "warnings">;
+type TriageInput = Pick<DraftListRow, "price" | "marginRate" | "marginRateAtPrice" | "supplyCost" | "priceBasis" | "blockers" | "warnings"> & Partial<Pick<DraftListRow, "trademark">>;
+
+/** 상표 배지 글 — 차단(브랜드 + 모조품 표기) · 상표 의심(사람 확인) · 호환 표기(경고). 배지가 없으면 null */
+export function trademarkBadgeText(r: Partial<Pick<DraftListRow, "trademark">>): string | null {
+  const t = r.trademark;
+  if (!t) return null;
+  const who = t.brands.join(", ");
+  return t.level === "BLOCK" ? `상표 차단 — ${who}` : t.level === "GATE" ? `상표 의심 — ${who}` : `호환 표기 — ${who}`;
+}
 
 export function triageDraft(r: TriageInput): DraftTriage {
   const notes: string[] = [];
   const unit = unitProfit(r);
+  const tm = trademarkBadgeText(r);
+  if (tm && r.trademark?.level !== "IP") notes.push(tm);
   if (r.blockers > 0) notes.push(`AI 가 막은 것 ${r.blockers}건`);
   if (unit === null) notes.push("판매가를 몰라 마진 계산 불가");
   else if (assumedMargin(r)) notes.push("이 판매가에 팔린 증거 없음 — 마진은 이 가격 기준");
@@ -172,7 +182,7 @@ export function triageDraft(r: TriageInput): DraftTriage {
   if (ratio !== null && ratio >= PRICE_RATIO_ALERT) notes.push(`판매가가 매입가의 ${ratio >= 10 ? Math.round(ratio) : ratio.toFixed(1)}배 — 같은 상품인지 확인`);
   if (r.warnings > 0) notes.push(`확인할 것 ${r.warnings}건`);
   if (weakBasis(r.priceBasis)) notes.push("판매가 근거 약함");
-  const issue: DraftIssue = r.blockers > 0 || unit === null ? "blocked" : notes.length > 0 ? "check" : "ready";
+  const issue: DraftIssue = r.blockers > 0 || unit === null || r.trademark?.level === "BLOCK" ? "blocked" : notes.length > 0 ? "check" : "ready";
   return { issue, unit, notes };
 }
 

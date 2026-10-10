@@ -560,6 +560,37 @@ export async function fetchProductDetail(sellerProductId: number | string): Prom
   return { ok: true, data: body };
 }
 
+/**
+ * 상품 상태변경이력 — 반려 사유가 실릴 수 있는 유일한 자리(상품 조회 응답에는 사유 칸이 없다).
+ * 명세(developers.coupang.com/ko/api/products/query-a-history-of-product-status-updates, 2026-10-11 확인):
+ *   GET /v2/providers/seller_api/apis/api/v1/marketplace/seller-products/{sellerProductId}/histories
+ *   요청 nextToken(첫 쪽 생략) · maxPerPage(기본 10) · 응답 nextToken(빈 문자열 = 마지막 쪽)
+ * ⚠️ 명세는 data[].status 지만 실응답(2026-10-11, 4건)은 data[].statusName · comment · createdBy · createdAt(시간대 없는 한국 시각)이다.
+ *    읽는 쪽(lib/listingCheck.ts parseHistories)이 둘 다 받는다. 최근 상태만 필요하므로 첫 쪽 20줄만 읽는다.
+ */
+export async function fetchProductHistories(sellerProductId: number | string): Promise<CoupangResult<unknown>> {
+  return coupangGet<unknown>(`/v2/providers/seller_api/apis/api/v1/marketplace/seller-products/${sellerProductId}/histories`, "maxPerPage=20");
+}
+
+/**
+ * 상품 승인요청 — 🔴 쿠팡 쓰기(승인되면 판매 노출). 사람이 [승인요청]을 눌렀을 때만.
+ * 명세(developers.coupang.com/ko/api/products/request-for-product-approval, 2026-10-11 확인):
+ *   PUT /v2/providers/seller_api/apis/api/v1/marketplace/seller-products/{sellerProductId}/approvals — 본문 없음
+ *   응답 { code: "SUCCESS", message: "… 승인 요청되었습니다 …", data: "{sellerProductId}" }
+ *   본문 설명: "'임시저장' 상태에서만 '승인요청'이 가능합니다"(400 표는 승인완료·반려·부분승인완료도 적어 두어 명세가 엇갈린다 — 호출부가 임시저장만 보낸다)
+ *   400 "상품이 등록/수정 중입니다" → 10분 뒤 다시. 실호출 미검증(2026-10-11 — 쓰기는 사람이 누를 때만).
+ */
+export async function requestProductApproval(sellerProductId: number | string): Promise<CoupangResult<{ code?: string; message?: string; data?: unknown }>> {
+  if (!/^\d{1,20}$/.test(String(sellerProductId))) return { ok: false, status: null, reason: `쿠팡 상품ID 는 숫자여야 합니다 — ${sellerProductId}` };
+  const r = await coupangWrite<{ code?: string; message?: string; data?: unknown }>("PUT", `/v2/providers/seller_api/apis/api/v1/marketplace/seller-products/${sellerProductId}/approvals`);
+  if (!r.ok) return r;
+  // HTTP 200 이어도 code 가 ERROR 면 실패다(사유 원문)
+  if (r.data?.code && String(r.data.code).toUpperCase() !== "SUCCESS" && String(r.data.code) !== "200") {
+    return { ok: false, status: 200, reason: r.data.message ?? `승인요청 응답 code ${r.data.code}` };
+  }
+  return r;
+}
+
 const ITEM_BASE = "/v2/providers/seller_api/apis/api/v1/marketplace/vendor-items";
 
 type ItemChangeResponse = { code?: string; message?: string };

@@ -34,6 +34,7 @@ const KEYS: ConnectionSpec[] = [
   { k: "NCP_APIGW_API_KEY", label: "구 API HUB Client Secret (선택)", secret: true },
   { k: "DOMEGGOOK_API_KEY", label: "도매꾹 API Key", secret: true },
   { k: "EXA_API_KEY", label: "Exa 해외소싱 API Key", secret: true },
+  { k: "KIPRIS_SERVICE_KEY", label: "KIPRIS 상표 검색 키 (선택 · 없으면 상표 판독은 사전·사진만)", secret: true },
   { k: "ANTHROPIC_API_KEY", label: "Claude API Key (선택 폴백)", secret: true },
 ];
 

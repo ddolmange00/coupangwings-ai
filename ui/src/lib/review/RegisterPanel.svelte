@@ -43,6 +43,7 @@
   import { SOURCING_MODE_LABEL } from "../api/contract/overseas";
   import { BUNDLE_CHOICES } from "../api/contract/listingRules";
   import { isDetailReference } from "../api/contract/productNotices";
+  import { TRADEMARK_ACK_MIN, TRADEMARK_ACK_PRESETS, WHERE_WORD, mergeTrademarkHits } from "../api/contract/trademark";
 
   /**
    * S8 등록 단계(승인된 초안만) — [등록 정보 불러오기](#33, 외부 조회) → 카테고리·필수옵션·고시·인증·원산지·판매가 → 게이트 → [쿠팡에 등록](#35).
@@ -160,7 +161,7 @@
   const marketWord = $derived(p ? (p.overseas ? `${p.overseas.platformLabel} ${SOURCING_MODE_LABEL[p.overseas.mode]}` : p.market === "supply" ? "도매매 위탁" : "도매꾹 사입") : "");
   /** 마진 계산에 쓴 판매수수료(서버 응답 — 옛 서버는 없음) */
   const feeWord = $derived(live?.res.ok && live.res.fee ? ` · 판매수수료 ${(live.res.fee.rate * 100).toFixed(1)}%(${live.res.fee.label})` : "");
-  const FIELD_WORD: Record<string, string> = { attributes: "구매옵션", sellPrice: "판매가", legal: "법무", modelNo: "모델명", madeIn: "원산지", kcCert: "인증", certificationType: "인증 유형", inventory: "재고", images: "이미지 사용권", draftStatus: "초안 상태", title: "상품명", legalAck: "법무 확인", certExemptReason: "인증대상 아닌 이유", heroImage: "대표이미지", imageScan: "이미지 문구" };
+  const FIELD_WORD: Record<string, string> = { attributes: "구매옵션", sellPrice: "판매가", legal: "법무", modelNo: "모델명", madeIn: "원산지", kcCert: "인증", certificationType: "인증 유형", inventory: "재고", images: "이미지 사용권", draftStatus: "초안 상태", title: "상품명", legalAck: "법무 확인", certExemptReason: "인증대상 아닌 이유", heroImage: "대표이미지", imageScan: "이미지 문구", trademark: "상표", trademarkAck: "상표 확인" };
   // 원가 미확인이면 판정 사유(sale.reason)가 곧 costNote 라 경고 줄에는 다시 싣지 않는다
   const costWarn = $derived(p ? costWarning(p.source.costPrice > 0) : null);
   /** 현재 수량으로 계산한 판매자 배송원가(사입은 입고 배분과 고객 출고비 포함) */
@@ -279,6 +280,8 @@
           certExemptReason: keep.certExemptReason,
           // 확인 표시는 새 판정에 있는 항목만 지킨다(카테고리를 바꾸면 걸리는 규칙이 달라질 수 있다)
           legalAck: keep.legalAck.filter((id) => ackableHits(fresh).some((h) => h.id === id)),
+          // 상표 확인 이유도 새 판정에 남은 항목만 지킨다
+          trademarkAck: Object.fromEntries(Object.entries(keep.trademarkAck).filter(([id]) => (fresh.trademark?.hits ?? []).some((h) => h.id === id && h.level === "GATE"))),
           claimAck: keep.claimAck,
           imageRightsAck: keep.imageRightsAck,
           bundleUnits: keep.bundleUnits,
@@ -326,7 +329,7 @@
     const keep = form;
     const next = formFromPrepare(cur, merged);
     // 저장하지 않는 것(법무 확인·문구 확인·승인요청·사진 사용권)은 화면 값 그대로
-    form = keep ? { ...next, legalAck: keep.legalAck, claimAck: keep.claimAck, requestApproval: keep.requestApproval, imageRightsAck: keep.imageRightsAck } : next;
+    form = keep ? { ...next, legalAck: keep.legalAck, claimAck: keep.claimAck, requestApproval: keep.requestApproval, imageRightsAck: keep.imageRightsAck, trademarkAck: keep.trademarkAck } : next;
     autoMarks = merged.auto ?? {};
     autoLeft = merged.autoLeft ?? [];
     baseReg = theirs;
@@ -405,9 +408,14 @@
       scanFail = res.reason;
       return;
     }
-    prep = { ...prep, prepare: { ...prep.prepare, imageScan: res.scan } };
+    // 상표 판정도 검사와 함께 물은 로고로 새로 — 다시 불러오지 않아도 보이게(옛 서버면 그대로)
+    prep = { ...prep, prepare: { ...prep.prepare, imageScan: res.scan, ...(res.trademark ? { trademark: res.trademark } : {}) } };
     form.claimAck = false;
     onscan?.();
+  }
+  function setTmAck(id: string, reason: string) {
+    if (!form) return;
+    form.trademarkAck = { ...form.trademarkAck, [id]: reason };
   }
   function toggleAck(id: string, on: boolean) {
     if (!form) return;
@@ -445,12 +453,20 @@
       certExemptReason: f.certExemptReason.trim(),
       claimAck: f.claimAck,
       ...(p.overseas ? { imageRightsAck: f.imageRightsAck === true } : {}),
+      ...(Object.values(f.trademarkAck).some((r) => r.trim())
+        ? { trademarkAck: Object.entries(f.trademarkAck).filter(([, r]) => r.trim()).map(([id, reason]) => ({ id, reason: reason.trim() })) }
+        : {}),
       ...(f.generalProductName.trim() ? { generalProductName: f.generalProductName.trim() } : {}),
       ...(f.extraImages.length ? { extraImages: f.extraImages } : {}),
       ...(p.policy ? { policy: p.policy } : {}),
     });
     if (!result.ok) return result.reason;
-    if (!result.created) return `등록되지 않았습니다 — ${result.reason}`;
+    if (!result.created) {
+      // 상표 거절 — 제출한 상품명으로 새로 걸린 항목도 이유 칸이 바로 뜨게 화면 판정에 얹는다(다시 불러오지 않아도 고칠 수 있게)
+      const tmHits = result.trademarkHits ?? [];
+      if (tmHits.length && prep?.ok) prep = { ...prep, prepare: { ...prep.prepare, trademark: mergeTrademarkHits(prep.prepare.trademark, tmHits) } };
+      return `등록되지 않았습니다 — ${result.reason}`;
+    }
     const warns = [result.listingWarning, result.costWarning, ...result.notes, result.logReason && `기록 실패 — ${result.logReason}`].filter(Boolean);
     await onregistered(
       `쿠팡 등록됨${o ? ` · 옵션 ${result.itemCount}개` : ""} · 상품ID ${result.sellerProductId ?? "미확인"} · ${result.requested ? "승인요청까지 — 승인되면 판매 노출" : "임시저장"}${warns.length ? ` · ${warns.join(" · ")}` : ""}`,
@@ -972,6 +988,33 @@
           {/if}
         </fieldset>
       {/if}
+      {#if p.trademark}
+        {@const tm = p.trademark}
+        <fieldset class="checks">
+          <legend>상표 <span class="opt">{tm.checked.photoImages ? `상품명·공급사 글·사진 글자 ${tm.checked.photoImages}장을 봤습니다` : "상품명·공급사 글만 봤습니다(사진 글자 미검사)"} · {tm.logo.note} · {tm.kipris.note}</span></legend>
+          {#if tm.reason}<p class="bad"><b>판정 불가</b> {tm.reason}</p>{/if}
+          {#each tm.hits.filter((h) => h.level) as h (h.id)}
+            <div class="tm">
+              <p class={h.level === "BLOCK" ? "bad" : h.level === "IP" ? "fine" : ""}><b>{h.level === "BLOCK" ? "차단" : h.level === "GATE" ? "확인 필요" : "호환 표기"} · {h.brand}</b> — {h.why}</p>
+              <ul class="tm-ev">
+                {#each h.evidence.filter((e) => e.confidence !== "low").slice(0, 4) as e, i (i)}
+                  <li><span class="opt">{WHERE_WORD[e.where]}{e.compat ? " · 호환" : ""}</span> {e.snippet}{#if e.url} <a href={e.url} target="_blank" rel="noreferrer">사진 보기</a>{/if}</li>
+                {/each}
+              </ul>
+              {#if h.level === "GATE"}
+                <label class="f wide">
+                  <span>확인한 이유 <span class="opt">{TRADEMARK_ACK_MIN}자 이상 — 정품 매입 증빙·권리자 허락·상표 아님 중 무엇인지 적으십시오</span></span>
+                  <input value={f.trademarkAck[h.id] ?? ""} oninput={(e) => setTmAck(h.id, e.currentTarget.value)} maxlength="300" list="tm-ack-presets" />
+                </label>
+              {/if}
+            </div>
+          {/each}
+          {#if tm.signals.length}<p class="fine">모조품 표기: {tm.signals.map((s) => `${s.label}(${WHERE_WORD[s.where]})`).join(", ")}</p>{/if}
+          {#each tm.notes as n (n)}<p class="fine">{n}</p>{/each}
+          {#if !tm.reason && !tm.hits.some((h) => h.level)}<p class="fine">사전에서 브랜드를 못 찾았습니다 — 사전에 없다고 안전하다는 뜻은 아닙니다</p>{/if}
+          <datalist id="tm-ack-presets">{#each TRADEMARK_ACK_PRESETS as r (r)}<option value={r}></option>{/each}</datalist>
+        </fieldset>
+      {/if}
     </WingSection>
 
     <details class="pricing">
@@ -1051,6 +1094,23 @@
   }
   .check input {
     margin-top: 3px;
+  }
+  .tm {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: var(--sp-1) 0;
+    border-top: var(--line);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .tm p {
+    margin: 0;
+  }
+  .tm-ev {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 12px;
   }
   .findings {
     margin: 0;

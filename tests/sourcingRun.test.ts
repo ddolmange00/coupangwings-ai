@@ -822,6 +822,27 @@ test("🔴 runSourcing — 상품명·분류·원산지 법무 차단은 저장 
   database.close();
 });
 
+test("🔴 상표 — 브랜드 + 모조품 표기 상품명은 초안을 만들지 않는다(held) · 브랜드만이면 초안은 만들고 '상표 의심'을 알린다", async () => {
+  const titled = (title: string) => deps({
+    supplyDetail: async () => {
+      const base = await deps().supplyDetail("1", "supply");
+      return base.ok ? { ok: true, data: { ...base.data, title } } : base;
+    },
+  });
+  const database = db();
+  const r = await runSourcing(database, { keyword: "수저통", take: 1 }, titled("구찌 미러급 스텐 수저통"), PASS);
+  assert.equal(r.drafted, 0);
+  assert.ok(r.held.length >= 1 && r.held.every((h) => /초안 안 만듦 — 상표 차단: 구찌\(Gucci\)/.test(h)), JSON.stringify(r.held));
+  assert.equal((database.prepare("SELECT COUNT(*) AS n FROM product_draft").get() as { n: number }).n, 0, "저장하지 않았다");
+  const one = await draftOne(db(), { keyword: "수저통", origin: "supply", no: "1" }, titled("구찌 미러급 스텐 수저통"), PASS);
+  assert.equal(one.ok, false);
+  assert.match(one.note, /상표 차단/);
+  const flagged = await draftOne(db(), { keyword: "수저통", origin: "supply", no: "1" }, titled("스누피 스텐 수저통"), PASS);
+  assert.equal(flagged.ok, true, flagged.note);
+  assert.match(flagged.note, /상표 의심 스누피\(Snoopy\) — 등록 전 확인/);
+  database.close();
+});
+
 /** 동일상품이 없고 같은 종류 상품군(밴드)만 있는 상품 — 예측 중앙가 9,900원(tests/productResolve.test.ts 재판매가 시험과 같은 표본) */
 const bandDeps = (resaleMinimum: number) =>
   deps({

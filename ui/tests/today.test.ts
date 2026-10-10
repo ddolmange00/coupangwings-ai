@@ -57,3 +57,11 @@ test("홈 할 일 — 오늘 행 + 방식 할 일, 급한 순서 · 0건은 아�
     ["overseas_stock", null, "x"],
   ]);
 });
+
+test("홈 할 일 — 반려된 상품은 검수 대기 다음, 가격 조정 제안은 공급사 경보 다음", async () => {
+  const { buildTasks, sortTasks } = await import("../src/lib/today/board.ts");
+  const row = (id: string, count: number) => ({ id, label: id, count, oldestAt: null, href: `/${id}`, spa: true, reason: null, note: "" }) as never;
+  const tasks = buildTasks([row("review", 1), row("rejected", 1), row("blocked", 1), row("supplier", 1), row("priceCheck", 2), row("floor", 1)], { ok: false, reason: "x" });
+  const order = sortTasks(tasks).active.map((t) => t.id).filter((id) => id !== "modes");
+  assert.deepEqual(order, ["review", "rejected", "blocked", "supplier", "priceCheck", "floor"]);
+});

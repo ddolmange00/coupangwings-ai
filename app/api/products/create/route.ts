@@ -19,6 +19,8 @@ import { SOURCING_MODE_LABEL, coupangModeFields, overseasVendorSku, proxyBuyLimi
 import { CERT_EXEMPT_MIN, suggestTitle, titleProblems } from "@/ui/src/lib/api/contract/listingRules";
 import { checkDetailImages, inspectHero } from "@/lib/heroImage";
 import { readScan, scanGate } from "@/lib/imageClaims";
+import { judgeDraftTrademark, trademarkTitles } from "@/lib/trademarkStore";
+import { TRADEMARK_ACK_MIN, hitSummary, trademarkAckMissing, trademarkBlocks, trademarkGates, type TrademarkVerdict } from "@/ui/src/lib/api/contract/trademark";
 import { certificationOptions, certificationProblem, noticeProblems, noticeSuggestion, type NoticeInput } from "@/ui/src/lib/api/contract/productNotices";
 import { sellerModelCode } from "@/ui/src/lib/api/contract/registration";
 import { parseSaleComposition } from "@/ui/src/lib/api/contract/saleComposition";
@@ -90,6 +92,8 @@ interface Body {
    * 판정 근거가 없다 — 직접 촬영했거나 판매처 허락을 받았다는 사람 확인이 있어야 등록한다.
    */
   imageRightsAck?: boolean;
+  /** 상표 확인(등록 준비 trademark 의 GATE 항목) — 항목 id 와 사람이 적은 이유. 이유가 짧거나 빠지면 거절 */
+  trademarkAck?: { id: string; reason: string }[];
 }
 
 interface Place {
@@ -501,6 +505,57 @@ export async function POST(req: Request) {
     );
   }
   if (ackable.length) notes.push(`법무 확인 ${ackable.length}건을 사람이 확인하고 등록: ${ackable.map((h) => h.label).join(", ")}`);
+
+  /**
+   * 🔴 상표 판독 최종 관문 — 등록 준비와 같은 함수·같은 재료(lib/trademarkStore.ts: 상품명들 + 저장된 공급사 글·사진 글자·로고·KIPRIS).
+   *    브랜드 + 모조품 표기 = 거절(사람 확인으로 못 푼다) · 브랜드 = 항목마다 이유를 적은 확인이 있어야 · 사전을 못 읽으면 막는다(fail-closed).
+   *    초안 없는 수동 등록은 상품명만 본다.
+   */
+  let trademark: TrademarkVerdict;
+  {
+    const { DatabaseSync } = await import("node:sqlite");
+    const { dataPath } = await import("@/lib/paths");
+    let tdb: InstanceType<typeof DatabaseSync> | null = null;
+    try {
+      tdb = b.draftId ? new DatabaseSync(dataPath("sourcing.db"), { readOnly: true }) : null;
+      trademark = judgeDraftTrademark(
+        tdb,
+        b.draftId ?? null,
+        trademarkTitles(supplierTitle, title, draftRow?.title, draftRow?.registration?.title, overseas ? overseasLegalName(supplierTitle, overseas.same.title, title) : null),
+        // 로고를 안 물었거나 전부 못 읽었으면 '로고 없음'이 아니다 — 사람 확인(tm-logo-unread)을 요구한다
+        { requireLogo: true },
+      );
+    } finally {
+      tdb?.close();
+    }
+  }
+  if (trademark.reason) {
+    return Response.json({ error: `상표 판정 불가 — ${trademark.reason}`, field: "trademark" }, { status: 400 });
+  }
+  const tmBlocked = trademarkBlocks(trademark);
+  if (tmBlocked.length) {
+    return Response.json({ error: `상표 차단 — ${tmBlocked.map((h) => `${hitSummary(h)}: ${h.why}`).join(" / ")}`, field: "trademark", trademarkHits: tmBlocked }, { status: 400 });
+  }
+  const tmAcks = (Array.isArray(b.trademarkAck) ? b.trademarkAck : []).filter(
+    (a): a is { id: string; reason: string } => Boolean(a) && typeof a.id === "string" && typeof a.reason === "string",
+  );
+  const tmMissing = trademarkAckMissing(trademark, tmAcks);
+  if (tmMissing.length) {
+    return Response.json(
+      {
+        error: `상표 확인이 필요합니다 — ${tmMissing.map((h) => hitSummary(h)).join(", ")} · 항목마다 이유를 ${TRADEMARK_ACK_MIN}자 이상 적어야 등록합니다(정품 매입 증빙·권리자 허락·상표 아님)`,
+        field: "trademarkAck",
+        hits: tmMissing.map((h) => h.id),
+        // 화면이 다시 불러오지 않고 이유 칸을 띄우게 — 제출한 상품명으로 새로 걸린 것(등록 준비 때 없던 항목)도 그대로 보낸다
+        trademarkHits: tmMissing,
+      },
+      { status: 400 },
+    );
+  }
+  const tmAcked = trademarkGates(trademark).map((h) => ({ id: h.id, brand: h.brand, reason: tmAcks.find((a) => a.id === h.id)!.reason.trim() }));
+  if (tmAcked.length) notes.push(`상표 확인 ${tmAcked.length}건을 사람이 이유를 적고 등록: ${tmAcked.map((a) => `${a.brand} — ${a.reason}`).join(" / ")}`);
+  const tmCompat = trademark.hits.filter((h) => h.level === "IP");
+  if (tmCompat.length) notes.push(`상표 호환 표기 ${tmCompat.length}건(경고) — ${tmCompat.map((h) => h.brand).join(", ")}`);
   const certHit = legal.hits.some((h) => h.level === "CERT");
   const adultHit = legal.hits.some((h) => h.level === "AGE");
 
@@ -1030,7 +1085,7 @@ export async function POST(req: Request) {
     before: {
       sourcingMode: mode,
       ...(overseas ? { overseas: { platform: overseas.platform, itemId: overseas.itemId, url: overseas.url, deliveryMethod: modeFields.deliveryMethod, pccNeeded: modeFields.pccNeeded, maximumBuyForPerson, imageRightsAck: b.imageRightsAck === true } } : {}),
-      market, title, supplierTitle, legalAck: [...acked], certExemptReason: certExemptReason || null, claimAck: Boolean(b.claimAck), sellPrice: b.sellPrice, costPrice, unitsPerSale: perSale, shippingFee, categoryCode: b.categoryCode, draftId: b.draftId ?? null, requestApproval: Boolean(b.requestApproval),
+      market, title, supplierTitle, legalAck: [...acked], trademarkAck: tmAcked, trademarkLevel: trademark.level, certExemptReason: certExemptReason || null, claimAck: Boolean(b.claimAck), sellPrice: b.sellPrice, costPrice, unitsPerSale: perSale, shippingFee, categoryCode: b.categoryCode, draftId: b.draftId ?? null, requestApproval: Boolean(b.requestApproval),
       itemCount: items.length,
       // 옵션 등록이면 고른 도매꾹 조합 키(아이템 순서) — 옵션 없이 올리면 null
       // 옵션마다 실제로 보낸 값(키·이름·판매가) — before.sellPrice(기본 판매가)는 옵션 등록에서 쿠팡에 가지 않는다

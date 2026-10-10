@@ -20,6 +20,7 @@
     pct,
     runNote,
     sortDrafts,
+    trademarkBadgeText,
     triageCounts,
     triageDraft,
     weakBasis,
@@ -184,6 +185,7 @@
   <span class="tt">
     <span class="name" title={r.title}>{r.title}</span>
     <span class="kw"><b>{r.keyword}</b> · {r.supplySource} {r.supplyNo}</span>
+    {#if r.trademark && r.trademark.level !== "IP"}<span class="tm-badge" class:block={r.trademark.level === "BLOCK"} title={trademarkBadgeText(r) ?? ""}>{r.trademark.level === "BLOCK" ? "상표 차단" : "상표 의심"} · {r.trademark.brands[0]}</span>{/if}
     <!-- 좁은 칸(상태 열이 접힘)에서만 — 상품명 아래 상태 한 줄 -->
     <span class="inline-st st {t.issue}" aria-hidden="true">{ISSUE_LABEL[t.issue]}{#if t.notes.length > 0}<span class="sub"> · {t.notes[0]}</span>{/if}</span>
   </span>
@@ -745,6 +747,24 @@
   .kw b {
     color: var(--ink);
     font-weight: 600;
+  }
+  /* 상표 의심(사람 확인) · 상표 차단(브랜드 + 모조품 표기) — lib/trademark.ts 판정 */
+  .tm-badge {
+    align-self: flex-start;
+    max-width: 100%;
+    overflow: hidden;
+    padding: 0 6px;
+    border: 1px solid var(--warn);
+    border-radius: var(--radius-sm);
+    color: var(--warn);
+    font-size: var(--fs-aux);
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tm-badge.block {
+    border-color: var(--danger);
+    color: var(--danger);
   }
   .money {
     font-size: 16px;

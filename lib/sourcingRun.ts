@@ -11,6 +11,8 @@ import { parseKeywordReasons, readKeywordReasons } from "./db.ts";
 import { buildReasons, gradeSignalsOf, readKeywordSignals, supplyCountEvidence, type KeywordSignal } from "./keywordSignals.ts";
 import type { KeywordReason } from "../ui/src/lib/api/contract/keywords.ts";
 import { isBlocked, judge as legalJudge, type GateInput, type GateVerdict } from "./legalGate.ts";
+import { judgeTrademark } from "./trademark.ts";
+import { trademarkBook } from "./trademarkStore.ts";
 import { calcMargin, purchaseCost } from "./margin.ts";
 import { applyPriceRecommendation } from "./pricing.ts";
 import { readSettings } from "./settings.ts";
@@ -350,6 +352,24 @@ function legalStop(
 }
 
 /**
+ * 상표 판독(lib/trademark.ts) — 상품명만(이 시점엔 사진 글자가 없다). 등록(create)·등록 준비·검수 목록과 같은 사전·같은 판정.
+ * block = 브랜드 + 모조품 표기 → 초안을 만들지 않는 사유 · flag = 브랜드(확인 대상) → 초안은 만들고 알림.
+ * 사전을 못 읽으면 막지 않고 failures 에 알린다 — 등록 단계가 판정 불가로 막는다(소싱 전체를 멈출 일은 아니다).
+ */
+function trademarkStop(detail: ProductDetail, failures: string[]): { block: string | null; flag: string | null } {
+  const book = trademarkBook();
+  if (!book) {
+    failures.push(`${detail.title.slice(0, 20)} — 상표 사전(brands.json)을 읽지 못해 상표 판독 없이 진행 · 등록 단계에서 막힙니다`);
+    return { block: null, flag: null };
+  }
+  const v = judgeTrademark(book, { titles: [detail.title] });
+  const blocked = v.hits.filter((h) => h.level === "BLOCK");
+  if (blocked.length) return { block: `초안 안 만듦 — 상표 차단: ${blocked.map((h) => `${h.brand}(${h.why.split(" — ")[0]})`).join(" / ")}`, flag: null };
+  const gates = v.hits.filter((h) => h.level === "GATE");
+  return { block: null, flag: gates.length ? `상표 의심 ${gates.map((h) => h.brand).join(", ")} — 등록 전 확인` : null };
+}
+
+/**
  * 초안 근거(evidence.keywordReasons)에 복사할 그 키워드의 사유 카드 — 5단계 적중률 추적용(옵션 필드).
  * 읽기는 lib/db.ts readKeywordReasons 한 곳(키워드 표·상세·보고와 같은 규칙). 기록이 손상됐으면 초안은 살리고 사유를 failures 에 올린다 —
  * 빈 배열을 실으면 "그때 사유가 없었다"로 읽힌다.
@@ -460,6 +480,15 @@ export async function runSourcing(
       continue;
     }
 
+    // 🔴 상표 — 브랜드 + 모조품 표기(정품 공장·미러급·~st …)는 초안을 만들지 않는다(held). 브랜드만 있으면 초안은 만들고 '상표 의심'으로 표시 —
+    //    등록 단계에서 사람이 이유를 적어야 한다(app/api/products/create). 사진 글자·로고는 이 시점에 없다 — 검수 목록·등록이 다시 본다.
+    const tm = trademarkStop(detail.data, failures);
+    if (tm.block) {
+      step.note = tm.block;
+      held.push(`${row.title.slice(0, 20)} — ${step.note}`);
+      continue;
+    }
+
     // 🔴 공급사 최소 재판매가 — 판매가 근거(동일상품가·예측가)가 그보다 낮으면 그 값으로는 공급사 규정 위반이다.
     //    판정이지 실패가 아니다 — held 로 센다.
     const resale = resaleViolation(detail.data);
@@ -523,6 +552,7 @@ export async function runSourcing(
       db, draft, detail: detail.data, market, no, title: row.title, deps,
       write: guardedWrite, doubtBand: guardedDoubt, seen, failures, step,
     });
+    if (tm.flag) step.note = `${step.note} · ${tm.flag}`;
   }
 
   return {
@@ -1254,6 +1284,10 @@ export async function draftOne(
 
   const legal = legalStop(detail.data, input.keyword, judgeFn);
   if (legal) return { ok: false, draftId: null, existing: false, missing: [], failures: [], note: legal.note };
+  // 상표 — 브랜드 + 모조품 표기는 사람이 골라도 초안을 열지 않는다(위조품 — 사람 확인으로 못 푼다). 브랜드만이면 열고 '상표 의심'을 알린다
+  const tmFailures: string[] = [];
+  const tm = trademarkStop(detail.data, tmFailures);
+  if (tm.block) return { ok: false, draftId: null, existing: false, missing: [], failures: tmFailures, note: tm.block };
 
   const live = db
     .prepare("SELECT id FROM product_draft WHERE supply_no=? AND supply_source=? AND status IN ('draft','ai_reviewed','approved') ORDER BY created_at DESC LIMIT 1")
@@ -1262,7 +1296,7 @@ export async function draftOne(
 
   const resale = resaleViolation(detail.data);
   if (resale) return { ok: false, draftId: null, existing: false, missing: [], failures: [], note: resale };
-  const failures: string[] = [];
+  const failures: string[] = [...tmFailures];
   const draft = applyPriceRecommendation(draftFrom(detail.data, input.keyword, deps.now ?? (() => new Date()), draftReasons(db, input.keyword, failures)), detail.data.pricing);
   if (!draft) return { ok: false, draftId: null, existing: false, note: "초안 불가 — 살 곳이나 팔 값이 없습니다", missing: [], failures };
   const saved = saveDraft(db, draft);
@@ -1274,5 +1308,5 @@ export async function draftOne(
     db, draft, detail: detail.data, market: input.origin, no: input.no, title: draft.title, deps,
     write: guards.write, doubtBand: guards.doubtBand, seen: [], failures, step,
   });
-  return { ok: true, draftId: draft.id, existing: false, note: step.note, missing: step.missing, failures };
+  return { ok: true, draftId: draft.id, existing: false, note: tm.flag ? `${step.note} · ${tm.flag}` : step.note, missing: step.missing, failures };
 }

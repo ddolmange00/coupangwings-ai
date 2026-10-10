@@ -312,6 +312,11 @@ S4 레인과 8단계 최종 판정(S급/검토/관찰/탈락)의 대응은 현�
 **2026-10-10 추가(S9)**: 방식 탭(`?mode=all·domestic·overseas_proxy·overseas_stock·unknown`, 탭 건수 = 모든 상품 기준, "방식 모름"은 1건 이상일 때만) — 필터 칩 건수는 고른 방식 안에서.
 행마다 `mode`(#37 응답 — 등록 장부 listings.json 의 sourcingMode, 장부에 없으면 null). "전체" 탭에서만 방식 열. 좁은 화면은 표 대신 상품 카드(상태 · 방식 · 이름 2줄 · ID·등록 · 손볼 것 꼬리표).
 
+**2026-10-11 추가(S9 — 판매 중 상품 관리)**: 상태 열 → **등록 상태 칩**(임시저장 · 승인 대기 · 승인완료 · 반려 · 노출제한 · 삭제됨 · 상태 모름 — `chip`, 노출제한은 목록의 노출제한 위반으로).
+**가격 점검 열**(저장된 마지막 점검 #41a 의 제안: 올림·최소마진 미달 / 내림·같은 상품이 더 쌈 / 올림·시세보다 쌈 / 유지 / 모름 · 점검 전). 반려면 상품명 아래 반려 사유 2줄.
+필터 칩에 **가격 점검 필요 · 반려** 추가(`?filter=priceCheck·rejected` — 오늘 화면 두 줄의 도착지). [쓰] **상태·가격 점검**(#41b `?fresh=1`, 쿠팡 읽기만) — 점검이 6시간 넘게 묵었거나 점검 전 상품이 있으면 앱을 켠 뒤 처음 열 때 한 번 캐시로 자동 점검.
+원가 열은 뺐다(가격 점검 열이 "모름 — 원가 없음"·외부 등록은 "원가 없음"으로 말한다 — 상품명 열 폭 확보).
+
 ### S10 상품 상세 `/products/:sellerProductId`
 
 | 필드 | 내용 |
@@ -324,6 +329,14 @@ S4 레인과 8단계 최종 판정(S급/검토/관찰/탈락)의 대응은 현�
 | 겹침 검사 | 옵션 관리가 목록 행 안 펼침(ItemActions.tsx) → 상세 한 곳. 원가 입력이 주문 승인 행(ApprovalRow.tsx:75)에도 있음 → 원가의 집은 S10, S11 은 "원가 미입력 → 상품 상세" 링크 |
 | 빈 상태·오류 | 앱 밖에서 등록 → "이 앱의 등록 기록 없음(외부 등록 또는 장부 이전)" · 장부 손상 → listingsFileIssue lib/listings.ts:44 사유 · 옵션ID 없음(임시저장) → 수정 비활성 + 사유(ItemActions.tsx:128) · 수정 실패 → 쿠팡 사유 원문, 입력값 보존 |
 | 완료 조건 | ① 앱 등록 상품은 원천 상품번호·등록자·초안까지 한 화면에서 추적 ② 가격·재고·판매 상태·원가를 이 화면에서 바로 수정 ③ `window.prompt/confirm` 0(지금 ItemActions.tsx:54·60·63·72) |
+
+**2026-10-11 추가(S10 — 판매 중 상품 관리, `ListingCheckPanel` · #41c·#41d)**: 머리 아래 두 칸.
+① **등록 상태** — 칩 · 그 상태가 된 시각 · 반려면 **반려 사유**(쿠팡 상태변경이력의 반려 줄 설명 그대로 — 상품 조회 응답에는 사유 칸이 없다) + "고칠 곳 — 초안 등록 패널"(/review/{draftId}) · 쿠팡 Wing 열기
+(고치는 일은 Wing 상품 수정 — 이 앱의 등록은 새 상품을 만든다) · 임시저장이면 **[승인요청 보내기]**(InlineConfirm, 🔴 쿠팡 쓰기 — 보내기 직전에 상태를 새로 읽어 임시저장일 때만, 이 앱 등록 상품만, 최소마진 미달이면 확인 문구에 경고) · 상태 이력(접힘).
+② **가격 점검** — 최소마진 기준(위탁 10 · 사입·해외 15%) · 판매수수료(등록 카테고리 경로) · 같은 상품 시세(저장된 근거만: 초안 근거·상품 대조, 날짜·리뷰 수, 판매 흔적 없거나 30일 넘으면 참고만) ·
+옵션별 제안(같은 판정·같은 값끼리 묶음: 판매가→제안 · 마진→제안 후 · 최소마진가 · 원가 · 근거 문장) · **[이 가격으로 바꾸기]**(InlineConfirm 전→후·마진, 옛 #39 경로로 옵션마다 차례로 · 10원 단위 · force=false · 임시저장·50% 넘는 변경은 비활성 + 사유). 자동 적용 없음.
+검수 반영(2026-10-11): 같은 상품 값(market_price·초안 근거 price 는 **그 시장 상품 하나(묶음)의 값**, 개당 아님)은 묶음(units>1)·추가금 옵션·수량 표기 모름이면 비교하지 않고("구성 수량·옵션이 달라 비교하지 않음"), 양쪽 묶음 개수를 알면 개당 환산.
+잰 날 = 근거의 collectedAt(없으면 market_item 스냅샷, 그것도 없으면 모름 → 판정 제외). **#39 서버 관문**: 원가를 알면 최소마진가 아래 판매가 409, 원가 모름은 화면의 "원가 모름 확인"(costUnknownAck)일 때만.
 
 ### S11 주문·문의 `/orders`
 
@@ -446,6 +459,10 @@ S4 레인과 8단계 최종 판정(S급/검토/관찰/탈락)의 대응은 현�
 | 39 | PATCH | `/api/v2/products/:id/items/:vendorItemId` | 쓰기 | products/item/route.ts:34 | **쿠팡 쓰기** | S10 |
 | 40 | PUT | `/api/v2/costs/:key` | 쓰기(costs.json) | costs/route.ts:11 | 없음 | S10 |
 | 41 | POST | `/api/v2/products/watch-check` | 쓰기(경보) | watch-refresh/route.ts:20 | 도매꾹 조회 | S9 |
+| 41a | GET | `/api/v2/products/checks` | 읽기 | 저장된 마지막 점검 listing_check + 원가·등록 기록·초안 근거·상품 대조 (lib/listingCheckStore.ts) | 없음 | S9 |
+| 41b | POST | `/api/v2/products/checks` | 쓰기(내 저장소 listing_check) | 상품 조회 + 상태변경이력(반려·대기만) 캐시 경유·순차, 429 에서 멈춤 | 쿠팡 조회 | S9 |
+| 41c | GET | `/api/v2/products/:id/check` | 읽기 | 같은 조회(캐시) — 저장 안 함 | 쿠팡 조회 | S10 |
+| 41d | POST | `/api/v2/products/:id/approval` | 쓰기(approvals.log `product-approval-request`) | PUT …/seller-products/{id}/approvals (lib/coupangOps.ts requestProductApproval) | **쿠팡 쓰기** | S10 |
 | 42 | GET | `/api/v2/orders` | 읽기 | orders/page.tsx:26-108 조합 | 쿠팡 조회 | S11 |
 | 43 | POST | `/api/v2/orders/:shipmentBoxId/approve` | 쓰기 | orders/approve/route.ts:41 | **쿠팡 쓰기** | S11 |
 | 44 | POST | `/api/v2/orders/:shipmentBoxId/invoice` | 쓰기 | orders/invoice/route.ts:14 | **쿠팡 쓰기** | S11 |

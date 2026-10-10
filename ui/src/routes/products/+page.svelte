@@ -1,10 +1,15 @@
+<script module lang="ts">
+  /** 화면 자동 점검은 앱(SPA) 한 번 켤 때 한 번만 — 내 상품을 오갈 때마다 쿠팡을 다시 읽지 않는다 */
+  const autoChecks = { tried: false };
+</script>
+
 <script lang="ts">
   import { goto, invalidate } from "$app/navigation";
   import { resolve } from "$app/paths";
   import type { ProductFilter, ProductModeTab, ProductRow } from "$lib/api/contract/products";
-  import { watchCheck } from "$lib/api/products";
+  import { runChecks, watchCheck } from "$lib/api/products";
   import { invalidateCache } from "$lib/api/today";
-  import { FILTERS, MODE_TABS, modeTabsShown, modeText, registrationText, statusTone } from "$lib/products/labels";
+  import { CHIP, FILTERS, MODE_TABS, PRICE_ACTION, modeTabsShown, modeText, registrationText } from "$lib/products/labels";
   import { setPage } from "$lib/shell/pageMeta.svelte";
   import { formatAsOf } from "$lib/shell/time";
   import Button from "$lib/ui/Button.svelte";
@@ -22,6 +27,8 @@
    * 같은 상품은 한 번만. 앱으로 등록한 상품은 등록 경로·등록자. 행 → S10.
    * 2026-10-10: 방식 탭(전체 · 국내 위탁 · 해외 구매대행 · 해외 사입 · 방식 모름 — 주소 ?mode=, 탭 건수는 모든 상품 기준).
    * 필터 칩 건수는 고른 방식 안에서. 좁은 화면(<768px)은 넓은 표 대신 상품 카드 목록.
+   * 2026-10-11 판매 중 상품 관리: 상태 열 = 등록 상태 칩(임시저장·승인 대기·승인완료·반려·노출제한), 가격 점검 열 = 저장된 마지막 점검의 조정 제안.
+   * [상태·가격 점검](#41b)은 이 앱 등록 상품을 쿠팡에서 다시 읽는다. 점검이 6시간 넘게 묵었거나 점검 전 상품이 있으면 화면을 열 때 한 번 캐시로 점검한다.
    */
   let { data }: PageProps = $props();
   const ok = $derived(data.res.ok ? data.res : null);
@@ -51,7 +58,7 @@
     searchText = data.q ?? "";
   });
 
-  let busy = $state<"refresh" | "watch" | null>(null);
+  let busy = $state<"refresh" | "watch" | "check" | null>(null);
   let msg = $state<{ bad: boolean; text: string } | null>(null);
   async function refresh() {
     busy = "refresh";
@@ -59,6 +66,28 @@
     const r = await invalidateCache("products");
     if (!r.ok) msg = { bad: true, text: `캐시를 비우지 못했습니다 — ${r.reason}` };
     await invalidate("app:products");
+    busy = null;
+  }
+  /** 최근 등록 50개의 가장 오래된 마지막 점검(점검 전이 있으면 null) — 서버(#37 checksDue·lastCheckAt)가 정한다 */
+  const lastCheck = $derived(ok?.lastCheckAt ?? null);
+  $effect(() => {
+    if (autoChecks.tried || !ok || ok.vendorMissing || !ok.checksDue || busy !== null) return;
+    autoChecks.tried = true;
+    void inspect(false);
+  });
+  /** 등록 상태·가격 점검 — fresh=true 는 사람이 눌렀다(캐시를 비우고 새로 읽는다) */
+  async function inspect(fresh: boolean) {
+    busy = "check";
+    if (fresh) msg = null;
+    const r = await runChecks(fresh);
+    if (!r.ok) msg = { bad: true, text: `상태·가격 점검 실패 — ${r.reason}` };
+    else {
+      const notes = [r.truncated, ...r.errors, ...r.issues.filter((x) => x.includes("저장"))].filter((x): x is string => Boolean(x));
+      const needs = r.rows.filter((x) => x.price.needs).length;
+      const rejected = r.rows.filter((x) => x.chip === "rejected").length;
+      if (fresh || notes.length) msg = { bad: notes.length > 0, text: `등록 상품 ${r.rows.length}개 점검 — 반려 ${rejected}개 · 가격 조정 제안 ${needs}개${notes.length ? ` · ${notes.join(" · ")}` : ""}` };
+      await invalidate("app:products");
+    }
     busy = null;
   }
   async function check() {
@@ -70,19 +99,21 @@
     busy = null;
   }
 
-  const modeColumn: Column<ProductRow> = { id: "mode", header: "방식", value: (r) => modeText(r.mode), cell: modeCell, width: "128px" };
+  const modeColumn: Column<ProductRow> = { id: "mode", header: "방식", value: (r) => modeText(r.mode), cell: modeCell, width: "112px" };
   const baseColumns: Column<ProductRow>[] = [
     { id: "name", header: "상품명", value: (r) => r.name, rowHeader: true, core: true, cell: nameCell },
-    { id: "status", header: "상태", value: (r) => r.status, cell: statusCell, width: "88px", missing: () => "상태 모름" },
-    { id: "vio", header: "노출제한", value: (r) => r.violations.length, cell: vioCell, core: true, width: "150px" },
-    { id: "alert", header: "공급사 경보", value: (r) => r.alerts, cell: alertCell, width: "150px" },
-    { id: "floor", header: "손익분기", value: (r) => r.floor.status, cell: floorCell, width: "148px" },
-    { id: "cost", header: "원가", value: (r) => (r.costSet ? "등록" : "없음"), cell: costCell, width: "72px" },
-    { id: "reg", header: "등록", value: (r) => registrationText(r.registration), cell: regCell, core: true, width: "116px" },
-    { id: "created", header: "등록일", value: (r) => r.createdAt, width: "116px", missing: () => "쿠팡 응답에 등록일 없음" },
+    { id: "status", header: "등록 상태", value: (r) => CHIP[r.chip].label, cell: statusCell, width: "104px" },
+    { id: "vio", header: "노출제한", value: (r) => r.violations.length, cell: vioCell, core: true, width: "140px" },
+    { id: "alert", header: "공급사 경보", value: (r) => r.alerts, cell: alertCell, width: "140px" },
+    { id: "price", header: "가격 점검", value: (r) => (r.check ? PRICE_ACTION[r.check.priceAction].label : null), cell: priceCell, width: "168px", missing: () => "점검 기록 없음" },
+    { id: "floor", header: "손익분기", value: (r) => r.floor.status, cell: floorCell, width: "124px" },
+    { id: "reg", header: "등록", value: (r) => registrationText(r.registration), cell: regCell, core: true, width: "112px" },
+    { id: "created", header: "등록일", value: (r) => r.createdAt, width: "100px", missing: () => "쿠팡 응답에 등록일 없음" },
   ];
   // 방식 열은 "전체" 탭에서만(한 방식 탭 안에서는 모든 행이 같은 값)
   const columns = $derived(data.mode === "all" ? [baseColumns[0]!, modeColumn, ...baseColumns.slice(1)] : baseColumns);
+  const chipTitle = (r: ProductRow) =>
+    [CHIP[r.chip].long, r.status ? `쿠팡 상태어: ${r.status}` : null, r.check?.rejectReason ? `반려 사유: ${r.check.rejectReason}` : null].filter(Boolean).join(" · ");
 </script>
 
 {#snippet modeCell(r: ProductRow)}
@@ -110,10 +141,20 @@
   <span class="nm">
     <span class="name" title={r.name}>{r.name}</span>
     <span class="sub">{r.sellerProductId}{r.brand ? ` · ${r.brand}` : ""}</span>
+    {#if r.check?.rejectReason}<span class="rj" title={r.check.rejectReason}>반려 사유: {r.check.rejectReason}</span>{/if}
   </span>
 {/snippet}
 {#snippet statusCell(r: ProductRow)}
-  <span class="st st-{statusTone(r.status)}">{r.status ?? "—"}</span>
+  <span class="st st-{CHIP[r.chip].tone}" title={chipTitle(r)}>{CHIP[r.chip].label}</span>
+{/snippet}
+{#snippet priceCell(r: ProductRow)}
+  {#if !r.check}
+    <span class="none" title={r.registration.via === "app" ? "아직 점검 전 — [상태·가격 점검]을 누르십시오" : "이 앱으로 등록한 상품만 점검합니다"}>{r.registration.via === "app" ? "점검 전" : r.costSet ? "—" : "원가 없음"}</span>
+  {:else if r.check.needsPrice}
+    <span class="pt pt-{PRICE_ACTION[r.check.priceAction].tone}" title={r.check.priceHeadline ?? ""}>{PRICE_ACTION[r.check.priceAction].label}</span>
+  {:else}
+    <span class="none" title={r.check.priceHeadline ?? ""}>{PRICE_ACTION[r.check.priceAction].label}</span>
+  {/if}
 {/snippet}
 {#snippet vioCell(r: ProductRow)}
   {#if r.violations.length === 0}
@@ -132,9 +173,6 @@
   {:else if r.floor.status === "ok"}<span class="okt">통과</span>
   {:else}<span class="none" title={r.floor.reason}>판정 불가</span>{/if}
 {/snippet}
-{#snippet costCell(r: ProductRow)}
-  {#if r.costSet}<span>등록</span>{:else}<span class="none">없음</span>{/if}
-{/snippet}
 {#snippet regCell(r: ProductRow)}
   <span class:none={r.registration.via === "external"}>{registrationText(r.registration)}</span>
 {/snippet}
@@ -147,7 +185,8 @@
       <input id="p-search" type="search" bind:value={searchText} {@attach slashFocus} placeholder="상품명 · 쿠팡 상품ID" maxlength="100" autocomplete="off" />
     </form>
     <span class="grow"></span>
-    {#if ok?.coupangFetchedAt}<span class="stamp">쿠팡 값 {formatAsOf(ok.coupangFetchedAt).text} 기준</span>{/if}
+    {#if ok?.coupangFetchedAt}<span class="stamp">쿠팡 값 {formatAsOf(ok.coupangFetchedAt).text} 기준{lastCheck ? ` · 상태·가격 점검 ${formatAsOf(lastCheck).text}` : ""}</span>{/if}
+    <Button kind="quiet" busy={busy === "check"} busyLabel="점검 중…" disabled={busy !== null || !ok || Boolean(ok.vendorMissing)} onclick={() => void inspect(true)} title="이 앱으로 등록한 상품의 쿠팡 등록 상태(반려 사유 포함)와 판매가를 다시 읽어 가격을 점검합니다(쿠팡 조회만 — 바꾸지 않습니다)">상태·가격 점검</Button>
     <Button kind="quiet" busy={busy === "watch"} busyLabel="확인 중…" disabled={busy !== null} onclick={() => void check()} title="등록 상품의 도매 원상품 재고·가격을 지금 확인합니다(도매꾹 조회)">공급사 재고 지금 확인</Button>
     <Button kind="secondary" icon="clock" busy={busy === "refresh"} busyLabel="새로 받는 중…" disabled={busy !== null} onclick={() => void refresh()}>새로고침</Button>
   </div>
@@ -190,13 +229,15 @@
             <li>
               <a class="pcard" href={detailHref(r)}>
                 <span class="pc-top">
-                  <span class="st st-{statusTone(r.status)}">{r.status ?? "상태 모름"}</span>
+                  <span class="st st-{CHIP[r.chip].tone}">{CHIP[r.chip].label}</span>
                   {#if data.mode === "all"}<span class="pc-mode" class:none={r.mode === null}>{modeText(r.mode)}</span>{/if}
                   <span class="grow"></span>
                   <Icon name="chevron-right" size={18} />
                 </span>
                 <span class="pc-name">{r.name}</span>
                 <span class="sub">{r.sellerProductId} · {registrationText(r.registration)}{r.costSet ? "" : " · 원가 없음"}</span>
+                {#if r.check?.rejectReason}<span class="rj">반려 사유: {r.check.rejectReason}</span>{/if}
+                {#if r.check?.needsPrice}<span class="pc-price"><span class="pt pt-{PRICE_ACTION[r.check.priceAction].tone}">{PRICE_ACTION[r.check.priceAction].label}</span>{#if r.check.priceHeadline?.includes(" → ")}<span class="sub num">{r.check.priceHeadline.split(" · ").find((x) => x.includes(" → "))}</span>{/if}</span>{/if}
                 {#if r.violations.length > 0 || r.alerts > 0 || below}
                   <span class="tags">
                     {#each r.violations as v (v.code)}<span class="tag" class:neg={v.severity === "노출제한"} class:pend={v.severity !== "노출제한"}>{v.label}</span>{/each}
@@ -210,7 +251,7 @@
         </ul>
       {/if}
     {:else}
-      <DataTable rows={ok.rows} {columns} key={(r) => r.sellerProductId} label="내 상품 {modeLabel}" onopen={(r) => void goto(detailHref(r))} minWidth={data.mode === "all" ? "1150px" : "1040px"}>
+      <DataTable rows={ok.rows} {columns} key={(r) => r.sellerProductId} label="내 상품 {modeLabel}" onopen={(r) => void goto(detailHref(r))} minWidth={data.mode === "all" ? "1180px" : "1070px"}>
         {#snippet empty()}{@render emptyState()}{/snippet}
       </DataTable>
     {/if}
@@ -343,6 +384,48 @@
   }
   .none {
     color: var(--ink-3);
+  }
+  /* 가격 제안 꼬리표 — 글자로 뜻을 말하고 색은 거든다: 최소마진 미달 = 경고, 시세 맞춤 = 강조(선택 색), 유지 = 조용히 */
+  .pt {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    font-size: var(--fs-aux);
+    font-weight: 600;
+  }
+  .pt-warn {
+    background: var(--warn-tint);
+    color: var(--warn);
+  }
+  .pt-act {
+    background: var(--accent-tint);
+    color: var(--accent-strong);
+  }
+  .pt-quiet {
+    border: var(--line-strong);
+    color: var(--ink-2);
+  }
+  .rj {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    color: var(--danger);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.45;
+    white-space: normal;
+  }
+  .pc-price {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
   }
 
   /* 방식 탭 — 역할 "위치": 켜진 탭은 굵은 잉크 + accent 3px 밑줄(주문 화면 탭과 같은 모양) */

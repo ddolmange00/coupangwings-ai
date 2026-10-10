@@ -4,6 +4,7 @@ import { certificationProblem, isDetailReference, noticeProblems, noticeSuggesti
 import { MAX_SALE_ITEMS, parseSaleComposition } from "../api/contract/saleComposition.ts";
 import { isRealModel, isRealSpecValue } from "../api/contract/specValues.ts";
 import { MAX_ATTRIBUTE_VALUE, MAX_EXTRA_IMAGES, liveAutoMarks, sellerModelCode, type AutoMark, type DraftRegistration } from "../api/contract/registration.ts";
+import { TRADEMARK_ACK_MIN, hitSummary, trademarkAckMissing, trademarkBlocks, trademarkGates } from "../api/contract/trademark.ts";
 
 /**
  * S8 등록 게이트 — 화면에서 먼저 막는 체크(ui/README.md S8 "등록 게이트 체크"). 순수 함수(시험 대상).
@@ -35,6 +36,8 @@ export interface RegisterForm {
   certExemptReason: string;
   /** 이미지 문구 검사에서 찾은 것을 확인했다 */
   claimAck: boolean;
+  /** 상표 확인 — 항목 id(tm-…) → 사람이 적은 이유. 저장하지 않는다(등록할 때마다 다시 적는다 · 자동 채우기는 채우지 않는다) */
+  trademarkAck: Record<string, string>;
   /** 해외 초안(CP-28) — 사진 사용권을 사람이 확인했다(직접 촬영 · 판매처 허락). 저장하지 않는다(등록할 때 다시 확인) */
   imageRightsAck?: boolean;
   /** 묶음 판매 개수 — [1] 이면 묶음 없음. [1, 2, 3] 이면 1개·2개 세트·3개 세트를 옵션으로(무료배송 묶음 가격 — listingRules bundlePrice) */
@@ -431,6 +434,7 @@ function formFromPrepareOnly(p: RegisterPrepare): RegisterForm {
     legalAck: [],
     certExemptReason: "",
     claimAck: false,
+    trademarkAck: {},
     imageRightsAck: false,
     bundleUnits: [1],
     // 카테고리를 화면이 골라 다시 불러왔으면 사람이 정한 것 · 저장값에서 왔으면 저장된 how 를 formFromPrepare 가 덮는다
@@ -460,6 +464,35 @@ export function noticeInputs(p: RegisterPrepare, f: RegisterForm): NoticeInput[]
     content: f.noticeValues[field.name] ?? noticeSuggestion(field.name, { title: f.title.trim(), spec: f.spec, certification, contact: p.policy?.phone ?? undefined, modelLabel: modelLabelOf(p, f.spec.modelNo) }),
     ...(f.noticeReferences[field.name] ? { referenceImage: f.noticeReferences[field.name] } : {}),
   }));
+}
+
+/**
+ * 상표 게이트 — 등록 준비의 상표 판독(prepare.trademark)을 그대로 옮긴다. create 가 같은 판정·같은 확인 규칙(trademarkAckMissing)으로 다시 막는다.
+ * 차단(브랜드 + 모조품 표기)·판정 불가는 id "trademarkBlock" — 사람 확인으로 못 푸는 막힘(자동 채우기 요약의 '사람 확인만 남음'에 들지 않는다) · 확인 대상은 항목마다 이유(TRADEMARK_ACK_MIN 자 이상) · 호환 표기·로고 판독 못 함은 경고.
+ */
+export function trademarkGate(p: RegisterPrepare, f: RegisterForm): GateItem {
+  const v = p.trademark;
+  if (v === undefined) return { id: "trademark", label: "상표", ok: true, warn: true, why: "상표 판독 결과가 없습니다(옛 서버) — 등록할 때 서버가 다시 판정합니다" };
+  if (v === null || v.reason) return { id: "trademarkBlock", label: "상표", ok: false, why: `상표 판정 불가 — ${v?.reason ?? "판정 결과 없음"} · 판정 전에는 등록하지 않습니다` };
+  const blocked = trademarkBlocks(v);
+  if (blocked.length) return { id: "trademarkBlock", label: "상표", ok: false, why: `상표 차단 — ${blocked.map((h) => hitSummary(h)).join(", ")} · ${blocked[0]!.why}` };
+  const gates = trademarkGates(v);
+  const missing = trademarkAckMissing(v, f.trademarkAck);
+  const compat = v.hits.filter((h) => h.level === "IP");
+  // 판독 못 함 · 이미지 문구 검사는 했는데 로고는 안 물은 옛 검사 — 둘 다 '로고 없음'이 아니다(경고로 보인다)
+  const unread = v.logo.status === "failed" || v.logo.status === "partial" || (v.logo.status === "not-run" && p.imageScan != null);
+  const tail = [compat.length ? `호환 표기 ${compat.map((h) => h.brand).join(", ")}(경고)` : "", unread ? v.logo.note : "", v.kipris.status === "no-key" ? "" : v.kipris.note].filter(Boolean).join(" · ");
+  if (missing.length) {
+    return { id: "trademark", label: "상표", ok: false, why: `상표 확인 필요 ${missing.length}건 — ${missing.map((h) => hitSummary(h)).join(", ")} · 항목마다 이유를 ${TRADEMARK_ACK_MIN}자 이상 적으십시오${tail ? ` · ${tail}` : ""}` };
+  }
+  if (gates.length) return { id: "trademark", label: "상표", ok: true, warn: true, why: `${gates.length}건 이유를 적고 확인함${tail ? ` · ${tail}` : ""}` };
+  if (compat.length || unread) return { id: "trademark", label: "상표", ok: true, warn: true, why: tail };
+  return {
+    id: "trademark",
+    label: "상표",
+    ok: true,
+    why: `사전 ${v.checked.photoImages ? `· 사진 글자 ${v.checked.photoImages}장` : "· 상품명만(사진 글자 미검사)"}${v.logo.status === "read" ? ` · 로고 ${v.logo.asked}장` : " · 로고 판독 전"}에서 브랜드를 못 찾음(사전에 없다고 안전하다는 뜻은 아닙니다)`,
+  };
 }
 
 /** 상품명·법무·인증 사유·대표이미지·이미지 문구 게이트 — create 라우트가 같은 것을 다시 막는다 */
@@ -497,6 +530,7 @@ function listingGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
   if (ip.length) {
     items.push({ id: "ip", label: "상표", ok: true, warn: true, why: `상표 확인 권고 — ${ip.map((h) => h.matchedOn).join(", ")} · 정품·호환 표기인지 확인하십시오` });
   }
+  items.push(trademarkGate(p, f));
   if (p.legal.certNeeded) {
     items.push({
       id: "certExempt",

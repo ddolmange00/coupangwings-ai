@@ -3,6 +3,7 @@ import type {
   ProductFilter,
   ProductModeTab,
   ProductRow,
+  ProductRowCheck,
   ProductViolation,
   Registration,
   RegistrationDetail,
@@ -15,6 +16,7 @@ import type { Listing } from "../../../../lib/listings.ts";
 import { supplyPageUrl } from "../../../../lib/sourcingLinks.ts";
 import { modeOfListing } from "../../../../ui/src/lib/api/contract/operations.ts";
 import type { FloorCheck } from "../../../../lib/priceFloor.ts";
+import { listingChip } from "../../../../lib/listingCheck.ts";
 
 /**
  * S9·S10 모양(#37·#38) — 순수 함수(시험 대상). 쿠팡·파일 읽기는 라우트가 한다.
@@ -40,6 +42,7 @@ const WRITE_LABEL: Readonly<Record<string, string>> = {
   "item-stop": "판매중지",
   "item-resume": "판매재개",
   "product-create": "상품 등록",
+  "product-approval-request": "승인요청",
 };
 
 interface CreateBefore {
@@ -91,6 +94,8 @@ export function buildProductRows(input: {
   costs: CostBook;
   registrations: Map<string, ApprovalRecord>;
   floor: (key: string | null, price: number | null) => FloorCheck;
+  /** 저장된 마지막 점검 요약(lib/listingCheckStore.ts) — 이 앱 등록 상품 중 점검한 것만 */
+  checks?: ReadonlyMap<string, ProductRowCheck>;
 }): ProductRow[] {
   const seen = new Set<string>();
   const rows: ProductRow[] = [];
@@ -105,13 +110,14 @@ export function buildProductRows(input: {
       .filter((a) => a.coupang_product_id === id || (domeNo !== null && a.coupang_product_id === null && a.dome_no === domeNo))
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
     const f = input.floor(id, (p as { salePrice?: number }).salePrice ?? null);
+    const violations = input.violations.filter((v) => v.ids.has(id)).map(({ code, label, severity }) => ({ code, label, severity }));
     rows.push({
       sellerProductId: id,
       name: p.sellerProductName ?? "(상품명 없음)",
       status: p.statusName ?? null,
       brand: p.brand ?? null,
       createdAt: p.createdAt ?? null,
-      violations: input.violations.filter((v) => v.ids.has(id)).map(({ code, label, severity }) => ({ code, label, severity })),
+      violations,
       alerts: alerts.length,
       alertLabel: alerts[0] ? `${alertLabel(alerts[0].kind)}${alerts[0].detail ? ` · ${alerts[0].detail}` : ""}` : null,
       floor: {
@@ -122,6 +128,8 @@ export function buildProductRows(input: {
       costSet: Boolean(input.costs[id]),
       registration: registrationOf(id, input.registrations, input.listings),
       mode: listing ? modeOfListing(listing) : null,
+      chip: listingChip(p.statusName ?? null, violations.some((v) => v.severity === "노출제한")),
+      check: input.checks?.get(id) ?? null,
     });
   }
   return rows;
@@ -131,6 +139,8 @@ export function matchesFilter(row: ProductRow, filter: ProductFilter): boolean {
   if (filter === "blocked") return row.violations.some((v) => v.severity === "노출제한");
   if (filter === "alert") return row.alerts > 0;
   if (filter === "belowFloor") return row.floor.status === "below";
+  if (filter === "priceCheck") return row.check?.needsPrice === true;
+  if (filter === "rejected") return row.chip === "rejected";
   return true;
 }
 
@@ -148,7 +158,7 @@ export function modeCountsOf(rows: readonly ProductRow[]): Record<ProductModeTab
 }
 
 export function countsOf(rows: readonly ProductRow[]): Record<ProductFilter, number> {
-  const filters: ProductFilter[] = ["all", "blocked", "alert", "belowFloor"];
+  const filters: ProductFilter[] = ["all", "blocked", "alert", "belowFloor", "priceCheck", "rejected"];
   return Object.fromEntries(filters.map((f) => [f, rows.filter((r) => matchesFilter(r, f)).length])) as Record<ProductFilter, number>;
 }
 
@@ -189,6 +199,7 @@ function detailOf(r: ApprovalRecord): string | null {
 export function writesFor(records: readonly ApprovalRecord[], sellerProductId: string, vendorItemIds: readonly string[]): WriteRow[] {
   const mine = records.filter((r) => {
     if (r.action === "product-create") return String(r.extra?.sellerProductId ?? "") === sellerProductId;
+    if (r.action === "product-approval-request") return String(r.target ?? "") === sellerProductId;
     return r.action.startsWith("item-") && r.target != null && vendorItemIds.includes(String(r.target));
   });
   const out: WriteRow[] = [];

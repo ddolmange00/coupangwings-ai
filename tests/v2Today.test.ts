@@ -13,7 +13,9 @@ test("8행 — 순서 고정, 실패는 0 이 아니라 null + 사유(429 는 �
     },
     true,
   );
-  assert.deepEqual(rows.map((r) => r.id), ["review", "paid", "invoice", "inquiry", "return", "blocked", "supplier", "floor"]);
+  assert.deepEqual(rows.map((r) => r.id), ["review", "paid", "invoice", "inquiry", "return", "blocked", "supplier", "floor", "rejected", "priceCheck"]);
+  assert.equal(rows[8]?.href, "/products?filter=rejected");
+  assert.equal(rows[9]?.href, "/products?filter=priceCheck");
   assert.equal(rows[0]?.count, 3);
   assert.equal(rows[0]?.spa, true);
   assert.equal(rows[1]?.count, null);

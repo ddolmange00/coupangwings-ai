@@ -4,6 +4,8 @@ import { suggestTitle, titleProblems } from "@/ui/src/lib/api/contract/listingRu
 import { renderDraft } from "@/lib/draftRender";
 import { HERO_MAX_BYTES, checkDetailImages, inspectHero } from "@/lib/heroImage";
 import { readScan } from "@/lib/imageClaims";
+import { judgeDraftTrademark, trademarkTitles } from "@/lib/trademarkStore";
+import type { TrademarkVerdict } from "@/ui/src/lib/api/contract/trademark";
 import { judge as legalJudge } from "@/lib/legalGate";
 import { outboundDays, vacationStop } from "@/lib/shippingLead";
 import type { SupplyDetail } from "@/lib/domeggook";
@@ -147,11 +149,16 @@ export async function GET(req: NextRequest) {
     ]);
     const ro = openReadOnly();
     let imageScan: ImageScan | null = null;
+    let trademark: TrademarkVerdict;
     try {
       imageScan = ro ? readScan(ro, draftId) : null;
+      // 상표 판독 — create 가 같은 함수·같은 재료(저장된 사진 글자·로고·KIPRIS)로 다시 본다. 상품명은 도매 원문·초안·저장된 쿠팡 상품명·제안 모두
+      trademark = judgeDraftTrademark(ro, draftId, trademarkTitles(supplierTitle, draftRow.title, regTitle, suggestion.title, mode !== "domestic" ? overseasLegalName(o?.title ?? draftRow.title, o?.same.title, regTitle) : null), { requireLogo: true });
     } finally {
       ro?.close();
     }
+    // 옛 규칙표의 상표 줄(ip-brand — 상품명만·21개)은 상표 판독이 브랜드를 찾았으면 겹치므로 뺀다(같은 것을 두 줄로 보이지 않게)
+    if (trademark.hits.some((h) => h.level)) hits = hits.filter((h) => h.id !== "ip-brand");
     // 출고 소요일·공급사 휴가·수탁자 — 등록(create)이 같은 함수로 같은 값을 쓴다
     const ship = (j.supplierShip ?? null) as {
       shipSpeed: SupplyDetail["shipSpeed"];
@@ -164,6 +171,7 @@ export async function GET(req: NextRequest) {
     const vacation = mode === "domestic" ? vacationStop(ship?.vacation) : null;
     const extraBlockers = [
       ...(verdict.reason ? [`법무 판정 불가 — ${verdict.reason}`] : []),
+      ...(trademark.reason ? [`상표 판정 불가 — ${trademark.reason}`] : []),
       ...(vacation?.block ? [vacation.reason] : []),
       ...overseasBlockers,
     ];
@@ -198,6 +206,7 @@ export async function GET(req: NextRequest) {
         extraImageCheck: extraChecks.map((c, i) => ({ url: c.url || extraCandidates[i]!, ok: c.problems.length === 0, why: c.problems[0] ?? null })),
         hero: { url: hero.url, width: hero.facts?.width ?? null, height: hero.facts?.height ?? null, problems: hero.problems, warnings: hero.warnings },
         imageScan,
+        trademark,
       },
     } satisfies RegisterPrepareRes);
   } catch (error) {

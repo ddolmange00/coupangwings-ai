@@ -8,7 +8,11 @@
  */
 import type { Res } from "./common";
 
-export type TodayRowId = "review" | "paid" | "invoice" | "inquiry" | "return" | "blocked" | "supplier" | "floor";
+/**
+ * rejected·priceCheck(2026-10-11) = 등록 상품 상태·가격 점검(#41b)이 저장한 마지막 결과로 센다 — 오늘 화면은 이 두 줄 때문에 쿠팡을 부르지 않는다.
+ * 점검 전 상품은 빠지고, 그 수를 note 에 적는다.
+ */
+export type TodayRowId = "review" | "paid" | "invoice" | "inquiry" | "return" | "blocked" | "supplier" | "floor" | "rejected" | "priceCheck";
 
 export interface TodayRow {
   id: TodayRowId;

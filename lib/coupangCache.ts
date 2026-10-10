@@ -157,3 +157,12 @@ export function fetchedLabel(scope: string): string | null {
   if (!at) return null;
   return `${at.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })} 기준`;
 }
+
+/**
+ * 캐시에 **이미 있는** 값만 본다 — 없으면 null 이고 실호출은 절대 하지 않는다(cachedCall 과 다르다).
+ * 판매 퍼널(GET /api/v2/funnel)처럼 쿠팡을 부르면 안 되는 화면이 다른 화면이 채운 조회를 빌려 쓸 때 쓴다.
+ */
+export function peekCached<T>(key: string): { data: T; fetchedAt: Date } | null {
+  const hit = store.get(key);
+  return hit ? { data: hit.value as T, fetchedAt: new Date(hit.fetchedAt) } : null;
+}

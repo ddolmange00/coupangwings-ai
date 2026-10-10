@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ItemChangeReq, ProductItem } from "../api/contract/products";
+  import { COST_UNKNOWN_PREFIX, type ItemChangeReq, type ProductItem } from "../api/contract/products";
   import { changeItem } from "../api/products";
   import Button from "../ui/Button.svelte";
   import InlineConfirm from "../ui/InlineConfirm.svelte";
@@ -25,6 +25,9 @@
   const price = $derived(checkPrice(priceText, item.salePrice));
   const qty = $derived(checkQuantity(qtyText));
   let force = $state(false);
+  /** 서버가 "원가 모름"으로 거절했다(409) — 사람이 확인 칸을 체크해야 다시 보낸다 */
+  let costUnknown = $state(false);
+  let costAck = $state(false);
   let busy = $state(false);
   let failure = $state<string | null>(null);
 
@@ -33,7 +36,10 @@
   async function send(req: ItemChangeReq): Promise<string | null> {
     if (!item.vendorItemId) return "옵션ID 가 없습니다(임시저장)";
     const r = await changeItem(productId, item.vendorItemId, req);
-    if (!r.ok) return r.reason;
+    if (!r.ok) {
+      if (req.action === "price" && "status" in r && r.status === 409 && r.reason.startsWith(COST_UNKNOWN_PREFIX)) costUnknown = true;
+      return r.reason;
+    }
     await onchanged(`${item.itemName || "옵션"} — ${r.done}`);
     return null;
   }
@@ -42,7 +48,7 @@
     busy = true;
     failure = null;
     if (priceChanged && price.ok) {
-      const reason = await send({ action: "price", price: price.price, force: price.needsForce && force });
+      const reason = await send({ action: "price", price: price.price, force: price.needsForce && force, ...(costUnknown && costAck ? { costUnknownAck: true } : {}) });
       if (reason) {
         failure = `판매가 — ${reason}`;
         busy = false;
@@ -55,6 +61,10 @@
     }
     busy = false;
     force = false;
+    if (!failure) {
+      costUnknown = false;
+      costAck = false;
+    }
   }
 
   function cancel() {
@@ -62,6 +72,8 @@
     qtyText = item.quantity === null ? "" : String(item.quantity);
     force = false;
     failure = null;
+    costUnknown = false;
+    costAck = false;
   }
 </script>
 
@@ -71,7 +83,7 @@
     <span class="sub">{item.modelNo ? `모델 ${item.modelNo}` : "모델명 없음"}{item.vendorItemId ? ` · 옵션ID ${item.vendorItemId}` : ""}</span>
   </div>
   {#if !item.vendorItemId}
-    <p class="sub">옵션ID 없음(임시저장) — 쿠팡 Wing 에서 승인요청을 보낸 뒤에 수정할 수 있습니다 · 판매가 {won(item.salePrice)} · 재고 {item.quantity ?? "—"}</p>
+    <p class="sub">옵션ID 없음(임시저장) — 위 등록 상태에서 승인요청을 보내 승인된 뒤에 수정할 수 있습니다 · 판매가 {won(item.salePrice)} · 재고 {item.quantity ?? "—"}</p>
   {:else}
     <div class="cells">
       <label class="cell">
@@ -95,6 +107,9 @@
             {#if price.needsForce}
               <label class="force"><input type="checkbox" bind:checked={force} /> 50% 넘는 변경입니다 — 비율 제한 없이 강제로 바꿉니다</label>
             {/if}
+            {#if costUnknown}
+              <label class="force"><input type="checkbox" bind:checked={costAck} /> 원가 모름 — 마진을 확인하지 못한 채로 이 판매가로 바꿉니다</label>
+            {/if}
           {:else}
             <p class="bad">{price.reason}</p>
           {/if}
@@ -107,7 +122,7 @@
             kind="primary"
             busy={busy}
             busyLabel="쿠팡에 보내는 중…"
-            disabled={(priceChanged && (!price.ok || (price.needsForce && !force))) || (qtyChanged && !qty.ok)}
+            disabled={(priceChanged && (!price.ok || (price.needsForce && !force) || (costUnknown && !costAck))) || (qtyChanged && !qty.ok)}
             onclick={() => void apply()}>변경 확정</Button>
           <Button kind="quiet" onclick={cancel}>취소</Button>
         </div>

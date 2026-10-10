@@ -20,7 +20,7 @@ export async function POST(req: NextRequest) {
     const r = await runImageScan(id);
     if (!r.ok) return fail(r.reason, r.status);
     const logReason = logWrite(worker, "draft-image-scan", id, `확인할 것 ${r.scan.findings.length}건${r.scan.error ? ` · 못 한 부분: ${r.scan.error.slice(0, 120)}` : ""}`);
-    return Response.json({ ok: true, asOf: new Date().toISOString(), id, scan: r.scan, logReason } satisfies ImageScanRes);
+    return Response.json({ ok: true, asOf: new Date().toISOString(), id, scan: r.scan, trademark: r.trademark, logReason } satisfies ImageScanRes);
   } catch (error) {
     return fail(`이미지 검사를 하지 못했습니다 — ${message(error)}`, 500);
   }

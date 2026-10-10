@@ -869,7 +869,7 @@ function fillNotice(
 // ─────────────────────────────────────────────────────────────────────────
 
 /** 사람만 할 수 있는 확인 — 자동으로 채우지 않는다 */
-const HUMAN_GATES = new Set(["legalAck", "certExempt", "imageScan", "imageRights", "sellPrice"]);
+const HUMAN_GATES = new Set(["legalAck", "certExempt", "imageScan", "imageRights", "sellPrice", "trademark"]);
 
 export interface GateSummary {
   /** 지금 저장값으로 등록 게이트를 다 통과하나(법무 확인·문구 확인은 등록할 때 사람이 표시하므로 여기서는 늘 막힘으로 센다) */

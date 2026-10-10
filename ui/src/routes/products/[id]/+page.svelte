@@ -4,6 +4,7 @@
   import { saveCost } from "$lib/api/products";
   import { invalidateCache } from "$lib/api/today";
   import ItemEditor from "$lib/products/ItemEditor.svelte";
+  import ListingCheckPanel from "$lib/products/ListingCheckPanel.svelte";
   import { statusTone } from "$lib/products/labels";
   import { setPage } from "$lib/shell/pageMeta.svelte";
   import { formatAsOf } from "$lib/shell/time";
@@ -15,6 +16,7 @@
   /**
    * S10 상품 상세 — 이 상품은 어떻게 등록됐고, 지금 무엇을 바꿔야 하나(A-5 S10).
    * 옵션 칸 안 수정(가격·재고·판매 상태) · 원가 · 등록 이력(언제·누가·원천·초안) · 공급사 경보 · 이 상품의 쓰기 기록.
+   * 2026-10-11: 맨 위에 등록 상태(칩·반려 사유·승인요청)와 가격 점검(조정 제안·한 번 누르기 적용) — ListingCheckPanel(#41c·#41d).
    */
   let { data }: PageProps = $props();
   const ok = $derived(data.res.ok ? data.res : null);
@@ -66,6 +68,8 @@
     </header>
     {#if done}<p class="msg" role="status">{done}</p>{/if}
     {#each ok.fileIssues as e (e)}<p class="warnline" role="status"><Icon name="alert" size={16} />{e}</p>{/each}
+
+    <ListingCheckPanel productId={ok.sellerProductId} onchanged={changed} />
 
     <div class="grid">
       <div class="col">
