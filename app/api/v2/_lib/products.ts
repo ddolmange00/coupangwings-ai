@@ -1,6 +1,7 @@
 import type {
   AlertRow,
   ProductFilter,
+  ProductModeTab,
   ProductRow,
   ProductViolation,
   Registration,
@@ -12,6 +13,7 @@ import type { CostBook } from "../../../../lib/costs.ts";
 import type { SellerProduct } from "../../../../lib/coupangOps.ts";
 import type { Listing } from "../../../../lib/listings.ts";
 import { supplyPageUrl } from "../../../../lib/sourcingLinks.ts";
+import { modeOfListing } from "../../../../ui/src/lib/api/contract/operations.ts";
 import type { FloorCheck } from "../../../../lib/priceFloor.ts";
 
 /**
@@ -97,7 +99,8 @@ export function buildProductRows(input: {
     const id = String(p.sellerProductId);
     if (seen.has(id)) continue; // 같은 상품은 한 번만(S9 완료 조건 ①)
     seen.add(id);
-    const domeNo = input.listings.find((l) => l.coupang_product_id === id)?.dome_no ?? null;
+    const listing = input.listings.find((l) => l.coupang_product_id === id) ?? null;
+    const domeNo = listing?.dome_no || null;
     const alerts = input.openAlerts
       .filter((a) => a.coupang_product_id === id || (domeNo !== null && a.coupang_product_id === null && a.dome_no === domeNo))
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -118,6 +121,7 @@ export function buildProductRows(input: {
       },
       costSet: Boolean(input.costs[id]),
       registration: registrationOf(id, input.registrations, input.listings),
+      mode: listing ? modeOfListing(listing) : null,
     });
   }
   return rows;
@@ -128,6 +132,19 @@ export function matchesFilter(row: ProductRow, filter: ProductFilter): boolean {
   if (filter === "alert") return row.alerts > 0;
   if (filter === "belowFloor") return row.floor.status === "below";
   return true;
+}
+
+export const MODE_TABS: readonly ProductModeTab[] = ["all", "domestic", "overseas_proxy", "overseas_stock", "unknown"];
+
+/** 방식 탭 — unknown = 장부에 없어 방식을 모르는 상품 */
+export function matchesMode(row: ProductRow, mode: ProductModeTab): boolean {
+  if (mode === "all") return true;
+  if (mode === "unknown") return row.mode === null;
+  return row.mode === mode;
+}
+
+export function modeCountsOf(rows: readonly ProductRow[]): Record<ProductModeTab, number> {
+  return Object.fromEntries(MODE_TABS.map((m) => [m, rows.filter((r) => matchesMode(r, m)).length])) as Record<ProductModeTab, number>;
 }
 
 export function countsOf(rows: readonly ProductRow[]): Record<ProductFilter, number> {

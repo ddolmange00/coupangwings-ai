@@ -1,4 +1,5 @@
-import type { ProductFilter, ProductItem, Registration } from "../api/contract/products";
+import { MODE_LABEL, type SourcingMode } from "../api/contract/operations.ts";
+import type { ProductFilter, ProductItem, ProductModeTab, Registration } from "../api/contract/products";
 
 /**
  * S9·S10 표기와 수정 검사 — 순수 함수(시험 대상).
@@ -13,6 +14,29 @@ export const FILTERS: readonly { id: ProductFilter; label: string }[] = [
 
 export function filterFrom(raw: string | null): ProductFilter {
   return FILTERS.find((f) => f.id === raw)?.id ?? "all";
+}
+
+/** 방식 탭(주소 ?mode=) — "방식 모름"은 그런 상품이 있거나 지금 그 탭일 때만 보인다(modeTabsShown) */
+export const MODE_TABS: readonly { id: ProductModeTab; label: string; short: string }[] = [
+  { id: "all", label: "전체", short: "전체" },
+  { id: "domestic", label: MODE_LABEL.domestic, short: "위탁" },
+  { id: "overseas_proxy", label: MODE_LABEL.overseas_proxy, short: "구매대행" },
+  { id: "overseas_stock", label: MODE_LABEL.overseas_stock, short: "사입" },
+  { id: "unknown", label: "방식 모름", short: "모름" },
+];
+
+export function modeTabFrom(raw: string | null): ProductModeTab {
+  return MODE_TABS.find((t) => t.id === raw)?.id ?? "all";
+}
+
+/** 보일 방식 탭 — 세 방식은 0건이어도 늘 보인다(운영 자리를 알게). "방식 모름"은 1건 이상이거나 지금 고른 탭일 때만 */
+export function modeTabsShown(counts: Readonly<Record<ProductModeTab, number>> | null, current: ProductModeTab): typeof MODE_TABS {
+  return MODE_TABS.filter((t) => t.id !== "unknown" || current === "unknown" || (counts?.unknown ?? 0) > 0);
+}
+
+/** 상품 한 줄의 방식 이름 — 모르면 "방식 모름"(국내로 간주하지 않는다) */
+export function modeText(mode: SourcingMode | null): string {
+  return mode === null ? "방식 모름" : MODE_LABEL[mode];
 }
 
 export function registrationText(r: Registration): string {

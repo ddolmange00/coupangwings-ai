@@ -6,11 +6,13 @@ const now = () => new Date().toISOString();
 const ago = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
 
 const rows: ProductRow[] = [
-  { sellerProductId: "15000500", name: "스텐 수저통 3구 물빠짐 걸이형", status: "승인완료", brand: "데몬", createdAt: "2026-09-20", violations: [], alerts: 1, alertLabel: "품절 · 도매 재고 0", floor: { status: "unknown", floor: null, reason: "판정 불가 — 목록 응답에 판매가 없음" }, costSet: true, registration: { via: "app", by: "민수", at: ago(90), draftId: "supply:5000@2026-09-20" } },
-  { sellerProductId: "15000501", name: "TPE 요가매트 8mm 양면 논슬립", status: "승인완료", brand: null, createdAt: "2026-09-18", violations: [{ code: "MOTA_V2", label: "필수 구매옵션 미입력", severity: "노출제한" }], alerts: 0, alertLabel: null, floor: { status: "below", floor: 12400, reason: "판매가 11,900원 < 손익분기 12,400원" }, costSet: true, registration: { via: "app", by: "대표", at: ago(150), draftId: null } },
-  { sellerProductId: "15000502", name: "메모리폼 경추베개", status: "승인대기", brand: null, createdAt: "2026-09-23", violations: [], alerts: 0, alertLabel: null, floor: { status: "unknown", floor: null, reason: "판정 불가 — 목록 응답에 판매가 없음" }, costSet: false, registration: { via: "app", by: "민수", at: ago(20), draftId: null } },
-  { sellerProductId: "14000011", name: "외부 등록 캠핑 랜턴", status: "승인완료", brand: "캠프", createdAt: "2026-08-02", violations: [{ code: "ATTR", label: "옵션 수정 필요", severity: "노출낮음" }], alerts: 0, alertLabel: null, floor: { status: "ok", floor: 9000, reason: "통과" }, costSet: true, registration: { via: "external", by: null, at: null, draftId: null } },
-  { sellerProductId: "15000503", name: "로우 캠핑체어 폴딩", status: "임시저장", brand: null, createdAt: "2026-09-24", violations: [], alerts: 0, alertLabel: null, floor: { status: "unknown", floor: null, reason: "판정 불가 — 목록 응답에 판매가 없음" }, costSet: true, registration: { via: "app", by: "대표", at: ago(1), draftId: "supply:5003@2026-09-23" } },
+  { sellerProductId: "15000500", name: "스텐 수저통 3구 물빠짐 걸이형", status: "승인완료", brand: "데몬", createdAt: "2026-09-20", violations: [], alerts: 1, alertLabel: "품절 · 도매 재고 0", floor: { status: "unknown", floor: null, reason: "판정 불가 — 목록 응답에 판매가 없음" }, costSet: true, registration: { via: "app", by: "민수", at: ago(90), draftId: "supply:5000@2026-09-20" } , mode: "domestic" },
+  { sellerProductId: "15000501", name: "TPE 요가매트 8mm 양면 논슬립", status: "승인완료", brand: null, createdAt: "2026-09-18", violations: [{ code: "MOTA_V2", label: "필수 구매옵션 미입력", severity: "노출제한" }], alerts: 0, alertLabel: null, floor: { status: "below", floor: 12400, reason: "판매가 11,900원 < 손익분기 12,400원" }, costSet: true, registration: { via: "app", by: "대표", at: ago(150), draftId: null } , mode: "overseas_proxy" },
+  { sellerProductId: "15000502", name: "메모리폼 경추베개", status: "승인대기", brand: null, createdAt: "2026-09-23", violations: [], alerts: 0, alertLabel: null, floor: { status: "unknown", floor: null, reason: "판정 불가 — 목록 응답에 판매가 없음" }, costSet: false, registration: { via: "app", by: "민수", at: ago(20), draftId: null } , mode: "overseas_stock" },
+  { sellerProductId: "14000011", name: "외부 등록 캠핑 랜턴", status: "승인완료", brand: "캠프", createdAt: "2026-08-02", violations: [{ code: "ATTR", label: "옵션 수정 필요", severity: "노출낮음" }], alerts: 0, alertLabel: null, floor: { status: "ok", floor: 9000, reason: "통과" }, costSet: true, registration: { via: "external", by: null, at: null, draftId: null } , mode: null },
+  { sellerProductId: "15000504", name: "1688 실리콘 접이식 바구니 3종 세트", status: "승인완료", brand: null, createdAt: "2026-10-08", violations: [], alerts: 0, alertLabel: null, floor: { status: "unknown", floor: null, reason: "판정 불가 — 목록 응답에 판매가 없음" }, costSet: true, registration: { via: "app", by: "대표", at: ago(40), draftId: null }, mode: "overseas_proxy" },
+  { sellerProductId: "15000505", name: "타오바오 원목 모니터 받침대 2단", status: "승인완료", brand: null, createdAt: "2026-10-05", violations: [], alerts: 0, alertLabel: null, floor: { status: "ok", floor: 15800, reason: "통과" }, costSet: true, registration: { via: "app", by: "민수", at: ago(120), draftId: null }, mode: "overseas_stock" },
+  { sellerProductId: "15000503", name: "로우 캠핑체어 폴딩", status: "임시저장", brand: null, createdAt: "2026-09-24", violations: [], alerts: 0, alertLabel: null, floor: { status: "unknown", floor: null, reason: "판정 불가 — 목록 응답에 판매가 없음" }, costSet: true, registration: { via: "app", by: "대표", at: ago(1), draftId: "supply:5003@2026-09-23" } , mode: "domestic" },
 ];
 
 const items = new Map<string, { vendorItemId: string | null; itemName: string; modelNo: string | null; salePrice: number | null; quantity: number | null }[]>([
@@ -27,10 +29,24 @@ export function handleProducts(method: string, url: URL, body: string): { status
   if (method === "GET" && p === "/api/v2/products") {
     const filter = url.searchParams.get("filter") ?? "all";
     const q = url.searchParams.get("q") ?? "";
+    const mode = url.searchParams.get("mode") ?? "all";
+    const inMode = (r: ProductRow) => mode === "all" || (mode === "unknown" ? r.mode === null : r.mode === mode);
     const match = (r: ProductRow) => filter === "blocked" ? r.violations.some((v) => v.severity === "노출제한") : filter === "alert" ? r.alerts > 0 : filter === "belowFloor" ? r.floor.status === "below" : true;
     const res: ProductsRes = {
-      ok: true, asOf: now(), rows: rows.filter((r) => match(r) && (!q || r.name.includes(q) || r.sellerProductId.includes(q))),
-      counts: { all: rows.length, blocked: 1, alert: 1, belowFloor: 1 }, truncated: false, vendorMissing: null, violationErrors: [], alertsReason: null, fileIssues: [], coupangFetchedAt: ago(0.2),
+      ok: true, asOf: now(), rows: rows.filter((r) => inMode(r) && match(r) && (!q || r.name.includes(q) || r.sellerProductId.includes(q))),
+      counts: {
+        all: rows.filter(inMode).length,
+        blocked: rows.filter((r) => inMode(r) && r.violations.some((v) => v.severity === "노출제한")).length,
+        alert: rows.filter((r) => inMode(r) && r.alerts > 0).length,
+        belowFloor: rows.filter((r) => inMode(r) && r.floor.status === "below").length,
+      },
+      modeCounts: {
+        all: rows.length,
+        domestic: rows.filter((r) => r.mode === "domestic").length,
+        overseas_proxy: rows.filter((r) => r.mode === "overseas_proxy").length,
+        overseas_stock: rows.filter((r) => r.mode === "overseas_stock").length,
+        unknown: rows.filter((r) => r.mode === null).length,
+      }, truncated: false, vendorMissing: null, violationErrors: [], alertsReason: null, fileIssues: [], coupangFetchedAt: ago(0.2),
     };
     return { status: 200, body: res };
   }

@@ -5,24 +5,25 @@
   import { untrack } from "svelte";
   import Icon from "../ui/Icon.svelte";
   import { appPath } from "./appPath";
-  import { navItemFor, navItemsFor, type NavItem } from "./nav";
+  import { navItemFor, navSections, type NavItem } from "./nav";
 
   /**
-   * 내비 8항목(주 6 · 보조 2). 옮기지 않은 화면은 옛 Next 화면으로 가는 전체 이동 링크 + "이전 화면" 표시.
-   * collapsed = 56px 레일(아이콘만, 이름은 툴팁·읽기 글).
+   * 내비 — 하는 일 순서의 묶음(오늘 · 찾기 · 올리기 · 팔기 · 보기 · 보조, nav.ts NAV_GROUPS). 옮기지 않은 화면은 옛 Next 화면으로 가는 전체 이동 링크 + "이전 화면" 표시.
+   * 묶음 이름은 펼친 내비에서만 작은 글씨로(대문자·자간 장식 없이). collapsed = 56px 레일(아이콘만, 이름은 툴팁·읽기 글, 묶음은 괘선).
+   * exclude = 다른 곳에 이미 있는 항목(좁은 화면 더보기 시트 — 아래 탭 막대 4곳은 빼고 그린다).
    * 현재 메뉴 표시(역할 "위치" 틴트 면)는 목록 전체에 하나만 두고, 화면을 옮기면 새 항목 자리로 200ms 에 미끄러진다.
    * 처음 그릴 때·보이지 않다가 나타날 때(메뉴 시트 열림)는 미끄러지지 않고 제자리에 바로 선다.
    */
   let {
     collapsed = false,
     role,
+    exclude = [],
     onnavigate,
-  }: { collapsed?: boolean; role: "owner" | "partner"; onnavigate?: () => void } = $props();
+  }: { collapsed?: boolean; role: "owner" | "partner"; exclude?: readonly string[]; onnavigate?: () => void } = $props();
 
+  const uid = $props.id();
   const current = $derived(navItemFor(appPath(page.url.pathname)));
-
-  const main = $derived(navItemsFor(role).filter((i) => i.group === "main"));
-  const aux = $derived(navItemsFor(role).filter((i) => i.group === "aux"));
+  const sections = $derived(navSections(role, exclude));
 
   let box = $state<HTMLElement | null>(null);
   let boxH = $state(0);
@@ -74,13 +75,16 @@
     style:height="{mark?.h ?? 0}px"
     aria-hidden="true"
   ></span>
-  <ul class="group">
-    {#each main as item (item.id)}{@render link(item)}{/each}
-  </ul>
-  <hr />
-  <ul class="group">
-    {#each aux as item (item.id)}{@render link(item)}{/each}
-  </ul>
+  {#each sections as g, i (g.id)}
+    {#if g.label && !collapsed}
+      <p class="gh" class:first={i === 0} id="{uid}-{g.id}">{g.label}</p>
+    {:else if i > 0}
+      <hr />
+    {/if}
+    <ul class="group" aria-labelledby={g.label && !collapsed ? `${uid}-${g.id}` : undefined}>
+      {#each g.items as item (item.id)}{@render link(item)}{/each}
+    </ul>
+  {/each}
 </div>
 
 <style>
@@ -118,6 +122,19 @@
     margin: var(--sp-1) 12px;
     border: 0;
     border-top: var(--line);
+  }
+  /* 묶음 이름 — 보조 글씨 크기, 흐린 잉크. 대문자·자간 장식 없음(A-2) */
+  .gh {
+    margin: var(--sp-2) 0 4px;
+    padding: 0 12px;
+    color: var(--ink-3);
+    font-size: var(--fs-aux);
+    font-weight: 600;
+    line-height: var(--lh-aux);
+    white-space: nowrap;
+  }
+  .gh.first {
+    margin-top: 0;
   }
   .item {
     position: relative;

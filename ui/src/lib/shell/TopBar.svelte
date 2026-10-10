@@ -9,7 +9,8 @@
 
   /**
    * 상단 바(S0) — 화면 이름(화면 제목 22px/700, 화면당 1곳) · 기준 시각 · "OO 님"(+ 이름 바꾸기).
-   * 좁은 화면: [메뉴] + 제목(기준 시각은 제목 아래) + "OO 님"(바꾸기는 메뉴 시트 안).
+   * 좁은 화면: 제목(기준 시각은 제목 아래) + "OO 님"(바꾸기는 더보기 시트 안). 주 내비는 아래 탭 막대(Dock)라
+   * [메뉴]는 탭 막대를 숨긴 작업 화면(menu=true)에서만 보인다.
    * 가입 요청 알림은 새로 생기거나 사라질 때 150ms 에 나타나고 사라진다.
    */
   let {
@@ -17,6 +18,7 @@
     role,
     pending = null,
     menuOpen,
+    menu = false,
     onmenu,
     onsaved,
   }: {
@@ -24,13 +26,15 @@
     role: "owner" | "partner";
     pending?: number | null;
     menuOpen: boolean;
+    /** 좁은 화면에서 [메뉴] 단추를 보일까(탭 막대가 없는 화면) */
+    menu?: boolean;
     onmenu: () => void;
     onsaved: () => Promise<void>;
   } = $props();
 </script>
 
 <header class="topbar">
-  <button type="button" class="menu" aria-label="메뉴" aria-expanded={menuOpen} aria-haspopup="dialog" onclick={onmenu}>
+  <button type="button" class="menu" class:shown={menu} aria-label="메뉴" aria-expanded={menuOpen} aria-haspopup="dialog" onclick={onmenu}>
     <Icon name="menu" />
   </button>
   <div class="heading">
@@ -132,7 +136,7 @@
       gap: var(--sp-1);
       padding: 6px 16px;
     }
-    .menu {
+    .menu.shown {
       display: grid;
     }
     .heading {

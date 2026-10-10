@@ -26,6 +26,8 @@ export interface ApproveRow {
   orderedAt: string | null;
   ordererName: string | null;
   productName: string;
+  /** 판매자 상품코드(externalVendorSkuCode) 원문 — 매입 방식 판정(operations.ts modeOfVendorSku)의 재료. 발주서에 없으면 null */
+  vendorSku: string | null;
   qty: number;
   /** 옵션 판매가(원) */
   salesPrice: number;
@@ -46,6 +48,8 @@ export interface InvoiceRow {
   /** 없으면 송장을 못 올린다(사유를 화면에) */
   vendorItemId: number | null;
   productName: string;
+  /** 판매자 상품코드 원문 — 매입 방식 판정(modeOfVendorSku). 없으면 null */
+  vendorSku: string | null;
   qty: number;
   orderedAt: string | null;
   /**

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildProductRows, countsOf, matchesFilter, productIdFromPath, registrationDetail, registrationIndex, writesFor } from "../app/api/v2/_lib/products.ts";
+import { buildProductRows, countsOf, matchesFilter, matchesMode, modeCountsOf, productIdFromPath, registrationDetail, registrationIndex, writesFor } from "../app/api/v2/_lib/products.ts";
 
 /** S9·S10 모양 — 한 번만 · 노출제한·경보·하한 열 · 등록 경로·등록자 · 쓰기 기록 */
 
@@ -33,6 +33,29 @@ test("상품 표 — 같은 상품 한 번 · 노출제한 유형 · 경보 · �
   assert.equal(b?.floor.reason, "판정 불가 — 목록 응답에 판매가 없음");
   assert.deepEqual(countsOf(rows), { all: 2, blocked: 1, alert: 1, belowFloor: 1 });
   assert.equal(matchesFilter(a!, "blocked"), false, "노출낮음은 노출제한 필터에 들지 않는다");
+  assert.equal(a?.mode, "domestic", "장부에 방식이 없으면 옛 도매 등록분 — 국내 위탁");
+  assert.equal(b?.mode, null, "장부에 없는 상품은 방식 모름(국내로 간주하지 않는다)");
+});
+
+test("방식 탭 — 장부의 매입 방식으로 나누고, 장부에 없으면 방식 모름 · 해외 장부의 빈 원상품 번호로 경보를 잇지 않는다", () => {
+  const rows = buildProductRows({
+    products: [{ sellerProductId: 1 }, { sellerProductId: 2 }, { sellerProductId: 3 }, { sellerProductId: 4 }],
+    violations: [],
+    openAlerts: [{ coupang_product_id: null, dome_no: "", kind: "soldout", detail: null, created_at: "2026-10-10" }],
+    listings: [
+      { coupang_product_id: "1", dome_no: "5001", market: "supply", name: "a", registered_at: "x", sourcingMode: "domestic" },
+      { coupang_product_id: "2", dome_no: "", market: "1688", name: "b", registered_at: "x", sourcingMode: "overseas_proxy" },
+      { coupang_product_id: "3", dome_no: "", market: "taobao", name: "c", registered_at: "x", sourcingMode: "overseas_stock" },
+    ],
+    costs: {},
+    registrations: new Map(),
+    floor: () => ({ status: "unknown", floor: null, price: null, reason: "" }),
+  });
+  assert.deepEqual(rows.map((r) => r.mode), ["domestic", "overseas_proxy", "overseas_stock", null]);
+  assert.deepEqual(rows.map((r) => r.alerts), [0, 0, 0, 0]);
+  assert.deepEqual(modeCountsOf(rows), { all: 4, domestic: 1, overseas_proxy: 1, overseas_stock: 1, unknown: 1 });
+  assert.equal(matchesMode(rows[3]!, "unknown"), true);
+  assert.equal(matchesMode(rows[3]!, "domestic"), false);
 });
 
 test("등록 이력 — 원천·등록자·초안, 기록 없으면 null", () => {

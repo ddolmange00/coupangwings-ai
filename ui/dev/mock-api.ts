@@ -6,8 +6,10 @@ import type { GoogleShoppingRes } from "../src/lib/api/contract/google.ts";
 import { handleSourcing } from "./mock-sourcing.ts";
 import { handleDrafts, mockImage } from "./mock-drafts.ts";
 import { handleProducts } from "./mock-products.ts";
+import { handleOperationsSummary } from "./mock-operations-summary.ts";
 import { handleSkus } from "./mock-skus.ts";
 import { handleOrders } from "./mock-orders.ts";
+import { handleOperations } from "./mock-operations.ts";
 import { handleResults } from "./mock-results.ts";
 import { handleSetup } from "./mock-setup.ts";
 import { handlePartner } from "./mock-partner.ts";
@@ -25,6 +27,7 @@ type ServerResponse = Parameters<Connect.SimpleHandleFunction>[1];
  *   mock_log    = ok(기본) · fail(이름은 저장, 기록만 실패)
  *   mock_role   = owner(기본, 주인 포트) · anon(공개 포트 로그인 전 — 로그인 게이트) · partner(동업자 "민수")
  *   mock_today  = ok(기본) · novendor(쿠팡 업체코드 없음)
+ *   mock_ops    = ok(기본) · fail · partial — 홈 방식별 요약(dev/mock-operations-summary.ts)
  *   mock_sourcing = ok(기본) · nosnapshot · treefail — S2·S3 가짜 응답은 dev/mock-sourcing.ts · S7·S8 은 dev/mock-drafts.ts
  *   로그인 게이트 시험: mock_role=anon 에서 "민수"/"password1" 로 로그인, 가입 요청은 대기 → /__mock/approve 로 승인.
  * 이름 쿠키는 운영과 같은 kaibra_worker 를 쓴다(화면은 어차피 읽지 못한다 — httpOnly).
@@ -162,18 +165,26 @@ const handle: Connect.NextHandleFunction = async (req, res, next) => {
     const hit = handleProducts(method, url, method === "GET" ? "" : await readBody(req));
     if (hit) return send(res, hit.status, hit.body);
   }
+  if (url.pathname.startsWith("/api/v2/operations/") && url.pathname !== "/api/v2/operations/summary") {
+    const hit = handleOperations(method, url, method === "GET" ? "" : await readBody(req), jar);
+    if (hit) return send(res, hit.status, hit.body);
+  }
+  if (url.pathname === "/api/v2/operations/summary") {
+    const hit = handleOperationsSummary(method, url, jar.get("mock_ops") ?? "ok");
+    if (hit) return send(res, hit.status, hit.body);
+  }
   if (method === "GET" && url.pathname === "/api/v2/today") {
     const ago = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
     const vendor = jar.get("mock_today") !== "novendor";
     const rows = [
       { id: "review", label: "검수 대기 초안", count: 3, oldestAt: ago(18), href: "/review", spa: true, reason: null, note: "사람이 볼 차례" },
-      { id: "paid", label: "결제완료 주문", count: 2, oldestAt: ago(2), href: "/orders", spa: false, reason: null, note: "최근 7일 · 발주 확인 대기" },
-      { id: "invoice", label: "송장 입력 대기", count: 1, oldestAt: ago(30), href: "/orders", spa: false, reason: null, note: "최근 7일 · 상품준비중" },
-      { id: "inquiry", label: "미답변 문의", count: 0, oldestAt: null, href: "/cs", spa: false, reason: null, note: "최근 7일 · 24시간 안 답변 = 판매자 점수" },
-      { id: "return", label: "반품 처리 대기", count: null, oldestAt: null, href: "/cs", spa: false, reason: "429 Too Many Requests — 쿠팡 요청 한도. 잠시 뒤 새로고침하십시오", note: "최근 7일 · 완료 전" },
-      { id: "blocked", label: "노출제한 상품", count: 0, oldestAt: null, href: "/products", spa: false, reason: null, note: "지금 판매 노출이 막힌 상품" },
-      { id: "supplier", label: "공급사 경보 미해소", count: 1, oldestAt: ago(5), href: "/products", spa: false, reason: null, note: "품절·가격변동·상품 사라짐" },
-      { id: "floor", label: "손익분기 미달 상품", count: 0, oldestAt: null, href: "/products", spa: false, reason: null, note: "판매가 < 원가 장부 손익분기가 · 상품 12개 중 12개 판정 불가(원가·판매가 미확인)" },
+      { id: "paid", label: "결제완료 주문", count: 2, oldestAt: ago(2), href: "/orders?tab=approve", spa: true, reason: null, note: "최근 7일 · 발주 확인 대기" },
+      { id: "invoice", label: "송장 입력 대기", count: 1, oldestAt: ago(30), href: "/orders?tab=invoice", spa: true, reason: null, note: "최근 7일 · 상품준비중" },
+      { id: "inquiry", label: "미답변 문의", count: 0, oldestAt: null, href: "/orders?tab=inquiry", spa: true, reason: null, note: "최근 7일 · 24시간 안 답변 = 판매자 점수" },
+      { id: "return", label: "반품 처리 대기", count: null, oldestAt: null, href: "/orders?tab=return", spa: true, reason: "429 Too Many Requests — 쿠팡 요청 한도. 잠시 뒤 새로고침하십시오", note: "최근 7일 · 완료 전" },
+      { id: "blocked", label: "노출제한 상품", count: 0, oldestAt: null, href: "/products?filter=blocked", spa: true, reason: null, note: "지금 판매 노출이 막힌 상품" },
+      { id: "supplier", label: "공급사 경보 미해소", count: 1, oldestAt: ago(5), href: "/products?filter=alert", spa: true, reason: null, note: "품절·가격변동·상품 사라짐" },
+      { id: "floor", label: "손익분기 미달 상품", count: 0, oldestAt: null, href: "/products?filter=belowFloor", spa: true, reason: null, note: "판매가 < 원가 장부 손익분기가 · 상품 12개 중 12개 판정 불가(원가·판매가 미확인)" },
     ].filter((r) => vendor || r.id === "review" || r.id === "supplier");
     return send(res, 200, {
       ok: true, asOf: new Date().toISOString(), rows,

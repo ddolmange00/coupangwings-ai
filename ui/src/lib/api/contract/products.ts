@@ -11,6 +11,7 @@
  * 🔴 모르는 값은 null + 사유. 목록 응답에는 판매가가 없다(실측) — 손익분기는 "판정 불가"로 정직하게.
  */
 import type { Res } from "./common";
+import type { SourcingMode } from "./operations";
 
 export interface ProductViolation {
   code: string;
@@ -42,13 +43,25 @@ export interface ProductRow {
   floor: { status: FloorStatus; floor: number | null; reason: string };
   costSet: boolean;
   registration: Registration;
+  /**
+   * 매입 방식 — 등록 장부(listings.json)에 이 상품이 있으면 modeOfListing(장부에 방식이 없으면 옛 도매 등록분 = domestic).
+   * 장부에 없으면(외부 등록·장부 이전) null = "방식 모름". 🔴 모르는 상품을 국내 위탁으로 간주하지 않는다.
+   * 쿠팡 목록 응답에는 판매자 상품코드가 없어 modeOfVendorSku 로는 정할 수 없다.
+   */
+  mode: SourcingMode | null;
 }
 
 export type ProductFilter = "all" | "blocked" | "alert" | "belowFloor";
 
+/** 내 상품 방식 탭 — 전체 · 세 방식 · 방식 모름(장부에 없는 상품) */
+export type ProductModeTab = "all" | SourcingMode | "unknown";
+
 export type ProductsRes = Res<{
   rows: ProductRow[];
+  /** 필터 칩 건수 — 고른 방식 탭 안에서(검색어와 무관) */
   counts: Record<ProductFilter, number>;
+  /** 방식 탭 건수 — 모든 상품 기준(필터·검색어와 무관) */
+  modeCounts: Record<ProductModeTab, number>;
   /** 목록 조회 상한(50)에 닿았다 — 표·건수가 부분 표본 */
   truncated: boolean;
   /** 쿠팡 업체코드 미설정 사유(있으면 rows 는 빈 배열) */

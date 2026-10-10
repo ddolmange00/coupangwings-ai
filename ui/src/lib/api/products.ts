@@ -1,10 +1,11 @@
 import { getJson, sendJson, type CallFail, type Fetcher } from "./client";
-import type { CostReq, CostRes, ItemChangeReq, ItemChangeRes, ProductFilter, ProductRes, ProductsRes, WatchCheckRes } from "./contract/products";
+import type { CostReq, CostRes, ItemChangeReq, ItemChangeRes, ProductFilter, ProductModeTab, ProductRes, ProductsRes, WatchCheckRes } from "./contract/products";
 
 /** S9·S10 호출 — #37~#41 */
 
-export function fetchProducts(filter: ProductFilter, q: string | null, fetcher?: Fetcher): Promise<ProductsRes | CallFail> {
+export function fetchProducts(filter: ProductFilter, q: string | null, fetcher?: Fetcher, mode: ProductModeTab = "all"): Promise<ProductsRes | CallFail> {
   const sp = new URLSearchParams({ filter });
+  if (mode !== "all") sp.set("mode", mode);
   if (q) sp.set("q", q);
   return getJson<ProductsRes>(`/api/v2/products?${sp.toString()}`, { fetcher });
 }

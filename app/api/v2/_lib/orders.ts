@@ -38,6 +38,7 @@ export function approveRows(orders: readonly OrderSheet[], products: readonly Se
       orderedAt: o.orderedAt ?? null,
       ordererName: o.ordererName ?? null,
       productName: name,
+      vendorSku: it?.externalVendorSkuCode?.trim() || null,
       qty,
       salesPrice,
       productStatus: matched?.statusName ?? null,
@@ -127,8 +128,13 @@ export function phoneKey(raw: string | null | undefined): string {
  * 구매대행 통관(2026-02-02~, 관세청 — 언론 보도 근거·원문 미조회): 수하인 성명·전화·우편번호가 PCC 등록 정보와 모두 같아야 반출된다.
  *   이 앱은 PCC 등록 정보를 볼 수 없다 — 발주서 안에서 보이는 불일치(주문자 ≠ 수취인 · 통관용 전화 ≠ 수취인 전화)만 경고하고, 우편번호는 안내만 한다.
  */
-export function overseasTaskOf(o: OrderSheet, listings: readonly ListingLike[]): OverseasTask | null {
-  const it = o.orderItems?.[0];
+export function overseasTaskOf(
+  o: OrderSheet,
+  listings: readonly ListingLike[],
+  /** 박스에 품목이 여럿이면 그 품목(shipmentBoxId·vendorItemId 로 찾은 것). 생략하면 첫 품목 — 화면 행과 같은 규칙 */
+  item: NonNullable<OrderSheet["orderItems"]>[number] | undefined = o.orderItems?.[0],
+): OverseasTask | null {
+  const it = item;
   const m = OVS_SKU.exec(it?.externalVendorSkuCode ?? "");
   if (!m) return null;
   const mode = m[1]!.toUpperCase() === "P" ? "overseas_proxy" : "overseas_stock";
@@ -186,6 +192,20 @@ export function overseasTaskOf(o: OrderSheet, listings: readonly ListingLike[]):
   };
 }
 
+/**
+ * 박스의 품목 하나 — (shipmentBoxId, vendorItemId) 가 둘 다 맞는 품목만. 못 찾으면 null(첫 품목으로 바꿔 치지 않는다).
+ * 송장 등록 뒤처리(사입 출고·구매대행 발송)가 다른 품목의 코드·수량을 쓰지 않게.
+ */
+export function sheetItemOf(
+  sheets: readonly OrderSheet[],
+  shipmentBoxId: number,
+  vendorItemId: number,
+): { sheet: OrderSheet; item: NonNullable<OrderSheet["orderItems"]>[number] } | null {
+  const sheet = sheets.find((o) => o.shipmentBoxId === shipmentBoxId);
+  const item = sheet?.orderItems?.find((it) => it.vendorItemId === vendorItemId);
+  return sheet && item ? { sheet, item } : null;
+}
+
 /** 수취인 — 공급사에는 안심번호를 준다(실번호 receiverNumber 는 쓰지 않는다) */
 export function receiverOf(o: OrderSheet): InvoiceRow["receiver"] {
   const r = o.receiver;
@@ -207,6 +227,7 @@ export function invoiceRows(orders: readonly OrderSheet[], listings: readonly Li
       orderId: o.orderId ?? null,
       vendorItemId: it?.vendorItemId ?? null,
       productName: it?.vendorItemName ?? it?.sellerProductName ?? "—",
+      vendorSku: it?.externalVendorSkuCode?.trim() || null,
       qty: it?.shippingCount ?? 1,
       orderedAt: o.orderedAt ?? null,
       purchase: purchaseOf(it, listings),

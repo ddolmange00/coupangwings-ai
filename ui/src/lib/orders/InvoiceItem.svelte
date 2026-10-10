@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { StockRow } from "../api/contract/operations";
   import type { InvoiceRow } from "../api/contract/orders";
   import { uploadInvoice } from "../api/orders";
   import { formatAsOf } from "../shell/time";
@@ -6,7 +7,21 @@
   import { checkInvoice } from "./labels";
 
   /** 송장 한 줄 — 택배사 · 송장번호 → [등록](2단 확인). 🔴 6개월 안 같은 번호 재등록 불가 */
-  let { row, couriers, ondone }: { row: InvoiceRow; couriers: { code: string; name: string; digits: string }[]; ondone: (text: string) => Promise<void> } = $props();
+  /**
+   * stock = 사입 주문일 때 그 상품의 지금 재고(재고 장부) — 사입 방식 화면만 넘긴다. 없으면 안 그린다.
+   * 이 앱에서 송장을 올리면 서버가 출고만큼 재고 장부에서 뺀다(같은 주문은 한 번만).
+   */
+  let {
+    row,
+    couriers,
+    ondone,
+    stock = null,
+  }: {
+    row: InvoiceRow;
+    couriers: { code: string; name: string; digits: string }[];
+    ondone: (text: string) => Promise<void>;
+    stock?: { onHand: number | null; status: StockRow["status"]; href: string } | null;
+  } = $props();
   let courier = $state("CJGLS");
   let number = $state("");
   const check = $derived(checkInvoice(number));
@@ -59,6 +74,17 @@
         · {ot.optionKey ? `옵션 ${ot.optionLabel ?? "이름 모름"}(${ot.optionKey}) · ` : ""}<b>{ot.qty}개</b> <span class="sub">({ot.qtyNote})</span>
       </p>
       {#if ot.urlNote}<p class="bad">{ot.urlNote}</p>{/if}
+      {#if ot.mode === "overseas_stock" && stock}
+        {#if stock.onHand === null}
+          <p class="bad">재고 기록이 없어 지금 수량을 모릅니다 — <a href={stock.href}>사입 재고</a>에서 입고를 먼저 적으십시오</p>
+        {:else}
+          <p>
+            <b>지금 재고</b> <span class="num">{stock.onHand}개</span> → 보낸 뒤 <b class="num" class:short={stock.onHand - ot.qty < 0}>{stock.onHand - ot.qty}개</b>
+            <a href={stock.href}>재고 보기</a>
+          </p>
+          {#if stock.onHand < ot.qty}<p class="bad">재고가 {ot.qty - stock.onHand}개 모자랍니다 — 실제 수량을 확인하고 재고 화면에서 입고·조정을 적으십시오</p>{/if}
+        {/if}
+      {/if}
       {#if ot.customs}
         {@const cu = ot.customs}
         <p>
@@ -179,5 +205,8 @@
     margin: 0;
     color: var(--danger);
     font-size: 13px;
+  }
+  .short {
+    color: var(--danger);
   }
 </style>

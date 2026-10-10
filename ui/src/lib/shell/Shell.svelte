@@ -1,5 +1,8 @@
 <script lang="ts">
+  import { page } from "$app/state";
   import { onMount, type Snippet } from "svelte";
+  import Dock from "./Dock.svelte";
+  import { DOCK_ITEMS, hidesDock } from "./nav";
   import NavSheet from "./NavSheet.svelte";
   import { pageMeta } from "./pageMeta.svelte";
   import SideNav from "./SideNav.svelte";
@@ -9,7 +12,10 @@
 
   /**
    * S0 셸 — 이름이 정해진 뒤에만 그려진다(+layout.svelte). 여기서 처음으로 SSE(#5)를 연다.
-   * 넓은 화면: 좌 내비 + (상단 바 · 상태 띠 · 본문). 좁은 화면(<768px): 상단 바 + [메뉴] → 전체 높이 시트.
+   * 넓은 화면(≥768px): 좌 내비(묶음) + (상단 바 · 상태 띠 · 본문).
+   * 좁은 화면(<768px): 상단 바 + 본문 + 아래 탭 막대(홈 · 주문 · 검수 · 상품 · 더보기 → 나머지 메뉴 시트).
+   * 제 판정 단추를 아래에 붙이는 작업 화면(nav.ts hidesDock)에서는 탭 막대를 숨기고, 상단 바 [메뉴]가 전체 메뉴 시트를 연다.
+   * --dock-h = 탭 막대가 차지하는 높이(숨겼거나 넓은 화면이면 0) — 본문 아래 여백과 화면 안 높이 계산이 쓴다.
    */
   let {
     name,
@@ -33,6 +39,9 @@
 
   let collapsed = $state(readCollapsed());
   let menuOpen = $state(false);
+  const dock = $derived(!hidesDock(page.route.id));
+  /** 탭 막대가 있으면 시트는 "나머지"만, 없으면 전체 메뉴 */
+  const sheetExclude = $derived(dock ? DOCK_ITEMS.map((d) => d.id) : []);
 
   function readCollapsed(): boolean {
     try {
@@ -62,24 +71,26 @@
 </svelte:head>
 
 <a class="skip" href="#main">본문으로 건너뛰기</a>
-<div class="app" style:--head-h="{headH}px">
+<div class="app" class:docked={dock} style:--head-h="{headH}px">
   <div class="nav">
     <SideNav bind:collapsed {role} />
   </div>
   <div class="col">
     <div class="head" bind:clientHeight={headH}>
-      <TopBar {name} {role} {pending} {menuOpen} onmenu={() => (menuOpen = true)} {onsaved} />
+      <TopBar {name} {role} {pending} {menuOpen} menu={!dock} onmenu={() => (menuOpen = true)} {onsaved} />
       <StatusBand {stream} />
     </div>
     <main id="main" tabindex="-1">
       {@render children()}
     </main>
   </div>
+  {#if dock}<Dock moreOpen={menuOpen} onmore={() => (menuOpen = true)} />{/if}
 </div>
-<NavSheet bind:open={menuOpen} {name} {role} {onsaved} />
+<NavSheet bind:open={menuOpen} {name} {role} exclude={sheetExclude} {onsaved} />
 
 <style>
   .app {
+    --dock-h: 0px;
     display: flex;
     min-height: 100dvh;
   }
@@ -118,12 +129,25 @@
   .skip:focus {
     top: 8px;
   }
+  /* 탭 막대는 본문 전환과 따로 제자리에 남는다 */
+  :global(::view-transition-group(shell-dock)),
+  :global(::view-transition-new(shell-dock)) {
+    animation: none;
+  }
+  :global(::view-transition-old(shell-dock)) {
+    animation: none;
+    opacity: 0;
+  }
   @media (max-width: 767.98px) {
     .nav {
       display: none;
     }
+    .app.docked {
+      /* 탭 막대 칸 56 + 위아래 4·0 + 괘선 1 + 홈 막대 자리 */
+      --dock-h: calc(61px + env(safe-area-inset-bottom));
+    }
     main {
-      padding: var(--sp-2) 16px var(--sp-3);
+      padding: var(--sp-2) max(16px, env(safe-area-inset-right)) calc(var(--sp-3) + var(--dock-h)) max(16px, env(safe-area-inset-left));
     }
   }
 </style>
