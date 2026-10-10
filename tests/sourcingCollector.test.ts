@@ -126,7 +126,7 @@ test("🔴 수집이 끝나면 점수를 저장한다 — 건수·법무 제외�
   // 🔴 채점 직전에 추천 풀(법무 제외 뺀 2개)의 신호 7종을 굳히고, 사유 카드를 reasons 열에 계약 모양(필드 4개)으로 적는다
   assert.deepEqual(first.signals.ok ? first.signals.stored.keywords : first.signals.reason, 2);
   const signalRows = database.prepare("SELECT keyword, signal, score, evidence FROM keyword_signal WHERE snapshot_date=? ORDER BY keyword, signal").all("2026-09-20") as unknown as { keyword: string; signal: string; score: number | null; evidence: string }[];
-  assert.equal(signalRows.length, 14, "키워드 2 × 신호 7");
+  assert.equal(signalRows.length, 12, "키워드 2 × 신호 6(가격 여유 2026-10-11 폐기)");
   assert.ok(signalRows.every((row) => row.evidence.length > 0), "모름이어도 무엇이 없는지 문장이 있다");
   const reasonsOf = (keyword: string) =>
     JSON.parse(String((database.prepare("SELECT reasons FROM keyword_score WHERE keyword=?").get(keyword) as { reasons: string }).reasons)) as Record<string, unknown>[];
@@ -158,11 +158,11 @@ test("🔴 신호 계산이 실패해도 그날 채점은 계속한다 — 풀 �
   assert.equal(result.stored, 2, "채점은 신호 없이 진행됐다");
   // 실패 신호를 저장해 검색 행(keywordLookup)도 같은 판정을 받는다
   const signalRows = database.prepare("SELECT keyword, score, evidence FROM keyword_signal WHERE snapshot_date='2026-09-20'").all() as unknown as { keyword: string; score: number | null; evidence: string }[];
-  assert.equal(signalRows.length, 14);
+  assert.equal(signalRows.length, 12);
   assert.ok(signalRows.every((r) => r.score == null && /^신호 계산 실패 — no such column/.test(r.evidence)));
   const stored = database.prepare("SELECT reasons, components FROM keyword_score WHERE keyword='수저통'").get() as { reasons: string; components: string };
   const reasons = JSON.parse(stored.reasons) as { tone: string; text: string }[];
-  assert.equal(reasons.length, 7);
+  assert.equal(reasons.length, 6);
   assert.ok(reasons.every((r) => r.tone === "unknown" && /신호 계산 실패/.test(r.text)));
   // 풀 키워드는 계산 대상이었으므로 신호 성분이 미확인으로 분모에 남는다(신호 행 없음 = 계산 대상 아님과 다르다)
   const components = JSON.parse(stored.components) as { key: string; value: number | null; raw: string }[];

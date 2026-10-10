@@ -85,7 +85,7 @@ export interface KeywordRow {
 }
 
 /** 신호 이름 — 판매 속도 · 가격 여유 · 검색 가속도 · 계절성 · 경쟁 과열 · 공급 안정성 · 내 판매 결과 */
-export type SignalKind = "salesVelocity" | "priceRoom" | "searchMomentum" | "seasonality" | "overheat" | "supplyStability" | "myResults";
+export type SignalKind = "salesVelocity" | "searchMomentum" | "seasonality" | "overheat" | "supplyStability" | "myResults";
 
 /**
  * 사유 한 줄. text 는 사람이 읽는 완결 문장(숫자·기간·표본 수 포함 — 예: "최근 14일 같은 상품 3개 리뷰 +1,240건(주 +620) · 풀 상위 5%").

@@ -41,7 +41,6 @@ const SEEDS: Seed[] = [
 const REASONS: Record<string, KeywordReason[]> = {
   요가매트: [
     { signal: "salesVelocity", tone: "good", text: "최근 14일 같은 상품 3개 리뷰 +1,240건(주 +620) · 풀 상위 5%", asOf: "2026-09-24" },
-    { signal: "priceRoom", tone: "good", text: "시장 중앙가 대비 매입가 여유 38% · 표본 24개", asOf: "2026-09-24" },
     { signal: "searchMomentum", tone: "good", text: "월 검색 4주 새 +18%(스냅샷 4개)", asOf: "2026-09-24" },
     { signal: "overheat", tone: "caution", text: "광고 경쟁 깊이 15 — 풀 상위 10%", asOf: "2026-09-23" },
     { signal: "myResults", tone: "unknown", text: "내 판매 기록 없음 — 이 키워드로 판 적이 없습니다", asOf: null },
@@ -56,7 +55,7 @@ const REASONS: Record<string, KeywordReason[]> = {
     { signal: "overheat", tone: "caution", text: "파워링크 3위 단가 4주 새 +35%", asOf: "2026-09-24" },
   ],
   행거: [
-    { signal: "priceRoom", tone: "caution", text: "최근 3회 열람분 모두 이익 하한 미달 — 매입가 여유 6%", asOf: "2026-09-22" },
+    { signal: "supplyStability", tone: "caution", text: "도매 원가 중앙 4주 새 +12%", asOf: "2026-09-22" },
     { signal: "salesVelocity", tone: "unknown", text: "판매 흔적 재료 없음 — 같은 상품 리뷰를 아직 받지 않았습니다", asOf: null },
   ],
   홈캠: [

@@ -1123,7 +1123,6 @@ export function keywordScores(keywords: string[]): DbResult<Record<string, Keywo
 /** 계약 SignalKind 전부 — Record 라 계약에 이름이 늘면 여기서 타입 오류가 난다 */
 const SIGNAL_KINDS: Readonly<Record<SignalKind, true>> = {
   salesVelocity: true,
-  priceRoom: true,
   searchMomentum: true,
   seasonality: true,
   overheat: true,
@@ -1131,6 +1130,11 @@ const SIGNAL_KINDS: Readonly<Record<SignalKind, true>> = {
   myResults: true,
 };
 const REASON_TONES: Readonly<Record<KeywordReason["tone"], true>> = { good: true, caution: true, unknown: true };
+/**
+ * 폐기한 신호 — 옛 채점 행의 사유 카드에 남아 있어도 읽을 때 뺀다(손상이 아니다). 다음 채점부터는 아예 쓰지 않는다.
+ * priceRoom(가격 여유) 2026-10-11: 키워드 시장가 중앙값 − 도매 목록 중앙가 기준 최소마진가 — 같은 상품끼리의 비교가 아니라 근거가 안 된다(대표님).
+ */
+const RETIRED_SIGNALS: ReadonlySet<string> = new Set(["priceRoom"]);
 
 /**
  * keyword_score.reasons 한 칸 → 사유 목록. NULL(옛 행) = 빈 배열.
@@ -1147,16 +1151,17 @@ export function parseKeywordReasons(keyword: string, raw: string | null): Keywor
     throw fail(`JSON 아님: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (!Array.isArray(parsed)) throw fail("배열이 아닙니다");
-  return parsed.map((item: unknown, i) => {
+  return parsed.flatMap((item: unknown, i): KeywordReason[] => {
     const r = item as Record<string, unknown> | null;
     if (typeof r !== "object" || r === null || Array.isArray(r)) throw fail(`${i}번째 줄이 객체가 아닙니다`);
     const extra = Object.keys(r).filter((k) => !["signal", "tone", "text", "asOf"].includes(k));
     if (extra.length) throw fail(`${i}번째 줄에 계약 밖 필드 ${extra.join(", ")}`);
+    if (typeof r.signal === "string" && RETIRED_SIGNALS.has(r.signal)) return [];
     if (typeof r.signal !== "string" || !Object.hasOwn(SIGNAL_KINDS, r.signal)) throw fail(`${i}번째 줄 signal 모름: ${String(r.signal)}`);
     if (typeof r.tone !== "string" || !Object.hasOwn(REASON_TONES, r.tone)) throw fail(`${i}번째 줄 tone 모름: ${String(r.tone)}`);
     if (typeof r.text !== "string") throw fail(`${i}번째 줄 text 가 글자가 아닙니다`);
     if (r.asOf !== null && typeof r.asOf !== "string") throw fail(`${i}번째 줄 asOf 가 날짜 글자·null 이 아닙니다`);
-    return { signal: r.signal as SignalKind, tone: r.tone as KeywordReason["tone"], text: r.text, asOf: r.asOf };
+    return [{ signal: r.signal as SignalKind, tone: r.tone as KeywordReason["tone"], text: r.text, asOf: r.asOf }];
   });
 }
 

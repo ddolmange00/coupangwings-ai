@@ -2,9 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { regularOfferIssue } from "./marketOffer.ts";
 import type { KeywordReason, SignalKind } from "../ui/src/lib/api/contract/keywords.ts";
 import { percentileOf, trendScore, type Anchors, type GradeSignals } from "./grade.ts";
-import { minMarginRateFor, NEW_LISTING_POLICY } from "./sourcingPolicy.ts";
 import { ensureSignalTables } from "./sourcingSchema.ts";
-import { bundleTable, DEFAULT_BUNDLE_UNITS, type SupplySide } from "./supplyCompare.ts";
 import { NAVER_REVIEW_SOURCES } from "./marketSources.ts";
 
 /**
@@ -38,7 +36,6 @@ export interface KeywordSignal {
 /** 사유 카드의 모름 줄 순서이자 저장 순서 */
 export const SIGNAL_ORDER: readonly SignalKind[] = [
   "salesVelocity",
-  "priceRoom",
   "searchMomentum",
   "seasonality",
   "overheat",
@@ -88,8 +85,6 @@ export const VELOCITY_MIN_PRODUCTS = 3;
 export const VELOCITY_MIN_SPAN_DAYS = 3;
 /** 판매 속도를 볼 상위 상품 수(최신 표본의 리뷰 많은 순) — 네이버 공급자 표본이 키워드당 ~11개라 거의 전부 */
 export const VELOCITY_TOP_PRODUCTS = 10;
-/** [가정] 가격 여유율 만점 — 판매 흔적 가격이 최소마진가보다 30% 이상 높으면 1(광고·반품을 먹고도 남는 폭) */
-export const PRICE_ROOM_FULL = 0.3;
 /** 검색 가속도 — 이만큼 이전 스냅샷과 비교한다(total_qc 가 최근 30일 합이라 28일 이상 떨어져야 거의 겹치지 않는 두 달이다) */
 export const MOMENTUM_BASE_DAYS = 28;
 /** 28일 이전 스냅샷이 없으면 이 일수 이상 떨어진 가장 이른 스냅샷까지만 쓴다 */
@@ -238,7 +233,7 @@ export function salesVelocitySignal(observations: readonly ReviewObservation[]):
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-// ② 가격 여유 — value = (판매 흔적 가격 중앙값 − 위탁 최소마진가) ÷ 판매 흔적 가격 중앙값
+// 도매 수집 스냅샷 — 공급 안정성(⑥)이 쓴다. (② 가격 여유는 2026-10-11 폐기 — 키워드 시장 중앙값 비교는 근거가 아니다)
 // ─────────────────────────────────────────────────────────────────────────
 
 export interface SupplySnapshot {
@@ -249,88 +244,6 @@ export interface SupplySnapshot {
   /** 목록 최저가 상품의 배송비·부담 주체(supply_daily.ship_fee·ship_bearer — S 무료 · P 선결제 · C 구매자) */
   shipFee: number | null;
   shipBearer: string | null;
-}
-
-/**
- * 판매 흔적(리뷰 1건 이상 — lib/margin.ts priceEvidenceOf "sold") 시장 가격의 중앙값에서 위탁 최소마진가(10% — minMarginRateFor("supply"))를 뺀 여유.
- * 최소마진가 = lib/supplyCompare.ts bundleTable(도매 목록 중앙가 · 셀러 부담 배송비) — SKU 화면의 묶음 원가표와 같은 함수.
- * 🔴 원가는 **목록 중앙가**다(상세 확정 원가가 아니다 — lib/margin.ts purchaseCost 머리말). 키워드 단계의 여유를 가늠하는 값이지 SKU 판정이 아니다.
- * 🔴 배송비 규칙은 목록 최저가 상품의 배송비를 "주문 1건에 한 번"으로 본다(고정배송비 해석 — supplyCompare.ts 머리말의 가설과 같다).
- * 묶음: 1·2·3·5개 묶음의 여유율도 재서 1개보다 나으면 문장에 붙인다. 묶음 판매가 = 판매 흔적 가격 × 개수로 본다 [가정 — 묶음 할인 미반영].
- *   점수는 1개 기준 여유로만 매긴다(묶음 가정이 점수를 부풀리지 않게).
- * 최소 표본 = NEW_LISTING_POLICY.bandMinSamples(3). score = 여유율 ÷ PRICE_ROOM_FULL(0 이하 0, 30% 이상 1).
- */
-export function priceRoomSignal(input: {
-  /** 최신 시장 표본 중 판매 흔적(리뷰 ≥ 1) 상품의 가격 */
-  soldPrices: readonly number[];
-  marketDate: string | null;
-  supply: SupplySnapshot | null;
-}): KeywordSignal {
-  const supply = input.supply;
-  if (!supply || !(typeof supply.medianCost === "number" && supply.medianCost > 0)) {
-    return unknown("priceRoom", `최근 ${SIGNAL_WINDOW_DAYS}일 도매 원가(도매매 목록 중앙가) 미수집 — 최소마진가를 낼 수 없습니다`);
-  }
-  const bearer = supply.shipBearer;
-  if (bearer !== "S" && bearer !== "P" && bearer !== "C") {
-    return unknown("priceRoom", `도매 배송비 부담 주체 미확인(ship_bearer=${bearer ?? "없음"}) — 최소마진가를 낼 수 없습니다`, 0, supply.date);
-  }
-  if (bearer === "P" && supply.shipFee == null) {
-    return unknown("priceRoom", "도매 선결제 배송비 금액 미확인 — 최소마진가를 낼 수 없습니다", 0, supply.date);
-  }
-  const sold = input.soldPrices.filter((p) => Number.isFinite(p) && p > 0);
-  if (sold.length < NEW_LISTING_POLICY.bandMinSamples || !input.marketDate) {
-    return unknown(
-      "priceRoom",
-      `판매 흔적(리뷰 1건 이상) 시장 표본 ${sold.length}건 — 최소 ${NEW_LISTING_POLICY.bandMinSamples}건 필요`,
-      sold.length,
-      input.marketDate,
-    );
-  }
-  const soldMedian = median(sold);
-  const minMarginRate = minMarginRateFor("supply");
-  const side: SupplySide = {
-    market: "supply",
-    label: "위탁(도매매)",
-    url: "",
-    available: true,
-    reason: null,
-    unitPrice: supply.medianCost,
-    moq: 1,
-    tiers: [],
-    shippingRule: {
-      type: "고정배송비",
-      bearer,
-      fee: bearer === "S" ? 0 : (supply.shipFee ?? 0),
-      perUnits: null,
-      raw: `도매 목록 최저가 상품 배송비 ${supply.shipFee ?? "—"}원 · ${bearer}`,
-      unknown: null,
-    },
-  };
-  const rows = bundleTable({ side, units: DEFAULT_BUNDLE_UNITS, outboundShippingFee: 0, minMarginRate });
-  const one = rows[0];
-  if (one.minMarginPrice == null) {
-    return unknown("priceRoom", `최소마진가를 낼 수 없습니다 — ${one.note}`, sold.length, input.marketDate);
-  }
-  const room = (soldMedian - one.minMarginPrice) / soldMedian;
-  let best = { units: 1, room };
-  for (const row of rows.slice(1)) {
-    if (row.minMarginPrice == null) continue;
-    const revenue = soldMedian * row.units;
-    const r = (revenue - row.minMarginPrice) / revenue;
-    // 0.5%p 안의 차이는 같은 것으로 본다 — 작은 묶음이 낫다(사는 사람이 많다)
-    if (r > best.room + 0.005) best = { units: row.units, room: r };
-  }
-  return {
-    signal: "priceRoom",
-    value: room,
-    score: clamp01(room / PRICE_ROOM_FULL),
-    n: sold.length,
-    evidence:
-      `판매 흔적 상품 ${sold.length}개 중앙 ${won(soldMedian)} − 최소마진가 ${won(one.minMarginPrice)}` +
-      `(도매 목록 중앙 ${won(supply.medianCost)}·위탁 ${Math.round(minMarginRate * 100)}%) = 여유 ${signedPct(room)}` +
-      (best.units > 1 ? ` · ${best.units}개 묶음이면 여유 ${signedPct(best.room)}` : ""),
-    asOf: input.marketDate,
-  };
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -739,15 +652,8 @@ export function computeKeywordSignals(
           }),
         )
       : [];
-    signals.push(
-      readItems && readSupply
-        ? priceRoomSignal({
-            soldPrices: latestItems.filter((r) => r.review_count > 0).map((r) => r.price),
-            marketDate: latestDate,
-            supply: supplyRows.at(-1) ?? null,
-          })
-        : unknown("priceRoom", "시장 표본(market_item) 또는 도매 수집(supply_daily) 표 없음"),
-    );
+    // 🔴 "가격 여유"(판매 흔적 시장가 중앙값 − 도매 목록 중앙가 기준 최소마진가)는 2026-10-11 폐기 — 대표님 "키워드 시장 전체의 중앙값은 근거가 안 된다".
+    //    키워드 하나에 서로 다른 상품 수십~수백 개가 섞여 두 중앙값은 같은 상품끼리의 비교가 아니다. 마진은 상품 단위(SKU·초안)에서만 판정한다.
 
     // ③ 검색 가속도 — 날짜×키워드 PK
     if (readQc) {
@@ -799,7 +705,7 @@ export function computeKeywordSignals(
     );
 
     if (rawItems.length > items.length) {
-      for (const signal of signals) if (["salesVelocity", "priceRoom", "overheat"].includes(signal.signal)) {
+      for (const signal of signals) if (["salesVelocity", "overheat"].includes(signal.signal)) {
         signal.evidence += ` · 판매 조건이 다른 관측 ${rawItems.length - items.length}건 제외`;
       }
     }

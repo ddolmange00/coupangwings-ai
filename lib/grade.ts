@@ -414,7 +414,7 @@ export interface SignalInput {
 }
 
 export type GradeSignals = Partial<
-  Record<"searchMomentum" | "seasonality" | "salesVelocity" | "priceRoom" | "supplyStability" | "overheat", SignalInput>
+  Record<"searchMomentum" | "seasonality" | "salesVelocity" | "supplyStability" | "overheat", SignalInput>
 >;
 
 /**
@@ -453,12 +453,12 @@ function signalPart(signal: SignalInput | undefined, missing: string): { value: 
  * 신호 성분 가중치 — 🔴 [가정] prior 다. 판매 성과 표본이 0건이라(ops_order_line 0행, 2026-09-26) 실측으로 맞출 수 없다 —
  * **5단계에서 판매 결과(주문·반품)로 조정 예정**. 정한 근거:
  *   판매 속도 10 — 실제로 팔린 증거(리뷰 증가)라 검색·광고 대리지표보다 직접적이다. 다만 표본이 상위 ~10개 상품뿐이라 입찰가(25)·수요(25)보다 낮게.
- *   가격 여유 8  — 가격대(8)와 같은 무게. 가격대는 "시세가 남는 자리인가", 여유는 "도매가로 사서 판매 흔적 가격에 팔면 남는가"다.
+ *   (가격 여유 8 — 2026-10-11 폐기. 판매 흔적 시장가 중앙값과 도매 목록 중앙가는 같은 상품끼리의 비교가 아니라 근거가 안 된다 — 대표님. 마진은 상품 단위에서만)
  *   경쟁 과열 4 · 공급 안정성 4 — 판매 흔적(20)·매입 가능성(10)과 일부 겹치는 보조 축이라 작게(같은 신호를 두 번 세지 않게).
  * 🔴 성분이 늘면 근거 비율(coverage)의 분모가 커진다 — 신호를 계산한(추천 풀) 키워드 중 재료가 아직 없는 것은 근거 비율이 내려간다
  *    (재료가 쌓이면 회복된다). 신호를 계산하지 않은 키워드(signals null)는 이 성분이 아예 없다(KeywordGradeInput.signals).
  */
-export const SIGNAL_WEIGHTS = { salesVelocity: 20, priceRoom: 8, overheat: 4, supplyStability: 4 } as const;
+export const SIGNAL_WEIGHTS = { salesVelocity: 20, overheat: 4, supplyStability: 4 } as const;
 
 /**
  * 키워드 성분 가중치 — 2026-10-01 재설계(대표님 승인 "추천 점수 재설계 진행").
@@ -568,7 +568,6 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
   const signalComponents: Component[] = computed
     ? (() => {
         const velocity = signalPart(computed.salesVelocity, "판매 속도 미확인 — 이 스냅샷 신호에 없음(같은 상품 리뷰 증가)");
-        const room = signalPart(computed.priceRoom, "가격 여유 미확인 — 이 스냅샷 신호에 없음(판매 흔적 가격 − 최소마진가)");
         const heat = signalPart(computed.overheat, "경쟁 과열 미확인 — 이 스냅샷 신호에 없음(리뷰 독점도·새 상품 비율)");
         const stability = signalPart(computed.supplyStability, "공급 안정성 미확인 — 이 스냅샷 신호에 없음(도매 매물·원가 변화)");
         return [
@@ -580,15 +579,6 @@ export function gradeKeyword(input: KeywordGradeInput): Scored {
             raw: velocity.raw,
             source: "시장 표본의 같은 상품(nvMid) 리뷰 수 변화(market_item.review_count)",
             formula: "상위 상품 주당 리뷰 증가 중앙값의 실측 분포 백분위(lib/keywordSignals.ts VELOCITY_ANCHORS)",
-          },
-          {
-            key: "priceRoom",
-            label: "가격 여유",
-            value: room.value,
-            weight: SIGNAL_WEIGHTS.priceRoom,
-            raw: room.raw,
-            source: "판매 흔적(리뷰 1건 이상) 시장 가격 중앙값 − 위탁 최소마진가(도매 목록 중앙가 + 셀러 부담 배송비)",
-            formula: "[가정] 여유율 0% 이하 0 · 30% 이상 1 · 사이는 선형",
           },
           {
             key: "overheat",

@@ -64,7 +64,7 @@ test("🔴 판매가가 매입가의 5배 이상이면 '팔 만함'으로 세우
 test("사유 한 줄 — 좋은 점 문장을 자르지 않고, 주의·미확인 수를 따로 센다", () => {
   const long = "판매 흔적 상품 11개 중앙 73,000원 − 최소마진가 15,939원(도매 목록 중앙 8,925원·위탁 10%) = 여유 +58% · 5개 묶음이면 여유 +66%";
   const r = reasonLine([
-    { signal: "priceRoom", tone: "good", text: long, asOf: null },
+    { signal: "salesVelocity", tone: "good", text: long, asOf: null },
     { signal: "overheat", tone: "caution", text: "광고 과열", asOf: null },
     { signal: "myResults", tone: "unknown", text: "판매 기록 없음", asOf: null },
   ]);

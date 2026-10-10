@@ -114,7 +114,6 @@ test("미확인 성분은 0이 아니라 분모에서 빠지고 근거 비율로
     marketMedianPrice: 15_000,
     signals: {
       salesVelocity: { score: 0.6, evidence: "상위 상품 5개 리뷰 주 +30건(중앙)" },
-      priceRoom: { score: 0.8, evidence: "여유 +24%" },
       overheat: { score: 0.4, evidence: "상위 3개 상품이 리뷰의 80%" },
       supplyStability: { score: 1, evidence: "도매 매물 30→31건" },
     },
@@ -453,15 +452,17 @@ test("🔴 추천 신호 — 유행은 검색 가속도·계절성 평균(추이
       searchMomentum: { score: 0.8, evidence: "월 검색 +50%" },
       seasonality: { score: 0.4, evidence: "작년 다음 두 달 연평균의 0.8배" },
       salesVelocity: { score: 0.9, evidence: "리뷰 주 +80건" },
-      priceRoom: { score: null, evidence: "판매 흔적 표본 1건 — 최소 3건 필요" },
+      supplyStability: { score: null, evidence: "수집 1회 — 변화 판단에 2회 필요" },
     },
   });
   assert.ok(Math.abs(part(withSignals, "trend").value! - 0.6) < 1e-9);
   assert.match(part(withSignals, "trend").raw, /월 검색 \+50% · 작년 다음 두 달/);
   assert.equal(part(withSignals, "salesVelocity").value, 0.9);
   assert.equal(part(withSignals, "salesVelocity").weight, SIGNAL_WEIGHTS.salesVelocity);
-  assert.equal(part(withSignals, "priceRoom").value, null, "재료 없는 신호는 미확인");
-  assert.match(part(withSignals, "priceRoom").raw, /미확인 — 판매 흔적 표본 1건/);
+  assert.equal(part(withSignals, "supplyStability").value, null, "재료 없는 신호는 미확인");
+  assert.match(part(withSignals, "supplyStability").raw, /미확인 — 수집 1회/);
+  // 🔴 가격 여유(키워드 시장 중앙값 비교)는 2026-10-11 폐기 — 성분으로 두지 않는다
+  assert.equal(withSignals.components.some((c) => c.key === "priceRoom"), false);
   assert.equal(part(withSignals, "overheat").value, null);
   // 검색 조회가 받아 온 12개월 배율이 있으면 그것이 유행이다(신호보다 앞선다)
   const withRatio = gradeKeyword({ ...base, trendRatio: 2, signals: { searchMomentum: { score: 0, evidence: "x" } } });
@@ -471,7 +472,6 @@ test("🔴 추천 신호 — 유행은 검색 가속도·계절성 평균(추이
     ...base,
     signals: {
       salesVelocity: { score: null, evidence: "재관측 0개" },
-      priceRoom: { score: null, evidence: "원가 미수집" },
       overheat: { score: null, evidence: "표본 0개" },
       supplyStability: { score: null, evidence: "수집 1회" },
     },
@@ -482,14 +482,14 @@ test("🔴 추천 신호 — 유행은 검색 가속도·계절성 평균(추이
   // 🔴 계산 대상이 아니었으면(신호 행 없음 = signals 생략·null — 풀 밖 검색 행) 신호 성분이 아예 없다 — 분모에서 빠져 근거 비율이 깎이지 않는다
   const none = gradeKeyword(base);
   assert.deepEqual(
-    ["salesVelocity", "priceRoom", "overheat", "supplyStability"].map((key) => none.components.some((c) => c.key === key)),
-    [false, false, false, false],
+    ["salesVelocity", "overheat", "supplyStability"].map((key) => none.components.some((c) => c.key === key)),
+    [false, false, false],
   );
   assert.ok(none.evidence.coverage > empty.evidence.coverage, "안 잰 것을 근거 부족으로 깎지 않는다");
   assert.equal(none.score, empty.score, "미확인은 점수에 들지 않으므로 점수는 같다");
   assert.deepEqual(gradeKeyword({ ...base, signals: null }).evidence, none.evidence);
-  // 가격 여유가 크면 점수가 오르고, 과열이면 내려간다
-  const roomy = gradeKeyword({ ...base, signals: { priceRoom: { score: 1, evidence: "여유 +40%" }, overheat: { score: 1, evidence: "고르게 나뉨" } } });
-  const hot = gradeKeyword({ ...base, signals: { priceRoom: { score: 1, evidence: "여유 +40%" }, overheat: { score: 0, evidence: "상위 3개가 97%" } } });
+  // 과열이면 점수가 내려간다
+  const roomy = gradeKeyword({ ...base, signals: { salesVelocity: { score: 1, evidence: "리뷰 주 +80건" }, overheat: { score: 1, evidence: "고르게 나뉨" } } });
+  const hot = gradeKeyword({ ...base, signals: { salesVelocity: { score: 1, evidence: "리뷰 주 +80건" }, overheat: { score: 0, evidence: "상위 3개가 97%" } } });
   assert.ok(roomy.score > hot.score);
 });

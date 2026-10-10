@@ -635,10 +635,12 @@ async fn k_reason_cards() {
     assert_eq!(st, StatusCode::OK, "{r}");
     let pot = &row(&r, "냄비1")["reasons"];
     let tones: Vec<&str> = pot.as_array().expect("reasons").iter().map(|x| x["tone"].as_str().expect("tone")).collect();
-    assert_eq!(tones, ["good", "good", "good", "caution", "unknown"]);
+    // 폐기한 신호(가격 여유 priceRoom — 키워드 시장 중앙값 비교, 2026-10-11)는 옛 행에 있어도 읽을 때 뺀다
+    assert_eq!(tones, ["good", "good", "caution", "unknown"]);
+    assert!(pot.as_array().expect("reasons").iter().all(|x| x["signal"] != "priceRoom"), "{pot}");
     assert_eq!(pot[0]["signal"], "salesVelocity");
     assert_eq!(pot[0]["asOf"], "2026-09-23");
-    assert_eq!(pot[4]["asOf"], Value::Null, "재료가 없으면 asOf null");
+    assert_eq!(pot[3]["asOf"], Value::Null, "재료가 없으면 asOf null");
     assert_eq!(row(&r, "냄비3")["reasons"], json!([]), "빈 배열로 저장된 행");
     assert_eq!(row(&r, "수납함1")["reasons"], json!([]), "reasons NULL = 옛 행");
 
@@ -647,7 +649,7 @@ async fn k_reason_cards() {
     assert_eq!(st, StatusCode::OK, "{s}");
     assert_eq!(row(&s, "냄비신상")["reasons"].as_array().expect("r").len(), 2);
     assert_eq!(row(&s, "냄비2")["reasons"], json!([]), "조회 행이 이겼고 그 row_json 은 옛 행");
-    assert_eq!(row(&s, "냄비1")["reasons"].as_array().expect("r").len(), 5, "채점 행");
+    assert_eq!(row(&s, "냄비1")["reasons"].as_array().expect("r").len(), 4, "채점 행(폐기 신호 1줄 뺌)");
 
     // 채점 행이 없는 행(카테고리 풀 판정 행)은 빈 배열
     let (_, c) = get_json(&url(&format!("scope=cat&top={}", enc("스포츠/레져"))), None).await;
@@ -669,7 +671,7 @@ async fn k_reason_cards() {
     assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
     // asOf 키가 빠진 줄도 거절 — Node 엄격 파서(lib/db.ts parseKeywordReasons)와 같은 판정(null 은 허용, 키 누락은 손상)
     conn.execute(
-        "UPDATE keyword_score SET reasons = '[{\"signal\":\"priceRoom\",\"tone\":\"good\",\"text\":\"여유\"}]' WHERE keyword = '냄비1'",
+        "UPDATE keyword_score SET reasons = '[{\"signal\":\"salesVelocity\",\"tone\":\"good\",\"text\":\"리뷰\"}]' WHERE keyword = '냄비1'",
         [],
     )
     .expect("upd");

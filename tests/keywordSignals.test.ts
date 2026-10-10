@@ -11,7 +11,6 @@ import {
   myResultsSignal,
   overheatSignal,
   pickMomentumBase,
-  priceRoomSignal,
   readKeywordSignals,
   salesVelocitySignal,
   seasonalitySignal,
@@ -26,7 +25,6 @@ import {
   type KeywordSignal,
   type ReviewObservation,
 } from "../lib/keywordSignals.ts";
-import { minMarginPrice } from "../lib/margin.ts";
 import { ensureSourcingSchema } from "../lib/sourcingSchema.ts";
 
 // ── ① 판매 속도 ──────────────────────────────────────────────────────────
@@ -62,36 +60,6 @@ test("판매 속도 — 최소 표본(3개)·최소 간격(3일) 미만은 모�
   ]);
   assert.equal(shrink.value, 0);
   assert.equal(shrink.score, 0);
-});
-
-// ── ② 가격 여유 ──────────────────────────────────────────────────────────
-
-test("가격 여유 — 판매 흔적 중앙값 − 위탁 최소마진가(도매 목록 중앙가 + 선결제 배송비), 1개 기준 점수 · 묶음은 문장만", () => {
-  const supply = { date: "2026-09-10", count: 30, medianCost: 5_000, shipFee: 3_000, shipBearer: "P" };
-  const s = priceRoomSignal({ soldPrices: [14_000, 15_000, 16_000], marketDate: "2026-09-12", supply });
-  const floor = minMarginPrice(5_000, 3_000, "P", 0.1)!;
-  assert.ok(Math.abs(s.value! - (15_000 - floor) / 15_000) < 1e-9);
-  assert.ok(Math.abs(s.score! - Math.min(1, s.value! / 0.3)) < 1e-9);
-  assert.equal(s.asOf, "2026-09-12");
-  assert.match(s.evidence, /판매 흔적 상품 3개 중앙 15,000원 − 최소마진가/);
-  // 배송비가 한 주문에 한 번이라 묶음이 여유가 크다 — 문장에만 싣는다
-  assert.match(s.evidence, /개 묶음이면 여유/);
-  // 공급처 C도 무료배송 판매이므로 주문당 배송비를 셀러가 부담한다
-  const buyerPays = priceRoomSignal({ soldPrices: [14_000, 15_000, 16_000], marketDate: "2026-09-12", supply: { ...supply, shipBearer: "C" } });
-  assert.match(buyerPays.evidence, /묶음/);
-  // 판매 흔적 가격이 최소마진가 아래면 음수 여유 · 점수 0
-  const under = priceRoomSignal({ soldPrices: [5_000, 5_000, 5_000], marketDate: "2026-09-12", supply });
-  assert.ok(under.value! < 0);
-  assert.equal(under.score, 0);
-});
-
-test("가격 여유 — 원가·배송 주체·판매 흔적 표본이 모자라면 모름(사유)", () => {
-  const supply = { date: "2026-09-10", count: 30, medianCost: 5_000, shipFee: 3_000, shipBearer: "P" };
-  assert.match(priceRoomSignal({ soldPrices: [1, 2, 3], marketDate: "2026-09-12", supply: null }).evidence, /도매 원가/);
-  assert.match(priceRoomSignal({ soldPrices: [1, 2, 3], marketDate: "2026-09-12", supply: { ...supply, shipBearer: null } }).evidence, /부담 주체 미확인/);
-  const few = priceRoomSignal({ soldPrices: [15_000, 16_000], marketDate: "2026-09-12", supply });
-  assert.equal(few.score, null);
-  assert.match(few.evidence, /2건 — 최소 3건/);
 });
 
 // ── ③ 검색 가속도 ────────────────────────────────────────────────────────
@@ -228,9 +196,8 @@ const sig = (signal: KeywordSignal["signal"], score: number | null): KeywordSign
 test("🔴 사유 카드 — good(높은 순 최대 3) → caution(낮은 순 최대 2) → unknown(전부) · 중립은 싣지 않는다 · 필드는 계약 4개", () => {
   const reasons = buildReasons([
     sig("salesVelocity", 0.7),
-    sig("priceRoom", 0.9),
     sig("searchMomentum", 0.8),
-    sig("seasonality", 0.66), // 네 번째 good — 빠진다
+    sig("seasonality", 0.66),
     sig("overheat", 0.1),
     sig("supplyStability", 0.3),
     sig("myResults", null),
@@ -238,9 +205,9 @@ test("🔴 사유 카드 — good(높은 순 최대 3) → caution(낮은 순 �
   assert.deepEqual(
     reasons.map((r) => [r.signal, r.tone]),
     [
-      ["priceRoom", "good"],
       ["searchMomentum", "good"],
       ["salesVelocity", "good"],
+      ["seasonality", "good"],
       ["overheat", "caution"],
       ["supplyStability", "caution"],
       ["myResults", "unknown"],
@@ -248,7 +215,7 @@ test("🔴 사유 카드 — good(높은 순 최대 3) → caution(낮은 순 �
   );
   assert.ok(reasons.every((r) => Object.keys(r).sort().join(",") === "asOf,signal,text,tone"));
   // caution 셋이면 가장 나쁜 둘 · 중립(0.5)은 없다 · unknown 은 SIGNAL_ORDER 순서
-  const mixed = buildReasons([sig("myResults", null), sig("overheat", 0.2), sig("supplyStability", 0.05), sig("priceRoom", 0.3), sig("seasonality", 0.5), sig("salesVelocity", null)]);
+  const mixed = buildReasons([sig("myResults", null), sig("overheat", 0.2), sig("supplyStability", 0.05), sig("seasonality", 0.5), sig("salesVelocity", null)]);
   assert.deepEqual(
     mixed.map((r) => `${r.signal}:${r.tone}`),
     ["supplyStability:caution", "overheat:caution", "salesVelocity:unknown", "myResults:unknown"],
@@ -268,7 +235,7 @@ function signalDb(): DatabaseSync {
   return db;
 }
 
-test("DB — 재료를 모아 신호 7종을 SIGNAL_ORDER 로 내고, 저장·재읽기가 같다(스냅샷째 갈아 끼운다)", () => {
+test("DB — 재료를 모아 신호 6종을 SIGNAL_ORDER 로 내고, 저장·재읽기가 같다(스냅샷째 갈아 끼운다)", () => {
   const db = signalDb();
   db.exec(`
     INSERT INTO keyword_daily VALUES ('2026-08-28', '수저통', 10000), ('2026-09-25', '수저통', 15000), ('2026-09-25', '빈키워드', 3000);
@@ -292,7 +259,7 @@ test("DB — 재료를 모아 신호 7종을 SIGNAL_ORDER 로 내고, 저장·�
   assert.equal(by.salesVelocity.value, 14, "14일 +28 → 주 14");
   assert.equal(by.salesVelocity.asOf, "2026-09-24", "다나와 스냅샷(09-25)이 최신 표본이 되지 않는다");
   assert.equal(by.searchMomentum.value, 0.5);
-  assert.equal(by.priceRoom.n, 6);
+  assert.equal(by.priceRoom, undefined, "가격 여유(키워드 시장 중앙값 비교)는 2026-10-11 폐기");
   assert.equal(by.supplyStability.score, 1);
   assert.equal(by.overheat.n, 6);
   assert.equal(by.overheat.asOf, "2026-09-24");
@@ -310,17 +277,17 @@ test("DB — 재료를 모아 신호 7종을 SIGNAL_ORDER 로 내고, 저장·�
   db.close();
 });
 
-test("신호 계산 실패 — 7종 전부 모름 + 실패 사유 문장(계산 대상이었다는 표시)", () => {
+test("신호 계산 실패 — 6종 전부 모름 + 실패 사유 문장(계산 대상이었다는 표시)", () => {
   const failed = failedSignals("no such column: order_date");
   assert.deepEqual(failed.map((s) => s.signal), [...SIGNAL_ORDER]);
   assert.ok(failed.every((s) => s.score == null && s.evidence === "신호 계산 실패 — no such column: order_date"));
-  assert.deepEqual(buildReasons(failed).map((r) => r.tone), Array(7).fill("unknown"));
+  assert.deepEqual(buildReasons(failed).map((r) => r.tone), Array(SIGNAL_ORDER.length).fill("unknown"));
 });
 
 test("DB — 표가 없는 옛 DB 에서도 죽지 않고 표 이름을 사유로 낸다", () => {
   const db = new DatabaseSync(":memory:");
   const [signals] = computeKeywordSignals(db, "2026-09-25", ["수저통"]).values();
-  assert.equal(signals.length, 7);
+  assert.equal(signals.length, SIGNAL_ORDER.length);
   assert.ok(signals.every((s) => s.score == null && s.evidence.length > 0));
   assert.match(signals.find((s) => s.signal === "searchMomentum")!.evidence, /keyword_daily/);
   assert.equal(readKeywordSignals(db, "2026-09-25").size, 0);

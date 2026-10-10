@@ -882,6 +882,7 @@ pub struct KeywordRow {
 #[serde(rename_all = "camelCase")]
 pub enum SignalKind {
     SalesVelocity,
+    /// 폐기(2026-10-11) — 옛 채점 행을 읽으려고 이름만 남긴다. parse_reasons 가 읽을 때 뺀다(lib/db.ts RETIRED_SIGNALS 와 같다)
     PriceRoom,
     SearchMomentum,
     Seasonality,
@@ -919,7 +920,8 @@ pub struct KeywordReason {
 pub fn parse_reasons(keyword: &str, raw: Option<&str>) -> R<Vec<KeywordReason>> {
     match raw {
         None => Ok(Vec::new()),
-        Some(json) => serde_json::from_str(json)
+        Some(json) => serde_json::from_str::<Vec<KeywordReason>>(json)
+            .map(|v| v.into_iter().filter(|r| r.signal != SignalKind::PriceRoom).collect())
             .map_err(|e| format!("{keyword} 사유 카드(keyword_score.reasons) JSON 해석 실패: {e}")),
     }
 }

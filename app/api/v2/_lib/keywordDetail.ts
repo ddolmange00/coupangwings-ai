@@ -109,6 +109,15 @@ function storedScoring(keyword: string, row: ScoreRow): Scored {
       return invalid(`${i}번째 성분 값`);
     }
     seen.add(c.key);
+    // 폐기 성분(가격 여유, 2026-10-11) — 저장 점수는 그것을 넣고 계산돼 합계 대조에는 남기되 키워드 시장 중앙값 문장은 보이지 않는다
+    if (c.key === "priceRoom") {
+      return {
+        key: c.key, label: "가격 여유(폐기)", weight: c.weight, value: c.value as number | null,
+        raw: "키워드 시장 중앙값 비교라 근거가 아니어서 뺐습니다 — 이 점수는 그 전 채점이라 아직 들어 있고, 다음 수집 채점부터 빠집니다",
+        source: "폐기(2026-10-11)",
+        formula: "다음 채점부터 없음",
+      };
+    }
     return {
       key: c.key, label: c.label, raw: c.raw, weight: c.weight, value: c.value as number | null,
       source: typeof c.source === "string" ? c.source : "채점 당시 출처 기록 없음",

@@ -203,7 +203,7 @@ test("#12 상세의 성분·기여 합계·등급은 추천 표의 저장 점수
     assert.equal(scored.score, stored.score);
     assert.equal(scored.evidence.coverage, stored.coverage);
     assert.deepEqual(scored.components, JSON.parse(stored.components));
-    assert.equal(scored.components.length, 13, "기존 상세의 9개 성분에 빠졌던 추천 신호 4개 포함");
+    assert.equal(scored.components.length, 12, "기존 상세의 9개 성분에 추천 신호 3개(가격 여유는 2026-10-11 폐기)");
     const known = scored.components.filter((c) => c.value !== null);
     const weight = known.reduce((sum, c) => sum + c.weight, 0);
     assert.equal(Math.round(known.reduce((sum, c) => sum + c.value! * c.weight / weight * 100, 0)), body.head.recommendScore);
