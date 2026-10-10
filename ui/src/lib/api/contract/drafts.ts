@@ -329,6 +329,11 @@ export interface DraftEditReq {
    * 🔴 등록 입력만 바꾼 것은 승인을 풀지 않는다(상세페이지 조각이 아니다 — 등록 직전 미리보기 해시가 최종 확인이다).
    */
   registration?: DraftRegistration;
+  /**
+   * 낙관적 동시성 — 이 화면이 마지막으로 읽은·저장한 등록 입력의 updatedAt(저장값이 없었으면 null). 보내면 서버가 지금 저장값과 다를 때
+   * 409 로 거절한다(자동 채우기·다른 창이 그 사이 저장했다). 안 보내면(옛 화면) 확인하지 않는다.
+   */
+  registrationBase?: string | null;
 }
 
 /**
@@ -341,6 +346,8 @@ export type DraftEditRes = Res<{
   changed: string[];
   reopened: boolean;
   logReason: string | null;
+  /** 지금 저장된 등록 입력의 updatedAt — 다음 저장의 registrationBase 로 보낸다(옛 응답은 없음) */
+  registrationUpdatedAt?: string | null;
 }>;
 
 export interface PreviewReq extends Omit<DraftEditReq, "registration"> {
@@ -412,6 +419,11 @@ export interface RegisterPrepare {
     imageReusable: boolean;
     heroImage: string;
     categoryPath: string[];
+    /**
+     * 도매꾹 공급사 원문(상세 API) — 원산지 원문·나라 이름·제조사·모델명 그대로(자리표시자 포함). 빈 칸 자동 채우기(lib/registrationAutofill.ts)가
+     * 출처로 쓰고 판정(나라인가·회사인가)은 거기서 한다. 해외 초안·옛 응답은 없음.
+     */
+    supplierFacts?: { countryRaw: string; countryName: string; manufacturer: string; model: string } | null;
     /** 무료배송 반품 비용 — initialFee = 반품 때 고객이 내는 첫 배송비(create deliveryChargeOnReturn) · returnFee = 반품 배송비(create returnCharge). 배송비 계산 실패면 null */
     returnPolicy?: { initialFee: number; returnFee: number } | null;
   };
@@ -585,6 +597,68 @@ export interface SupplyOptions {
 }
 
 export type RegisterPrepareRes = Res<{ prepare: RegisterPrepare }>;
+
+// ─────────────────────────────────────────────────────────────────────────
+// 빈 칸 자동 채우기(대표님 2026-10-11) — lib/registrationAutofill.ts
+// ─────────────────────────────────────────────────────────────────────────
+
+/** 등록 게이트 요약 — 화면 게이트(registerGate)를 저장값으로 돌린 결과. human = 사람만 할 수 있는 확인(법무·인증 사유·이미지 문구·판매가) */
+export interface AutofillGate {
+  registerable: boolean;
+  humanOnly: boolean;
+  blockers: { id: string; label: string; why: string; human: boolean }[];
+}
+
+/** 초안 한 건의 자동 채우기 결과 */
+export interface AutofillDraftResult {
+  id: string;
+  title: string;
+  /** false 면 reason 에 사유(등록 재료를 못 모음 · 등록 중 · 휴지통 …) — 그 초안은 손대지 않았다 */
+  ok: boolean;
+  reason: string | null;
+  /** 저장값이 바뀌었나 */
+  changed: boolean;
+  filled: { field: string; label: string; value: string; source: string }[];
+  left: { field: string; label: string; reason: string; retry?: boolean }[];
+  /** 채우지 않은 기존 값 중 사람이 봐야 할 것(대륙 원산지 · 회사 이름이 아닌 제조자) */
+  warnings: string[];
+  gate: AutofillGate | null;
+  /** 이미지 문구 검사 — 일괄에서 scan=1 일 때만. ran false 면 reason 에 건너뛴 이유 */
+  scan: { ran: boolean; reason: string | null; findings: number | null } | null;
+  /** 공급사 상세 글·사진 읽기(lib/supplierRead.ts) — '공급사 미제공'의 근거. total 장 중 covered 장을 끝까지 읽었다. 기록이 없으면 null */
+  supplierRead: { ran: boolean; total: number; covered: number; reason: string | null } | null;
+  logReason: string | null;
+}
+
+/** POST /api/v2/drafts/{id}/autofill */
+export type DraftAutofillRes = Res<{ result: AutofillDraftResult }>;
+
+/** POST /api/v2/drafts/autofill?status=approved&scan=1 — 승인된 초안을 차례로(한 번에 하나씩) */
+export type DraftsAutofillRes = Res<{
+  status: DraftStatus;
+  results: AutofillDraftResult[];
+  /** 한 번에 다루는 상한(50건)을 넘어 이번에 못 한 초안 수 */
+  truncated?: number;
+  /** 요청이 끊겨 중간에 멈췄나 */
+  stopped?: boolean;
+  summary: {
+    total: number;
+    /** 등록 게이트를 다 통과 */
+    registerable: number;
+    /** 사람 확인(법무·인증 사유·이미지 문구·판매가)만 남음 */
+    humanOnly: number;
+    /** 이번에 저장값이 바뀐 초안 */
+    changed: number;
+    /** 다시 시도 필요(자료 못 읽음) — 공급사 상세·이미지 문구 검사를 못 읽어 비운 칸이 있는 초안 */
+    retry: number;
+    /** '공급사 미제공'으로 채운 칸이 있는 초안(공급사 상세·사진을 다 읽었는데 없었다) */
+    notProvided: number;
+    /** 남은 막힘 — 게이트 항목별 초안 수(많은 순) */
+    blockers: { label: string; human: boolean; count: number }[];
+    /** 못 채운 칸 — 칸 이름별 초안 수(많은 순) */
+    left: { label: string; count: number }[];
+  };
+}>;
 
 /**
  * POST /api/v2/register/margin — 등록 화면이 판매가·수량을 바꿀 때 원가·최소마진가·마진을 다시 낸다(계산만, 외부 호출·쓰기 0).

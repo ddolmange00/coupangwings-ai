@@ -169,6 +169,50 @@ function parseJson<T>(text: string): T | null {
 }
 
 /**
+ * 사진 한 장의 글자를 줄 단위로 옮겨 적는다(위에서 아래로 자른 조각마다 1회 · 실패하면 한 번 더).
+ * 🔴 ok = 사진을 받았고 **모든 조각**을 읽었다. 한 조각이라도 못 읽거나 조각 상한에 걸리면 ok false + problems(읽은 줄은 그대로 돌려준다).
+ * @param budget 조각 상한(여러 사진이 나눠 쓴다) — 다 쓰면 남은 조각은 읽지 않고 실패로 적는다
+ */
+export async function readImageText(
+  url: string,
+  deps: ScanDeps,
+  budget: { left: number } = { left: Number.POSITIVE_INFINITY },
+): Promise<{ ok: boolean; fetched: boolean; lines: string[]; problems: string[]; model: string | null; tiles: number }> {
+  const cut = deps.tiles ?? tilesTopDown;
+  const problems: string[] = [];
+  let tiles: string[];
+  try {
+    tiles = await cut(url);
+  } catch (error) {
+    return { ok: false, fetched: false, lines: [], problems: [`사진을 받지 못했습니다(${url.slice(-40)}) — ${error instanceof Error ? error.message : String(error)}`], model: null, tiles: 0 };
+  }
+  const page: string[] = [];
+  let model: string | null = null;
+  for (const tile of tiles) {
+    if (budget.left <= 0) {
+      problems.push(`조각 ${MAX_SCAN_TILES}개 상한에 걸려 뒤쪽 사진 일부를 읽지 못했습니다`);
+      break;
+    }
+    budget.left--;
+    // 한 번 실패하면 한 번 더 — 코인 봇과 모델을 교대하는 순간(10~20초)에 걸린 일시 실패가 대부분이다(실측 2026-10-01 11건 중 6건)
+    let r = await deps.ask(OCR_PROMPT, tile, { format: OCR_SCHEMA, numPredict: 1_200 });
+    if (!r.ok) r = await deps.ask(OCR_PROMPT, tile, { format: OCR_SCHEMA, numPredict: 1_200 });
+    if (!r.ok) {
+      problems.push(`사진 판독 실패(${url.slice(-40)}) — ${r.reason}`);
+      continue;
+    }
+    model = r.model;
+    const j = parseJson<{ lines?: unknown }>(r.text);
+    if (!j || !Array.isArray(j.lines)) {
+      problems.push(`사진 판독 응답 형식이 맞지 않습니다(${url.slice(-40)})`);
+      continue;
+    }
+    page.push(...j.lines.filter((l): l is string => typeof l === "string"));
+  }
+  return { ok: problems.length === 0, fetched: true, lines: page, problems, model, tiles: tiles.length };
+}
+
+/**
  * 대표이미지 1회 + 상세 사진 조각마다 1회 묻는다. 조각 상한을 넘거나 읽기에 실패한 사진은 error 에 적는다(통과로 두지 않는다).
  */
 export async function scanImages(hero: string | null, images: string[], deps: ScanDeps, now = () => new Date()): Promise<ScanResult> {
@@ -196,39 +240,13 @@ export async function scanImages(hero: string | null, images: string[], deps: Sc
   }
 
   const lines: { url: string; lines: string[] }[] = [];
-  let used = 0;
+  const budget = { left: MAX_SCAN_TILES };
   for (const url of images) {
-    let tiles: string[];
-    try {
-      tiles = await cut(url);
-    } catch (error) {
-      problems.push(`사진을 받지 못했습니다(${url.slice(-40)}) — ${error instanceof Error ? error.message : String(error)}`);
-      continue;
-    }
-    const page: string[] = [];
-    for (const tile of tiles) {
-      if (used >= MAX_SCAN_TILES) {
-        problems.push(`조각 ${MAX_SCAN_TILES}개 상한에 걸려 뒤쪽 사진 일부를 읽지 못했습니다`);
-        break;
-      }
-      used++;
-      // 한 번 실패하면 한 번 더 — 코인 봇과 모델을 교대하는 순간(10~20초)에 걸린 일시 실패가 대부분이다(실측 2026-10-01 11건 중 6건)
-      let r = await deps.ask(OCR_PROMPT, tile, { format: OCR_SCHEMA, numPredict: 1_200 });
-      if (!r.ok) r = await deps.ask(OCR_PROMPT, tile, { format: OCR_SCHEMA, numPredict: 1_200 });
-      if (!r.ok) {
-        problems.push(`사진 판독 실패(${url.slice(-40)}) — ${r.reason}`);
-        continue;
-      }
-      model = r.model;
-      const j = parseJson<{ lines?: unknown }>(r.text);
-      if (!j || !Array.isArray(j.lines)) {
-        problems.push(`사진 판독 응답 형식이 맞지 않습니다(${url.slice(-40)})`);
-        continue;
-      }
-      page.push(...j.lines.filter((l): l is string => typeof l === "string"));
-    }
-    lines.push({ url, lines: page });
-    if (used >= MAX_SCAN_TILES) break;
+    const r = await readImageText(url, deps, budget);
+    if (r.model) model = r.model;
+    if (r.problems.length) problems.push(...r.problems);
+    if (r.fetched) lines.push({ url, lines: r.lines });
+    if (budget.left <= 0) break;
   }
 
   return {

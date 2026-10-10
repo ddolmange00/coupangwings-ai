@@ -20,6 +20,7 @@ import { CERT_EXEMPT_MIN, suggestTitle, titleProblems } from "@/ui/src/lib/api/c
 import { checkDetailImages, inspectHero } from "@/lib/heroImage";
 import { readScan, scanGate } from "@/lib/imageClaims";
 import { certificationOptions, certificationProblem, noticeProblems, noticeSuggestion, type NoticeInput } from "@/ui/src/lib/api/contract/productNotices";
+import { sellerModelCode } from "@/ui/src/lib/api/contract/registration";
 import { parseSaleComposition } from "@/ui/src/lib/api/contract/saleComposition";
 import { isRealMaker, isRealModel, isRealSpecValue } from "@/ui/src/lib/api/contract/specValues";
 
@@ -769,7 +770,7 @@ export async function POST(req: Request) {
   // 명시한 빈 값도 보존한다. 알 수 없는 필수값을 자동 참조 문구로 채우지 않는다.
   const noticeInputs: NoticeInput[] = b.notices ?? noticeCategory.fields.map((field) => ({
     name: field.name,
-    content: noticeSuggestion(field.name, { title, spec: specIn, certification: certType === "NOT_REQUIRED" ? "인증대상 아님" : (certCode || selectedCert?.label || ""), contact: addr.companyContactNumber }),
+    content: noticeSuggestion(field.name, { title, spec: specIn, certification: certType === "NOT_REQUIRED" ? "인증대상 아님" : (certCode || selectedCert?.label || ""), contact: addr.companyContactNumber, modelLabel: (specIn.modelNo ?? "").trim() === sellerModelCode(String(b.no ?? "")) ? "판매자 품번" : "모델명" }),
   }));
   const notices = noticeInputs.filter((value) => value.content.trim()).map((value) => ({ noticeCategoryName: b.noticeGroup, noticeCategoryDetailName: value.name, content: value.content.trim() }));
 

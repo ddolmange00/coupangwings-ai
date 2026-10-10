@@ -340,6 +340,8 @@ export async function GET(req: NextRequest) {
       /** 사입(도매꾹) 최소 주문 수량 — 화면이 위탁 원가 옆에 사입 조건으로 보인다 */
       domeMoq: detail.data.domeMoq,
       apiModel: detail.data.model,
+      /** 공급사 원문 그대로 — 빈 칸 자동 채우기가 원산지·제조자·모델명의 출처로 쓴다(판정은 거기서) */
+      supplierFacts: { countryRaw: detail.data.countryRaw, countryName: detail.data.countryName, manufacturer: detail.data.manufacturer, model: detail.data.model },
       imageReusable: detail.data.imageReusable,
       heroImage: detail.data.thumbOriginal,
       categoryPath: detail.data.categoryPath,

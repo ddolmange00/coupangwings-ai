@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { env } from "./env.ts";
 import { listOllamaModels, matchModelName, type OllamaModelInfo } from "./llm.ts";
 import type { ProductSpec } from "./detailPage.ts";
-import { isRealSpecValue } from "../ui/src/lib/api/contract/specValues.ts";
+import { isNotAMaker, isRealSpecValue } from "../ui/src/lib/api/contract/specValues.ts";
 
 /**
  * 상세페이지 이미지에서 제품 사양을 추출한다.
@@ -275,23 +275,8 @@ export function isDiagramDump(size: string | undefined): boolean {
   return tokens.length >= 4;
 }
 
-/**
- * 🔴 제조사 자리에 **제조사가 아닌 것**이 온 것을 버린다.
- *
- * 실측(2026-09-15): 요가매트 53971425 는 표가 '제조국/제조사 · 중국 수입제품' 한 행이라
- * 모델이 `maker:"중국 수입제품"` 을 냈고, 세면기는 'A/S및문의 · 판매자 연락처 참조' 에서
- * `maker:"판매자 연락처 참조"` 를 냈다. 둘 다 회사 이름이 아니다 — 그대로 두면 쿠팡
- * 제조자 고시에 "중국 수입제품"이 올라간다.
- */
-export function isNotAMaker(maker: string | undefined): boolean {
-  const v = (maker ?? "").trim();
-  if (!v) return false;
-  // 자리표시자·안내문구
-  if (/참조|문의|연락처|상세페이지|별도표기|해당\s*없음/.test(v)) return true;
-  // 법인 표지가 하나도 없는데 국가·수입 표현만 있는 값 — '중국 수입제품' 류
-  const hasCompanyMark = /\(?주\)?|㈜|회사|컴퍼니|corp|inc|ltd|co\.|company|社|산업|물산|무역|공업/i.test(v);
-  return !hasCompanyMark && /수입제품|수입산|국산|중국|대한민국|한국|베트남|미얀마|인도|태국|일본|미국/.test(v);
-}
+/** 제조사 자리에 제조사가 아닌 것('중국 수입제품'·'판매자 연락처 참조') — 본체는 ui/src/lib/api/contract/specValues.ts */
+export { isNotAMaker };
 
 /** 값이 있는 항목 수 — "표를 찾았다"의 판정 재료 */
 export function specFieldCount(spec: ProductSpec): number {

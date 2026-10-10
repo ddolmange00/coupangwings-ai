@@ -48,7 +48,7 @@ interface LegacyPrepare {
   categoryPredictionError: string | null;
   draft: { id: string; price: { mid: number } } | null;
   /** resaleMinimum = 도매꾹 상세 공급사 최소 재판매가 그대로(0 = 미설정) */
-  source: { returnPolicy?: { initialFee: number; returnFee: number } | null; costPrice: number; costNote: string | null; priceSupply: number; priceDome: number; resaleMinimum: number; shippingFee: number; shippingBearer: string; shippingError?: string | null; shippingNote?: string | null; shippingBasis?: RegisterPrepare["source"]["shippingBasis"]; shippingByUnits?: RegisterPrepare["source"]["shippingByUnits"]; inventory: number; domeMoq?: number; apiModel: string; imageReusable: boolean; heroImage: string; categoryPath: string[] };
+  source: { returnPolicy?: { initialFee: number; returnFee: number } | null; costPrice: number; costNote: string | null; priceSupply: number; priceDome: number; resaleMinimum: number; shippingFee: number; shippingBearer: string; shippingError?: string | null; shippingNote?: string | null; shippingBasis?: RegisterPrepare["source"]["shippingBasis"]; shippingByUnits?: RegisterPrepare["source"]["shippingByUnits"]; inventory: number; domeMoq?: number; apiModel: string; supplierFacts?: RegisterPrepare["source"]["supplierFacts"]; imageReusable: boolean; heroImage: string; categoryPath: string[] };
   vision: { spec?: unknown } | { error: string };
   meta: {
     mandatoryAttributes: { attributeTypeName: string; exposureStandard?: string; dataType?: string; basicUnit?: string; usableUnits?: string[]; inputValues?: string[]; exposed?: string }[];
@@ -166,6 +166,7 @@ export function reshapePrepare(
       priceDome: j.source.priceDome,
       domeMoq: j.source.domeMoq ?? null,
       apiModel: j.source.apiModel,
+      ...(j.source.supplierFacts ? { supplierFacts: j.source.supplierFacts } : {}),
       imageReusable: j.source.imageReusable,
       heroImage: j.source.heroImage,
       categoryPath: j.source.categoryPath ?? [],

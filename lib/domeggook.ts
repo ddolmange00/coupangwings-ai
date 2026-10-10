@@ -528,6 +528,24 @@ export async function detailImages(
   no: string,
   market: Market = "supply",
 ): Promise<Result<string[]>> {
+  const r = await supplierDetailContent(no, market);
+  if (!r.ok) return r;
+  return { ok: true, data: imageUrlsFromHtml(r.data.sections.map((s) => s.html).join("\n")) };
+}
+
+/** 상세설명 칸 — item 상품 설명 · deli 배송 안내 · event 행사 안내 · otherItem 공급사 다른 상품 소개 */
+export type DetailSectionKey = "item" | "deli" | "event" | "otherItem";
+export const DETAIL_SECTION_KEYS: readonly DetailSectionKey[] = ["item", "deli", "event", "otherItem"];
+
+/**
+ * 공급사 상세설명 원문(getItemView desc.contents) — 칸마다 HTML · 태그를 뺀 글 · 사진 주소.
+ * 빈 칸 자동 채우기(lib/supplierRead.ts)가 "공급사가 정말 안 줬나"를 판정하는 재료다(글과 사진 글자를 **전부** 읽은 뒤에만 '공급사 미제공').
+ * desc.contents 가 문자열이면 item 한 칸으로 본다.
+ */
+export async function supplierDetailContent(
+  no: string,
+  market: Market = "supply",
+): Promise<Result<{ sections: { key: DetailSectionKey; html: string; text: string; images: string[] }[] }>> {
   const r = await call<{ domeggook: Record<string, unknown> }>({
     mode: "getItemView",
     no,
@@ -536,10 +554,30 @@ export async function detailImages(
   if (!r.ok) return r;
   const desc = (r.data.domeggook?.desc ?? {}) as Record<string, unknown>;
   const contents = desc.contents;
-  const html = typeof contents === "string" ? contents
+  const raw: [DetailSectionKey, string][] = typeof contents === "string"
+    ? [["item", contents]]
     : contents && typeof contents === "object"
-      ? ["item", "deli", "event", "otherItem"].map((key) => String((contents as Record<string, unknown>)[key] ?? "")).join("\n") : "";
-  return { ok: true, data: imageUrlsFromHtml(html) };
+      ? DETAIL_SECTION_KEYS.map((key) => [key, String((contents as Record<string, unknown>)[key] ?? "")])
+      : [];
+  return { ok: true, data: { sections: raw.map(([key, html]) => ({ key, html, text: htmlText(html), images: imageUrlsFromHtml(html) })) } };
+}
+
+/** HTML → 글(태그·스크립트·스타일 제거, 줄 단위) */
+export function htmlText(html: string): string {
+  return html
+    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<br\s*\/?>|<\/(p|div|li|tr|h\d)>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .split("\n")
+    .map((l) => l.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join("\n");
 }
 
 /**
@@ -678,9 +716,5 @@ export function parseSupplyOptions(selectOpt: unknown, market: Market): { option
   return { options: items.length > 1 ? { sets, items } : null, error: null };
 }
 
-/** 모델명이 실제 식별자인지 placeholder 인지 판정 (쿠팡 GTIN 의무화 대응 판정용) */
-export function isUsableModel(model: string): boolean {
-  const m = model.trim();
-  if (!m || m.length < 2) return false;
-  return !/참조|별도|해당\s*없음|^[.\-·]+$|없음/.test(m);
-}
+/** 모델명이 실제 식별자인지 placeholder 인지 판정 — 본체는 ui/src/lib/api/contract/specValues.ts(화면·자동 채우기와 같은 함수) */
+export { isUsableModel } from "../ui/src/lib/api/contract/specValues.ts";

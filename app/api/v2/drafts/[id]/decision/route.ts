@@ -1,4 +1,4 @@
-import type { NextRequest } from "next/server";
+import { after, type NextRequest } from "next/server";
 import { DatabaseSync } from "node:sqlite";
 import type { Decision, DecisionRes } from "@/ui/src/lib/api/contract/drafts";
 import { reflectDecisionInFile } from "@/lib/approvalQueue";
@@ -8,8 +8,11 @@ import { draftRegistrationPending, readDraft, recordReview } from "@/lib/product
 import { ensureSourcingSchema } from "@/lib/sourcingSchema";
 import { draftIdFromPath } from "../../../_lib/drafts";
 import { fail, logWrite, message, workerName } from "../../../_lib/http";
+import { enqueueAutofill } from "../../../_lib/autofill";
 
 export const dynamic = "force-dynamic";
+/** 승인 뒤 빈 칸 자동 채우기(after)가 이 시간 안에 돈다 — 등록 재료 모으기가 수 초~수십 초 */
+export const maxDuration = 300;
 
 const DECISIONS: readonly Decision[] = ["approve", "reject", "reopen"];
 
@@ -50,6 +53,14 @@ export async function POST(req: NextRequest) {
     invalidate("sourcing");
     const file = reflectDecisionInFile(draft.id, decision, note);
     const status = readDraft(db, draft.id)?.status ?? draft.status;
+    // 승인하면 등록을 막는 빈 칸을 근거 있는 값으로 채워 둔다(응답 뒤 · 이미지 문구 검사는 안 돌림).
+    // 🔴 실패해도 승인은 그대로다 — 결과는 처리 기록(draft-autofill)에만 남는다
+    if (decision === "approve" && status === "approved") {
+      const origin = req.nextUrl.origin;
+      const id = draft.id;
+      // 한 번에 하나씩(enqueueAutofill — 승인을 연달아 눌러도 차례로) · 실패는 처리 기록에만
+      after(() => enqueueAutofill(id, origin, worker));
+    }
     return Response.json({
       ok: true,
       asOf: new Date().toISOString(),

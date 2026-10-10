@@ -1,11 +1,12 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import type { CallFail } from "../api/client";
-  import type { DraftRegistration } from "../api/contract/registration";
+  import type { AutoMark, DraftRegistration } from "../api/contract/registration";
+  import { mergeRegistration } from "../api/contract/registration";
   import { MAX_EXTRA_IMAGES } from "../api/contract/registration";
   import WingSection from "./WingSection.svelte";
   import type { DraftPreview, PreviewReq, PreviewRes, RegisterMarginLine, RegisterMarginReq, RegisterMarginRes, RegisterPrepareRes, RegisterRes } from "../api/contract/drafts";
-  import { imgSrc, prepareRegister, previewDraft, registerDraft, registerMargin, saveDraftEdit, scanDraftImages } from "../api/drafts";
+  import { fetchDraft, imgSrc, prepareRegister, previewDraft, registerDraft, registerMargin, saveDraftEdit, scanDraftImages } from "../api/drafts";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import InlineConfirm from "../ui/InlineConfirm.svelte";
@@ -25,6 +26,7 @@
     normalizeAttr,
     noticeImages,
     noticeInputs,
+    openAutoLeft,
     selectedNoticeCategory,
     optionAttrNames,
     optionBlockReason,
@@ -289,10 +291,50 @@
     }
   }
 
+  // ───── 자동 채우기 출처 표시 — 저장된 표시로 시작하고, 사람이 그 칸을 고치면(값이 달라지면) 그 표시는 다시 붙지 않는다 ─────
+  // svelte-ignore state_referenced_locally — 처음 받은 저장값으로만 시작한다(그 뒤로는 이 화면의 저장이 진실)
+  let autoMarks = $state<Record<string, AutoMark>>(saved?.auto ?? {});
+  // svelte-ignore state_referenced_locally
+  let autoLeft = $state(saved?.autoLeft ?? []);
+  /** 지금 칸 값이 자동으로 채운 값 그대로면 그 출처 — 화면에 "자동 · 출처"로 보인다 */
+  const autoNote = (key: string, current: string | null | undefined): string | null => {
+    const m = autoMarks[key];
+    return m && (current ?? "") === m.value ? m.source : null;
+  };
+  /** 자동 채우기가 근거를 못 찾아 비워 둔 칸 중 아직 빈 것 */
+  const leftOpen = $derived(p && form ? openAutoLeft(p, form, autoLeft) : []);
+
   // ───── 등록 입력 저장 — 칸을 고치면 1.2초 뒤 초안에 저장한다(새로고침·다음 날에도 남는다). 승인은 풀지 않는다 ─────
-  let saveState = $state<{ at: string | null; error: string | null; pending: boolean }>({ at: null, error: null, pending: false });
+  let saveState = $state<{ at: string | null; error: string | null; pending: boolean; note?: string | null }>({ at: null, error: null, pending: false });
   let lastSaved = "";
-  const registrationKey = $derived(p && form ? JSON.stringify({ ...registrationOf(p, form), updatedAt: "" }) : "");
+  /**
+   * 낙관적 동시성 — 이 화면이 마지막으로 읽은·저장한 등록 입력(합치기의 기준)과 그 updatedAt(서버가 저장값과 다르면 409).
+   * 🔴 자동 채우기가 그 사이 저장했으면 덮지 않고, 다시 불러와 이 화면에서 바꾼 칸만 얹어 저장한다.
+   */
+  // svelte-ignore state_referenced_locally
+  let baseReg: DraftRegistration | null = saved ?? null;
+  // svelte-ignore state_referenced_locally
+  let baseAt: string | null = saved?.updatedAt ?? null;
+  async function mergeAfterConflict(cur: NonNullable<typeof p>, mine: DraftRegistration) {
+    const fresh = await fetchDraft(draftId);
+    if (!fresh.ok) {
+      saveState = { at: saveState.at, error: `저장이 겹쳐 다시 불러오려 했지만 못 했습니다 — ${fresh.reason}`, pending: false };
+      return;
+    }
+    const theirs = fresh.edit.registration;
+    const merged = mergeRegistration(baseReg, mine, theirs);
+    const keep = form;
+    const next = formFromPrepare(cur, merged);
+    // 저장하지 않는 것(법무 확인·문구 확인·승인요청·사진 사용권)은 화면 값 그대로
+    form = keep ? { ...next, legalAck: keep.legalAck, claimAck: keep.claimAck, requestApproval: keep.requestApproval, imageRightsAck: keep.imageRightsAck } : next;
+    autoMarks = merged.auto ?? {};
+    autoLeft = merged.autoLeft ?? [];
+    baseReg = theirs;
+    baseAt = theirs?.updatedAt ?? null;
+    lastSaved = theirs ? JSON.stringify({ ...theirs, updatedAt: "" }) : "";
+    saveState = { at: saveState.at, error: null, pending: false, note: "다른 곳(자동 채우기 등)에서 먼저 저장된 등록 입력을 불러와, 이 화면에서 고친 칸만 그 위에 얹었습니다 — 곧 다시 저장합니다" };
+  }
+  const registrationKey = $derived(p && form ? JSON.stringify({ ...registrationOf(p, form, autoMarks, autoLeft), updatedAt: "" }) : "");
   $effect(() => {
     const key = registrationKey;
     const cur = p;
@@ -306,12 +348,17 @@
     if (key === lastSaved) return;
     saveState = { ...saveState, pending: true };
     const timer = setTimeout(() => {
-      const reg = registrationOf(cur, f);
-      void saveDraftEdit(draftId, { registration: reg }).then((res) => {
+      const reg = registrationOf(cur, f, autoMarks, autoLeft);
+      // 사람이 고친 칸의 출처 표시는 떼어 둔다(같은 값으로 되돌려도 다시 '자동'으로 보이지 않게)
+      autoMarks = reg.auto ?? {};
+      void saveDraftEdit(draftId, { registration: reg, registrationBase: baseAt }).then((res) => {
         if (res.ok) {
           lastSaved = key;
-          saveState = { at: new Date().toISOString(), error: null, pending: false };
-        } else saveState = { at: saveState.at, error: res.reason, pending: false };
+          baseReg = reg;
+          if (res.registrationUpdatedAt !== undefined) baseAt = res.registrationUpdatedAt;
+          saveState = { at: new Date().toISOString(), error: null, pending: false, note: saveState.note ?? null };
+        } else if ("status" in res && res.status === 409) void mergeAfterConflict(cur, reg);
+        else saveState = { at: saveState.at, error: res.reason, pending: false };
       });
     }, 1200);
     return () => clearTimeout(timer);
@@ -412,6 +459,10 @@
   }
 </script>
 
+{#snippet autoTag(source: string | null)}
+  {#if source}<span class="auto-note"><span class="auto">자동</span> {source}</span>{/if}
+{/snippet}
+
 {#snippet contentTodo()}
   {#if extraMissing.length}
     <div class="todo-all soft" role="note">
@@ -428,6 +479,7 @@
       <span class="saved" role="status">
         {#if saveState.pending}저장 중…{:else if saveState.error}<span class="bad">저장 실패 — {saveState.error}</span>{:else if saveState.at}저장됨 {new Date(saveState.at).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })}{:else if saved}저장된 입력을 불러옴{/if}
       </span>
+      {#if saveState.note}<span class="saved-note" role="status">{saveState.note}</span>{/if}
     {/if}
   </div>
 
@@ -456,6 +508,15 @@
     {:else}
       <p class="all-done" role="status"><Icon name="check" size={16} />등록에 필요한 칸을 다 채웠습니다{canSubmit ? "" : " — 승인하면 쿠팡에 보낼 수 있습니다"}</p>
     {/if}
+    {#if leftOpen.length}
+      <div class="todo-all soft" role="note" aria-label="직접 넣을 것">
+        <p class="todo-title"><Icon name="alert" size={16} />직접 넣을 것 {leftOpen.length}개 — 자동 채우기가 근거를 찾지 못해 비워 둔 칸입니다(지어내지 않았습니다)</p>
+        <ul>{#each leftOpen as l (l.field)}<li><b>{l.label}</b>{#if l.retry} <span class="retry">다시 시도</span>{/if} — {l.reason}</li>{/each}</ul>
+      </div>
+    {/if}
+    {#if Object.keys(autoMarks).length}
+      <p class="fine auto-sum">자동으로 채운 칸 {Object.keys(autoMarks).length}개 — 칸 아래 <span class="auto">자동</span> 표시에 출처가 있습니다. 고치면 표시가 사라집니다.</p>
+    {/if}
     {@render contentTodo()}
     {#if disabled}<p class="bad">저장하지 않은 편집이 있습니다 — 편집을 저장하고 다시 승인하십시오</p>{/if}
     {#if previewError}<p class="bad" role="alert">등록 미리보기 실패 — {previewError}</p>{/if}
@@ -472,9 +533,9 @@
           <input bind:value={f.generalProductName} maxlength="100" placeholder="비우면 보내지 않습니다" />
         </label>
         <label class="f"><span>브랜드 <span class="opt">없으면 비움</span></span><input bind:value={f.spec.brand} maxlength="100" /></label>
-        <label class="f"><span>제조사 <span class="opt">쿠팡 제조사 칸 · 고시 제조자</span></span><input bind:value={f.spec.maker} maxlength="100" /></label>
-        <label class="f"><span>모델명 <span class="opt">필수</span></span><input bind:value={f.spec.modelNo} maxlength="100" /></label>
-        <label class="f"><span>원산지 <span class="opt">필수 · 국가 이름</span></span><input bind:value={f.spec.madeIn} maxlength="100" /></label>
+        <label class="f"><span>제조사 <span class="opt">쿠팡 제조사 칸 · 고시 제조자</span></span><input bind:value={f.spec.maker} maxlength="100" />{@render autoTag(autoNote("spec.maker", f.spec.maker))}</label>
+        <label class="f"><span>모델명 <span class="opt">필수</span></span><input bind:value={f.spec.modelNo} maxlength="100" />{@render autoTag(autoNote("spec.modelNo", f.spec.modelNo))}</label>
+        <label class="f"><span>원산지 <span class="opt">필수 · 국가 이름</span></span><input bind:value={f.spec.madeIn} maxlength="100" />{@render autoTag(autoNote("spec.madeIn", f.spec.madeIn))}</label>
       </div>
     </WingSection>
 
@@ -506,6 +567,7 @@
           <label class="f">
             <span>{a.name} <span class="opt">필수 구매옵션{a.hint ? ` · ${a.hint}` : ""}</span></span>
             <input bind:value={f.attrs[a.name]} maxlength="100" />
+            {@render autoTag(autoNote(`attributes.${a.name}`, f.attrs[a.name]))}
             {#if p.options && f.options && a.name !== "수량"}
               <span class="opt">값 하나만 들어갑니다(모든 옵션 공통) — 옵션마다 다른 {a.name}이면 아래 옵션 표에서 단계 이름을 '{a.name}'(으)로 고르십시오</span>
             {/if}
@@ -796,6 +858,7 @@
           <option value="">고르십시오</option>
           {#each p.meta?.noticeGroups ?? [] as g (g)}<option value={g}>{g}</option>{/each}
         </select>
+        {@render autoTag(autoNote("notice.group", f.noticeGroup))}
       </label>
       {#if f.noticeGroup}
         <div class="grid">
@@ -804,10 +867,12 @@
             <label class="f wide">
               <span>{field.name} <span class="opt">{field.required ? "필수" : "선택"}{!value.content.trim() && field.required ? " · 비었음" : ""}</span></span>
               <input value={value.content} maxlength="1000" oninput={(event) => (f.noticeValues[field.name] = event.currentTarget.value)} />
+              {@render autoTag(autoNote(`notice.values.${field.name}`, f.noticeValues[field.name]))}
             </label>
             {#if isDetailReference(value.content)}
               <label class="f wide">
                 <span>{field.name} 내용이 표시된 사진 <span class="opt">확인 후 선택</span></span>
+                {@render autoTag(autoNote(`notice.references.${field.name}`, f.noticeReferences[field.name]))}
                 <select bind:value={f.noticeReferences[field.name]}>
                   <option value="">사진에서 내용을 확인하십시오</option>
                   {#each noticeImages(p) as image, i (image)}<option value={image}>사진 {i + 1}{image === p.hero.url ? " · 대표사진" : " · 상세사진"}</option>{/each}
@@ -1261,6 +1326,32 @@
     font-size: var(--fs-aux);
   }
   /* 맨 위 '채울 것' — 등록을 막는 칸 전부를 한 곳에. 줄을 누르면 그 칸으로 간다 */
+  .saved-note {
+    flex-basis: 100%;
+    color: var(--warn);
+    font-size: var(--fs-aux);
+  }
+  .auto-note {
+    color: var(--ink-2);
+    font-size: var(--fs-aux);
+  }
+  .auto {
+    display: inline-block;
+    padding: 0 5px;
+    border-radius: var(--radius-sm);
+    background: var(--accent-tint);
+    color: var(--accent-strong);
+    font-size: var(--fs-aux);
+    font-weight: 700;
+  }
+  .retry {
+    color: var(--warn);
+    font-size: var(--fs-aux);
+    font-weight: 700;
+  }
+  .auto-sum {
+    margin: 0;
+  }
   .todo-all {
     padding: 10px 12px;
     border-radius: var(--radius-md);

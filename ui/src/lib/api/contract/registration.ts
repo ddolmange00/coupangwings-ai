@@ -37,8 +37,108 @@ export interface DraftRegistration {
    * 상세페이지 본문 사진(상품 사진 조각)과 별개다 — 쿠팡 상품 사진 넘기기 칸에 보이는 사진이다.
    */
   extraImages: string[] | null;
+  /**
+   * 자동으로 채운 칸의 출처 표시(빈 칸 자동 채우기 — lib/registrationAutofill.ts). 키 = 칸 자리(autoFieldValue 참고), value = 채운 값.
+   * 🔴 사람이 그 칸을 고치면(값이 value 와 달라지면) 표시를 지운다 — liveAutoMarks. 없으면(옛 저장값) 자동으로 채운 칸이 없다.
+   */
+  auto?: Record<string, AutoMark>;
+  /** 마지막 자동 채우기가 근거를 못 찾아 비워 둔 칸과 그 이유 — 사람이 직접 넣을 것. 칸이 채워지면 화면이 뺀다 */
+  autoLeft?: AutoLeft[];
   /** 마지막 저장 시각 */
   updatedAt: string;
+}
+
+/** 자동으로 채운 칸 하나 — 출처(사람이 읽는 말) · 채운 시각 · 채운 값 */
+export interface AutoMark {
+  source: string;
+  at: string;
+  value: string;
+}
+
+/** 자동으로 못 채운 칸 하나 */
+export interface AutoLeft {
+  field: string;
+  label: string;
+  reason: string;
+  /** 자료를 못 읽어서(공급사 상세 실패 · 이미지 문구 검사 없음·일부 실패) 비운 칸 — 다시 시도하면 채워질 수 있다. '공급사 미제공'과 다르다 */
+  retry?: boolean;
+}
+
+/**
+ * 판매자 품번 — 쿠팡 모델명/품번 칸에 실제 모델명이 없을 때 쓰는 공급사 상품번호(대표님 2026-10-11 승인).
+ * 🔴 고시 '품명 및 모델명' 은 이 값이면 "(모델명 …)" 이 아니라 "(판매자 품번 …)" 으로 적는다(noticeSuggestion modelLabel).
+ */
+export const sellerModelCode = (supplyNo: string): string => `DG-${supplyNo.trim()}`;
+
+/**
+ * 출처 표시 키가 가리키는 칸의 지금 값 — "category" · "spec.<키>" · "attributes.<이름>" · "notice.group" ·
+ * "notice.values.<항목>" · "notice.references.<항목>". 모르는 키는 null.
+ */
+export function autoFieldValue(reg: Pick<DraftRegistration, "category" | "spec" | "attributes" | "notice">, key: string): string | null {
+  if (key === "category") return reg.category?.code ?? null;
+  if (key === "notice.group") return reg.notice?.group ?? null;
+  const at = (prefix: string) => (key.startsWith(prefix) ? key.slice(prefix.length) : null);
+  const spec = at("spec.");
+  if (spec !== null) return (reg.spec as Record<string, string | undefined>)[spec] ?? null;
+  const attr = at("attributes.");
+  if (attr !== null) return reg.attributes[attr] ?? null;
+  const value = at("notice.values.");
+  if (value !== null) return reg.notice?.values[value] ?? null;
+  const ref = at("notice.references.");
+  if (ref !== null) return reg.notice?.references[ref] ?? null;
+  return null;
+}
+
+/**
+ * 저장이 겹쳤을 때(409) 합치기 — base = 이 화면이 마지막으로 읽은·저장한 값 · mine = 지금 화면 값 · theirs = 지금 저장값(자동 채우기 등).
+ * 이 화면에서 **바꾼 칸만** mine, 나머지는 theirs. 칸 단위: 사양·구매옵션·고시 값·근거 사진은 키마다, 그 밖은 칸 통째로.
+ * 출처 표시·못 채운 칸 목록은 theirs 것을 쓰고, 합친 값과 달라진 칸의 표시는 뗀다.
+ */
+export function mergeRegistration(base: DraftRegistration | null, mine: DraftRegistration, theirs: DraftRegistration | null): DraftRegistration {
+  if (!theirs) return mine;
+  const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  const pick = <K extends keyof DraftRegistration>(k: K): DraftRegistration[K] => (same(mine[k], base?.[k]) ? theirs[k] : mine[k]);
+  const mergeMap = (b: Record<string, string> | undefined, m: Record<string, string>, t: Record<string, string>): Record<string, string> => {
+    const out: Record<string, string> = { ...t };
+    for (const k of new Set([...Object.keys(m), ...Object.keys(b ?? {})])) {
+      if (same(m[k], b?.[k])) continue;
+      if (m[k] === undefined) delete out[k];
+      else out[k] = m[k]!;
+    }
+    return out;
+  };
+  let notice: DraftRegistration["notice"];
+  if (!same(mine.notice?.group, base?.notice?.group)) notice = mine.notice;
+  else if (!theirs.notice) notice = mine.notice;
+  else
+    notice = {
+      group: theirs.notice.group,
+      values: mergeMap(base?.notice?.values, mine.notice?.values ?? {}, theirs.notice.values),
+      references: mergeMap(base?.notice?.references, mine.notice?.references ?? {}, theirs.notice.references),
+    };
+  const merged: DraftRegistration = {
+    category: pick("category"),
+    title: pick("title"),
+    generalProductName: pick("generalProductName"),
+    spec: mergeMap(base?.spec as Record<string, string> | undefined, mine.spec as Record<string, string>, theirs.spec as Record<string, string>) as DraftRegistration["spec"],
+    sellPrice: pick("sellPrice"),
+    attributes: mergeMap(base?.attributes, mine.attributes, theirs.attributes),
+    options: pick("options"),
+    bundleUnits: pick("bundleUnits"),
+    notice,
+    certification: pick("certification"),
+    extraImages: pick("extraImages"),
+    updatedAt: theirs.updatedAt,
+  };
+  const auto = liveAutoMarks(theirs.auto, merged);
+  return { ...merged, ...(Object.keys(auto).length ? { auto } : {}), ...(theirs.autoLeft?.length ? { autoLeft: theirs.autoLeft } : {}) };
+}
+
+/** 아직 살아 있는 출처 표시 — 칸 값이 채운 값 그대로인 것만(사람이 고친 칸은 표시를 뗀다) */
+export function liveAutoMarks(auto: Record<string, AutoMark> | undefined, reg: Pick<DraftRegistration, "category" | "spec" | "attributes" | "notice">): Record<string, AutoMark> {
+  const out: Record<string, AutoMark> = {};
+  for (const [key, mark] of Object.entries(auto ?? {})) if (autoFieldValue(reg, key) === mark.value) out[key] = mark;
+  return out;
 }
 
 /** 쿠팡 추가 이미지 상한(상품 생성 API 문서 images DETAIL "최대 9개") */
@@ -196,6 +296,28 @@ export function parseRegistration(raw: unknown, now = new Date().toISOString()):
     const urls = [...new Set(b.extraImages as string[])];
     if (urls.length > MAX_EXTRA_IMAGES) return { ok: false, reason: `쿠팡 추가 이미지는 ${MAX_EXTRA_IMAGES}장까지입니다 — 지금 ${urls.length}장` };
     out.extraImages = urls;
+  }
+  if (b.auto !== undefined && b.auto !== null) {
+    if (typeof b.auto !== "object" || Array.isArray(b.auto)) return { ok: false, reason: "registration.auto 는 { 칸: { source, at, value } } 객체여야 합니다" };
+    const auto: Record<string, AutoMark> = {};
+    for (const [k, v] of Object.entries(b.auto as Record<string, unknown>).slice(0, 80)) {
+      const m = v as Record<string, unknown> | null;
+      if (!m || typeof m !== "object" || typeof m.source !== "string" || typeof m.at !== "string" || typeof m.value !== "string") {
+        return { ok: false, reason: `registration.auto.${k} 는 { source, at, value } 글자여야 합니다` };
+      }
+      auto[k.slice(0, 200)] = { source: m.source.slice(0, 200), at: m.at.slice(0, 40), value: m.value.slice(0, 1000) };
+    }
+    if (Object.keys(auto).length) out.auto = auto;
+  }
+  if (b.autoLeft !== undefined && b.autoLeft !== null) {
+    if (!Array.isArray(b.autoLeft)) return { ok: false, reason: "registration.autoLeft 는 배열이어야 합니다" };
+    const left: AutoLeft[] = [];
+    for (const raw of b.autoLeft.slice(0, 80)) {
+      const l = raw as Record<string, unknown> | null;
+      if (!l || typeof l.field !== "string" || typeof l.label !== "string" || typeof l.reason !== "string") return { ok: false, reason: "registration.autoLeft 는 { field, label, reason } 글자 배열이어야 합니다" };
+      left.push({ field: l.field.slice(0, 200), label: l.label.slice(0, 200), reason: l.reason.slice(0, 500), ...(l.retry === true ? { retry: true } : {}) });
+    }
+    if (left.length) out.autoLeft = left;
   }
   return { ok: true, value: out };
 }

@@ -23,12 +23,19 @@ export function noticeSuggestion(name: string, input: {
   spec: { modelNo?: string; madeIn?: string; maker?: string; power?: string; size?: string; weight?: string; material?: string; color?: string };
   certification: string;
   contact?: string;
+  /**
+   * 모델명 칸 값의 정체 — "판매자 품번"이면 실제 모델명이 아니라 판매자가 붙인 품번(sellerModelCode)이다.
+   * 고시에 "(모델명 …)" 이라고 적으면 거짓이 되므로 "(판매자 품번 …)" 으로 적는다. 없으면 모델명.
+   */
+  modelLabel?: "모델명" | "판매자 품번";
 }): string {
   const key = name.replace(/\s+/g, "");
   const { spec } = input;
   const model = spec.modelNo?.trim();
   const values: Record<string, string | undefined> = {
-    "품명및모델명": model ? `${input.title} (모델명 ${model})` : undefined,
+    "품명및모델명": model ? `${input.title} (${input.modelLabel ?? "모델명"} ${model})` : undefined,
+    // '품명'(가구 고시 등) — 쿠팡 상품명 그대로. 저장하지 않고 그때그때 만든다(상품명을 고치면 따라간다)
+    "품명": input.title.trim() || undefined,
     "인증/허가사항": input.certification, "인증사항": input.certification, "KC인증정보": input.certification, "KC인증필유무": input.certification,
     "제조국(원산지)": spec.madeIn, "제조국": spec.madeIn, "제조자(수입자)": spec.maker,
     "소비자상담관련전화번호": input.contact, "A/S책임자와전화번호": input.contact,

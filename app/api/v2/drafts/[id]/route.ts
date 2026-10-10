@@ -4,9 +4,10 @@ import type { DraftEditRes, DraftRes } from "@/ui/src/lib/api/contract/drafts";
 import { refreshDraftFile } from "@/lib/approvalQueue";
 import { invalidate } from "@/lib/coupangCache";
 import { DB_PATH } from "@/lib/db";
-import { draftRegistrationPending, readDraft, recordReview, saveRegistration, saveSections } from "@/lib/productDraft";
+import { draftRegistrationPending, readDraft, recordReview, saveSections } from "@/lib/productDraft";
 import { ensureSourcingSchema } from "@/lib/sourcingSchema";
-import { buildDraftDetail, draftIdFromPath, parseEdit, registrationChange, withEdit } from "../../_lib/drafts";
+import { buildDraftDetail, draftIdFromPath, parseEdit, withEdit } from "../../_lib/drafts";
+import { writeRegistration } from "../../_lib/registrationWrite";
 import { NO_DB_REASON, fail, logWrite, message, openReadOnly, workerName } from "../../_lib/http";
 import { trashResponse } from "../../_lib/draftTrash";
 
@@ -62,10 +63,12 @@ export async function PATCH(req: NextRequest) {
     // 등록 입력 — 추가 이미지는 초안 사진 안에서만. 조각 편집과 같은 요청이면 조각을 먼저 적용한 사진 목록으로 본다
     let registrationChanged = false;
     if (edit.registration) {
-      const check = registrationChange(next.draft, edit.registration);
-      if (!check.ok) return fail(check.reason, 400);
-      if (check.changed) {
-        saveRegistration(db, draft.id, edit.registration);
+      // 낙관적 동시성 — 화면이 읽은 저장값의 updatedAt(registrationBase). 다르면 409(화면이 다시 불러와 합친다)
+      const b = raw as { registrationBase?: unknown };
+      const base = typeof b.registrationBase === "string" ? b.registrationBase : b.registrationBase === null ? null : undefined;
+      const written = writeRegistration(db, next.draft, edit.registration, base);
+      if (!written.ok) return fail(written.reason, written.conflict ? 409 : 400);
+      if (written.changed) {
         registrationChanged = true;
         next.changed.push("등록 입력");
       }
@@ -101,6 +104,7 @@ export async function PATCH(req: NextRequest) {
       changed: next.changed,
       reopened,
       logReason,
+      registrationUpdatedAt: readDraft(db, draft.id)?.registration?.updatedAt ?? null,
     } satisfies DraftEditRes);
   } catch (error) {
     return fail(`편집을 저장하지 못했습니다 — ${message(error)}`, 500);

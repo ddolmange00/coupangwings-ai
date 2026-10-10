@@ -1,5 +1,7 @@
 import { getJson, sendJson, type CallFail, type Fetcher } from "./client";
 import type {
+  DraftAutofillRes,
+  DraftsAutofillRes,
   DraftFromSkuReq,
   DraftFromSkuRes,
   Decision,
@@ -103,4 +105,14 @@ export function imgSrc(url: string): string {
 /** 상세 내용 블록 채우기 — 사진 글자(이미지 문구 검사 결과)·사양에서 근거 있는 줄만(LLM 1회 · 수십 초). 사람이 고친 블록은 덮지 않는다 */
 export function fillDraftContent(id: string): Promise<DraftContentRes | CallFail> {
   return sendJson<DraftContentRes>("POST", `${draftPath(id)}/content`, undefined);
+}
+
+/** 빈 칸 자동 채우기 한 건 — 등록 재료를 모아 근거 있는 빈 칸만 채워 저장(외부 조회 수 초 · 쿠팡 쓰기 없음) */
+export function autofillDraft(id: string): Promise<DraftAutofillRes | CallFail> {
+  return sendJson<DraftAutofillRes>("POST", `${draftPath(id)}/autofill`, undefined);
+}
+
+/** 빈 칸 자동 채우기 일괄 — 상태의 초안을 하나씩(수십 초~수 분). scan = 이미지 문구 검사가 없는 초안을 먼저 검사(초안마다 수십 초) */
+export function autofillDrafts(status: DraftStatus, scan: boolean): Promise<DraftsAutofillRes | CallFail> {
+  return sendJson<DraftsAutofillRes>("POST", "/api/v2/drafts/autofill", { status, scan });
 }

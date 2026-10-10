@@ -314,6 +314,29 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
     );
 
     /**
+     * 공급사 상세 원문 읽기(lib/supplierRead.ts) — 빈 칸 자동 채우기가 '공급사 미제공'이라고 말해도 되는지의 근거.
+     * 상세설명 글(태그 뺀 것)과 상세 사진 **전부**(초안 사진 고르기·파일명 거르기·장수 상한 없이)의 글자를 사진마다 상태와 함께 남긴다.
+     * 🔴 covered < total 이면(못 읽은 사진이 있으면) 미제공이라고 하지 않는다 — 대표님 2026-10-11 "봇이 오류나서 못 가져온 것을 미제공으로 오판하지 않게".
+     */
+    CREATE TABLE IF NOT EXISTS draft_supplier_read (
+      draft_id TEXT PRIMARY KEY,
+      read_at TEXT NOT NULL,
+      supply_no TEXT NOT NULL,
+      market TEXT NOT NULL,
+      /** 상세설명 글을 받았나(1) — 못 받았으면 0 + error */
+      desc_ok INTEGER NOT NULL,
+      /** 칸별 글 [{key, text}] */
+      desc_json TEXT,
+      /** 사진마다 [{url, section, ok, lines, error, readAt}] */
+      images_json TEXT NOT NULL,
+      /** 읽을 사진 수 · 다 읽은 사진 수 — "N장 중 M장" */
+      total INTEGER NOT NULL,
+      covered INTEGER NOT NULL,
+      model TEXT,
+      error TEXT
+    );
+
+    /**
      * 매일 소싱이 **열어 본 키워드** — 초안이 안 생긴 키워드도 여기 남는다.
      * 🔴 초안(product_draft)만으로 "최근에 봤다"를 판정하면 후보가 전부 막힌 키워드가 매일 다시 뽑힌다
      *    (실측 2026-09-05: 행거가 3회 연속). 시도 자체를 기록해 7일 동안 다른 키워드로 돈다.

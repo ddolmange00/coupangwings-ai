@@ -1,8 +1,10 @@
 <script lang="ts">
   import { goto, invalidate } from "$app/navigation";
   import { resolve } from "$app/paths";
-  import type { DraftListRow, DraftStatus } from "$lib/api/contract/drafts";
-  import { imgSrc } from "$lib/api/drafts";
+  import type { DraftListRow, DraftStatus, DraftsAutofillRes } from "$lib/api/contract/drafts";
+  import type { CallFail } from "$lib/api/client";
+  import { autofillDrafts, imgSrc } from "$lib/api/drafts";
+  import Button from "$lib/ui/Button.svelte";
   import { setPage } from "$lib/shell/pageMeta.svelte";
   import { formatAsOf } from "$lib/shell/time";
   import {
@@ -104,6 +106,18 @@
   const eagerIds = $derived(new Set(rows.slice(0, 16).map((r) => r.id)));
   const run = $derived(ok?.lastRun?.note ? runNote(ok.lastRun.note) : null);
   const ISSUES: readonly DraftIssue[] = ["ready", "check", "blocked"];
+
+  // ───── 빈 칸 자동 채우기(승인함 탭) — 승인된 초안을 하나씩 등록 재료로 불러 근거 있는 빈 칸만 채운다 ─────
+  let fillScan = $state(false);
+  let filling = $state(false);
+  let fillRes = $state<DraftsAutofillRes | CallFail | null>(null);
+  async function runAutofill() {
+    filling = true;
+    fillRes = null;
+    fillRes = await autofillDrafts("approved", fillScan);
+    filling = false;
+    if (fillRes.ok) void invalidate("app:review");
+  }
 
   /** 사진을 못 받은 행(빈 네모 대신 글로 알린다) */
   let brokenImg = $state<Set<string>>(new Set());
@@ -254,6 +268,60 @@
         <a href="{resolve('/sourcing/setup')}#automation">자동 실행·폴더 동기화 설정으로</a>
       </div>
     </details>
+  {/if}
+
+  {#if data.status === "approved" && ok}
+    <section class="autofill" aria-labelledby="autofill-title">
+      <div class="af-head">
+        <h2 id="autofill-title">등록 막는 빈 칸 자동 채우기</h2>
+        <p class="af-hint">승인한 초안마다 쿠팡 등록 정보를 불러와, 근거가 있는 빈 칸만 채워 둡니다(모델명·원산지·고시·구매옵션). 사람이 넣은 값은 그대로 두고, 근거가 없는 칸은 비워 둔 채 이유를 남깁니다. 쿠팡에는 보내지 않습니다.</p>
+      </div>
+      <div class="af-row">
+        <Button kind="primary" busy={filling} busyLabel="채우는 중… (초안마다 수 초{fillScan ? ' · 문구 검사는 수십 초' : ''})" disabled={(ok.counts.approved ?? 0) === 0} onclick={() => void runAutofill()}>빈 칸 자동 채우기 ({countOf("approved")}건)</Button>
+        <label class="af-check"><input type="checkbox" bind:checked={fillScan} disabled={filling} /> 사진 글자 읽기도(초안 사진 문구 검사 · 공급사 상세 사진 전부 — 하나씩 · 초안마다 수 분 · 다른 작업이 돌면 건너뜀). '공급사 미제공'은 이걸 다 읽은 초안에만 씁니다</label>
+      </div>
+      {#if fillRes && !fillRes.ok}
+        <p class="warnline" role="alert"><Icon name="alert" size={16} />자동 채우기를 하지 못했습니다 — {fillRes.reason}</p>
+      {:else if fillRes?.ok}
+        {@const s = fillRes.summary}
+        <p class="af-sum" role="status">
+          {s.total}건 중 <b class="ok-t">바로 등록 가능 {s.registerable}건</b> · 사람 확인만 남음 {s.humanOnly}건 · 이번에 채운 초안 {s.changed}건
+        </p>
+        <p class="af-line">
+          <span class="af-k">공급사 미제공으로 채움</span> {s.notProvided}건 <span class="muted">(공급사 상세·사진 글자를 다 읽었는데 없던 칸)</span>
+          · <span class="af-k" class:warn-t={s.retry > 0}>다시 시도 필요(자료 못 읽음)</span> {s.retry}건 <span class="muted">(공급사 상세·이미지 문구 검사를 못 읽어 비운 칸 — 미제공으로 적지 않았습니다)</span>
+        </p>
+        {#if fillRes.truncated}<p class="af-line warn-t">한 번에 50건까지 — {fillRes.truncated}건은 다음에 다시 누르십시오</p>{/if}
+        {#if fillRes.stopped}<p class="af-line warn-t">화면이 끊겨 중간에 멈췄습니다 — 다시 누르면 남은 것부터 합니다</p>{/if}
+        {#if s.blockers.length}
+          <p class="af-line"><span class="af-k">남은 막힘</span> {#each s.blockers as b, i (b.label)}{i ? " · " : ""}{b.label} {b.count}건{b.human ? "(사람 확인)" : ""}{/each}</p>
+        {/if}
+        {#if s.left.length}
+          <p class="af-line"><span class="af-k">직접 넣을 칸</span> {#each s.left as l, i (l.label)}{i ? " · " : ""}{l.label} {l.count}건{/each}</p>
+        {/if}
+        <details class="af-detail">
+          <summary><Icon name="chevron-right" size={16} />초안별 결과 {fillRes.results.length}건</summary>
+          <ul>
+            {#each fillRes.results as r (r.id)}
+              <li>
+                <a href="{resolve('/review')}/{encodeURIComponent(r.id)}">{r.title || r.id}</a>
+                {#if !r.ok}
+                  — <span class="warn-t">못 함: {r.reason}</span>
+                {:else}
+                  — {r.gate?.registerable ? "등록 가능" : r.gate?.humanOnly ? "사람 확인만 남음" : `막힘 ${r.gate?.blockers.length ?? 0}개`}
+                  · 채움 {r.filled.length}칸{#if r.filled.length} ({r.filled.map((x) => x.label).join(", ")}){/if}
+                  {#if r.left.some((x) => !x.retry)}· 직접 넣을 것 {r.left.filter((x) => !x.retry).map((x) => x.label).join(", ")}{/if}
+                  {#if r.left.some((x) => x.retry)}<br /><span class="warn-t">다시 시도: {r.left.filter((x) => x.retry).map((x) => x.label).join(", ")} — {r.left.find((x) => x.retry)?.reason}</span>{/if}
+                  {#if r.warnings.length}<br /><span class="warn-t">{r.warnings.join(" · ")}</span>{/if}
+                {/if}
+                {#if r.scan}<br /><span class="muted">문구 검사: {r.scan.ran ? `함 · 확인할 것 ${r.scan.findings ?? 0}건${r.scan.reason ? ` · 못 한 부분 있음` : ""}` : r.scan.reason}</span>{/if}
+                {#if r.supplierRead}<br /><span class="muted">공급사 상세 사진 {r.supplierRead.total}장 중 {r.supplierRead.covered}장 읽음{r.supplierRead.reason ? ` · ${r.supplierRead.reason}` : ""}</span>{/if}
+              </li>
+            {/each}
+          </ul>
+        </details>
+      {/if}
+    </section>
   {/if}
 
   {#if !data.res.ok}
@@ -412,6 +480,63 @@
     font: inherit;
     font-size: var(--fs-table);
     outline: none;
+  }
+  .autofill {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    padding: var(--sp-2);
+    border: var(--line);
+    border-radius: var(--radius-sm);
+  }
+  .af-head h2 {
+    margin: 0;
+    font-size: var(--fs-table);
+    font-weight: 700;
+  }
+  .af-hint,
+  .af-sum,
+  .af-line {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: 13px;
+  }
+  .af-sum {
+    color: var(--ink);
+  }
+  .af-k {
+    margin-right: 4px;
+    color: var(--ink);
+    font-weight: 700;
+  }
+  .af-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-1) var(--sp-2);
+  }
+  .af-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--ink-2);
+    font-size: 13px;
+  }
+  .af-detail summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    font-size: 13px;
+  }
+  .af-detail[open] summary :global(svg) {
+    transform: rotate(90deg);
+  }
+  .af-detail ul {
+    margin: var(--sp-1) 0 0;
+    padding-left: 20px;
+    font-size: 13px;
+    line-height: 1.6;
   }
   .hint {
     margin: 0;

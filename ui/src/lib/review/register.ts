@@ -1,9 +1,9 @@
 import type { RegisterPrepare, RegisterReq, SpecKey, SupplyOptionItem } from "../api/contract/drafts";
 import { CERT_EXEMPT_MIN, bundlePrice, titleProblems } from "../api/contract/listingRules.ts";
-import { certificationProblem, noticeProblems, noticeSuggestion, type NoticeInput } from "../api/contract/productNotices.ts";
+import { certificationProblem, isDetailReference, noticeProblems, noticeSuggestion, type NoticeInput } from "../api/contract/productNotices.ts";
 import { MAX_SALE_ITEMS, parseSaleComposition } from "../api/contract/saleComposition.ts";
 import { isRealModel, isRealSpecValue } from "../api/contract/specValues.ts";
-import { MAX_ATTRIBUTE_VALUE, MAX_EXTRA_IMAGES, type DraftRegistration } from "../api/contract/registration.ts";
+import { MAX_ATTRIBUTE_VALUE, MAX_EXTRA_IMAGES, liveAutoMarks, sellerModelCode, type AutoMark, type DraftRegistration } from "../api/contract/registration.ts";
 
 /**
  * S8 등록 게이트 — 화면에서 먼저 막는 체크(ui/README.md S8 "등록 게이트 체크"). 순수 함수(시험 대상).
@@ -133,7 +133,7 @@ export function bundleQtyValue(p: RegisterPrepare, units: number): { ok: true; a
 }
 
 /** 등록 재료로 폼 시작값 — 필수옵션은 라벨이 정확히 같은 사양 칸만 미리 채운다(추측하지 않는다) */
-const ATTR_PREFILL: Readonly<Record<string, SpecKey>> = { 모델명: "modelNo", "모델명/품번": "modelNo", 브랜드: "brand", 색상: "color", 재질: "material", 크기: "size", 무게: "weight" };
+export const ATTR_PREFILL: Readonly<Record<string, SpecKey>> = { 모델명: "modelNo", "모델명/품번": "modelNo", 브랜드: "brand", 색상: "color", 재질: "material", 크기: "size", 무게: "weight" };
 
 /** 옵션 단계 이름의 동의어 — 카테고리 필수 구매옵션에 그 이름이 있을 때만 그 이름으로 바꾼다(없으면 단계 이름 그대로 = 자유 옵션) */
 const OPTION_SYNONYMS: Readonly<Record<string, readonly string[]>> = { 색상: ["컬러", "칼라", "색깔", "색", "color"], 사이즈: ["크기", "size"] };
@@ -275,15 +275,51 @@ export function marginLines(p: RegisterPrepare, f: RegisterForm, qty: number | n
 export function suggestNoticeGroup(p: RegisterPrepare, title: string): string {
   const groups = p.meta?.noticeGroups ?? [];
   if (groups.length === 1) return groups[0]!;
+  const hits = noticeGroupHits(p, title);
+  return hits.length === 1 ? hits[0]! : hits.length > 1 ? (noticeGroupTieBreak(p, hits)?.group ?? "") : "";
+}
+
+/** '기타 재화' 그룹 이름 */
+export const isOtherGoodsGroup = (g: string) => /^기타\s*재화$/.test(g);
+
+/** 카테고리 이름·경로·상품명과 글자가 겹치는 고시 그룹('기타 재화' 제외) — suggestNoticeGroup 의 재료(둘 이상이면 사람이 고른다) */
+export function noticeGroupHits(p: RegisterPrepare, title: string): string[] {
+  const groups = p.meta?.noticeGroups ?? [];
   const hay = [p.predictedCategory?.name ?? "", ...p.source.categoryPath, title].join(" ").replace(/\s+/g, "");
-  const hits = groups.filter((g) => !/^기타\s*재화$/.test(g)).filter((g) =>
-    g
-      .split(/[\s/(),·]+/)
-      .map((w) => w.replace(/(용품|제품|기기|류)$/, ""))
-      .filter((w) => w.length >= 2)
-      .some((w) => hay.includes(w)),
-  );
-  return hits.length === 1 ? hits[0]! : "";
+  return groups.filter((g) => !isOtherGoodsGroup(g)).filter((g) => noticeGroupWords(g).some((w) => hay.includes(w)));
+}
+
+/** 고시 그룹 이름의 낱말 — "패션잡화(모자/벨트/액세서리 등)" → 패션잡화·모자·벨트·액세서리 */
+export function noticeGroupWords(g: string): string[] {
+  return g
+    .split(/[\s/(),·]+/)
+    // 꼬리말(용품·제품·기기·류)을 떼되 한 글자만 남으면 떼지 않는다 — "의류"가 "의"가 되어 아무 데나 맞거나 빠지지 않게
+    .map((w) => {
+      const stem = w.replace(/(용품|제품|기기|류)$/, "");
+      return stem.length >= 2 ? stem : w;
+    })
+    // 🔴 '기타'는 그룹을 가리키는 말이 아니다 — "자동차용품 (자동차부품/기타 자동차용품 등)"이 카테고리 "기타 휴대폰 액세서리"와 겹쳐
+    //    카드홀더에 자동차용품 고시가 제안됐다(2026-10-11 승인 초안 실측)
+    .filter((w) => w.length >= 2 && w !== "기타");
+}
+
+/**
+ * 고시 그룹 후보가 둘 이상일 때 — 카테고리 경로에서 **가장 깊은 마디**와 맞는 그룹(대표님 2026-10-11).
+ * "패션잡화 > 여성가방 > 토트백"이면 '가방'(둘째 마디)이 '패션잡화'(첫 마디)보다 구체적이다. 가장 깊은 마디에 둘 이상 맞거나 경로에 안 맞으면 null.
+ */
+export function noticeGroupTieBreak(p: RegisterPrepare, hits: readonly string[]): { group: string; segment: string } | null {
+  const path = p.source.categoryPath.map((seg) => seg.replace(/\s+/g, ""));
+  const depth = hits.map((g) => {
+    const words = noticeGroupWords(g);
+    let deepest = -1;
+    path.forEach((seg, i) => {
+      if (words.some((w) => seg.includes(w))) deepest = i;
+    });
+    return { g, deepest };
+  });
+  const max = Math.max(-1, ...depth.map((d) => d.deepest));
+  const top = depth.filter((d) => d.deepest === max);
+  return max >= 0 && top.length === 1 ? { group: top[0]!.g, segment: p.source.categoryPath[max]! } : null;
 }
 
 /**
@@ -327,15 +363,19 @@ export function formFromPrepare(p: RegisterPrepare, saved: DraftRegistration | n
   };
 }
 
-/** 저장할 등록 입력 — 화면 상태에서 사람이 정하는 것만(법무 확인·문구 확인·승인요청 여부는 저장하지 않는다) */
-export function registrationOf(p: RegisterPrepare, f: RegisterForm): DraftRegistration {
+/**
+ * 저장할 등록 입력 — 화면 상태에서 사람이 정하는 것만(법무 확인·문구 확인·승인요청 여부는 저장하지 않는다).
+ * @param auto 저장돼 있던 자동 채우기 출처 표시 — 칸 값이 채운 값 그대로인 것만 남긴다(사람이 고친 칸은 표시를 뗀다)
+ * @param autoLeft 자동 채우기가 못 채운 칸 목록 — 그대로 싣는다(화면이 채워진 칸을 빼고 보인다)
+ */
+export function registrationOf(p: RegisterPrepare, f: RegisterForm, auto?: Record<string, AutoMark>, autoLeft?: DraftRegistration["autoLeft"]): DraftRegistration {
   const spec: DraftRegistration["spec"] = {};
   // 초안 사양과 다른 칸만 — 저장값이 초안 사양을 통째로 덮어 두면 초안을 다시 읽어도(재생성) 옛 값이 남는다
   for (const [k, v] of Object.entries(f.spec) as [SpecKey, string | undefined][]) {
     const t = (v ?? "").trim();
     if (t && t !== (p.spec[k] ?? "").trim()) spec[k] = t;
   }
-  return {
+  const reg: DraftRegistration = {
     category: /^\d+$/.test(f.category.trim()) ? { code: f.category.trim(), name: f.category.trim() === p.categoryCode ? f.categoryName : null, how: f.categoryHow } : null,
     title: f.title.trim() && f.title.trim() !== p.titleCheck.suggested ? f.title.trim() : null,
     generalProductName: f.generalProductName.trim() || null,
@@ -349,6 +389,8 @@ export function registrationOf(p: RegisterPrepare, f: RegisterForm): DraftRegist
     extraImages: f.extraImages,
     updatedAt: new Date().toISOString(),
   };
+  const marks = liveAutoMarks(auto, reg);
+  return { ...reg, ...(Object.keys(marks).length ? { auto: marks } : {}), ...(autoLeft?.length ? { autoLeft } : {}) };
 }
 
 function formFromPrepareOnly(p: RegisterPrepare): RegisterForm {
@@ -405,13 +447,17 @@ export const ackableHits = (p: RegisterPrepare) => p.legal.hits.filter((h) => h.
 
 export const selectedNoticeCategory = (p: RegisterPrepare, f: RegisterForm) => p.meta?.noticeCategories?.find((category) => category.name === f.noticeGroup);
 export const noticeImages = (p: RegisterPrepare): string[] => [...new Set([p.hero.url, ...(p.registrationImages ?? [])].filter(Boolean))];
+/** 모델명 칸이 판매자 품번(공급사 상품번호 — sellerModelCode)인가 — 고시 '품명 및 모델명' 의 말이 달라진다 */
+export const modelLabelOf = (p: Pick<RegisterPrepare, "no">, modelNo: string | undefined): "모델명" | "판매자 품번" =>
+  (modelNo ?? "").trim() === sellerModelCode(p.no) ? "판매자 품번" : "모델명";
+
 export function noticeInputs(p: RegisterPrepare, f: RegisterForm): NoticeInput[] {
   const cert = p.meta?.certifications.find((option) => option.value === f.certType);
   const certification = f.certType === NOT_REQUIRED ? "인증대상 아님" : (f.spec.kcCert?.trim() || cert?.label || "");
   return (selectedNoticeCategory(p, f)?.fields ?? []).map((field) => ({
     name: field.name,
     // 연락처 제안 = 쿠팡 반품지 전화(등록 준비가 읽은 것 — 상세페이지 A/S 안내와 같은 번호)
-    content: f.noticeValues[field.name] ?? noticeSuggestion(field.name, { title: f.title.trim(), spec: f.spec, certification, contact: p.policy?.phone ?? undefined }),
+    content: f.noticeValues[field.name] ?? noticeSuggestion(field.name, { title: f.title.trim(), spec: f.spec, certification, contact: p.policy?.phone ?? undefined, modelLabel: modelLabelOf(p, f.spec.modelNo) }),
     ...(f.noticeReferences[field.name] ? { referenceImage: f.noticeReferences[field.name] } : {}),
   }));
 }
@@ -749,3 +795,30 @@ export function registerGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
 }
 
 export const canRegister = (items: readonly GateItem[]) => items.every((i) => i.ok);
+
+/**
+ * 자동 채우기가 못 채운 칸 중 **아직 빈 것** — 등록 화면 "직접 넣을 것" 목록(사람이 채우면 빠진다).
+ * 칸 자리 키는 registration.ts autoFieldValue 와 같다.
+ */
+export function openAutoLeft(p: RegisterPrepare, f: RegisterForm, left: readonly NonNullable<DraftRegistration["autoLeft"]>[number][]): NonNullable<DraftRegistration["autoLeft"]> {
+  const notices = noticeInputs(p, f);
+  const images = noticeImages(p);
+  return left.filter((l) => {
+    if (l.field === "category") return !/^\d+$/.test(f.category.trim()) || !p.meta;
+    if (l.field === "notice.group") return !f.noticeGroup;
+    if (l.field.startsWith("spec.")) return !filled(f.spec[l.field.slice(5) as SpecKey]);
+    if (l.field.startsWith("attributes.")) {
+      const name = l.field.slice("attributes.".length);
+      const a = p.meta?.mandatoryAttributes.find((x) => x.name === name);
+      const v = f.attrs[name] ?? "";
+      return !filled(v) || (a ? !normalizeAttr(v, a).ok : false);
+    }
+    if (l.field.startsWith("notice.values.")) {
+      const n = notices.find((x) => x.name === l.field.slice("notice.values.".length));
+      if (!n) return false; // 그 항목이 없는 그룹으로 바꿨다
+      const c = n.content.trim();
+      return !c || (isDetailReference(c) && !(n.referenceImage && images.includes(n.referenceImage)));
+    }
+    return true;
+  });
+}

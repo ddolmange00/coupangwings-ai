@@ -1,4 +1,5 @@
 import { buildDetailHtml, type DetailPageInput, type OverseasDetailNotice, type ProductSpec } from "./detailPage.ts";
+import { sellerModelCode } from "../ui/src/lib/api/contract/registration.ts";
 import type { ProductDraft } from "./productDraft.ts";
 import { createHash } from "node:crypto";
 import { suggestTitle } from "../ui/src/lib/api/contract/listingRules.ts";
@@ -196,6 +197,8 @@ export function renderDraft(draft: ProductDraft, override?: DraftOverride | null
     ...(Object.keys(content).length ? { content } : {}),
     ...(override?.policy ? { policy: override.policy } : {}),
     ...(overseasNotice ? { overseas: overseasNotice } : {}),
+    // 모델명 칸이 판매자 품번(DG-공급처 번호)이면 사양표에 '모델명'이라 적지 않는다(빈 칸 자동 채우기 — 대표님 2026-10-11)
+    ...(spec.modelNo?.trim() && spec.modelNo.trim() === sellerModelCode(draft.supplyNo ?? "") ? { modelLabel: "판매자 품번" as const } : {}),
   };
 
   const html = buildDetailHtml(input);

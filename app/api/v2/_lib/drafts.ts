@@ -41,6 +41,7 @@ const ACTION_LABEL: Record<string, string> = {
   "draft-restore": "휴지통 복원",
   "draft-content": "상세 내용 채움",
   "draft-registration": "등록 입력 저장",
+  "draft-autofill": "빈 칸 자동 채우기",
   "draft-image-scan": "사진 글자 읽기",
   register: "쿠팡 등록",
   "register-fail": "등록 실패",

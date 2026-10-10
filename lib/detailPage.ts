@@ -47,6 +47,11 @@ export interface DetailPageInput {
    * 🔴 renderDraft 가 초안(sourcing_mode·overseas_json)에서 채운다 — 등록(create)만 따로 넣으면 미리보기와 전송 해시가 갈라진다.
    */
   overseas?: OverseasDetailNotice;
+  /**
+   * 사양표 모델 칸의 이름 — "판매자 품번"이면 실제 모델명이 아니라 판매자가 붙인 품번(DG-공급사 상품번호)이다. 없으면 "모델명"
+   * (renderDraft 가 초안 공급처 번호로 정한다 — 미리보기와 등록이 같은 값)
+   */
+  modelLabel?: "모델명" | "판매자 품번";
 }
 
 /**
@@ -217,7 +222,7 @@ export function buildDetailHtml(input: DetailPageInput): string {
   const { title, heroImage, detailImages, spec, summary, highlights, supplier, saleComposition, content, policy, overseas } = input;
 
   const rows = SPEC_LABELS.filter(([k]) => spec[k])
-    .map(([k, label]) => `<tr><th style="${TH}">${label}</th><td style="${TD}">${esc(String(spec[k]))}</td></tr>`)
+    .map(([k, label]) => `<tr><th style="${TH}">${k === "modelNo" && input.modelLabel ? input.modelLabel : label}</th><td style="${TD}">${esc(String(spec[k]))}</td></tr>`)
     .concat(Object.entries(spec.extra ?? {}).map(([k, v]) => `<tr><th style="${TH}">${esc(k)}</th><td style="${TD}">${esc(v)}</td></tr>`))
     .join("");
 

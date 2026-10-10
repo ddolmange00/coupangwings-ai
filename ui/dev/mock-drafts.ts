@@ -25,6 +25,8 @@ import type { DraftRegistration } from "../src/lib/api/contract/registration.ts"
 import { DETAIL_BLOCKS, isDetailBlock, type DetailBlock, type DetailContent, type DetailPolicy } from "../src/lib/api/contract/detailContent.ts";
 import { suggestTitle, titleProblems } from "../src/lib/api/contract/listingRules.ts";
 import { judgeOf, mockMarket, mockSupply } from "./mock-skus.ts";
+import { autofillRegistration, gateSummary, summarizeAutofill } from "../../lib/registrationAutofill.ts";
+import type { AutofillDraftResult, DraftAutofillRes, DraftsAutofillRes } from "../src/lib/api/contract/drafts.ts";
 
 /**
  * 가짜 S7·S8 응답(dev:mock 전용) — 초안 7건(마지막 1건은 해외 구매대행 — CP-28). 판정·편집은 메모리에만 남는다. 사진은 /api/img 가짜(색 네모 SVG).
@@ -636,6 +638,34 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
     const res: RegisterRes = { ok: true, asOf: now(), created: true, sellerProductId: `15000${d.supplyNo}`, itemCount: b.options ? b.options.items.length : 1, requested: Boolean(b.requestApproval), note: "임시저장됐습니다(흉내)", notes: ["고시 3개 항목이 '상세페이지 참조'로 전송됨 — Wing에서 보완 권장"], listingWarning: null, costWarning: null, draftStatus: "listed", logReason: null };
     return { status: 200, body: res };
   }
+  // 빈 칸 자동 채우기 — 운영과 같은 순수 함수(lib/registrationAutofill.ts)를 가짜 등록 재료로 돌린다(사진 글자 없음)
+  const autofillOne = (d: ProductDraft): AutofillDraftResult => {
+    const base: AutofillDraftResult = { id: d.id, title: d.title, ok: false, reason: null, changed: false, filled: [], left: [], warnings: [], gate: null, scan: null, supplierRead: null, logReason: null };
+    if (d.status === "trashed" || d.status === "listed" || d.status === "dropped") return { ...base, reason: "휴지통·등록됨·접은 초안은 고치지 않습니다(흉내)" };
+    const got = handleDrafts("GET", new URL(`http://mock/api/v2/register/prepare?draftId=${encodeURIComponent(d.id)}`), "");
+    const prep = got?.body as RegisterPrepareRes | undefined;
+    if (!prep?.ok) return { ...base, reason: prep ? prep.reason : "등록 재료 흉내 실패" };
+    const r = autofillRegistration(prep.prepare, d.registration ?? null, { supplyNo: d.supplyNo, mode: d.sourcingMode ?? "domestic", ocr: [], detail: {}, supplier: null });
+    if (r.changed) {
+      d.registration = r.registration;
+      log(d.id, "자동 채우기", `채움 ${r.filled.length}칸 · 못 채움 ${r.left.length}칸`);
+    }
+    return { ...base, ok: true, changed: r.changed, filled: r.filled, left: r.left, warnings: r.warnings, gate: gateSummary(prep.prepare, r.registration) };
+  };
+  if (method === "POST" && p === "/api/v2/drafts/autofill") {
+    const b = JSON.parse(body || "{}") as { status?: DraftStatus; scan?: boolean };
+    const status = b.status ?? "approved";
+    const results = drafts.filter((d) => d.status === status).map((d) => ({ ...autofillOne(d), scan: b.scan ? { ran: false, reason: "흉내 서버는 이미지 문구 검사를 하지 않습니다", findings: null } : null, supplierRead: b.scan ? { ran: false, total: 0, covered: 0, reason: "흉내 서버는 공급사 상세 사진을 읽지 않습니다" } : null }));
+    const res: DraftsAutofillRes = { ok: true, asOf: now(), status, results, summary: summarizeAutofill(results) };
+    return { status: 200, body: res };
+  }
+  const af = /^\/api\/v2\/drafts\/([^/]+)\/autofill$/.exec(p);
+  if (method === "POST" && af) {
+    const d = drafts.find((x) => x.id === decodeURIComponent(af[1] ?? ""));
+    if (!d) return { status: 404, body: { ok: false, reason: "초안을 찾지 못했습니다" } };
+    const res: DraftAutofillRes = { ok: true, asOf: now(), result: autofillOne(d) };
+    return { status: 200, body: res };
+  }
   const m = /^\/api\/v2\/drafts\/([^/]+)(\/(decision|rebuild|restore|content))?$/.exec(p);
   if (!m) return null;
   const id = decodeURIComponent(m[1] ?? "");
@@ -667,7 +697,7 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
       if (reopened) d.status = "ai_reviewed";
       log(d.id, "편집", r.changed.join(", "));
     }
-    const res: DraftEditRes = { ok: true, asOf: now(), id: d.id, status: d.status, changed: r.changed, reopened, logReason: null };
+    const res: DraftEditRes = { ok: true, asOf: now(), id: d.id, status: d.status, changed: r.changed, reopened, logReason: null, registrationUpdatedAt: d.registration?.updatedAt ?? null };
     return { status: 200, body: res };
   }
   if (method === "POST" && sub === "decision") {
@@ -676,6 +706,8 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
     d.status = b.decision === "approve" ? "approved" : b.decision === "reject" ? "dropped" : "draft";
     d.updatedAt = now();
     log(d.id, b.decision === "approve" ? "승인" : b.decision === "reject" ? "반려" : "다시 열기", b.note || null);
+    // 운영은 승인 응답 뒤(after) 빈 칸 자동 채우기를 돌린다 — 흉내는 바로
+    if (d.status === "approved") autofillOne(d);
     const res: DecisionRes = { ok: true, asOf: now(), id: d.id, status: d.status, fileReason: null, logReason: null };
     return { status: 200, body: res };
   }

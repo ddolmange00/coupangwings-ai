@@ -596,6 +596,19 @@ export function saveRegistration(db: DatabaseSync, id: string, registration: Dra
 }
 
 /**
+ * 등록 입력 저장 — 지금 저장값의 updatedAt 이 expected 일 때만(낙관적 동시성 · 저장값이 없으면 expected null).
+ * 🔴 읽고 쓰는 사이에 다른 쪽(자동 채우기·다른 창)이 저장했으면 0행 — 호출자가 409 로 알린다. 한 문장이라 사이에 끼어들 틈이 없다.
+ */
+export function saveRegistrationIf(db: DatabaseSync, id: string, registration: DraftRegistration, expected: string | null): boolean {
+  const r = db
+    .prepare(
+      "UPDATE product_draft SET registration_json=? WHERE id=? AND status NOT IN ('trashed','listed') AND COALESCE(json_extract(registration_json, '$.updatedAt'), '') = ?",
+    )
+    .run(JSON.stringify(registration), id, expected ?? "");
+  return Number(r.changes) > 0;
+}
+
+/**
  * 초안을 저장한다.
  *
  * 🔴 이미 있으면 **사람이 손댄 것을 덮지 않는다.** 같은 상품을 다시 뽑았다고
