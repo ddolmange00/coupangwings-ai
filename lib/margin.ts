@@ -16,6 +16,29 @@ export const PAYMENT_FEE_RATE = 0; // 기존 응답 항목 호환. 쿠팡 판매
 export const VAT_RATE = 0.1; // 수수료에 붙는 부가세
 export const DEFAULT_CATEGORY_FEE = 0.109; // 카테고리 요율 상한 (보수적 기본값)
 
+/**
+ * 판정에 쓴 판매수수료율과 그 근거(CP-35, 2026-10-10).
+ * 요율은 VAT 별도 값이다 — 부가세 10% 는 calcMargin 이 따로 붙인다(실효 = rate × 1.1).
+ *   coupang-path  = 쿠팡 카테고리 경로(키워드의 쿠팡 카테고리 추천 · 등록 카테고리)로 공개 수수료표에서 찾은 값
+ *   supplier-path = 도매꾹 분류 이름으로 대분류만 추정한 값
+ *   max           = 카테고리를 특정하지 못해 공식 안내 범위 상한(10.9%)을 쓴 값
+ * 🔴 요율표 조회(lib/fees.ts)는 여기서 하지 않는다 — 이 파일은 화면에서도 import 되는 순수 계산이다. 호출부가 골라서 넘긴다.
+ */
+export interface FeeChoice {
+  /** 판매수수료율(0~1, VAT 별도) */
+  rate: number;
+  source: "coupang-path" | "supplier-path" | "max";
+  /** 사람이 읽는 근거 한 줄 — 어느 표 행·어느 경로에서 왔나 */
+  label: string;
+}
+
+/** 카테고리를 모를 때의 요율 — 공식 안내 범위 상한. 판정 결과에 이 라벨이 그대로 보인다 */
+export const MAX_FEE_CHOICE: FeeChoice = {
+  rate: DEFAULT_CATEGORY_FEE,
+  source: "max",
+  label: `카테고리 미확인 — 공식 안내 범위(4~10.9%) 상한 ${(DEFAULT_CATEGORY_FEE * 100).toFixed(1)}%`,
+};
+
 /** 월 서비스 이용료 — 월매출 임계 초과 시 부과 */
 export const MONTHLY_SERVICE_FEE = 55_000;
 export const SERVICE_FEE_THRESHOLD = 1_000_000; // 가전·디지털은 5,000,000
@@ -264,6 +287,11 @@ export interface SaleInput {
    * (목록·상품단위 대조 행은 상세를 안 봐서 모른다 — SKU 상세·초안·등록 준비가 다시 판다).
    */
   resaleMinimum?: number | null;
+  /**
+   * 카테고리 판매수수료(lib/fees.ts resolveCategoryFee 가 고른 값). null·생략 = 카테고리 미확인 → 상한 10.9%(MAX_FEE_CHOICE).
+   * 최소마진가·마진이 같은 요율로 계산된다.
+   */
+  fee?: FeeChoice | null;
 }
 
 export interface SaleDecision {
@@ -284,6 +312,8 @@ export interface SaleDecision {
   reason: string;
   /** 숫자에 포함되지 않은 비용과 가격 근거의 한계. 결과 설명에 함께 보인다. */
   assumptions?: string[];
+  /** 최소마진가·마진에 쓴 판매수수료율과 근거. 2026-10-10 이전 결과에는 없다(그때는 상한 10.9%) */
+  fee?: FeeChoice;
 }
 
 const krw = (n: number) => `${Math.round(n).toLocaleString("ko-KR")}원`;
@@ -347,7 +377,10 @@ export function judgeSale(input: SaleInput): SaleDecision {
         ? ` · 배송비 포함 합계 중앙값(배송비를 아는 표본 ${predicted!.shipped!.n}/${predicted!.sampleN}건 — 무료배송인 우리 판매가와 비교)`
         : "";
   const resaleMinimum = input.resaleMinimum != null && input.resaleMinimum > 0 ? input.resaleMinimum : null;
+  // 카테고리 판매수수료 — 호출부가 고른 값(lib/fees.ts), 없으면 상한. 최소마진가와 마진이 같은 요율을 쓴다.
+  const fee: FeeChoice = input.fee && Number.isFinite(input.fee.rate) && input.fee.rate >= 0 && input.fee.rate < 1 ? input.fee : MAX_FEE_CHOICE;
   const base = {
+    fee,
     basis,
     price,
     basisLabel,
@@ -362,13 +395,13 @@ export function judgeSale(input: SaleInput): SaleDecision {
       ...(basis === "predicted" ? [predictedTotal != null
         ? `배송비 확인 표본 ${predicted!.shipped!.n}/${predicted!.sampleN}건의 고객 부담 합계 중앙값입니다.`
         : "유사상품의 게시 상품가 중앙값입니다. 배송비 확인 표본이 부족해 배송비를 더한 시장가로 확정하지 않았습니다."] : []),
-      `카테고리 계약 요율 미확인: 공개 범위 상한 ${(DEFAULT_CATEGORY_FEE * 100).toFixed(1)}%와 수수료 부가세 ${(VAT_RATE * 100).toFixed(0)}%로 계산합니다. 별도 결제수수료 가산은 없습니다.`,
+      `판매수수료 ${(fee.rate * 100).toFixed(1)}%(${fee.label}) + 수수료 부가세 ${(VAT_RATE * 100).toFixed(0)}%로 계산합니다. 윙 계약 요율은 미확인이며 별도 결제수수료 가산은 없습니다.`,
       "광고비·반품충당·포장/작업비·월 서비스 이용료 배부·매출 부가세 정산·소득세는 포함하지 않은 공헌이익입니다.",
     ],
   };
   const cost = input.cost != null && input.cost > 0 ? input.cost : null;
-  const floor = cost != null ? minMarginPrice(cost, input.shippingFee, input.shippingBearer, input.minMarginRate) : null;
-  const margin = cost != null && price != null ? calcMargin({ sellPrice: price, costPrice: cost, shippingFee: input.shippingFee, shippingBearer: input.shippingBearer }) : null;
+  const floor = cost != null ? minMarginPrice(cost, input.shippingFee, input.shippingBearer, input.minMarginRate, fee.rate) : null;
+  const margin = cost != null && price != null ? calcMargin({ sellPrice: price, costPrice: cost, shippingFee: input.shippingFee, shippingBearer: input.shippingBearer, categoryFeeRate: fee.rate }) : null;
   const word = basis === "same" ? "동일상품가" : "예측가";
   // 공급사 최소 재판매가 — 최소마진 문턱과 같은 자리의 판매가 하한. 그 아래 판매가는 규정 위반이라 원가와 무관하게 비추천이다.
   if (price != null && resaleMinimum != null && price < resaleMinimum) {

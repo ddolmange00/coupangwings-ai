@@ -157,13 +157,13 @@ export const VIABILITY_LABEL: Readonly<Record<NewListingViability, string>> = {
   floor_only: "하한만 확인",
 };
 
-/** 초안 상태 → S7 탭과 같은 말 */
+/** 초안 상태 → S7 탭과 같은 말(lib/review/labels.ts STATUS_TABS — 대표님 2026-10-10 탭 이름 정리) */
 export const DRAFT_STATUS_LABEL: Readonly<Record<DraftStatus, string>> = {
-  draft: "검수 전",
-  ai_reviewed: "사람이 볼 차례",
-  approved: "승인됨",
-  listed: "등록됨",
-  dropped: "접음",
+  draft: "AI 확인 전",
+  ai_reviewed: "검수할 것",
+  approved: "승인함",
+  listed: "쿠팡 등록됨",
+  dropped: "보류·접음",
   trashed: "휴지통",
 };
 

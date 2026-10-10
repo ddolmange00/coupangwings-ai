@@ -97,6 +97,19 @@ export interface OrderSheet {
   receiver?: { name?: string; safeNumber?: string; receiverNumber?: string; addr1?: string; addr2?: string; postCode?: string };
   /** 배송 메시지 */
   parcelPrintMessage?: string;
+  /**
+   * 해외 배송 정보 — 구매대행(deliveryMethod AGENT_BUY · pccNeeded true) 주문에만 온다.
+   * 명세 developers.coupang.com/ko/api/shipments/po-list-query-paging-by-day(2026-10-10 확인):
+   *   personalCustomsClearanceCode(개인통관고유부호) · ordererPhoneNumber(E.164 — 통관용 실번호) · oneTimePccc(관세청 일회용 부호) · otpNumber.
+   * 🔴 통관용 전화는 이 ordererPhoneNumber 다 — 안심번호(receiver.safeNumber)는 특송고시 별표3 ⑩(일회성 번호 금지)에 걸린다.
+   * 🔴 개인정보 — 배대지 신청에만 쓰고 장부·로그에 남기지 않는다.
+   */
+  overseaShippingInfoDto?: {
+    personalCustomsClearanceCode?: string;
+    ordererPhoneNumber?: string;
+    oneTimePccc?: string;
+    otpNumber?: string;
+  };
   orderItems?: {
     sellerProductName?: string;
     vendorItemName?: string;
@@ -104,7 +117,7 @@ export interface OrderSheet {
     vendorItemId?: number;
     shippingCount?: number;
     salesPrice?: number;
-    /** 판매자 상품코드 — 등록(create)이 "DOMEGGOOK-{도매번호}[-{조합 키}]"로 넣는다. 발주할 도매 상품·옵션을 여기서 안다 */
+    /** 판매자 상품코드 — 등록(create)이 "DOMEGGOOK-{도매번호}[-{조합 키}]"로 넣는다(해외 매입은 "OVS-{P|S}-{플랫폼}-{상품ID}…"). 발주할 상품·옵션을 여기서 안다 */
     externalVendorSkuCode?: string;
     sellerProductId?: number;
     sellerProductItemName?: string;

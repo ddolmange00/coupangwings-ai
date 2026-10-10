@@ -853,6 +853,10 @@ test("🔴 재판매가 차단은 판매가 예측에도 선다 — 재현: 위�
   assert.equal(d.priceBasis, "band");
   assert.equal(d.price.mid, 9_900);
   assert.equal(d.evidence.resaleMinimum, null);
+  // 추천가 근거(lib/pricing.ts)가 초안 JSON 에 그대로 남고, 초안 가격·마진율과 같은 값이다(CP-35 — 등록 화면이 읽는 자리)
+  const pricing = (d.evidence as { pricing?: { salePrice: number | null; expected: { marginRate: number } | null } }).pricing;
+  assert.equal(pricing?.salePrice, d.price.mid);
+  assert.equal(d.marginRate, pricing?.expected?.marginRate);
   database.close();
 
   const run = await runSourcing(db(), { keyword: "칼꽂이", take: 1 }, bandDeps(12_000), PASS);
@@ -889,7 +893,8 @@ const unsoldPairDeps = (sold: boolean) => {
 test("🔴 이익 하한은 판정이 고른 판매가로 잰다 — 짝의 리뷰 0 등록가(10,200원) 마진으로 통과시키지 않는다(예측 2,250원 → 개당 이익 1,000원 미만)", async () => {
   const database = db();
   const r = await runSourcing(database, { keyword: "칼꽂이", take: 1 }, unsoldPairDeps(true), PASS);
-  const atPredicted = calcMargin({ sellPrice: 2_250, costPrice: 1_000, shippingFee: 0, shippingBearer: "C" }).margin;
+  // 판매수수료 = 도매꾹 분류(생활용품 > 주방용품)로 맺은 쿠팡 생활용품 — 세부 행이 없어 그 대분류 최고 10.8%(CP-35)
+  const atPredicted = calcMargin({ sellPrice: 2_250, costPrice: 1_000, shippingFee: 0, shippingBearer: "C", categoryFeeRate: 0.108 }).margin;
   assert.ok(atPredicted > 0 && atPredicted < 1_000, `재현 전제 — 예측가 마진 ${atPredicted}`);
   assert.ok(calcMargin({ sellPrice: 10_200, costPrice: 1_000, shippingFee: 0, shippingBearer: "C" }).margin > 1_000, "등록가 마진이면 하한을 넘는다(옛 결함)");
   assert.equal(r.drafted, 0, JSON.stringify(r.steps.map((s) => s.note)));

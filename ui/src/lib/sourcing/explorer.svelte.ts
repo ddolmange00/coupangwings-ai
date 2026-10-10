@@ -2,7 +2,9 @@ import { createContext } from "svelte";
 import type { CallFail } from "../api/client";
 import type { KeywordsRes, TreeRes } from "../api/contract/keywords";
 import type { LookupDepth, LookupRes, MatchRes, SearchRes } from "../api/contract/keywordDetail";
-import { fetchKeywords, fetchTree, searchKeyword } from "../api/sourcing";
+import type { KeywordEconomicsRes } from "../api/contract/skus";
+import { fetchKeywordEconomics, fetchKeywords, fetchTree, searchKeyword } from "../api/sourcing";
+import type { EconState } from "./decision";
 import type { Waiting } from "./jobs";
 
 /**
@@ -38,10 +40,13 @@ export class Explorer {
   /** 받는 중(이전 값이 보이는 중일 수도 있다) */
   loading = $state(false);
   search = $state<SearchPhase>({ phase: "idle" });
+  /** #17k 키워드별 대표 후보 — 한 번 받고 수집·검색·★ 뒤에 다시 받는다. null = 받는 중 */
+  economics = $state<KeywordEconomicsRes | CallFail | null>(null);
 
   #cache = new Map<string, Extract<KeywordsRes, { ok: true }>>();
   #ctrl: AbortController | null = null;
   #treeCtrl: AbortController | null = null;
+  #econCtrl: AbortController | null = null;
   #wanted = "";
   #panels = new Map<string, SkuPanelState>();
 
@@ -65,6 +70,35 @@ export class Explorer {
     });
   }
 
+  /** 키워드별 대표 후보를 받는다(force = 이미 있어도 다시). 실패는 화면이 칸마다 "못 읽음 — 사유"로 보인다 */
+  loadEconomics(force = false): void {
+    if (this.economics !== null && !force) return;
+    this.#econCtrl?.abort();
+    const ctrl = new AbortController();
+    this.#econCtrl = ctrl;
+    void fetchKeywordEconomics(ctrl.signal).then((res) => {
+      if (!ctrl.signal.aborted) this.economics = res;
+    });
+  }
+
+  /** 한 키워드의 대표 후보 상태(표 칸이 부른다) */
+  econOf(keyword: string): EconState {
+    const res = this.economics;
+    if (res === null) return { kind: "loading" };
+    if (!res.ok) return { kind: "failed", reason: res.reason };
+    return { kind: "ok", row: this.#econIndex(res).get(keyword) ?? null, competition: res.competition[keyword] ?? null };
+  }
+
+  #econRes: Extract<KeywordEconomicsRes, { ok: true }> | null = null;
+  #econMap = new Map<string, Extract<KeywordEconomicsRes, { ok: true }>["rows"][number]>();
+  #econIndex(res: Extract<KeywordEconomicsRes, { ok: true }>) {
+    if (this.#econRes !== res) {
+      this.#econRes = res;
+      this.#econMap = new Map(res.rows.map((r) => [r.keyword, r]));
+    }
+    return this.#econMap;
+  }
+
   /** 이 쿼리의 표를 보인다. 캐시가 있으면 먼저 보이고 새로 받는다. */
   show(key: string): void {
     if (this.#wanted === key && (this.loading || this.list?.key === key)) return;
@@ -78,6 +112,7 @@ export class Explorer {
   invalidate(): void {
     this.#cache.clear();
     if (this.#wanted) this.#fetch(this.#wanted);
+    if (this.economics !== null) this.loadEconomics(true);
   }
 
   /** 받을 표가 없는 상태(검색어 없는 검색 범위) */

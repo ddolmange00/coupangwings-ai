@@ -1,0 +1,85 @@
+import type { DatabaseSync } from "node:sqlite";
+import type { SkuListRow } from "../../../../ui/src/lib/api/contract/skus.ts";
+import { activeSeedTree, latestCompetition, latestMatchedProducts } from "../../../../lib/db.ts";
+import { judge as legalJudge } from "../../../../lib/legalGate.ts";
+import { keywordLegalBlock } from "../../../../lib/sourcingSeeds.ts";
+import { legalJudgement } from "./keywordDetail.ts";
+import { buildSkuList, type SkuLegal } from "./skuList.ts";
+import { readSkuDrafts } from "./skus.ts";
+import { keywordCategoryFee } from "../../../../lib/fees.ts";
+import type { FeeChoice } from "../../../../lib/margin.ts";
+
+/**
+ * 후보 SKU 전체 행 읽기 — #17(app/api/v2/sourcing/skus/route.ts)과 #17k(keyword-economics)가 **같은 행**을 쓰도록 한 곳에 둔다.
+ * 상품단위 대조(product_match)의 최신 SKU 를 buildSkuList 로 판정한다. 저장분만(외부 호출 0 · 쓰기 0).
+ * 법무 = 키워드 단위(제외 요약) + 상품명 단위(행에 사유 · [등록 준비] 끔 — SKU 상세와 같은 legalJudgement).
+ */
+export type SkuListLoad =
+  | {
+      ok: true;
+      rows: SkuListRow[];
+      excluded: { outOfFocus: number; legal: number };
+      /** 켜진 시드를 못 읽어 카테고리 거르기를 못 했으면 그 사유 */
+      reason: string | null;
+      /** 판매처 경쟁(signal_daily competition) — 못 읽었으면 빈 값 */
+      competition: Readonly<Record<string, { value: number; note: string }>>;
+    }
+  | { ok: false; reason: string };
+
+export function loadSkuList(db: DatabaseSync): SkuListLoad {
+  const matches = latestMatchedProducts(1000);
+  if (!matches.ok) return { ok: false, reason: `대조 결과를 읽지 못했습니다 — ${matches.reason}` };
+  const has = (t: string) => db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(t) !== undefined;
+  const seeds = new Map<string, string | null>();
+  if (has("keyword_daily")) {
+    for (const r of db
+      .prepare("SELECT keyword, seed FROM keyword_daily WHERE snapshot_date=(SELECT MAX(snapshot_date) FROM keyword_daily)")
+      .all() as { keyword: string; seed: string | null }[]) seeds.set(r.keyword, r.seed || null);
+  }
+  const tree = activeSeedTree();
+  const seedTree = tree.ok ? tree.data : [];
+  const seedPath = new Map(seedTree.map((t) => [t.seed, t.path]));
+  const starred = new Set<string>(
+    has("watchlist") ? (db.prepare("SELECT keyword FROM watchlist WHERE status='starred'").all() as { keyword: string }[]).map((r) => r.keyword) : [],
+  );
+  const drafts = readSkuDrafts(db, [...new Set(matches.data.flatMap((m) => (m.dome_no == null ? [] : [String(m.dome_no)])))]);
+  const comp = latestCompetition();
+  const competition = comp.ok ? comp.data : {};
+  const legalCache = new Map<string, boolean>();
+  const itemLegalCache = new Map<string, SkuLegal>();
+  const feeCache = new Map<string, FeeChoice>();
+  const { rows, excluded } = buildSkuList({
+    matches: matches.data,
+    seedOf: (k) => seeds.get(k) ?? null,
+    activeSeeds: new Set(seedTree.map((t) => t.seed)),
+    legalBlocked: (k, seed) => {
+      const key = `${k}\u0000${seed ?? ""}`;
+      if (!legalCache.has(key)) legalCache.set(key, keywordLegalBlock(k, seed ? (seedPath.get(seed) ?? null) : null, legalJudge) !== null);
+      return legalCache.get(key) ?? false;
+    },
+    legalOf: (name, k) => {
+      const key = `${name}\u0000${k}`;
+      let v = itemLegalCache.get(key);
+      if (!v) {
+        v = legalJudgement({ name, keyword: k });
+        itemLegalCache.set(key, v);
+      }
+      return v;
+    },
+    competition,
+    starred,
+    drafts,
+    feeOf: (k) => {
+      let f = feeCache.get(k);
+      if (!f) feeCache.set(k, (f = keywordCategoryFee(db, k)));
+      return f;
+    },
+  });
+  return {
+    ok: true,
+    rows,
+    excluded,
+    reason: tree.ok ? null : `켜진 시드를 읽지 못해 카테고리 거르기를 하지 않았습니다 — ${tree.reason}`,
+    competition,
+  };
+}

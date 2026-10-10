@@ -11,6 +11,8 @@
 import type { Res } from "./common";
 import type { DraftStatus, LegalJudgement, SaleBasis, SkuVerdict } from "./keywordDetail";
 import type { MarketEvidence, MarketSupply } from "./market";
+import type { PriceRecommendationView } from "./drafts";
+import type { OverseasCostLineView, OverseasMode } from "./overseas";
 
 /** 레인 = 판정. pass 추천 · below 비추천 · unpriced 판단 보류(원가 미확인 또는 판매가 미상) */
 export type SkuLane = "pass" | "below" | "unpriced";
@@ -286,6 +288,25 @@ export interface OverseasOpportunity {
    * 그래서 판매가·마진·시장 판단·자동 등록 준비 칸은 싣지 않는다(lib/overseasOpportunity.ts).
    */
   judge: SaleJudgementView;
+  /** 판정에 쓴 운영자 국내 동일상품(쿼리 sameUrl·samePrice·sameReviews·sameShip·sameTitle) — 없으면 null. 옛 응답은 없음 */
+  same?: { url: string; price: number; reviewCount: number | null; shippingFee?: number | null; title?: string | null } | null;
+  /** 방식별(구매대행·사입) 원가 분해·판정·추천가(CP-28) — 옛 응답은 없음 */
+  modes?: Record<OverseasMode, OverseasModeView>;
+}
+
+/** 방식 하나의 원가·판정·추천가 — lib/overseasOpportunity.ts OverseasModeAssessment */
+export interface OverseasModeView {
+  mode: OverseasMode;
+  /** 판정에 넣은 판매 1건 원가. 계산 못 하면 null */
+  costKrw: number | null;
+  /** 원가 분해 — 줄마다 확인·가정·미확인. inCost false 는 참고(구매자 세금·운전자본·기준값) */
+  breakdown: OverseasCostLineView[];
+  warnings: string[];
+  judge: SaleJudgementView;
+  pricing: PriceRecommendationView | null;
+  deMinimis?: { status: "exempt" | "taxable" | "unknown"; limitUsd: number; goodsUsd: number | null; maxUnitsWithinLimit: number | null; basis: string };
+  customerPaysTax?: boolean;
+  lot?: { qty: number; moq: number; workingCapitalKrw: number; vatPrepayKrw: number };
 }
 
 export interface OverseasSku {
@@ -312,12 +333,77 @@ export interface OverseasSku {
   sourceNote: string | null;
   /** 저장된 국내 시세 — 조회 전이면 null */
   market: { collectedAt: string; sampleN: number; attempts: { platform: string; ok: boolean; itemCount: number; reason: string }[] } | null;
-  /** 국내 시세가 있을 때만 */
+  /** 사업성 — 국내 시세 조회 전에도 방식별 판정(modes)은 있다(시세 분포 칸은 marketSampleN 0). 옛 응답은 시세 전 null */
   opportunity: OverseasOpportunity | null;
   legal: LegalJudgement;
-  /** 해외 SKU 등록은 2단계 — 버튼 자리만 두고 비활성 사유를 싣는다 */
+  /** 해외 SKU 는 주소 이동이 아니라 화면의 [초안 만들기](POST …/overseas/{platform}/{id}/draft) — 늘 null. 법무 차단이면 registerDisabledReason */
   registerHref: string | null;
   registerDisabledReason: string | null;
 }
 
 export type OverseasSkuRes = Res<{ sku: OverseasSku }>;
+
+// ─────────────────────────────────────────────────────────────────────────
+// #17k GET /api/v2/sourcing/keyword-economics — 키워드별 대표 후보 상품의 돈(S2 표의 "대표 후보" 칸)
+// ─────────────────────────────────────────────────────────────────────────
+
+/**
+ * 키워드 표(S2)에 붙이는 **상품 단위** 돈 요약 — 대표님 2026-10-10 "이 키워드로 팔면 얼마에 팔아 1개당 얼마 남나"가 표에서 보여야 한다.
+ * 🔴 키워드 평균가로 마진을 만들지 않는다(PRODUCT.md "Final economics belong to a concrete SKU"). 숫자는 전부 **구체 상품 하나**의 것이다:
+ *   ① 상품단위 대조 SKU(#17 과 같은 함수 — app/api/v2/_lib/skuList.ts buildSkuList, 판정 lib/margin.ts judgeSale)
+ *   ② 상세페이지 초안(휴지통·접음 제외 — app/api/v2/_lib/drafts.ts listRow·draftSaleOf, 초안 화면과 같은 판정)
+ * 같은 공급 상품(시장:상품번호)이 둘 다 있으면 초안을 쓴다(검수·등록으로 이어지는 쪽).
+ * 저장분만 읽는다(외부 호출 0 · 쓰기 0). 후보가 없는 키워드는 rows 에 없다 — 화면은 "후보 상품 없음"(0 이 아니라 아직 안 찾음).
+ */
+export interface KeywordCandidate {
+  source: "sku" | "draft";
+  /** sku = "{origin}:{no}" · draft = 초안 id */
+  id: string;
+  title: string;
+  /** 매입가 — 원가 + 셀러 부담 배송비(초안 supplyCost 와 같은 정의). 원가 미확인이면 null */
+  cost: number | null;
+  /** 판매가(판정에 쓴 값 — 동일상품가·예측가·초안 권장가). 미상이면 null */
+  sellPrice: number | null;
+  /** 1개당 남는 돈(수수료·배송 반영, lib/margin.ts calcMargin). 계산 못 하면 null */
+  marginUnit: number | null;
+  /** 마진율 0~1(남는 돈 ÷ 판매가). 계산 못 하면 null */
+  marginRate: number | null;
+  judgement: SaleJudgement;
+  /** 판매가 근거 한 줄("동일상품 · …" · "판매가 예측 · …" · "판매가 미상 — …") */
+  basisLabel: string;
+  /** 판정 사유 */
+  reason: string;
+  /** 앱 안 경로(resolve 앞에 붙여 쓴다) — sku = /sourcing/sku/… · draft = /review/… */
+  path: string;
+  /** 초안이면 그 상태 */
+  draftStatus: DraftStatus | null;
+}
+
+export interface KeywordEconomics {
+  keyword: string;
+  /** 서로 다른 공급 상품 수 */
+  candidates: number;
+  /** 판정별 수 — 추천(최소마진 이상) · 비추천(미달) · 판단 보류(원가·판매가 미확인) */
+  recommended: number;
+  below: number;
+  unpriced: number;
+  /** 대표 후보 = 추천 중 1개당 남는 돈 최대 → 없으면 비추천 중 최대 → 없으면 판단 보류 첫 것 */
+  best: KeywordCandidate;
+}
+
+export interface KeywordCompetition {
+  /** 경쟁 치열 · 경쟁 보통 · 경쟁 여유(signal_daily competition 0~100 — 70·40 문턱, skuList.ts competitionLabel) */
+  label: string;
+  value: number;
+  /** "출처 8곳 · 가격격차 60% · 리뷰 중앙 842" */
+  note: string;
+}
+
+export type KeywordEconomicsRes = Res<{
+  rows: KeywordEconomics[];
+  /** 키워드 → 판매처 경쟁(최신 signal_daily). 없는 키워드는 "경쟁 미확인" */
+  competition: Record<string, KeywordCompetition>;
+  /** 한쪽 원천을 못 읽었으면 그 사유(다른 쪽은 그대로 싣는다 — 숨기지 않는다) */
+  skuReason: string | null;
+  draftReason: string | null;
+}>;

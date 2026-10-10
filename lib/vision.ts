@@ -2,6 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { env } from "./env.ts";
 import { listOllamaModels, matchModelName, type OllamaModelInfo } from "./llm.ts";
 import type { ProductSpec } from "./detailPage.ts";
+import { isRealSpecValue } from "../ui/src/lib/api/contract/specValues.ts";
 
 /**
  * 상세페이지 이미지에서 제품 사양을 추출한다.
@@ -216,7 +217,7 @@ function parseLoose(text: string): Record<string, string> {
 const PLACEHOLDER = /^(없음|N\/A|-|해당\s*없음|별도\s*표기|미정|기타|(상세|상품)\s*(페이지|이미지)\s*참조|이미지\s*참조|참조)$/i;
 const clean = (v?: string) => {
   const t = (v ?? "").replace(/\s+/g, " ").trim();
-  if (!t || PLACEHOLDER.test(t)) return undefined;
+  if (!t || PLACEHOLDER.test(t) || !isRealSpecValue(t)) return undefined;
   return t;
 };
 

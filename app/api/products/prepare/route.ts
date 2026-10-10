@@ -9,6 +9,8 @@ import { readSettings } from "@/lib/settings";
 import { shippingCostForSale } from "@/lib/supplyCompare";
 import { BUNDLE_CHOICES } from "@/ui/src/lib/api/contract/listingRules";
 import type { SideDetail } from "@/app/api/v2/_lib/marketEvidence";
+import { overseasSnapshot } from "@/lib/supplySnapshot";
+import type { ProductDraft } from "@/lib/productDraft";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -30,7 +32,14 @@ interface MetaBody {
     usableUnits?: string[];
     inputType?: string;
     inputValues?: string[];
+    /** EXPOSED = 구매옵션 · NONE = 검색필터 */
+    exposed?: string;
   }[];
+  /** 단일 상품(구매옵션 없이 한 아이템) 등록 허용 여부 — 실측(2026-10-10): 거절 카테고리 3곳 모두 false, 등록된 77109 는 true */
+  isAllowSingleItem?: boolean;
+  /** 구비서류 — 템플릿 이름 · 필요 조건(OPTIONAL · MANDATORY_PARALLEL_IMPORTED · MANDATORY_BATTERY_UN_TEST …) */
+  requiredDocumentNames?: { templateName?: string; required?: string }[];
+  allowedOfferConditions?: string[];
   noticeCategories?: {
     noticeCategoryName: string;
     noticeCategoryDetailNames?: { noticeCategoryDetailName: string; required?: string }[];
@@ -52,6 +61,76 @@ interface MandatoryAttribute {
   /** 쓸 수 있는 단위(숫자 옵션) · 고르는 값 목록 — 등록 값 규격(lib/coupangAttributes.ts)이 쓴다 */
   usableUnits?: string[];
   inputValues?: string[];
+  exposed?: string;
+}
+
+/**
+ * 카테고리 확정 + 카테고리 메타 — 사용자가 지정하지 않았으면 상품명으로 쿠팡에 추천을 받는다(외부 호출).
+ * 국내(도매꾹 상세)·해외 초안(CP-28) 두 경로가 같은 함수를 쓴다 — 고시·필수 구매옵션·인증 유형이 같은 규칙으로 나온다.
+ */
+async function categoryMeta(title: string, brand: string | undefined, requestedCategory: string) {
+  // 4. 카테고리 확정 — 사용자가 지정하지 않았으면 상품명으로 쿠팡에 추천을 받는다.
+  //    카테고리가 정해져야 고시그룹·필수속성·인증유형까지 자동으로 따라온다(최대 병목).
+  let categoryCode = requestedCategory;
+  let predictedCategory: { id: string; name: string } | null = null;
+  let categoryPredictionError: string | null = null;
+  if (!categoryCode) {
+    const p = await predictCategory(title, brand);
+    if (p.ok) {
+      predictedCategory = { id: p.data.id, name: p.data.name };
+      categoryCode = p.data.id;
+    } else {
+      categoryPredictionError = p.reason;
+    }
+  }
+
+  // 5. 카테고리 메타 (카테고리가 확정됐을 때만)
+  let meta: {
+    mandatoryAttributes: MandatoryAttribute[];
+    noticeGroups: string[];
+    noticeDetails: string[];
+    noticeCategories: { name: string; fields: { name: string; required: boolean }[] }[];
+    certifications: unknown[];
+    allowSingleItem: boolean | null;
+    requiredDocuments: { templateName: string; required: string }[];
+  } | null = null;
+  let metaError: string | null = null;
+  if (categoryCode) {
+    const m = await coupangGet<MetaEnvelope>(
+      "/v2/providers/seller_api/apis/api/v1/marketplace/meta/" +
+        `category-related-metas/display-category-codes/${categoryCode}`,
+    );
+    if (m.ok) {
+      const body: MetaBody = m.data?.data ?? m.data ?? {};
+      const groups = body.noticeCategories ?? [];
+      meta = {
+        mandatoryAttributes: (body.attributes ?? [])
+          .filter((a) => a.required === "MANDATORY" && a.attributeTypeName)
+          .map((a) => ({
+            attributeTypeName: String(a.attributeTypeName),
+            ...(a.exposureStandard ? { exposureStandard: a.exposureStandard } : {}),
+            ...(a.dataType ? { dataType: a.dataType } : {}),
+            ...(a.basicUnit ? { basicUnit: a.basicUnit } : {}),
+            ...(a.usableUnits?.length ? { usableUnits: a.usableUnits } : {}),
+            ...(a.inputValues?.length ? { inputValues: a.inputValues } : {}),
+            ...(a.exposed ? { exposed: a.exposed } : {}),
+          })),
+        allowSingleItem: typeof body.isAllowSingleItem === "boolean" ? body.isAllowSingleItem : null,
+        requiredDocuments: (body.requiredDocumentNames ?? [])
+          .filter((d) => d.templateName)
+          .map((d) => ({ templateName: String(d.templateName), required: String(d.required ?? "OPTIONAL") })),
+        noticeGroups: groups.map((g) => g.noticeCategoryName),
+        noticeCategories: groups.map((g) => ({ name: g.noticeCategoryName, fields: (g.noticeCategoryDetailNames ?? []).map((d) => ({ name: d.noticeCategoryDetailName, required: d.required !== "OPTIONAL" })) })),
+        noticeDetails: (groups[0]?.noticeCategoryDetailNames ?? []).map(
+          (d) => d.noticeCategoryDetailName,
+        ),
+        certifications: Array.isArray(body.certifications) ? body.certifications : [],
+      };
+    } else {
+      metaError = `카테고리 메타 조회 실패: ${m.reason}`;
+    }
+  }
+  return { categoryCode, predictedCategory, categoryPredictionError, meta, metaError };
 }
 
 /**
@@ -71,6 +150,7 @@ export async function GET(req: NextRequest) {
    *    같은 초안을 읽는다 — 화면이 비전을 다시 돌리면 검수한 것과 다른 상세페이지를 보게 된다.
    *    (실측 2026-09-05: create 라우트는 draftId 를 받는데 화면이 보낸 적이 없어 초안 경로가 끊겨 있었다.)
    */
+  let draftRow: import("@/lib/productDraft").ProductDraft | null = null;
   let draftInfo: {
     id: string;
     status: string;
@@ -101,6 +181,7 @@ export async function GET(req: NextRequest) {
       if (draft.supplyNo !== no) {
         return Response.json({ error: `초안(${draft.supplyNo})과 상품번호(${no})가 다릅니다` }, { status: 400 });
       }
+      draftRow = draft;
       const rendered = renderDraft(draft);
       draftInfo = {
         id: draft.id,
@@ -124,6 +205,11 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  // 🔴 해외 초안(CP-28) — 도매꾹 상품이 아니다. 초안에 굳힌 해외 매입 원문(공급원 스냅샷)으로 같은 모양을 낸다(등록 create 도 같은 스냅샷)
+  if (draftRow && draftInfo && (draftRow.sourcingMode ?? "domestic") !== "domestic") {
+    return overseasPrepare(draftRow, draftInfo, requestedCategory);
+  }
+
   // 1. 도매꾹 상세
   const detail = await supplyDetail(no, market);
   if (!detail.ok) {
@@ -141,60 +227,8 @@ export async function GET(req: NextRequest) {
   const spec = vision.ok ? vision.data.spec : {};
   const title = detail.data.title;
 
-  // 4. 카테고리 확정 — 사용자가 지정하지 않았으면 상품명으로 쿠팡에 추천을 받는다.
-  //    카테고리가 정해져야 고시그룹·필수속성·인증유형까지 자동으로 따라온다(최대 병목).
-  let categoryCode = requestedCategory;
-  let predictedCategory: { id: string; name: string } | null = null;
-  let categoryPredictionError: string | null = null;
-  if (!categoryCode) {
-    const p = await predictCategory(title, spec.brand);
-    if (p.ok) {
-      predictedCategory = { id: p.data.id, name: p.data.name };
-      categoryCode = p.data.id;
-    } else {
-      categoryPredictionError = p.reason;
-    }
-  }
-
-  // 5. 카테고리 메타 (카테고리가 확정됐을 때만)
-  let meta: {
-    mandatoryAttributes: MandatoryAttribute[];
-    noticeGroups: string[];
-    noticeDetails: string[];
-    noticeCategories: { name: string; fields: { name: string; required: boolean }[] }[];
-    certifications: unknown[];
-  } | null = null;
-  let metaError: string | null = null;
-  if (categoryCode) {
-    const m = await coupangGet<MetaEnvelope>(
-      "/v2/providers/seller_api/apis/api/v1/marketplace/meta/" +
-        `category-related-metas/display-category-codes/${categoryCode}`,
-    );
-    if (m.ok) {
-      const body: MetaBody = m.data?.data ?? m.data ?? {};
-      const groups = body.noticeCategories ?? [];
-      meta = {
-        mandatoryAttributes: (body.attributes ?? [])
-          .filter((a) => a.required === "MANDATORY" && a.attributeTypeName)
-          .map((a) => ({
-            attributeTypeName: String(a.attributeTypeName),
-            ...(a.exposureStandard ? { exposureStandard: a.exposureStandard } : {}),
-            ...(a.dataType ? { dataType: a.dataType } : {}),
-            ...(a.basicUnit ? { basicUnit: a.basicUnit } : {}),
-            ...(a.usableUnits?.length ? { usableUnits: a.usableUnits } : {}),
-            ...(a.inputValues?.length ? { inputValues: a.inputValues } : {}),
-          })),
-        noticeGroups: groups.map((g) => g.noticeCategoryName),
-        noticeCategories: groups.map((g) => ({ name: g.noticeCategoryName, fields: (g.noticeCategoryDetailNames ?? []).map((d) => ({ name: d.noticeCategoryDetailName, required: d.required !== "OPTIONAL" })) })),
-        noticeDetails: (groups[0]?.noticeCategoryDetailNames ?? []).map(
-          (d) => d.noticeCategoryDetailName,
-        ),
-        certifications: Array.isArray(body.certifications) ? body.certifications : [],
-      };
-    } else {
-      metaError = `카테고리 메타 조회 실패: ${m.reason}`;
-    }
-  }
+  // 4~5. 카테고리 확정 · 카테고리 메타(categoryMeta — 해외 초안 경로와 같은 함수)
+  const { categoryCode, predictedCategory, categoryPredictionError, meta, metaError } = await categoryMeta(title, spec.brand, requestedCategory);
 
   // 6. 상세페이지 HTML — 편집 없이 그대로 등록했을 때의 기준값.
   //    화면은 사용자가 고른 이미지·요약으로 같은 순수함수를 다시 돌려 미리보기를 만든다.
@@ -293,6 +327,8 @@ export async function GET(req: NextRequest) {
       resaleMinimum: detail.data.resaleMinimum,
       shippingFee: shippingCost.ok ? shippingCost.fee : 0,
       shippingBearer: shippingCost.ok ? shippingCost.bearer : "P",
+      /** 무료배송 반품 때 고객이 내는 첫 배송비(create deliveryChargeOnReturn)와 반품 배송비(create returnCharge) — 상세페이지 반품 안내가 같은 숫자를 쓴다 */
+      returnPolicy: shippingCost.ok ? { initialFee: shippingCost.outbound, returnFee: detail.data.returnShippingFee > 0 ? detail.data.returnShippingFee : shippingCost.outbound } : null,
       shippingError: shippingCost.ok ? null : shippingCost.reason,
       shippingNote: shippingCost.ok ? shippingCost.note : shippingCost.reason,
       shippingBasis: { market, supplierFee: detail.data.shippingFee, supplierBearer: detail.data.shippingBearer, rule: detail.data.shippingRule, domeMoq: detail.data.domeMoq, outboundShippingFee },
@@ -357,5 +393,96 @@ export async function GET(req: NextRequest) {
       extraFee: detail.data.extraFee,
       supplierCompany: detail.data.supplierCompany,
     },
+  });
+}
+
+/**
+ * 해외 초안(CP-28 2단계)의 등록 재료 — 국내 경로와 **같은 응답 모양**(v2 등록 준비 app/api/v2/register/prepare 가 같은 reshapePrepare 로 옮긴다).
+ * 외부 호출: 쿠팡 카테고리 추천(카테고리가 없을 때)·카테고리 메타뿐 — 해외 판매처는 다시 조회하지 않는다(초안에 굳힌 해외 매입 원문 = 공급원 스냅샷).
+ * 🔴 원가·배송비·판매 가능 수량·출고 소요일은 lib/supplySnapshot.ts overseasSnapshot — 등록(create)이 같은 함수로 다시 본다.
+ * 카테고리 추천 상품명은 운영자가 붙인 국내 동일상품명(한국어)을 먼저 쓴다 — 해외 원문(중국어·영어)으로는 쿠팡 추천이 엉뚱하다.
+ */
+async function overseasPrepare(
+  draft: ProductDraft,
+  info: { id: string; status: string; keyword: string; priceMid: number; priceLow: number; priceHigh: number; priceBasis: string; marginRate: number | null; reviewNotes: string | null; spec: ProductSpec; summary: string | null; images: string[]; highlights: string[]; html: string; missing: string[] },
+  requestedCategory: string,
+): Promise<Response> {
+  const o = draft.overseas;
+  const outboundShippingFee = readSettings().outboundShippingFee;
+  const snap = overseasSnapshot(draft, outboundShippingFee);
+  if (!snap.ok || !o) return Response.json({ error: snap.ok ? "해외 매입 원문이 없습니다" : snap.reason }, { status: 409 });
+  const src = snap.snap;
+  const proxy = o.mode === "overseas_proxy";
+  // 쿠팡 상품명 제안·카테고리 추천의 원문 — 운영자 국내 동일상품명(한국어) → 저장된 등록 상품명 → 해외 원문
+  const title = o.same.title?.trim() || draft.registration?.title?.trim() || o.title;
+  const { categoryCode, predictedCategory, categoryPredictionError, meta, metaError } = await categoryMeta(
+    draft.registration?.title?.trim() || title,
+    info.spec.brand,
+    requestedCategory,
+  );
+  const base = src.shipping(src.baseUnits);
+  // 판정 원가 = 판매 한 건(구매대행은 주문 1건 개수 묶음) — 초안을 만들 때와 같은 단위
+  const costPrice = src.cost.ok ? src.cost.cost * src.baseUnits : 0;
+  const sell = info.priceMid;
+  const margin =
+    sell && src.cost.ok && base.ok
+      ? (() => {
+          const m = calcMargin({ sellPrice: sell, costPrice, shippingFee: base.fee, shippingBearer: base.fee > 0 ? "P" : "S", returnRate: 0 });
+          return { ...m, grade: grade(m.marginRate) };
+        })()
+      : null;
+  const blockers: string[] = [];
+  if (!src.cost.ok) blockers.push(src.cost.reason);
+  if (!base.ok) blockers.push(base.reason);
+  if (!src.heroImage) blockers.push("대표이미지 없음 — 해외 스냅샷에 사진이 없습니다");
+  if (src.inventory <= 0) blockers.push(o.mode === "overseas_stock" ? "사입 입고 수량 0 — 국내 창고에 들어온 재고가 있어야 등록합니다(미입고 등록 금지)" : "판매 가능 수량 0");
+  if (info.status !== "approved") blockers.push(`초안 상태가 '${info.status}' — 승인 대기 화면에서 승인해야 등록됩니다`);
+  for (const m of info.missing) blockers.push(`초안 부족: ${m}`);
+  if (!categoryCode) blockers.push(`쿠팡 카테고리 미확정 — ${categoryPredictionError ?? "카테고리 코드를 직접 입력해 주십시오"}`);
+  if (metaError) blockers.push(metaError);
+  return Response.json({
+    no: draft.supplyNo,
+    // 국내 시장 구분 칸 — 해외 초안은 쓰지 않는다(sourcingMode 가 방식이다). 계약 모양을 지키려 "supply" 를 둔다
+    market: "supply",
+    sourcingMode: o.mode,
+    title,
+    draft: { id: info.id, status: info.status, keyword: info.keyword, price: { low: info.priceLow, mid: info.priceMid, high: info.priceHigh }, priceBasis: info.priceBasis, marginRate: info.marginRate, reviewNotes: info.reviewNotes },
+    categoryCode: categoryCode || null,
+    predictedCategory,
+    categoryPredictionError,
+    source: {
+      costPrice,
+      costNote: src.cost.ok ? src.cost.basis : src.cost.reason,
+      priceSupply: costPrice,
+      priceDome: 0,
+      resaleMinimum: 0,
+      shippingFee: base.ok ? base.fee : 0,
+      shippingBearer: base.ok && base.fee > 0 ? "P" : "S",
+      returnPolicy: base.ok ? { initialFee: base.outbound, returnFee: src.returnFee > 0 ? src.returnFee : base.outbound } : null,
+      shippingError: base.ok ? null : base.reason,
+      shippingNote: base.ok ? base.note : base.reason,
+      shippingByUnits: (proxy ? [src.baseUnits] : BUNDLE_CHOICES).map((units) => {
+        const r = src.shipping(units);
+        return { units, fee: r.ok ? r.fee : null, reason: r.ok ? null : r.reason };
+      }),
+      inventory: src.inventory,
+      domeMoq: 0,
+      apiModel: "",
+      imageReusable: false,
+      heroImage: src.heroImage,
+      categoryPath: [],
+      imageCount: info.images.length,
+    },
+    vision: { spec: info.spec, summary: info.summary ?? undefined, highlights: info.highlights, missing: [], engine: "draft", model: info.id },
+    meta,
+    margin,
+    detailImageUrls: info.images,
+    selectedImages: info.images,
+    detailHtml: info.html,
+    blockers,
+    options: null,
+    optionsError: null,
+    /** 출고 소요일(초안 입력 — 기본값 가정)·배송대행업체 — v2 등록 준비가 국내 supplierShip 대신 이것을 쓴다 */
+    overseasShip: { outbound: src.outbound, forwarder: o.inputs.forwarderName ?? null },
   });
 }

@@ -18,6 +18,8 @@ export interface ExploreQuery {
   minCoverage: number | null;
   /** recommend 판정별 행 수(1~300). null = 서버 기본 12 */
   limit: number | null;
+  /** 화면 안 조건 — 후보 상품(대표 후보)이 있는 키워드만. #10 에는 보내지 않는다(#17k 를 화면이 붙인다) */
+  cand: boolean;
 }
 
 export const DEFAULT_QUERY: ExploreQuery = {
@@ -30,6 +32,7 @@ export const DEFAULT_QUERY: ExploreQuery = {
   minSupply: null,
   minCoverage: null,
   limit: null,
+  cand: false,
 };
 
 const SCOPES: readonly KeywordScope[] = ["recommend", "starred", "cat", "search"];
@@ -90,6 +93,7 @@ export function parseExplore(sp: URLSearchParams): { query: ExploreQuery; proble
     minSupply: wholeNumber(sp, "minSupply", "공급 후보", 0, 1_000_000, problems),
     minCoverage: wholeNumber(sp, "minCoverage", "근거 %", 0, 100, problems),
     limit: scope === "recommend" ? wholeNumber(sp, "limit", "행 수", 1, 300, problems) : null,
+    cand: sp.get("cand") === "1",
   };
   return { query, problems };
 }
@@ -106,6 +110,7 @@ export function toSearchParams(query: ExploreQuery): URLSearchParams {
   if (query.minSupply !== null) sp.set("minSupply", String(query.minSupply));
   if (query.minCoverage !== null) sp.set("minCoverage", String(query.minCoverage));
   if (query.scope === "recommend" && query.limit !== null) sp.set("limit", String(query.limit));
+  if (query.cand) sp.set("cand", "1");
   return sp;
 }
 
@@ -134,11 +139,11 @@ export function withScope(
 }
 
 export function filtersActive(query: ExploreQuery): boolean {
-  return query.verdict !== null || query.minQc !== null || query.minSupply !== null || query.minCoverage !== null;
+  return query.verdict !== null || query.minQc !== null || query.minSupply !== null || query.minCoverage !== null || query.cand;
 }
 
 export function clearFilters(query: ExploreQuery): ExploreQuery {
-  return { ...query, verdict: null, minQc: null, minSupply: null, minCoverage: null };
+  return { ...query, verdict: null, minQc: null, minSupply: null, minCoverage: null, cand: false };
 }
 
 /** 표 묶음 — 통과가 기본 표, 확인 대기·분류 대기·제외는 접힌 묶음(A-3 4단계). 행은 서버가 만든 그대로(순서 유지). */

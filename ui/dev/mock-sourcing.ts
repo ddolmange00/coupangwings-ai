@@ -11,10 +11,11 @@ import type {
   SkusRes,
 } from "../src/lib/api/contract/keywordDetail.ts";
 import type { KeywordReason, KeywordRow, KeywordScope, KeywordsRes, TreeRes, WatchRes } from "../src/lib/api/contract/keywords.ts";
+import type { KeywordCandidate as EconCandidate, KeywordEconomicsRes } from "../src/lib/api/contract/skus.ts";
 
 /**
  * 가짜 S2·S3 응답(dev:mock 전용) — 목업(S2/S3)의 8개 키워드 + 제외·분류 대기 몇 개.
- * 시나리오 쿠키: mock_sourcing = ok(기본) · nosnapshot(#10 409) · treefail(#9 500).
+ * 시나리오 쿠키: mock_sourcing = ok(기본) · nosnapshot(#10 409) · treefail(#9 500) · econfail(#17k 500).
  * ★·숨김·검색·조회는 메모리에만 남는다(서버를 다시 켜면 처음으로).
  */
 
@@ -262,12 +263,38 @@ function fakeJob(kw: string): string {
   return `mock-${jobSeq}`;
 }
 
+/** #17k 키워드별 대표 후보 — 팔 만함(초안) · 같은 상품(SKU) · 미달 · 판매가 의심(매입가의 19배) · 값 확인 전 · 나머지는 후보 없음 */
+function economics(): KeywordEconomicsRes {
+  const c = (kw: string, x: Partial<EconCandidate> & Pick<EconCandidate, "judgement">): EconCandidate => ({
+    source: "draft", id: `supply:${kw.length}1234@2026-10-09`, title: `${kw} 대표 상품`, cost: 9000, sellPrice: 19900, marginUnit: 6120, marginRate: 0.308,
+    basisLabel: "판매가 예측 · 같은 종류 상품 9건 중앙값 19,900원", reason: "판매가 19,900원 ≥ 최소마진가 11,200원(최소마진 10%)",
+    path: `/review/${encodeURIComponent(`supply:${kw.length}1234@2026-10-09`)}`, draftStatus: "ai_reviewed", ...x,
+  });
+  const rows = [
+    { keyword: "요가매트", candidates: 3, recommended: 2, below: 1, unpriced: 0, best: c("요가매트", { judgement: "추천", cost: 8400, sellPrice: 21900, marginUnit: 8350, marginRate: 0.381 }) },
+    { keyword: "경추베개", candidates: 1, recommended: 1, below: 0, unpriced: 0, best: c("경추베개", { source: "sku", judgement: "추천", cost: 12500, sellPrice: 25900, marginUnit: 7740, marginRate: 0.299, basisLabel: "동일상품 · 네이버 메모리폼 경추베개 25,900원", path: "/sourcing/sku/supply/552101?keyword=%EA%B2%BD%EC%B6%94%EB%B2%A0%EA%B0%9C", draftStatus: null }) },
+    { keyword: "캠핑의자", candidates: 2, recommended: 0, below: 2, unpriced: 0, best: c("캠핑의자", { judgement: "비추천", cost: 21000, sellPrice: 23900, marginUnit: 410, marginRate: 0.017, reason: "판매가 23,900원 < 최소마진가 26,800원(최소마진 10%)" }) },
+    { keyword: "선반", candidates: 1, recommended: 1, below: 0, unpriced: 0, best: c("선반", { judgement: "추천", cost: 6300, sellPrice: 121000, marginUnit: 96330, marginRate: 0.796, basisLabel: "동일상품 · 진공 사료통 121,000원" }) },
+    { keyword: "행거", candidates: 4, recommended: 0, below: 0, unpriced: 4, best: c("행거", { judgement: "판단 보류", cost: null, sellPrice: 15900, marginUnit: null, marginRate: null, basisLabel: "판매가 예측 · 표본 3건", reason: "원가 미확인 — 도매꾹 목록가뿐입니다" }) },
+  ];
+  return ok({
+    rows,
+    competition: { 요가매트: { label: "경쟁 치열", value: 74, note: "출처 12곳 · 가격격차 80% · 리뷰 중앙 3,120" }, 경추베개: { label: "경쟁 보통", value: 52, note: "출처 8곳 · 가격격차 60% · 리뷰 중앙 842" }, 캠핑의자: { label: "경쟁 여유", value: 31, note: "출처 4곳 · 가격격차 35% · 리뷰 중앙 120" } },
+    skuReason: null,
+    draftReason: null,
+  });
+}
+
 export function handleSourcing(method: string, url: URL, body: string, jar: Map<string, string>): { status: number; body: unknown } | null {
   const p = url.pathname;
   const mode = jar.get("mock_sourcing") ?? "ok";
   if (method === "GET" && p === "/api/v2/sourcing/tree") {
     if (mode === "treefail") return { status: 500, body: { ok: false, reason: "카테고리 리포트 요약을 읽지 못했습니다 — screen_summary 표가 없습니다" } };
     return { status: 200, body: tree() };
+  }
+  if (method === "GET" && p === "/api/v2/sourcing/keyword-economics") {
+    if (mode === "econfail") return { status: 500, body: { ok: false, reason: "대조 결과를 읽지 못했습니다 — product_match 표가 없습니다" } };
+    return { status: 200, body: economics() };
   }
   if (method === "GET" && p === "/api/v2/sourcing/keywords") {
     if (mode === "nosnapshot") return { status: 409, body: { ok: false, reason: "키워드 스냅샷이 없습니다 — 최신 수집을 먼저 실행하십시오" } };

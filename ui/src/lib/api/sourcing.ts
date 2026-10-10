@@ -11,6 +11,7 @@ import type {
   SearchRes,
   SkusRes,
 } from "./contract/keywordDetail";
+import type { KeywordEconomicsRes } from "./contract/skus";
 
 /**
  * S2·S3 호출 — #8~#16(ui/README.md A-7). GET 은 저장분만(외부 호출 0), 쓰기는 버튼에서만 부른다(C-4).
@@ -27,6 +28,11 @@ export function fetchTree(signal?: AbortSignal): Promise<TreeRes | CallFail> {
 /** #10 공용 키워드 표 — params 는 lib/sourcing/query.ts apiParams 가 만든다 */
 export function fetchKeywords(params: string, signal?: AbortSignal): Promise<KeywordsRes | CallFail> {
   return getJson<KeywordsRes>(`/api/v2/sourcing/keywords${params ? `?${params}` : ""}`, { signal });
+}
+
+/** #17k 키워드별 대표 후보(상품 단위 매입가·판매가·1개당 남는 돈) — 저장분만 */
+export function fetchKeywordEconomics(signal?: AbortSignal): Promise<KeywordEconomicsRes | CallFail> {
+  return getJson<KeywordEconomicsRes>("/api/v2/sourcing/keyword-economics", { signal });
 }
 
 /** #13 ★ 확정 · 숨김 · 해제 */

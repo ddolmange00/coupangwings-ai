@@ -44,8 +44,9 @@ test("필터 칩 — 숫자는 기본 문턱으로 켜고 끄며, 판정은 하�
   const on = toggleNum(DEFAULT_QUERY, "minQc");
   assert.equal(on.minQc, 10000);
   assert.equal(toggleNum(on, "minQc").minQc, null);
-  assert.equal(numChipLabel("minQc", null), "월 검색 ≥ 10,000");
-  assert.equal(numChipLabel("minCoverage", 45), "근거 ≥ 45%");
+  assert.equal(numChipLabel("minQc", null), "월 검색 10,000회 이상");
+  assert.equal(numChipLabel("minSupply", null), "도매 매물 10개 이상");
+  assert.equal(numChipLabel("minCoverage", 45), "판단 재료 45% 이상");
   const pass = toggleVerdict(DEFAULT_QUERY, "통과");
   assert.equal(toggleVerdict(pass, "확인 대기").verdict, "확인 대기");
   assert.equal(toggleVerdict(pass, "통과").verdict, null);

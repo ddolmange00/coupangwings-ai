@@ -25,7 +25,10 @@ export async function POST(req: NextRequest) {
   const db = new DatabaseSync(DB_PATH);
   try {
     ensureSourcingSchema(db);
-    if (readDraft(db, parsed.id)?.status === "trashed") return fail("휴지통의 초안입니다 — 먼저 복원하십시오", 409);
+    const current = readDraft(db, parsed.id);
+    if (current?.status === "trashed") return fail("휴지통의 초안입니다 — 먼저 복원하십시오", 409);
+    // 해외 초안(CP-28)은 도매꾹 상세로 다시 읽을 수 없다 — SKU 화면에서 입력을 고쳐 초안을 다시 만든다
+    if (current && (current.sourcingMode ?? "domestic") !== "domestic") return fail("해외 초안은 다시 읽기가 없습니다 — SKU 상세(해외)에서 입력을 고쳐 [초안 만들기]로 다시 만드십시오", 409);
     const r = await rebuildDraft(db, parsed.id, realRunDeps());
     invalidate("sourcing");
     if (r.ok || r.status === "ai_reviewed") {

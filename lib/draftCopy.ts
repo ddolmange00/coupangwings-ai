@@ -1,5 +1,6 @@
 import type { ProductSpec } from "./detailPage.ts";
 import type { DraftSection, ProductDraft } from "./productDraft.ts";
+import { cleanSpecValue, isRealSpecValue } from "../ui/src/lib/api/contract/specValues.ts";
 
 /**
  * 상세페이지 조각 생성 — **사실은 원문에서, 문장만 LLM 이 쓴다.**
@@ -55,10 +56,19 @@ const won = (n: number) => Math.round(n).toLocaleString("ko-KR");
  *    쿠팡 원산지 표기 요건도 못 채운다. 값이 아니라 자리표시자면 없는 것으로 본다.
  *    (실측 2026-09-03: 초안에 "원산지 · 수입산 / 제조 · 별도표기"가 그대로 실렸다.)
  */
-const PLACEHOLDER = /^(별도표기|상세페이지\s*참조|참조|해당없음|없음|미정|기타|수입산|국내산\/수입산|-)$/;
+const PLACEHOLDER = /^(수입산|국내산\/수입산)$/;
+/**
+ * 🔴 2026-10-10 — 예전에는 위 목록과 **정확히 같은** 글자만 걸러 "," · "상세정보 별도표기" · "상세참조" 가 사양에 실렸다(모델 16건·제조 42건).
+ *    자리표시자 판정은 서버·화면 공통 규칙(ui/src/lib/api/contract/specValues.ts)을 쓴다. "수입산" 은 원산지 칸에서만 값이 아니라 여기 남긴다.
+ */
 function real(value: string | null | undefined): boolean {
   const v = (value ?? "").trim();
-  return v.length > 0 && !PLACEHOLDER.test(v);
+  return isRealSpecValue(v) && !PLACEHOLDER.test(v);
+}
+/** 사양 칸(쿠팡 이름)별로 다듬은 값 — 모델·제조는 더 엄격하다. 값이 아니면 null */
+function specValue(key: string, value: string | null | undefined): string | null {
+  const v = cleanSpecValue(key, value);
+  return v !== null && !PLACEHOLDER.test(v) ? v : null;
 }
 
 /**
@@ -131,31 +141,34 @@ export function factSections(draft: ProductDraft, facts: CopyFacts): DraftSectio
   if (facts.categoryPath.length && fits) specData["분류"] = facts.categoryPath.join(" > ");
   // 🔴 국가일 때만 싣는다. 대륙('아시아')이면 비워 두어 이미지 판독값(아래 fill)이 들어오게 한다.
   if (isCountry(facts.country)) specData["원산지"] = facts.country;
-  if (real(facts.manufacturer)) specData["제조"] = facts.manufacturer;
-  if (real(facts.model)) specData["모델"] = facts.model!;
+  const maker = specValue("maker", facts.manufacturer);
+  if (maker) specData["제조"] = maker;
+  const model = specValue("modelNo", facts.model);
+  if (model) specData["모델"] = model;
   /**
    * 🔴 이미지 판독값은 **API 가 못 준 칸만** 채운다(API 원문이 우선 — 판독은 읽기 오류가 있을 수 있다).
    *    라벨은 lib/draftRender.ts SPEC_MAP 과 짝이다 — 여기서 이름을 바꾸면 등록 사양(ProductSpec)에 안 실린다.
    */
   const vision = facts.visionSpec ?? null;
   const fromImage: string[] = [];
-  const fill = (label: string, value: string | undefined, valid: (v?: string | null) => boolean = real) => {
-    if (!valid(value) || specData[label]) return;
-    specData[label] = value!.trim();
+  const fill = (label: string, key: string, value: string | undefined, valid: (v?: string | null) => boolean = real) => {
+    const v = specValue(key, value);
+    if (!v || !valid(v) || specData[label]) return;
+    specData[label] = v;
     fromImage.push(label);
   };
   if (vision) {
-    fill("모델", vision.modelNo);
-    fill("브랜드", vision.brand);
-    fill("KC", vision.kcCert);
-    fill("재질", vision.material);
-    fill("색상", vision.color);
-    fill("전원", vision.power);
-    fill("크기", vision.size);
-    fill("무게", vision.weight);
+    fill("모델", "modelNo", vision.modelNo);
+    fill("브랜드", "brand", vision.brand);
+    fill("KC", "kcCert", vision.kcCert);
+    fill("재질", "material", vision.material);
+    fill("색상", "color", vision.color);
+    fill("전원", "power", vision.power);
+    fill("크기", "size", vision.size);
+    fill("무게", "weight", vision.weight);
     // 판독값도 국가여야 한다 — 이미지에 '아시아'라고만 적혀 있으면 채우지 않고 사람에게 넘긴다
-    fill("원산지", vision.madeIn, isCountry);
-    fill("제조", vision.maker);
+    fill("원산지", "madeIn", vision.madeIn, isCountry);
+    fill("제조", "maker", vision.maker);
     if (fromImage.length) specData["출처"] = `이미지 판독: ${fromImage.join("·")}`;
   }
   const specLines = Object.entries(specData).map(([k, v]) => `${k} · ${v}`);

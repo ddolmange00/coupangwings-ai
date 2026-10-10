@@ -5,17 +5,45 @@
   import { imgSrc } from "$lib/api/drafts";
   import { setPage } from "$lib/shell/pageMeta.svelte";
   import { formatAsOf } from "$lib/shell/time";
-  import { BASIS_LABEL, STATUS_TABS, pct, weakBasis, won } from "$lib/review/labels";
+  import {
+    BASIS_LABEL,
+    DRAFT_SORTS,
+    ISSUE_LABEL,
+    assumedMargin,
+    effectiveRate,
+    MARGIN_BANDS,
+    STATUS_TABS,
+    filterDrafts,
+    keywordCounts,
+    pct,
+    runNote,
+    sortDrafts,
+    triageCounts,
+    triageDraft,
+    weakBasis,
+    won,
+    type DraftIssue,
+    type DraftSort,
+    type MarginBand,
+  } from "$lib/review/labels";
   import DataTable from "$lib/ui/DataTable.svelte";
   import type { Column } from "$lib/ui/dataTable";
   import EmptyState from "$lib/ui/EmptyState.svelte";
+  import FilterChip from "$lib/ui/FilterChip.svelte";
   import Icon from "$lib/ui/Icon.svelte";
   import { slashFocus } from "$lib/ui/keys";
   import type { PageProps } from "./$types";
 
   /**
-   * S7 검수 큐 — 상태 탭 5개(건수) · 검색 · 초안 표 한 벌(A-5 S7). 행 → S8 /review/:id.
-   * 승인·반려·등록은 여기서 하지 않는다(S8). 처리자·시각은 행마다.
+   * S7 검수 큐 — 상태 탭(할 일 이름) · 검색 · 볼 순서 정렬과 분류 칩 · 초안 표 한 벌(A-5 S7). 행 → S8 /review/:id.
+   * 대표님 2026-10-10 "승인이니 초안이니 뭘 알아볼 수가 없어" 개편:
+   *   ① 탭 = 할 일(검수할 것 · 승인함 · 쿠팡 등록됨 · AI 확인 전 · 보류·접음 · 휴지통)
+   *   ② 자동 실행 기록은 한 줄 + 펼침(빨간 글 벽 금지 — 실패만 경고색)
+   *   ③ 기본 정렬 = 볼 순서: 걸린 것 없음 → 확인할 것 있음 → 막힘·계산 불가, 같은 묶음 안에서 1개당 남는 돈 큰 순(lib/review/labels.ts sortDrafts)
+   *   ④ 행마다 사진 · 상품명·키워드 · 매입가 → 판매가 · 1개당 남는 돈·마진율 · 상태(무엇이 걸렸나 사람 말) · 판매가 근거 · 마지막 처리
+   * 분류·정렬은 받은 행(최대 500) 안에서만 한다 — 잘렸으면 그 사실을 같이 보인다. 승인·반려·등록은 여기서 하지 않는다(S8).
+   * 사진: /api/img 프록시(공급 CDN 핫링크 차단 회피)는 정상이다. 앞쪽 행은 바로 받고(eager) 나머지는 화면에 들어올 때(lazy),
+   *   못 받으면 빈 네모 대신 "사진 못 받음"을 보인다.
    */
   let { data }: PageProps = $props();
 
@@ -31,8 +59,13 @@
     const s = sp.toString();
     return `${resolve("/review")}${s ? `?${s}` : ""}`;
   };
-  const tabIndex = $derived(STATUS_TABS.findIndex((t) => t.id === data.status));
+  const tabIndex = $derived(Math.max(0, STATUS_TABS.findIndex((t) => t.id === data.status)));
   const tab = $derived(STATUS_TABS[tabIndex] ?? STATUS_TABS[0]!);
+  /** 탭 건수 — 서버가 그 상태를 세지 않았으면(옛 서버의 휴지통 등) "—"(0 이 아니라 모름) */
+  const countOf = (id: DraftStatus): string => {
+    const n = ok?.counts[id];
+    return typeof n === "number" ? n.toLocaleString("ko-KR") : "—";
+  };
 
   let searchText = $state("");
   $effect(() => {
@@ -47,30 +80,98 @@
     void goto(`${resolve("/review")}/${encodeURIComponent(row.id)}`);
   }
 
+  // ───── 분류·정렬(화면 안 상태 — 탭을 바꾸면 처음으로) ─────
+  let sortBy = $state<DraftSort>("triage");
+  let issue = $state<DraftIssue | null>(null);
+  let band = $state<MarginBand | null>(null);
+  let keyword = $state<string | null>(null);
+  let lastTab = "";
+  $effect(() => {
+    const key = `${data.status}|${data.q ?? ""}`;
+    if (key !== lastTab) {
+      lastTab = key;
+      issue = null;
+      band = null;
+      keyword = null;
+    }
+  });
+  const all = $derived(ok?.rows ?? []);
+  const counts = $derived(triageCounts(all));
+  const keywords = $derived(keywordCounts(all));
+  const rows = $derived(sortDrafts(filterDrafts(all, { issue, band, keyword }), sortBy));
+  const filtered = $derived(issue !== null || band !== null || keyword !== null);
+  /** 앞쪽 행은 사진을 바로 받는다(첫 화면 안) — 나머지는 lazy */
+  const eagerIds = $derived(new Set(rows.slice(0, 16).map((r) => r.id)));
+  const run = $derived(ok?.lastRun?.note ? runNote(ok.lastRun.note) : null);
+  const ISSUES: readonly DraftIssue[] = ["ready", "check", "blocked"];
+
+  /** 사진을 못 받은 행(빈 네모 대신 글로 알린다) */
+  let brokenImg = $state<Set<string>>(new Set());
+
   const columns: Column<DraftListRow>[] = [
-    { id: "img", header: "사진", value: () => null, cell: imgCell, sortable: false, width: "64px" },
-    { id: "title", header: "상품명", value: (r) => r.title, rowHeader: true, core: true, cell: titleCell },
-    { id: "supply", header: "매입처", value: (r) => r.supplySource, width: "84px" },
-    { id: "price", header: "매입 → 판매", value: (r) => r.price.mid, numeric: true, cell: priceCell, width: "184px" },
-    { id: "margin", header: "마진", value: (r) => r.marginRate, numeric: true, core: true, cell: marginCell, width: "72px", missing: () => "마진율 모름" },
-    { id: "basis", header: "가격 근거", value: (r) => BASIS_LABEL[r.priceBasis], cell: basisCell, width: "140px" },
-    { id: "ai", header: "AI 재검증", value: (r) => r.blockers * 100 + r.warnings, numeric: true, core: true, cell: aiCell, width: "112px" },
-    { id: "handled", header: "마지막 처리", value: (r) => r.handled?.at ?? null, cell: handledCell, width: "148px", missing: () => "아직 아무도 처리하지 않았습니다" },
+    { id: "img", header: "사진", value: () => null, cell: imgCell, sortable: false, width: "72px" },
+    { id: "title", header: "상품", value: (r) => r.title, rowHeader: true, core: true, cell: titleCell, sortable: false, wrap: true },
+    {
+      id: "price",
+      header: "매입가 → 판매가",
+      value: (r) => r.price.mid,
+      numeric: true,
+      cell: priceCell,
+      sortable: false,
+      width: "176px",
+      help: "매입가 = 도매 원가 + 내가 내는 배송비 · 판매가 = 이 초안의 무료배송 권장 판매가",
+    },
+    {
+      id: "profit",
+      header: "1개당 남는 돈",
+      value: (r) => triageDraft(r).unit,
+      numeric: true,
+      core: true,
+      cell: profitCell,
+      sortable: false,
+      width: "128px",
+      wrap: true,
+      help: "권장 판매가로 1개 팔면 수수료·배송비를 빼고 남는 돈. 아래 줄은 마진율(남는 돈 ÷ 판매가)",
+      missing: () => "판매가를 몰라 계산하지 못했습니다",
+    },
+    { id: "state", header: "상태", value: (r) => ISSUE_LABEL[triageDraft(r).issue], cell: stateCell, sortable: false, width: "20%", wrap: true },
+    {
+      id: "basis",
+      header: "판매가 근거",
+      value: (r) => BASIS_LABEL[r.priceBasis],
+      cell: basisCell,
+      sortable: false,
+      width: "144px",
+      help: "판매가를 무엇과 비교해 정했나 — 같은 상품 가격이 가장 믿을 만하고, 키워드 표본·최소마진가뿐은 약합니다",
+    },
+    { id: "handled", header: "마지막 처리", value: (r) => r.handled?.at ?? null, cell: handledCell, sortable: false, width: "132px", wrap: true, missing: () => "아직 아무도 처리하지 않았습니다" },
   ];
 </script>
 
 {#snippet imgCell(r: DraftListRow)}
-  {#if r.heroImage}
-    <img class="thumb" src={imgSrc(r.heroImage)} alt="" width="48" height="48" loading="lazy" decoding="async" />
+  {#if r.heroImage && !brokenImg.has(r.id)}
+    <img
+      class="thumb"
+      src={imgSrc(r.heroImage)}
+      alt=""
+      width="56"
+      height="56"
+      loading={eagerIds.has(r.id) ? "eager" : "lazy"}
+      decoding="async"
+      onerror={() => (brokenImg = new Set([...brokenImg, r.id]))}
+    />
   {:else}
-    <span class="thumb none">사진 없음</span>
+    <span class="thumb none">{r.heroImage ? "사진 못 받음" : "사진 없음"}</span>
   {/if}
 {/snippet}
 
 {#snippet titleCell(r: DraftListRow)}
+  {@const t = triageDraft(r)}
   <span class="tt">
     <span class="name" title={r.title}>{r.title}</span>
-    <span class="kw">{r.keyword} · {r.supplyNo}</span>
+    <span class="kw"><b>{r.keyword}</b> · {r.supplySource} {r.supplyNo}</span>
+    <!-- 좁은 칸(상태 열이 접힘)에서만 — 상품명 아래 상태 한 줄 -->
+    <span class="inline-st st {t.issue}" aria-hidden="true">{ISSUE_LABEL[t.issue]}{#if t.notes.length > 0}<span class="sub"> · {t.notes[0]}</span>{/if}</span>
   </span>
 {/snippet}
 
@@ -78,36 +179,49 @@
   <span class="num">{won(r.supplyCost)} → <b>{won(r.price.mid)}</b></span>
 {/snippet}
 
-{#snippet marginCell(r: DraftListRow)}
-  <span class="num">{pct(r.marginRate)}</span>
+{#snippet profitCell(r: DraftListRow)}
+  {@const t = triageDraft(r)}
+  {#if t.unit === null}
+    <span class="stack"><span class="none-t">계산 불가</span><span class="sub">판매가 모름</span></span>
+  {:else}
+    <span class="stack">
+      <span class="money" class:loss={t.unit < 0} class:assumed={assumedMargin(r)}>{t.unit >= 0 ? "+" : "−"}{won(Math.abs(t.unit))}</span>
+      <span class="sub">마진 {pct(effectiveRate(r))}{#if assumedMargin(r)} · 이 가격이면{/if}</span>
+    </span>
+  {/if}
+{/snippet}
+
+{#snippet stateCell(r: DraftListRow)}
+  {@const t = triageDraft(r)}
+  <span class="state">
+    <span class="st {t.issue}">
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" focusable="false">
+        {#if t.issue === "ready"}<circle cx="5" cy="5" r="4" fill="currentColor" />{:else if t.issue === "check"}<circle cx="5" cy="5" r="3.9" fill="none" stroke="currentColor" stroke-width="1.2" /><path d="M5 1.1a3.9 3.9 0 0 1 0 7.8Z" fill="currentColor" />{:else}<path d="M2 2l6 6M8 2 2 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />{/if}
+      </svg>
+      {ISSUE_LABEL[t.issue]}
+    </span>
+    {#if t.notes.length > 0}<span class="notes" title={t.notes.join("\n")}>{t.notes.join(" · ")}</span>{/if}
+  </span>
 {/snippet}
 
 {#snippet basisCell(r: DraftListRow)}
   <span class:weak={weakBasis(r.priceBasis)}>{BASIS_LABEL[r.priceBasis]}</span>
 {/snippet}
 
-{#snippet aiCell(r: DraftListRow)}
-  <span class="ai">
-    {#if r.blockers > 0}<span class="tag block">차단 {r.blockers}</span>{/if}
-    {#if r.warnings > 0}<span class="tag warn">경고 {r.warnings}</span>{/if}
-    {#if r.blockers === 0 && r.warnings === 0}<span class="clean">걸린 것 없음</span>{/if}
-  </span>
-{/snippet}
-
 {#snippet handledCell(r: DraftListRow)}
   {#if r.handled}
     <span class="hd" title={formatAsOf(r.handled.at).full}>{r.handled.action} · <b>{r.handled.name}</b><br /><span class="when">{formatAsOf(r.handled.at).text}</span></span>
   {:else}
-    <span class="none-t">—</span>
+    <span class="none-t">아직 없음</span>
   {/if}
 {/snippet}
 
 <div class="review">
   <nav class="tabs" aria-label="초안 상태">
     {#each STATUS_TABS as t (t.id)}
-      <a class="tab" class:on={t.id === data.status} href={href(t.id, data.q)} aria-current={t.id === data.status ? "page" : undefined} data-sveltekit-noscroll>
+      <a class="tab" class:on={t.id === data.status} href={href(t.id, data.q)} aria-current={t.id === data.status ? "page" : undefined} title={t.hint} data-sveltekit-noscroll>
         {t.label}
-        {#if ok}<span class="cnt num">{ok.counts[t.id].toLocaleString("ko-KR")}</span>{/if}
+        {#if ok}<span class="cnt num">{countOf(t.id)}</span>{/if}
       </a>
     {/each}
     <span class="ind" style:--i={tabIndex} aria-hidden="true"></span>
@@ -123,27 +237,77 @@
   </div>
 
   {#if ok?.lastRun}
-    <p class="lastrun">
-      마지막 자동 실행 {formatAsOf(ok.lastRun.startedAt).text}{ok.lastRun.finishedAt ? "" : " · 진행 중이거나 중단됨"}{#if ok.lastRun.note}<span class="bad"> · {ok.lastRun.note}</span>{/if}
-      · <a href="{resolve('/sourcing/setup')}#automation">자동 실행·폴더 동기화</a>
-    </p>
+    <details class="lastrun">
+      <summary>
+        <Icon name="chevron-right" size={16} />
+        <span class="lr-head">
+          마지막 자동 실행 <b>{formatAsOf(ok.lastRun.startedAt).text}</b>{#if !ok.lastRun.finishedAt}<span class="warn-t">&nbsp;· 끝난 기록 없음(진행 중이거나 중단)</span>{/if}{#if run}&nbsp;· <span class="lr-sum">{run.head}</span>{/if}
+        </span>
+      </summary>
+      <div class="lr-body">
+        {#if run && run.picks.length > 0}
+          <p class="lr-title">고른 키워드와 이유 {run.picks.length}개</p>
+          <ul>
+            {#each run.picks as p, i (i)}<li>{p}</li>{/each}
+          </ul>
+        {/if}
+        <a href="{resolve('/sourcing/setup')}#automation">자동 실행·폴더 동기화 설정으로</a>
+      </div>
+    </details>
   {/if}
 
   {#if !data.res.ok}
     <EmptyState kind="fetch-failed" title="초안 목록을 읽지 못했습니다" reason={data.res.reason} onretry={() => void invalidate("app:review")} />
   {:else if ok}
-    {#if ok.truncated}
-      <p class="warnline" role="status"><Icon name="alert" size={16} />{ok.total.toLocaleString("ko-KR")}건 중 최근 {ok.rows.length}건만 보입니다 — 검색으로 좁히십시오</p>
+    {#if all.length > 0}
+      <div class="triage">
+        <div class="chips" role="group" aria-label="상태로 거르기">
+          {#each ISSUES as i (i)}
+            <FilterChip label={ISSUE_LABEL[i]} count={counts[i]} on={issue === i} onchange={(on) => (issue = on ? i : null)} />
+          {/each}
+          <span class="gap" aria-hidden="true"></span>
+          {#each MARGIN_BANDS as b (b.id)}
+            <FilterChip label={b.label} count={counts[b.id]} on={band === b.id} onchange={(on) => (band = on ? b.id : null)} />
+          {/each}
+          <label class="kwsel">
+            <span class="visually-hidden">키워드로 거르기</span>
+            <select bind:value={keyword}>
+              <option value={null}>키워드 전체 ({keywords.length})</option>
+              {#each keywords as k (k.keyword)}<option value={k.keyword}>{k.keyword} ({k.n})</option>{/each}
+            </select>
+          </label>
+          {#if filtered}
+            <button type="button" class="clear" onclick={() => ((issue = null), (band = null), (keyword = null))}>조건 지우기</button>
+          {/if}
+        </div>
+        <label class="sortsel">
+          <span>정렬</span>
+          <select bind:value={sortBy}>
+            {#each DRAFT_SORTS as o (o.id)}<option value={o.id}>{o.label}</option>{/each}
+          </select>
+        </label>
+      </div>
+      <p class="summary">
+        <b>{tab.label}</b> {all.length.toLocaleString("ko-KR")}건 —
+        <span class="ok-t">걸린 것 없음 {counts.ready.toLocaleString("ko-KR")}</span> · 확인할 것 있음 {counts.check.toLocaleString("ko-KR")} · 막힘·계산 불가 {counts.blocked.toLocaleString("ko-KR")}
+        {#if filtered}<span class="muted">&nbsp;· 조건에 맞는 {rows.length.toLocaleString("ko-KR")}건</span>{/if}
+        {#if sortBy === "triage"}<span class="muted">&nbsp;· 걸린 것 없는 것부터, 같은 묶음 안에서는 남는 돈 큰 순</span>{/if}
+      </p>
     {/if}
-    <DataTable rows={ok.rows} {columns} key={(r) => r.id} label="{tab.label} 초안" onopen={open} minWidth="980px">
+    {#if ok.truncated}
+      <p class="warnline" role="status"><Icon name="alert" size={16} />{ok.total.toLocaleString("ko-KR")}건 중 최근 {ok.rows.length}건만 받아 나눴습니다 — 나머지는 검색으로 좁혀 보십시오</p>
+    {/if}
+    <DataTable {rows} {columns} key={(r) => r.id} label="{tab.label} 초안" onopen={open} minWidth="1000px" rowHeight={72} foldBelow={760}>
       {#snippet empty()}
-        {#if data.q}
+        {#if filtered}
+          <EmptyState kind="filter-zero" title="조건에 맞는 초안이 없습니다" onclear={() => ((issue = null), (band = null), (keyword = null))} clearLabel="조건 지우기" />
+        {:else if data.q}
           <EmptyState kind="filter-zero" title="‘{data.q}’ 에 맞는 초안이 없습니다" onclear={() => void goto(href(data.status, null))} clearLabel="검색 지우기" />
         {:else if data.status === "ai_reviewed"}
           <EmptyState
             kind="first-use"
             title="검수할 초안이 없습니다"
-            body="마지막 자동 실행 {ok.lastRun ? formatAsOf(ok.lastRun.startedAt).text : '기록 없음'} · 전체 초안 {Object.values(ok.counts).reduce((a, b) => a + b, 0).toLocaleString('ko-KR')}건"
+            body="마지막 자동 실행 {ok.lastRun ? formatAsOf(ok.lastRun.startedAt).text : '기록 없음'} · 전체 초안 {Object.values(ok.counts).reduce((a, b) => a + (typeof b === 'number' ? b : 0), 0).toLocaleString('ko-KR')}건"
           />
         {:else}
           <EmptyState kind="first-use" title="{tab.label} 초안이 없습니다" body={tab.hint} />
@@ -164,7 +328,7 @@
     position: relative;
     display: flex;
     border-bottom: var(--line);
-    --w: 140px;
+    --w: 132px;
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -249,14 +413,150 @@
     font-size: var(--fs-table);
     outline: none;
   }
-  .hint,
-  .lastrun {
+  .hint {
     margin: 0;
-    color: var(--ink-3);
+    color: var(--ink-2);
     font-size: 13px;
   }
-  .bad {
-    color: var(--danger);
+
+  /* 자동 실행 기록 — 한 줄 + 펼침. 경고색은 끝난 기록이 없을 때만 */
+  .lastrun {
+    border-block: var(--line);
+    font-size: 13px;
+  }
+  .lastrun summary {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-icon);
+    min-height: 40px;
+    padding: 10px 8px;
+    line-height: 20px;
+    color: var(--ink-2);
+    list-style: none;
+    cursor: pointer;
+  }
+  .lastrun summary::-webkit-details-marker {
+    display: none;
+  }
+  .lastrun summary:hover {
+    background: var(--hover);
+    color: var(--ink);
+  }
+  .lastrun summary:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .lastrun summary :global(svg) {
+    flex: none;
+    margin-top: 2px;
+    transition: transform var(--dur-fast) var(--ease-out-quart);
+  }
+  .lastrun[open] summary :global(svg) {
+    transform: rotate(90deg);
+  }
+  .lr-head {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lastrun[open] .lr-head {
+    white-space: normal;
+  }
+  .lr-head b {
+    color: var(--ink);
+  }
+  .warn-t {
+    color: var(--warn);
+    font-weight: 600;
+  }
+  .lr-body {
+    padding: 4px 8px 12px 28px;
+    color: var(--ink);
+  }
+  .lr-title {
+    margin: 0 0 4px;
+    font-weight: 700;
+  }
+  .lr-body ul {
+    max-width: 96ch;
+    margin: 0 0 8px;
+    padding-left: 18px;
+    line-height: 1.6;
+  }
+
+  .triage {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-1) var(--sp-2);
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+  .gap {
+    width: var(--sp-1);
+  }
+  select {
+    height: 32px;
+    padding: 0 8px;
+    border: var(--line-strong);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: 13px;
+  }
+  select:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .kwsel select {
+    max-width: 220px;
+  }
+  .sortsel {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--ink-2);
+    font-size: var(--fs-aux);
+    font-weight: 600;
+  }
+  .clear {
+    height: 32px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .clear:hover {
+    background: var(--hover);
+    color: var(--ink);
+    font-weight: 700;
+  }
+  .clear:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .summary {
+    margin: 0;
+    font-size: var(--fs-table);
+  }
+  .ok-t {
+    color: var(--ok);
+    font-weight: 700;
+  }
+  .muted {
+    color: var(--ink-2);
+    font-size: 13px;
   }
   .warnline {
     display: flex;
@@ -269,11 +569,13 @@
     color: var(--warn);
     font-size: 13px;
   }
+
   .thumb {
     display: block;
-    width: 48px;
-    height: 48px;
+    width: 56px;
+    height: 56px;
     border-radius: var(--radius-sm);
+    background: var(--surface-2);
     object-fit: cover;
   }
   .thumb.none {
@@ -281,14 +583,24 @@
     align-items: center;
     justify-content: center;
     border: var(--line);
-    color: var(--ink-3);
-    font-size: 10px;
+    background: var(--surface);
+    color: var(--ink-2);
+    font-size: 11px;
+    line-height: 1.2;
     text-align: center;
+    white-space: normal;
   }
-  .tt {
+  .tt,
+  .stack,
+  .state {
     display: flex;
     flex-direction: column;
+    gap: 2px;
     min-width: 0;
+    line-height: 1.4;
+  }
+  .stack {
+    align-items: flex-end;
   }
   .name {
     overflow: hidden;
@@ -296,35 +608,70 @@
     white-space: nowrap;
   }
   .kw,
-  .when {
-    color: var(--ink-3);
+  .when,
+  .sub {
+    overflow: hidden;
+    color: var(--ink-2);
     font-size: var(--fs-aux);
     font-weight: 400;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .kw b {
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .money {
+    font-size: 16px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .money.loss {
+    color: var(--danger);
+  }
+  /* 판정 보류 — 근거 있는 판매가가 아니라 "이 가격이면" 마진. 굵기를 낮춰 확정 숫자와 구분한다 */
+  .money.assumed {
+    font-weight: 500;
+    color: var(--ink-2, inherit);
+  }
+  .st {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .st.ready {
+    color: var(--ok);
+  }
+  .st.check {
+    color: var(--warn);
+  }
+  .st.blocked {
+    color: var(--danger);
+  }
+  .notes {
+    display: -webkit-box;
+    overflow: hidden;
+    color: var(--ink-2);
+    font-size: var(--fs-aux);
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
   }
   .weak {
     color: var(--warn);
   }
-  .ai {
-    display: inline-flex;
-    gap: 4px;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-  }
-  .tag {
-    padding: 1px 6px;
-    border-radius: var(--radius-sm);
+  .inline-st {
+    display: none;
+    overflow: hidden;
     font-size: var(--fs-aux);
-    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .tag.block {
-    background: var(--danger-tint);
-    color: var(--danger);
+  :global(.folded) .inline-st {
+    display: block;
   }
-  .tag.warn {
-    background: var(--warn-tint);
-    color: var(--warn);
-  }
-  .clean,
   .none-t {
     color: var(--ink-3);
     font-size: var(--fs-aux);
@@ -335,9 +682,12 @@
   }
   @media (max-width: 767.98px) {
     .tabs {
-      --w: 116px;
+      --w: 108px;
     }
     .hint {
+      display: none;
+    }
+    .gap {
       display: none;
     }
   }

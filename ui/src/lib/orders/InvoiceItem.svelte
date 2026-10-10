@@ -49,8 +49,33 @@
         <p class="bad">발주서에 수취인 정보가 없습니다 — 쿠팡 Wing 에서 확인하십시오</p>
       {/if}
     </div>
+  {:else if row.overseasTask}
+    <!-- 해외 매입(CP-28) — 구매대행은 사람이 해외 판매처에서 사서 배대지로 보낸다(자동 구매·결제 없음) · 사입은 국내 재고 출고 -->
+    {@const ot = row.overseasTask}
+    <div class="buy">
+      <p>
+        <b>{ot.mode === "overseas_proxy" ? "해외 구매 할 일(구매대행)" : "재고 출고(사입)"}</b>
+        {ot.platform} 상품 {ot.itemId}{#if ot.url} <a href={ot.url} target="_blank" rel="noreferrer">판매처 열기</a>{/if}
+        · {ot.optionKey ? `옵션 ${ot.optionLabel ?? "이름 모름"}(${ot.optionKey}) · ` : ""}<b>{ot.qty}개</b> <span class="sub">({ot.qtyNote})</span>
+      </p>
+      {#if ot.urlNote}<p class="bad">{ot.urlNote}</p>{/if}
+      {#if ot.customs}
+        {@const cu = ot.customs}
+        <p>
+          <b>배대지 신청</b> 수취인 {cu.recipientName ?? "없음"} · 통관부호 {cu.pcc ?? (cu.oneTimePccc ? `일회용 ${cu.oneTimePccc}` : "없음")}
+          · 통관용 전화 {cu.phone ?? "없음"} · ({cu.postCode ?? "우편번호 없음"}) {cu.address ?? ""}
+          <button
+            type="button"
+            class="copy"
+            onclick={() => void navigator.clipboard?.writeText([cu.recipientName ?? "", cu.pcc ?? cu.oneTimePccc ?? "", cu.phone ?? "", cu.postCode ?? "", cu.address ?? ""].join("\t"))}
+          >통관 정보 복사</button>
+        </p>
+      {/if}
+      {#each ot.warnings as w (w)}<p class="bad">{w}</p>{/each}
+      <p class="sub">{ot.note}</p>
+    </div>
   {:else}
-    <p class="sub">도매 상품 코드(DOMEGGOOK-…)가 없는 주문입니다 — 이 앱 밖에서 등록한 상품이면 공급처에 직접 발주하십시오</p>
+    <p class="sub">도매 상품 코드(DOMEGGOOK-…)·해외 매입 코드(OVS-…)가 없는 주문입니다 — 이 앱 밖에서 등록한 상품이면 공급처에 직접 발주하십시오</p>
   {/if}
   {#if row.vendorItemId === null || row.orderId === null}
     <p class="bad">발주서에 옵션ID·주문번호가 없어 송장을 올릴 수 없습니다 — 쿠팡 Wing 에서 처리하십시오</p>

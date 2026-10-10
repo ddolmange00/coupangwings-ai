@@ -19,6 +19,10 @@ import type { Res } from "./common";
 import type { MarketEvidence, MarketLinkKind } from "./market";
 import type { SaleBasisKind, SaleJudgement } from "./skus";
 import type { CertificationOption, NoticeCategory, NoticeInput } from "./productNotices";
+import type { DraftRegistration } from "./registration";
+import type { DetailBlock, DetailPolicy } from "./detailContent";
+import type { CoupangModeFields, OverseasCostLineView, OverseasDraftSource, OverseasLegalView, OverseasSameInput, SourcingMode } from "./overseas";
+export type { DraftRegistration } from "./registration";
 
 /** 원가 배송비 계산 입력. 원본 공급규칙과 고객 출고 설정을 구분한다(계산은 서버). */
 export interface RegisterShippingBasis {
@@ -66,6 +70,8 @@ export interface DraftListRow {
   price: { low: number; mid: number; high: number; floor: number };
   /** 0~1. 모르면 null */
   marginRate: number | null;
+  /** 판정이 보류여도 초안 판매가(price.mid)에 팔면 남는 마진율(근거 아님, "이 가격이면"). floor·pool 은 null. 옛 서버 응답엔 없다 */
+  marginRateAtPrice?: number | null;
   priceBasis: PriceBasis;
   status: DraftStatus;
   /** 대표 사진 원본 URL(화면은 #36 /api/img 로 줄여 받는다). 없으면 null */
@@ -104,6 +110,29 @@ export type DraftsRes = Res<{
 /** 쿠팡 사양 칸(lib/detailPage.ts ProductSpec 의 글자 칸) */
 export type SpecKey = "brand" | "modelNo" | "kcCert" | "material" | "color" | "power" | "size" | "weight" | "madeIn" | "maker";
 
+/**
+ * 추천 판매가(lib/pricing.ts PriceRecommendation 복사 — 바뀌면 같이 고친다). 2026-10-10 이후 초안부터 있다(옛 초안은 없음).
+ * 🔴 광고비는 기대 이익에서 빼지 않는다(대표님 2026-09-21 — 입찰가는 수익성 증거). ad 는 [가정] 시나리오로만 보인다.
+ */
+export interface PriceRecommendationView {
+  /** 추천 판매가(무료배송 등록가). 근거가 없거나 최소 수익가를 못 맞추면 null — 사람이 정한다 */
+  salePrice: number | null;
+  /** 정가(할인 전) — 근거 있는 기준가가 없으면 판매가와 같다 */
+  originalPrice: number | null;
+  originalPriceNote: string;
+  range: { low: number; high: number } | null;
+  /** 최소 수익가 — 이 아래면 최소마진 미달 또는 공급사 규정 위반 */
+  minViablePrice: number | null;
+  floorBinding: "margin" | "resale" | null;
+  /** 추천가로 팔 때 공헌이익(광고 전) · 줄 = 판매가·매입가·배송비·수수료·부가세… */
+  expected: { margin: number; marginRate: number; breakEvenPrice: number; effectiveFeeRate: number; lines: { label: string; amount: number }[] } | null;
+  fee: { rate: number; source: string; label: string };
+  position: { anchor: number | null; diff: number | null; label: string };
+  ad: { status: "assumed" | "none"; includedInMargin: false; bid: number | null; cvr: number | null; perOrder: number | null; marginAfterAd: number | null; marginRateAfterAd: number | null; note: string };
+  returns: { applied: boolean; note: string };
+  reasons: string[];
+}
+
 /** lib/productDraft.ts DraftEvidence 복사 */
 export interface DraftEvidence {
   matched: {
@@ -136,6 +165,8 @@ export interface DraftEvidence {
   cost?: { unit: number; shipBorne: number; shipFee: number; shipBearer: string };
   /** 초안을 만들 때의 판정(2026-09-24 이후 초안) */
   judgement?: { basis: SaleBasisKind; judgement: SaleJudgement; reason: string; minMarginPrice: number | null };
+  /** 추천 판매가와 근거(2026-10-10 이후 초안) */
+  pricing?: PriceRecommendationView;
 }
 
 /**
@@ -158,7 +189,7 @@ export interface DraftSaleView {
 }
 
 export interface DraftSectionView {
-  kind: "hero" | "spec" | "option" | "shipping" | "caution" | "seo" | "image" | "highlight";
+  kind: "hero" | "spec" | "option" | "shipping" | "caution" | "seo" | "image" | "highlight" | "detail";
   heading: string;
   body: string;
   /** supply·market = 원문 사실 · generated = AI 문장 · human = 사람 수정 */
@@ -206,6 +237,10 @@ export interface DraftDetail {
    * 위탁·사입 두 칸·묶음 원가표는 도매꾹 조회가 필요해 null(supplyNote 가 이유 · 등록 단계에서 채운다).
    */
   marketEvidence: MarketEvidence;
+  /** 매입 방식(CP-28) — 없으면(옛 응답) domestic */
+  sourcingMode?: SourcingMode;
+  /** 해외 매입 원문(환율·운영자 입력·원가 분해·법무 경로) — 해외 초안만 · 국내 null */
+  overseas?: OverseasDraftSource | null;
 }
 
 /** 편집 칸의 지금 값 — 사진은 고를 수 있는 전체(pool)와 지금 고른 것 */
@@ -216,6 +251,15 @@ export interface DraftEditState {
   hero: string | null;
   images: string[];
   pool: string[];
+  /** 쿠팡 검색어(seo 조각) — 등록 때 items[].searchTags 로 나간다 */
+  searchTags: string[];
+  /** 저장된 쿠팡 등록 입력 — 아직 안 정했으면 null(등록 정보를 불러오면 미리 채워 저장한다) */
+  registration: DraftRegistration | null;
+  /**
+   * 상세페이지 내용 블록 — points(핵심 셀링포인트) · composition · size · options · usage · care · caution 순서.
+   * from: generated = 원문 근거로 AI 가 옮김(quotes = 줄마다 원문 근거) · human = 사람이 고침 · null = 비었음(채울 것)
+   */
+  content: { block: "points" | DetailBlock; label: string; lines: string[]; from: DraftSectionView["from"] | null; source: string | null; quotes: string[] }[];
 }
 
 export interface HistoryRow {
@@ -276,6 +320,15 @@ export interface DraftEditReq {
   spec?: Partial<Record<SpecKey, string>>;
   images?: string[];
   hero?: string;
+  /** 쿠팡 검색어 전체(빈 배열 = 지운다) — 쿠팡 규칙(20자·20개·허용 특수문자)에 안 맞으면 400 */
+  searchTags?: string[];
+  /** 내용 블록 줄 — 보낸 블록만 바꾼다(빈 배열 = 그 블록을 지운다). 사람이 고친 블록은 다시 만들기가 덮지 않는다 */
+  detail?: Partial<Record<DetailBlock, string[]>>;
+  /**
+   * 쿠팡 등록 입력 전체(registration.ts DraftRegistration) — 보내면 통째로 바꾼다.
+   * 🔴 등록 입력만 바꾼 것은 승인을 풀지 않는다(상세페이지 조각이 아니다 — 등록 직전 미리보기 해시가 최종 확인이다).
+   */
+  registration?: DraftRegistration;
 }
 
 /**
@@ -290,13 +343,31 @@ export type DraftEditRes = Res<{
   logReason: string | null;
 }>;
 
-export interface PreviewReq extends DraftEditReq {
+export interface PreviewReq extends Omit<DraftEditReq, "registration"> {
   draftId: string;
-  /** 등록 입력은 빈 사양을 덮지 않는 renderDraft override 규칙을 그대로 쓴다. */
-  registration?: { title: string; spec: Partial<Record<SpecKey, string>>; supplier?: string | null; images?: string[]; saleComposition: SaleComposition };
+  /**
+   * 등록 입력은 빈 사양을 덮지 않는 renderDraft override 규칙을 그대로 쓴다.
+   * policy = 배송·반품·AS 숫자(등록 준비 값 — 등록이 지금 값으로 다시 그려 해시를 대조한다)
+   */
+  registration?: { title: string; spec: Partial<Record<SpecKey, string>>; supplier?: string | null; images?: string[]; saleComposition: SaleComposition; policy?: DetailPolicy };
 }
 
 export type PreviewRes = Res<{ preview: DraftPreview }>;
+
+/**
+ * POST /api/v2/drafts/{id}/content — 사진 글자(이미지 문구 검사가 옮겨 적은 것)·사양에서 내용 블록을 만든다(LLM 1회, 수십 초).
+ * 근거가 원문에 없는 줄·광고 규칙에 걸리는 줄은 버리고(rejected), 근거가 없는 블록은 missing(채울 것)으로 돌려준다.
+ * 사람이 고친 블록은 덮지 않는다. 승인됨이면 승인이 풀린다(상세페이지가 바뀌었다).
+ */
+export type DraftContentRes = Res<{
+  id: string;
+  status: DraftStatus;
+  filled: string[];
+  missing: string[];
+  rejected: string[];
+  reopened: boolean;
+  logReason: string | null;
+}>;
 
 /** DELETE /drafts/{id}: 휴지통 이동 · POST /drafts/{id}/restore: 재승인이 필요한 상태로 복원 */
 export type DraftTrashRes = Res<{ id: string; status: DraftStatus; logReason: string | null }>;
@@ -341,6 +412,8 @@ export interface RegisterPrepare {
     imageReusable: boolean;
     heroImage: string;
     categoryPath: string[];
+    /** 무료배송 반품 비용 — initialFee = 반품 때 고객이 내는 첫 배송비(create deliveryChargeOnReturn) · returnFee = 반품 배송비(create returnCharge). 배송비 계산 실패면 null */
+    returnPolicy?: { initialFee: number; returnFee: number } | null;
   };
   /** 초안에서 온 사양(등록 화면에서 덮을 수 있다 — 덮은 칸은 등록 결과 notes 에 남는다) */
   spec: Partial<Record<SpecKey, string>>;
@@ -349,16 +422,30 @@ export interface RegisterPrepare {
      * 필수 구매옵션 — 값 규격(lib/coupangAttributes.ts normalizeAttributeValue): NUMBER 는 숫자+단위(usableUnits 중), 고르는 칸(inputValues)은 목록 값만,
      * 글자 칸은 값 하나. basicUnit 은 쿠팡 "없음"이면 null.
      */
-    mandatoryAttributes: { name: string; hint: string | null; dataType: string | null; basicUnit: string | null; usableUnits: string[]; inputValues: string[] }[];
+    mandatoryAttributes: { name: string; hint: string | null; dataType: string | null; basicUnit: string | null; usableUnits: string[]; inputValues: string[]; searchFilter?: boolean }[];
     noticeGroups: string[];
+    /**
+     * 단일 상품(구매옵션 하나짜리 한 아이템) 등록을 쿠팡이 허용하나(메타 isAllowSingleItem). null = 메타가 안 줌.
+     * 실측(2026-10-10): 거절된 카테고리 3곳 모두 false · 등록된 1곳은 true — 거절 원인인지는 미검증이라 막지 않고 경고로 보인다.
+     */
+    allowSingleItem?: boolean | null;
+    /** 구비서류(메타 requiredDocumentNames) — required: OPTIONAL · MANDATORY_PARALLEL_IMPORTED(병행수입 때) · MANDATORY_BATTERY_* … 서류 첨부는 아직 보내지 않는다 */
+    requiredDocuments?: { templateName: string; required: string }[];
     noticeCategories?: NoticeCategory[];
     /** 인증 유형 — NOT_REQUIRED 는 빼고 싣는다(비워 두면 "인증대상 아님") */
     certifications: CertificationOption[];
   } | null;
   /** 초안 권장가 기준 마진(lib/margin.ts calcMargin) */
   margin: { margin: number; marginRate: number; grade: string; breakEvenPrice: number } | null;
-  /** 초안 권장가 */
+  /** 초안 권장가 — 판매가 근거가 없는 초안(floor·pool)이면 0(사람이 직접 적는다 · priceRequired) */
   sellPrice: number;
+  /**
+   * 판매가를 사람이 직접 정해야 하는 초안 — placeholder = 초안의 임시값(최소마진가 등, 참고만) · why = 이유.
+   * 🔴 등록(create)은 판매가가 이 임시값 그대로면 거절한다. 근거 있는 초안이면 null(옛 응답은 없음).
+   */
+  priceRequired?: { placeholder: number; why: string } | null;
+  /** 추천 판매가와 근거(lib/pricing.ts) — 판매가 칸의 시작값이 추천 판매가다. 옛 초안은 없음(null) */
+  pricing?: PriceRecommendationView | null;
   /**
    * 초안 판매가의 근거·판정(lib/margin.ts judgeSale — 등록 준비 시점의 도매꾹 원가로 다시 판정). 비추천·보류는 막지 않고 경고로 보인다.
    * 🔴 판정은 초안 권장가(sellPrice) 기준 — 화면이 판매가를 고치면 minMarginPrice·resaleMinimum 으로 입력가를 다시 본다(format.ts saleJudgeView).
@@ -393,6 +480,18 @@ export interface RegisterPrepare {
   hero: { url: string; width: number | null; height: number | null; problems: string[]; warnings: string[] };
   /** 이미지 문구 검사 결과(없으면 null — 등록 전에 돌려야 한다) */
   imageScan: ImageScan | null;
+  /** 카테고리를 어디서 정했나 — saved = 초안에 저장된 등록 입력 · param = 화면이 고른 코드 · predicted = 이번에 쿠팡 추천을 받음 */
+  categorySource?: "saved" | "param" | "predicted" | null;
+  /**
+   * 배송·교환·반품·AS 안내 숫자 — 미리보기 상세페이지가 이 값으로 그리고(PreviewReq.registration.policy) 등록이 지금 값으로 다시 그려 대조한다.
+   * 배송비 계산 실패면 null(숫자 없는 안내).
+   */
+  policy?: DetailPolicy | null;
+  /**
+   * 쿠팡 '추가 이미지' 후보 — 초안 사진(대표 제외)마다 쿠팡 이미지 규격(정사각형 · 500~5000px · 3MB · JPG/PNG) 검사 결과.
+   * ok 인 것만 추가 이미지로 보낼 수 있다(등록이 다시 본다). 공급사 상세 사진은 대개 세로로 길어 안 맞는다.
+   */
+  extraImageCheck?: { url: string; ok: boolean; why: string | null }[];
   /**
    * 출고·공급사 — outboundDays = 쿠팡 출고 소요일(공급사 준비기간·평균 발송일 + 위탁 발주 하루, lib/shippingLead.ts — 등록이 같은 값을 보낸다) ·
    * vacation = 공급사 휴가(block 이면 등록 거절) · supplier = 위탁 고지 수탁자(공급사 사업자명, 모르면 null) · extraFee = 제주·도서산간 추가 배송비
@@ -405,6 +504,38 @@ export interface RegisterPrepare {
     supplier: string | null;
     extraFee: { jeju: number | null; islands: number | null };
   };
+  /** 매입 방식(CP-28) — 없으면(옛 응답) domestic. 해외면 market 칸은 쓰지 않는다 */
+  sourcingMode?: SourcingMode;
+  /** 해외 초안의 방식별 등록 값 — 국내 null(옛 응답 없음) */
+  overseas?: RegisterOverseas | null;
+}
+
+/**
+ * 해외 초안 등록 값(CP-28) — 등록(create)이 같은 함수(ui/src/lib/api/contract/overseas.ts)로 보낸다.
+ * 🔴 쿠팡이 AGENT_BUY 본문을 받는지·출고 소요일 상한·상품코드 길이는 실호출 전(미확인) — 화면이 그 사실을 보인다.
+ */
+export interface RegisterOverseas {
+  mode: Exclude<SourcingMode, "domestic">;
+  platformLabel: string;
+  itemId: string;
+  url: string | null;
+  /** 판매자 상품코드(묶음 없을 때) — 못 만들면 null + vendorSkuError */
+  vendorSku: string | null;
+  vendorSkuError: string | null;
+  fields: CoupangModeFields;
+  /** 구매대행 1인 1일 구매 한도(0 = 제한 없음). 못 정하면 null + buyLimitError */
+  maximumBuyForPerson: number | null;
+  buyLimitError: string | null;
+  /** 상세페이지에 실리는 방식별 안내(구매대행 안내·관부가세·§36 고지 / 사입 수입 안내) */
+  notices: string[];
+  /** 개인정보 처리 위탁 고지(구매대행 — 배송대행업체). 사입 null */
+  consignment: string | null;
+  same: OverseasSameInput;
+  costLines: OverseasCostLineView[];
+  legal: OverseasLegalView;
+  /** 사진 사용권은 사람이 확인해야 등록된다(RegisterReq.imageRightsAck) */
+  imageRightsAckRequired: true;
+  unverified: string[];
 }
 
 export interface LegalHit {
@@ -467,6 +598,10 @@ export interface RegisterMarginReq {
   minMarginRate: number;
   /** 계산할 줄 — 옵션 없는 상품은 1줄, 옵션 상품은 옵션마다(단가 = 기본 공급가 + 옵션 추가금). 최대 200줄 */
   lines: { unitCost: number; sellPrice: number }[];
+  /** 등록할 쿠팡 카테고리 경로(최상위부터) — 오면 그 카테고리 수수료(상품 단위)로 계산 */
+  categoryPath?: string[];
+  /** 카테고리 경로가 없을 때 쓸 판매수수료율(0~1, 초안 evidence.pricing.fee.rate). 둘 다 없으면 상한 10.9% */
+  categoryFeeRate?: number;
 }
 export interface RegisterMarginLine {
   /** 단가 × 수량(배송비 제외) */
@@ -480,7 +615,8 @@ export interface RegisterMarginLine {
   breakEvenPrice: number;
 }
 /** lines 는 요청 lines 와 같은 순서 */
-export type RegisterMarginRes = Res<{ lines: RegisterMarginLine[] }>;
+/** fee = 이 계산에 쓴 판매수수료(옛 서버 응답엔 없다) */
+export type RegisterMarginRes = Res<{ lines: RegisterMarginLine[]; fee?: { rate: number; label: string } }>;
 
 /** #35 POST /api/v2/register — 초안 경로만(수동 등록은 옛 화면) */
 export interface RegisterReq {
@@ -517,6 +653,14 @@ export interface RegisterReq {
   certExemptReason: string;
   /** 이미지 문구 검사에서 찾은 것·검사 못 한 부분을 사람이 확인했다 */
   claimAck: boolean;
+  /** 해외 초안 — 사진 사용권을 사람이 확인했다(직접 촬영 · 판매처 허락). 해외면 없으면 등록 거절 */
+  imageRightsAck?: boolean;
+  /** 쿠팡 상품군 이름(generalProductName) — 비우면 보내지 않는다 */
+  generalProductName?: string;
+  /** 쿠팡 추가 이미지(DETAIL) — 초안 사진 안에서 최대 9장. 서버가 쿠팡 규격으로 다시 보고 안 맞는 것은 빼고 notes 에 남긴다 */
+  extraImages?: string[];
+  /** 미리보기에 쓴 배송·반품·AS 숫자(prepare 값) — 지금 값과 다르면 등록이 멈추고 무엇이 바뀌었는지 알린다 */
+  policy?: DetailPolicy;
 }
 
 /**

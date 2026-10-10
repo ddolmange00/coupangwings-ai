@@ -1,6 +1,9 @@
 import type { ProductSpec } from "./detailPage.ts";
 import { renderDraft, SPEC_LABEL, SPEC_MAP, type SpecTextKey } from "./draftRender.ts";
 import type { DraftSection, ProductDraft } from "./productDraft.ts";
+import { cleanSpecValue } from "../ui/src/lib/api/contract/specValues.ts";
+import { searchTagsForCoupang } from "../ui/src/lib/api/contract/registration.ts";
+import { DETAIL_BLOCK_LABEL, DETAIL_LINE_LEN, DETAIL_LINES_MAX, isDetailBlock, type DetailBlock } from "../ui/src/lib/api/contract/detailContent.ts";
 
 /**
  * 검수 화면(S8)에서 사람이 고친 것을 **초안 조각에** 되돌려 쓴다(ui/README.md C-5 · A-7 #32).
@@ -26,6 +29,10 @@ export interface DraftEdit {
   images?: string[] | null;
   /** 대표이미지 — 초안 사진(대표·상세) 안에서만 */
   hero?: string | null;
+  /** 쿠팡 검색어(seo 조각) — 쿠팡 규칙(20자 · 20개 · 허용 특수문자)에 안 맞으면 거절. 빈 배열 = 지운다 */
+  searchTags?: string[] | null;
+  /** 내용 블록(구성품·사이즈·옵션 안내·사용법·관리·주의) — 블록마다 줄 목록. 빈 배열 = 그 블록을 지운다. 보낸 블록만 바꾼다 */
+  detail?: Partial<Record<DetailBlock, string[]>> | null;
 }
 
 export type EditResult =
@@ -54,7 +61,9 @@ export function draftSpecValues(draft: ProductDraft): Partial<Record<SpecTextKey
   const out: Partial<Record<SpecTextKey, string>> = {};
   for (const [label, value] of Object.entries(data)) {
     const key = SPEC_MAP[label];
-    if (key) out[key] = value;
+    // 자리표시자(",")는 편집 칸에 값으로 보이지 않게 — 빈 칸이어야 사람이 채울 곳을 안다(렌더도 같은 규칙으로 뺀다)
+    const v = key ? cleanSpecValue(key, value) : null;
+    if (key && v !== null) out[key] = v;
   }
   return out;
 }
@@ -114,6 +123,39 @@ export function applyDraftEdit(draft: ProductDraft, edit: DraftEdit): EditResult
       else sections.push({ kind: "spec", heading: "상품 정보", body, from: "human", data });
       if (!body) sections = sections.filter((s) => s.kind !== "spec");
       changed.push(`사양(${touched.join("·")})`);
+    }
+  }
+
+  // ── 검색어(seo 조각) — 쿠팡 items[].searchTags 로 나간다(본문에는 싣지 않는다) ──
+  if (edit.searchTags !== undefined && edit.searchTags !== null) {
+    const { tags, dropped } = searchTagsForCoupang(edit.searchTags);
+    if (dropped.length) return { ok: false, reason: `쿠팡 검색어 규칙에 안 맞습니다 — ${dropped.join(", ")}` };
+    const before = sections.find((s) => s.kind === "seo")?.body ?? "";
+    const body = tags.join(", ");
+    if (body !== before) {
+      sections = sections.filter((s) => s.kind !== "seo");
+      if (body) sections.push({ kind: "seo", heading: "검색어", body, from: "human" });
+      changed.push(`검색어 ${tags.length}개`);
+    }
+  }
+
+  // ── 내용 블록(detail 조각) — 사람이 고친 블록은 from human 으로 남아 다시 만들기가 덮지 않는다 ──
+  if (edit.detail) {
+    for (const [block, rawLines] of Object.entries(edit.detail)) {
+      if (!isDetailBlock(block) || !Array.isArray(rawLines)) continue;
+      const list = rawLines.map((l) => String(l).replace(/\s+/g, " ").trim()).filter(Boolean);
+      const label = DETAIL_BLOCK_LABEL[block];
+      if (list.length > DETAIL_LINES_MAX) return { ok: false, reason: `${label}은(는) ${DETAIL_LINES_MAX}줄까지입니다 — 지금 ${list.length}줄` };
+      const long = list.find((l) => [...l].length > DETAIL_LINE_LEN);
+      if (long) return { ok: false, reason: `${label} 한 줄은 ${DETAIL_LINE_LEN}자 이하여야 합니다 — "${long.slice(0, 20)}…"` };
+      const at = sections.findIndex((s) => s.kind === "detail" && s.data?.block === block);
+      const before = at >= 0 ? sections[at]!.body : "";
+      const body = list.join("\n");
+      if (body === before) continue;
+      if (!body) sections = sections.filter((s) => !(s.kind === "detail" && s.data?.block === block));
+      else if (at >= 0) sections[at] = { ...sections[at]!, body, from: "human", data: { ...(sections[at]!.data ?? {}), block, source: "사람 수정" } };
+      else sections.push({ kind: "detail", heading: label, body, from: "human", data: { block, source: "사람 수정" } });
+      changed.push(label);
     }
   }
 

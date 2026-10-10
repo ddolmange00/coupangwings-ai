@@ -6,13 +6,21 @@
  *    예시 `{ "attributeTypeName": "수량", "attributeValueName": "1개" }`.
  * 실측(2026-09-25, 카테고리 79995 메타): 수량 = NUMBER · basicUnit 개 · usableUnits [개, 박스, 세트] / 색상 = STRING · basicUnit "없음".
  *    수량 "5"(단위 없음)로 보낸 등록이 "유효하지 않은 구매 옵션 값 혹은 단위가 존재합니다." 로 거절됐다.
+ * 2026-10-10 보강(쿠팡 상품 생성 문서 · 실패 카테고리 62681·80644·79995 메타 재조회):
+ *    · attributeValueName 최대 30자 · attributeTypeName 최대 25자 — 넘으면 보내기 전에 거절한다.
+ *    · 메타 attributes[].exposed: EXPOSED = 구매옵션 · NONE = 검색필터. 문서: 검색필터로 등록하려면 exposed "NONE" 을 실어야 하고
+ *      빼면 구매옵션으로 등록된다 — 검색필터 칸을 구매옵션으로 보내면 "유효하지 않은 구매 옵션"이 된다(실패 원인 후보, 미검증).
+ *    · 거절 5건(09-23~25)은 모두 단위 맞추기(6f6b36d, 09-25 23:34) 전이었고 그 뒤 1건은 등록됐다.
  */
 
 import type { SupplyOptions } from "./domeggook.ts";
+import { MAX_ATTRIBUTE_NAME, MAX_ATTRIBUTE_VALUE } from "../ui/src/lib/api/contract/registration.ts";
 import { MAX_SALE_ITEMS, MAX_SALE_LABEL } from "../ui/src/lib/api/contract/saleComposition.ts";
 
 export interface AttributeMeta {
   attributeTypeName: string;
+  /** EXPOSED = 구매옵션 · NONE = 검색필터(쿠팡 메타) — NONE 이면 등록 본문에 exposed "NONE" 을 싣는다 */
+  exposed?: string;
   dataType?: string;
   basicUnit?: string;
   usableUnits?: string[];
@@ -33,6 +41,15 @@ export function normalizeAttributeValue(raw: string, meta: AttributeMeta): { ok:
   const name = meta.attributeTypeName;
   const value = raw.trim();
   if (!value) return { ok: false, reason: `${name} — 비었습니다` };
+  const r = normalizeShape(value, meta);
+  if (r.ok && [...r.value].length > MAX_ATTRIBUTE_VALUE) {
+    return { ok: false, reason: `${name} "${r.value}" — ${[...r.value].length}자입니다. 쿠팡 구매옵션 값은 ${MAX_ATTRIBUTE_VALUE}자까지입니다(줄이십시오)` };
+  }
+  return r;
+}
+
+function normalizeShape(value: string, meta: AttributeMeta): { ok: true; value: string } | { ok: false; reason: string } {
+  const name = meta.attributeTypeName;
   const choices = (meta.inputValues ?? []).filter((v) => v.trim());
   if (choices.length > 0 && !choices.includes(value)) {
     return { ok: false, reason: `${name} "${value}" — 쿠팡이 정한 값 중에서 골라야 합니다: ${choices.join(", ")}` };
@@ -73,7 +90,12 @@ export function unitsPerSale(attributes: readonly { attributeTypeName: string; a
   return n >= 1 ? n : null;
 }
 
-type AttributeValue = { attributeTypeName: string; attributeValueName: string };
+type AttributeValue = { attributeTypeName: string; attributeValueName: string; exposed?: "NONE" };
+
+/** 등록 본문 한 칸 — 메타가 검색필터(exposed NONE)라고 하면 그 표시를 싣는다(빼면 쿠팡은 구매옵션으로 받는다) */
+export function attributeEntry(name: string, value: string, meta: Partial<AttributeMeta> | undefined): AttributeValue {
+  return meta?.exposed === "NONE" ? { attributeTypeName: name, attributeValueName: value, exposed: "NONE" } : { attributeTypeName: name, attributeValueName: value };
+}
 
 /** 모델명은 attributes 입력이 아니라 사양(specIn.modelNo)으로 따로 싣는다 — create 가 맨 앞에 붙인다 */
 const MODEL_ATTRIBUTE = "모델명/품번";
@@ -92,8 +114,13 @@ export function commonAttributeValues(
   for (const [name, raw] of given) {
     if (name === MODEL_ATTRIBUTE || !raw || optionSetNames.has(name)) continue;
     const m = metaByName.get(name);
-    const norm = m ? normalizeAttributeValue(raw, { ...m, attributeTypeName: name }) : { ok: true as const, value: raw };
-    if (norm.ok) values.push({ attributeTypeName: name, attributeValueName: norm.value });
+    if ([...name].length > MAX_ATTRIBUTE_NAME) {
+      problems.push(`구매옵션 이름 "${name}" — 쿠팡은 ${MAX_ATTRIBUTE_NAME}자까지 받습니다`);
+      continue;
+    }
+    // 메타에 없는 이름도 값 규격(쉼표·30자)은 본다
+    const norm = normalizeAttributeValue(raw, { ...(m ?? {}), attributeTypeName: name });
+    if (norm.ok) values.push(attributeEntry(name, norm.value, m));
     else problems.push(norm.reason);
   }
   return { values, problems };

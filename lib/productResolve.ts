@@ -8,9 +8,12 @@ import {
   priceEvidenceOf,
   purchaseCost,
   shippedTotalMedian,
+  type FeeChoice,
   type PriceEvidence,
   type SaleDecision,
 } from "./margin.ts";
+import { keywordCategoryFee } from "./fees.ts";
+import { readKeywordAdBid, recommendPrice, type PriceRecommendation } from "./pricing.ts";
 import { marketLink, type MarketLinkKind } from "./marketLinks.ts";
 import { offerComparisonIssue } from "./marketOffer.ts";
 import { NEW_LISTING_POLICY, PRODUCT_MARGIN_POLICY, newListingViability } from "./sourcingPolicy.ts";
@@ -305,6 +308,11 @@ export interface ProductCandidate {
    * 🔴 원가가 상세로 확인되지 않은 목록 단계는 판단 보류다(목록가는 원가가 아니다).
    */
   saleDecision: SaleDecision;
+  /**
+   * 추천 판매가·정가·기대 이익·최소 수익가·시장 위치·광고 시나리오(lib/pricing.ts recommendPrice — CP-35).
+   * 원가가 상세로 확인된 경우에만 만든다(목록 단계는 null). 판매가 근거가 없으면 salePrice 가 null 이다.
+   */
+  pricing?: PriceRecommendation | null;
   score: number;
   /** 마진을 모르면 등급도 없다 — null 은 "나쁨"이 아니라 "모름"이다. */
   grade: Grade | null;
@@ -733,13 +741,15 @@ export function suggestedPrice(
   resaleMinimum: number | null = null,
   /** 판매가 미상일 때 근거 문장의 "왜 모르나" 부분 — 짝 없는 행은 기본값, 판매 흔적 없는 짝이 있는 행은 호출자가 그 사유를 준다 */
   unknownWhy: string = "같은 종류 상품군 시세가 없어",
+  /** 카테고리 판매수수료율(VAT 별도). 생략하면 상한 10.9% — 판정(judgeSale)과 같은 요율을 넘겨야 문턱이 같다 */
+  feeRate: number = DEFAULT_CATEGORY_FEE,
 ): { price: number; low: number; high: number; floor: number; basis: string; withinMarket: boolean; saleBasis: "predicted" | "unknown" } | null {
   if (cost <= 0) return null;
   const round = (n: number) => Math.ceil(n / 100) * 100;
   // 최소마진가 = lib/margin.ts minMarginPrice(판정 문턱 단일 산식). 못 맞추는 수수료 구조면 옛 분모 하한(0.05)으로 둔다.
   // 🔴 하한을 100원으로 올리지 않는다 — judgeSale 과 같은 문턱이어야 "비추천" 문구와 판정이 같은 숫자를 말한다.
   const borne = shipBearer === "S" ? 0 : shipFee;
-  const marginFloor = minMarginPrice(cost, shipFee, shipBearer, minMarginRate) ?? round((cost + borne) / 0.05);
+  const marginFloor = minMarginPrice(cost, shipFee, shipBearer, minMarginRate, feeRate) ?? round((cost + borne) / 0.05);
   // 하한 = max(최소마진가, 공급사 최소 재판매가). 어느 쪽이 묶었는지 근거 문장에 남긴다.
   const resaleFloor = resaleMinimum != null && resaleMinimum > 0 ? resaleMinimum : null;
   const resaleBinds = resaleFloor != null && resaleFloor > marginFloor;
@@ -824,6 +834,8 @@ export async function resolveProducts(
   const limit = input.limit ?? 40;
 
   const market = readMarketItems(db, keyword);
+  // 판매수수료 — 키워드의 쿠팡 카테고리 추천 경로(목록 단계에는 상품 분류가 없다). 없으면 상한
+  const fee = keywordCategoryFee(db, keyword);
   // 🔴 해외 조회는 목록에서 하지 않는다. 키워드당 한 번이라 60행이 같은 값을 공유하는데,
   //    실측(2026-09-02) 목록 22.3초 중 대부분이 이 호출이었다. 상세에서만 부른다.
   const [consign, purchase] = await Promise.all([
@@ -873,6 +885,7 @@ export async function resolveProducts(
       overseas: [],
       overseasReason: null,
       supplyFacts: null,
+      fee,
     }),
   );
 
@@ -944,6 +957,10 @@ interface BuildContext {
    * resaleMinimum 은 0(미설정)을 null 로 바꿔서 넘긴다.
    */
   supplyFacts: { inventory: number; returnShippingFee: number; resaleMinimum: number | null } | null;
+  /** 카테고리 판매수수료(lib/fees.ts keywordCategoryFee). null·생략 = 상한 10.9% */
+  fee?: FeeChoice | null;
+  /** 광고 시나리오 재료 — 키워드 입찰가와 전환율 가정. 추천가 마진에서 빼지 않는다(lib/pricing.ts) */
+  ad?: { bid: number | null; bidLabel: string; cvr: number | null } | null;
 }
 
 function buildCandidate(
@@ -958,6 +975,8 @@ function buildCandidate(
   const price = raw.price ?? 0;
   const shipFee = raw.shipFee ?? 0;
   const shipBearer = raw.shipBearer ?? "P";
+  // 카테고리 판매수수료 — 판정·추천가 하한·표시 마진이 모두 같은 요율을 쓴다(없으면 상한)
+  const feeRate = ctx.fee?.rate ?? DEFAULT_CATEGORY_FEE;
 
   // 직접 검색 결과가 있으면 그것을 쓰고, 없으면 키워드 표본에서 찾아본다.
   /**
@@ -1021,7 +1040,7 @@ function buildCandidate(
   const candidateHint =
     priceEvidence === "sold"
       ? null
-      : suggestedPrice(price, shipFee, shipBearer, pricingRows, minMarginRate, PRICE_SPREAD, ctx.supplyFacts?.resaleMinimum ?? null);
+      : suggestedPrice(price, shipFee, shipBearer, pricingRows, minMarginRate, PRICE_SPREAD, ctx.supplyFacts?.resaleMinimum ?? null, undefined, feeRate);
   const slicedPricingEvidence = marketPriceEvidence(pricingRows);
   let pricingEvidence =
     pricingSource === "band" && ctx.band
@@ -1069,6 +1088,7 @@ function buildCandidate(
           }
         : null,
     resaleMinimum: ctx.supplyFacts?.resaleMinimum ?? null,
+    fee: ctx.fee ?? null,
   });
   // 판정·표시·초안이 같은 가격/배송비/원가를 쓴다. 리뷰 없는 등록가를 확정 마진처럼 별도 계산하지 않는다.
   const totalRows = (ctx.band?.allSamples ?? ctx.band?.samples ?? [])
@@ -1111,6 +1131,7 @@ function buildCandidate(
           PRICE_SPREAD,
           ctx.supplyFacts?.resaleMinimum ?? null,
           `${priceEvidence === "listed" ? "동일상품 등록가는 판매 흔적 없음(리뷰 0건)" : "동일상품 판매 흔적 미확인(리뷰 수 모름)"}이고 판매 흔적 있는 같은 종류 상품군도 없어`,
+          feeRate,
         )
       : null;
   const shownHint = hint ?? unsoldFloorHint;
@@ -1120,13 +1141,13 @@ function buildCandidate(
         costPrice: price,
         shippingFee: shipFee,
         shippingBearer: shipBearer,
-        categoryFeeRate: DEFAULT_CATEGORY_FEE,
+        categoryFeeRate: feeRate,
       })
     : null;
   const shownMargin = hint
     ? hintMargin
     : unsoldFloorHint
-      ? calcMargin({ sellPrice: unsoldFloorHint.price, costPrice: price, shippingFee: shipFee, shippingBearer: shipBearer, categoryFeeRate: DEFAULT_CATEGORY_FEE })
+      ? calcMargin({ sellPrice: unsoldFloorHint.price, costPrice: price, shippingFee: shipFee, shippingBearer: shipBearer, categoryFeeRate: feeRate })
       : null;
   const pricingViability: NonNullable<ProductCandidate["suggested"]>["viability"] =
     newListingViability({
@@ -1177,6 +1198,24 @@ function buildCandidate(
     minMarginRate,
   });
   const saleLink = paired ? marketLink(paired.row.link, paired.row.name) : null;
+
+  // 추천 판매가(lib/pricing.ts) — 원가가 상세로 확인된 경우만(목록가는 원가가 아니다). 판매가 근거는 판정(saleDecision)이 고른 것 그대로다.
+  const pricing = ctx.supplyFacts && price > 0
+    ? recommendPrice({
+        cost: price,
+        shippingFee: shipFee,
+        shippingBearer: shipBearer,
+        fee: saleDecision.fee ?? { rate: feeRate, source: "max", label: "카테고리 미확인" },
+        minMarginRate,
+        resaleMinimum: ctx.supplyFacts.resaleMinimum,
+        decision: saleDecision,
+        sameIsCoupang: saleDecision.basis === "same" && ctx.competition?.priceSource === "쿠팡 게시가",
+        band: saleDecision.basis === "predicted"
+          ? { sampleN: pricingEvidence.sampleN, low: pricingEvidence.low, median: pricingEvidence.median, high: pricingEvidence.high }
+          : null,
+        ad: ctx.ad ?? null,
+      })
+    : null;
 
   return {
     id: `${origin}:${raw.no}`,
@@ -1247,6 +1286,7 @@ function buildCandidate(
           }
         : null,
     saleDecision,
+    pricing,
     overseas: ctx.overseas.map((o) => ({
       ...o,
       rating: o.rating ?? null,
@@ -1383,6 +1423,11 @@ export async function resolveProductDetail(
     /** 사입 최소마진. 생략하면 minMarginRate 와 같다(resolveProducts 와 같은 규칙 — marginFloors). */
     minMarginRateDome?: number;
     sellPricePercentile?: number;
+    /**
+     * 광고 전환율 가정(0~1 · settings.adCvr). 추천가의 '광고 집행 시' 시나리오에만 쓴다 — 마진에서 빼지 않는다.
+     * 생략하면 시나리오를 계산하지 않는다(가정 없음으로 표시).
+     */
+    adCvr?: number | null;
     /** 고객 출고 택배비 설정. 기본 3,000원은 계약 금액이 아닌 시나리오 가정. */
     outboundShippingFee?: number;
     /** 매입처 비교에 쓰는 제약. 조건(SourcingCriteria)에서 내려온다. */
@@ -1584,6 +1629,12 @@ export async function resolveProductDetail(
       overseas: [],
       overseasReason: null,
       supplyFacts: { inventory: d.inventory, returnShippingFee: d.returnShippingFee, resaleMinimum },
+      // 판매수수료 — 키워드의 쿠팡 카테고리 추천 경로 → 도매꾹 분류 → 상한(lib/fees.ts)
+      fee: keywordCategoryFee(db, keyword, d.categoryPath),
+      ad: (() => {
+        const bid = readKeywordAdBid(db, keyword);
+        return { bid: bid?.bid ?? null, bidLabel: bid?.label ?? "광고 입찰가", cvr: input.adCvr ?? null };
+      })(),
     },
   );
   if (base.saleDecision) base.saleDecision.assumptions = [...(base.saleDecision.assumptions ?? []), shipping.note];
@@ -1704,6 +1755,8 @@ export async function attachDomesticPrice(
   overseas: ProductCandidate["overseas"],
   deps: Pick<ResolveProductsDeps, "searchMarket">,
   minMarginRate = DEFAULT_MIN_MARGIN,
+  /** 카테고리 판매수수료(lib/fees.ts keywordCategoryFee). null·생략 = 상한 10.9%(MAX_FEE_CHOICE) — 판정(judgeSale)과 같은 요율을 쓴다 */
+  fee?: FeeChoice | null,
 ): Promise<ProductCandidate["overseas"]> {
   if (!overseas.length) return overseas;
   const found = await deps.searchMarket(keyword, keyword);
@@ -1722,7 +1775,7 @@ export async function attachDomesticPrice(
       costPrice: o.landedKrw,
       shippingFee: 0,
       shippingBearer: "C",
-      categoryFeeRate: DEFAULT_CATEGORY_FEE,
+      categoryFeeRate: fee?.rate ?? DEFAULT_CATEGORY_FEE,
     });
     // 해외 신규상품 발굴에서는 국내 상품과 동일 SKU일 필요가 없다.
     // 가격 격차가 매우 크면 번역/상품군이 어긋났을 가능성을 사람이 확인할 신호로만 남기고,

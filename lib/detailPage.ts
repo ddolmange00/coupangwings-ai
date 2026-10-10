@@ -1,4 +1,5 @@
 import type { SaleComposition } from "../ui/src/lib/api/contract/saleComposition.ts";
+import type { DetailBlock, DetailContent, DetailPolicy } from "../ui/src/lib/api/contract/detailContent.ts";
 
 /**
  * 쿠팡 상세페이지 HTML 생성기.
@@ -37,6 +38,34 @@ export interface DetailPageInput {
   supplier?: string | null;
   /** 실제 판매 아이템에서 구성한 옵션명·수량. 공급처 전체 선택지는 싣지 않는다. */
   saleComposition?: SaleComposition;
+  /** 내용 블록(구성품·사이즈·옵션 안내·사용법·관리·주의) — 원문 근거가 있는 줄만(lib/draftDetailContent.ts). 없는 블록은 싣지 않는다 */
+  content?: DetailContent;
+  /** 배송·반품·AS 숫자(등록 준비·등록이 같은 값). 없으면 숫자 없이 같은 규칙만 쓴다 */
+  policy?: DetailPolicy;
+  /**
+   * 해외 매입 초안(CP-28)만 — 있으면 위탁판매 고지(도매매·공급사) 대신 방식별 고지를 싣는다. 국내 초안은 없다(HTML 이 예전과 한 글자도 같다 — 미리보기 해시 계약).
+   * 🔴 renderDraft 가 초안(sourcing_mode·overseas_json)에서 채운다 — 등록(create)만 따로 넣으면 미리보기와 전송 해시가 갈라진다.
+   */
+  overseas?: OverseasDetailNotice;
+}
+
+/**
+ * 해외 매입 상세페이지 고지 재료(CP-28).
+ *   구매대행: 구매대행 안내 · 개인통관고유부호 · 관·부가세(소액면세 USD 150 — 관세법 시행규칙 §45②1, 합산 과세 — 수입통관고시 §68) ·
+ *            전안법 §36 고지(안전관리대상 — lib/overseasLegal.ts 가 규칙표 문구로 낸 것 그대로) · 개인정보 처리 위탁(배송대행업체).
+ *   사입: 판매자가 수입자 — 국내 창고 출고 안내. 위탁 고지는 싣지 않는다(공급사에 개인정보를 넘기지 않는다).
+ */
+export interface OverseasDetailNotice {
+  mode: "overseas_proxy" | "overseas_stock";
+  platformLabel: string;
+  /** 전안법 §36 고지 문구(구매대행 · 안전관리대상) — 없으면 null */
+  kcNotice: string[] | null;
+  /** 배송대행업체 이름 — 개인정보 처리 위탁의 수탁자. 모르면 "배송대행업체"로만 적고 등록 화면이 경고한다 */
+  forwarder: string | null;
+  /** 구매대행 소액면세 한도(USD) — 판정 기준값 */
+  deMinimisUsd: number | null;
+  /** 한도를 넘어 관·부가세가 붙을 때 누가 내나 */
+  taxBearer: "customer" | "seller";
 }
 
 const SPEC_LABELS: [keyof ProductSpec, string][] = [
@@ -92,31 +121,113 @@ export function consignmentNoticeHtml(supplier?: string | null): string {
   </div>`;
 }
 
+/** 블록 제목 — 모든 블록이 같은 모양(쿠팡 상세는 외부 CSS 를 못 쓴다) */
+const h2 = (text: string) =>
+  `<h2 style="margin:0 0 14px;font-size:19px;font-weight:700;padding-bottom:10px;border-bottom:2px solid #111">${esc(text)}</h2>`;
+const TH = "width:28%;padding:10px 14px;background:#f7f7f8;border:1px solid #e5e5e7;font-weight:600;text-align:left;color:#333";
+const TD = "padding:10px 14px;border:1px solid #e5e5e7;color:#111";
+const block = (inner: string) => `<div style="padding:0 20px 32px">${inner}</div>`;
+const bullets = (lines: readonly string[]) =>
+  `<ul style="margin:0;padding-left:18px;font-size:14px;color:#333">${lines.map((l, i) => `<li style="margin-bottom:${i === lines.length - 1 ? 0 : 8}px">${esc(l)}</li>`).join("")}</ul>`;
+/** "항목 · 값" 줄 → 표. 나눌 수 없는 줄은 한 칸 전체로 */
+const pairTable = (lines: readonly string[]) =>
+  `<table style="width:100%;border-collapse:collapse;font-size:14px">${lines
+    .map((l) => {
+      const at = l.indexOf(" · ");
+      return at > 0
+        ? `<tr><th style="${TH}">${esc(l.slice(0, at))}</th><td style="${TD}">${esc(l.slice(at + 3))}</td></tr>`
+        : `<tr><td colspan="2" style="${TD}">${esc(l)}</td></tr>`;
+    })
+    .join("")}</table>`;
+
+const won = (n: number) => `${Math.round(n).toLocaleString("ko-KR")}원`;
+
+/**
+ * 배송·교환·반품·AS 안내 — 🔴 실제로 보내는 값과 같은 말이어야 한다(무료배송 FREE · 반품 때 첫 배송비 · 반품 배송비 · 출고 소요일).
+ * 예전 문구("왕복 배송비 구매자 부담")는 숫자 없이 같은 말만 했다. 숫자를 모르면(초안 미리보기) 숫자 없이 같은 규칙을 말한다.
+ */
+export function policyLines(policy: DetailPolicy | undefined, mode?: OverseasDetailNotice["mode"]): string[] {
+  const fees = policy
+    ? `반품 배송비 ${won(policy.returnFee)}과 처음 무료로 보내 드린 배송비 ${won(policy.initialFee)}`
+    : "반품 배송비와 처음 무료로 보내 드린 배송비";
+  return [
+    "무료배송 상품입니다.",
+    mode === "overseas_proxy"
+      ? policy
+        ? `주문 확인 후 ${policy.outboundDays}일 안에 해외 판매처에서 구매해 국제 배송으로 출고되며, 통관 상황에 따라 도착이 늦어질 수 있습니다. 도착 예정일은 쿠팡 주문 화면의 안내를 따릅니다.`
+        : "주문 확인 후 해외 판매처에서 구매해 국제 배송으로 출고되며, 통관 상황에 따라 도착이 늦어질 수 있습니다. 도착 예정일은 쿠팡 주문 화면의 안내를 따릅니다."
+      : mode === "overseas_stock"
+        ? policy
+          ? `주문 확인 후 ${policy.outboundDays}일 안에 국내 창고에서 출고되며, 도착 예정일은 쿠팡 주문 화면의 안내를 따릅니다.`
+          : "주문 확인 후 국내 창고에서 출고되며, 도착 예정일은 쿠팡 주문 화면의 안내를 따릅니다."
+        : policy
+          ? `주문 확인 후 ${policy.outboundDays}일 안에 공급처에서 출고되며, 도착 예정일은 쿠팡 주문 화면의 안내를 따릅니다.`
+          : "주문 확인 후 공급처에서 직접 출고되며, 도착 예정일은 쿠팡 주문 화면의 안내를 따릅니다.",
+    ...(mode === "overseas_proxy" ? ["해외 구매대행 상품도 교환·반품은 국내 반품지로 받습니다(해외로 다시 보내지 않습니다)."] : []),
+    `단순 변심으로 교환·반품하실 때는 ${fees}을 구매자가 부담합니다.`,
+    "상품 하자·오배송은 배송비를 판매자가 부담합니다.",
+    "단순 변심은 상품 수령 후 7일 이내 신청 가능하며, 사용·훼손 시 교환·반품이 제한될 수 있습니다.",
+    "상품이 표시·광고 내용과 다르거나 계약과 다르게 이행된 경우 받은 날부터 3개월, 그 사실을 안 날부터 30일 이내에 반품할 수 있습니다.",
+    policy?.phone
+      ? `A/S·상품 문의: 쿠팡 상품 페이지의 '판매자에게 문의하기' 또는 ${policy.phone}`
+      : "A/S·상품 문의: 쿠팡 상품 페이지의 '판매자에게 문의하기'로 남겨 주시면 안내해 드립니다.",
+    "제품 색상은 모니터 설정에 따라 실물과 차이가 있을 수 있습니다.",
+  ];
+}
+
+/** 구매대행 안내 줄 — 상세페이지·등록 화면이 같은 문장을 쓴다 */
+export function overseasNoticeLines(n: OverseasDetailNotice): string[] {
+  if (n.mode === "overseas_stock") {
+    return ["이 상품은 판매자가 해외에서 직접 수입해 국내 창고에서 출고하는 상품입니다."];
+  }
+  const limit = n.deMinimisUsd ?? 150;
+  return [
+    `이 상품은 해외 판매처(${n.platformLabel})에서 주문을 받은 뒤 구매해 국제 배송으로 보내 드리는 해외 구매대행 상품입니다.`,
+    "구매하실 때 개인통관고유부호를 입력해야 합니다. 개인통관고유부호 등록 정보(성명·연락처)와 수령인 정보가 다르면 통관이 지연될 수 있습니다.",
+    `주문 1건의 상품 가격이 미화 ${limit}달러 이하인 자가사용 물품은 관세·부가세가 면제됩니다. 같은 날 같은 국가에서 들여오는 다른 해외 구매와 합산되어 한도를 넘으면 관·부가세가 부과될 수 있으며, ${n.taxBearer === "seller" ? "이 경우 판매자가 부담합니다" : "이 경우 수입자(구매자)가 납부합니다"}.`,
+    ...(n.kcNotice ?? []),
+  ];
+}
+
+/** 개인정보 처리 위탁 — 구매대행: 수령인 정보·개인통관고유부호를 배송대행업체에 넘긴다(개인정보 보호법 §26 수탁자 공개) */
+export function overseasConsignmentNotice(forwarder: string | null): string {
+  const who = forwarder?.trim() ? `배송대행업체 ${forwarder.trim()}` : "배송대행업체";
+  return (
+    `해외 구매·통관·배송을 위해 주문하신 분의 수령인 성명·연락처·배송지 주소·개인통관고유부호가 ${who}에 제공되며, ` +
+    "구매·통관·배송 목적 외에는 쓰이지 않습니다."
+  );
+}
+
+function overseasBlock(n: OverseasDetailNotice): string {
+  const head = n.mode === "overseas_proxy" ? "해외 구매대행 상품 안내" : "수입 상품 안내";
+  const consign =
+    n.mode === "overseas_proxy"
+      ? `<div style="margin:0 20px 32px;padding:14px 16px;border:1px solid #e5e5e5;border-radius:8px;font-size:12px;color:#666;line-height:1.6">
+    <b style="color:#111">개인정보 처리 위탁 고지</b><br/>${esc(overseasConsignmentNotice(n.forwarder))}
+  </div>`
+      : "";
+  return `<div style="padding:0 20px 36px">
+    ${h2(head)}
+    ${bullets(overseasNoticeLines(n))}
+  </div>
+  ${consign}`;
+}
+
 export function buildDetailHtml(input: DetailPageInput): string {
-  const { title, heroImage, detailImages, spec, summary, highlights, supplier, saleComposition } = input;
+  const { title, heroImage, detailImages, spec, summary, highlights, supplier, saleComposition, content, policy, overseas } = input;
 
   const rows = SPEC_LABELS.filter(([k]) => spec[k])
-    .map(
-      ([k, label]) =>
-        `<tr><th style="width:28%;padding:10px 14px;background:#f7f7f8;border:1px solid #e5e5e7;font-weight:600;text-align:left;color:#333">${label}</th>` +
-        `<td style="padding:10px 14px;border:1px solid #e5e5e7;color:#111">${esc(String(spec[k]))}</td></tr>`,
-    )
-    .concat(
-      Object.entries(spec.extra ?? {}).map(
-        ([k, v]) =>
-          `<tr><th style="width:28%;padding:10px 14px;background:#f7f7f8;border:1px solid #e5e5e7;font-weight:600;text-align:left;color:#333">${esc(k)}</th>` +
-          `<td style="padding:10px 14px;border:1px solid #e5e5e7;color:#111">${esc(v)}</td></tr>`,
-      ),
-    )
+    .map(([k, label]) => `<tr><th style="${TH}">${label}</th><td style="${TD}">${esc(String(spec[k]))}</td></tr>`)
+    .concat(Object.entries(spec.extra ?? {}).map(([k, v]) => `<tr><th style="${TH}">${esc(k)}</th><td style="${TD}">${esc(v)}</td></tr>`))
     .join("");
 
-  const highlightBlock = highlights?.length
-    ? `<div style="margin:0 0 28px">${highlights
-        .map(
-          (h) =>
-            `<div style="display:inline-block;margin:0 8px 8px 0;padding:8px 14px;background:#f0f4ff;border-radius:999px;font-size:14px;color:#2b4acb">${esc(h)}</div>`,
-        )
-        .join("")}</div>`
+  // 핵심 셀링포인트 — 번호 붙은 목록(예전 알약 모양은 3~5줄 문장을 담기에 좁았다)
+  const pointsBlock = highlights?.length
+    ? block(
+        `${h2("이런 점이 좋아요")}<ol style="margin:0;padding-left:20px;font-size:15px;color:#222">${highlights
+          .map((h, i) => `<li style="margin-bottom:${i === highlights.length - 1 ? 0 : 10}px;line-height:1.6">${esc(h)}</li>`)
+          .join("")}</ol>`,
+      )
     : "";
 
   const gallery = detailImages
@@ -128,7 +239,7 @@ export function buildDetailHtml(input: DetailPageInput): string {
 
   const compositionBlock = saleComposition?.length
     ? `<div style="padding:0 20px 32px">
-    <h2 style="margin:0 0 14px;font-size:19px;font-weight:700;padding-bottom:10px;border-bottom:2px solid #111">판매 구성 안내</h2>
+    ${h2("판매 구성 안내")}
     <p style="margin:0 0 12px;font-size:14px;color:#444">아래 구성 중 주문 화면에서 선택한 구성이 발송됩니다.</p>
     <table style="width:100%;border-collapse:collapse;font-size:14px">
       <thead><tr><th style="padding:10px 14px;text-align:left;border:1px solid #e5e5e7;background:#f7f7f8">선택 옵션</th><th style="padding:10px 14px;text-align:left;border:1px solid #e5e5e7;background:#f7f7f8">구성 수량</th></tr></thead>
@@ -136,6 +247,12 @@ export function buildDetailHtml(input: DetailPageInput): string {
     </table>
   </div>`
     : "";
+
+  const c = content ?? {};
+  const contentBlock = (name: DetailBlock, heading: string, table = false) => {
+    const lines = (c[name] ?? []).map((l) => l.trim()).filter(Boolean);
+    return lines.length ? block(`${h2(heading)}${table ? pairTable(lines) : bullets(lines)}`) : "";
+  };
 
   return `<div style="max-width:860px;margin:0 auto;font-family:-apple-system,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;color:#111;line-height:1.7">
 
@@ -147,27 +264,32 @@ export function buildDetailHtml(input: DetailPageInput): string {
 
   <img src="${esc(heroImage)}" alt="${esc(title)}" style="display:block;width:100%;max-width:860px;margin:0 auto 32px;border:0">
 
-  ${highlightBlock ? `<div style="text-align:center">${highlightBlock}</div>` : ""}
+  ${pointsBlock}
 
   ${compositionBlock}
 
+  ${contentBlock("composition", "구성품")}
+
   ${gallery ? `<div style="margin:0 0 36px">${gallery}</div>` : ""}
 
+  ${contentBlock("size", "사이즈 · 규격", true)}
+
+  ${contentBlock("options", "옵션 안내")}
+
+  ${contentBlock("usage", "사용 방법")}
+
+  ${contentBlock("care", "관리 · 보관")}
+
+  ${contentBlock("caution", "주의사항")}
+
   <div style="padding:0 20px 36px">
-    <h2 style="margin:0 0 14px;font-size:19px;font-weight:700;padding-bottom:10px;border-bottom:2px solid #111">제품 사양</h2>
+    ${h2("제품 사양")}
     <table style="width:100%;border-collapse:collapse;font-size:14px">${rows}</table>
   </div>
 
   <div style="padding:0 20px 36px">
-    <h2 style="margin:0 0 14px;font-size:19px;font-weight:700;padding-bottom:10px;border-bottom:2px solid #111">배송 · 교환 · 반품 안내</h2>
-    <ul style="margin:0;padding-left:18px;font-size:14px;color:#444">
-      <li style="margin-bottom:8px">주문 확인 후 공급처에서 직접 출고되며, 도착 예정일은 쿠팡 주문 화면의 안내를 따릅니다.</li>
-      <li style="margin-bottom:8px">단순 변심에 의한 교환·반품 시 왕복 배송비는 구매자 부담입니다.</li>
-      <li style="margin-bottom:8px">상품 하자·오배송의 경우 배송비를 판매자가 부담합니다.</li>
-      <li style="margin-bottom:8px">단순 변심은 상품 수령 후 7일 이내 신청 가능하며, 사용·훼손 시 교환·반품이 제한될 수 있습니다.</li>
-      <li style="margin-bottom:8px">상품이 표시·광고 내용과 다르거나 계약과 다르게 이행된 경우 받은 날부터 3개월, 그 사실을 안 날부터 30일 이내에 반품할 수 있습니다.</li>
-      <li>제품 색상은 모니터 설정에 따라 실물과 차이가 있을 수 있습니다.</li>
-    </ul>
+    ${h2("배송 · 교환 · 반품 · A/S 안내")}
+    ${bullets(policyLines(policy, overseas?.mode))}
   </div>
 
   ${
@@ -177,7 +299,7 @@ export function buildDetailHtml(input: DetailPageInput): string {
   </div>`
       : ""
   }
-  ${consignmentNoticeHtml(supplier)}
+  ${overseas ? overseasBlock(overseas) : consignmentNoticeHtml(supplier)}
 </div>`;
 }
 

@@ -1,6 +1,12 @@
-import type { RegisterPrepare, RegisterReq, SpecKey, SupplyOptions } from "@/ui/src/lib/api/contract/drafts";
+import type { RegisterOverseas, RegisterPrepare, RegisterReq, SpecKey, SupplyOptions } from "@/ui/src/lib/api/contract/drafts";
+import { coupangModeFields, overseasVendorSku, proxyBuyLimit } from "../../../../ui/src/lib/api/contract/overseas.ts";
+import { overseasConsignmentNotice, overseasNoticeLines } from "../../../../lib/detailPage.ts";
+import { overseasNoticeOf } from "../../../../lib/draftRender.ts";
 import { judgeDraftSale, type ProductDraft } from "../../../../lib/productDraft.ts";
 import { isUsableModel } from "../../../../lib/domeggook.ts";
+import { cleanSpecValue, isRealModel } from "../../../../ui/src/lib/api/contract/specValues.ts";
+import { MAX_EXTRA_IMAGES, MAX_GENERAL_NAME } from "../../../../ui/src/lib/api/contract/registration.ts";
+import { parseDetailPolicy } from "../../../../ui/src/lib/api/contract/detailContent.ts";
 import { draftMarketEvidence, type SideInput } from "./marketEvidence.ts";
 import { certificationOptions, type NoticeCategory, type NoticeInput } from "../../../../ui/src/lib/api/contract/productNotices.ts";
 
@@ -17,7 +23,8 @@ export const certOptions = certificationOptions;
 
 /** 초안 사양에 모델명이 없고 도매꾹이 쓸 만한 모델명을 주면 그 값으로 채운다(사람이 등록 화면에서 고칠 수 있다) */
 function withApiModel(spec: Partial<Record<SpecKey, string>>, apiModel: string): Partial<Record<SpecKey, string>> {
-  return spec.modelNo || !isUsableModel(apiModel) ? spec : { ...spec, modelNo: apiModel.trim() };
+  // 🔴 도매꾹 판정(isUsableModel)만으로는 "," · "1" 이 통과한다 — 공통 자리표시자 규칙도 본다(2026-10-10)
+  return isRealModel(spec.modelNo) || !isUsableModel(apiModel) || !isRealModel(apiModel) ? spec : { ...spec, modelNo: apiModel.trim() };
 }
 
 function pickSpec(raw: unknown): Partial<Record<SpecKey, string>> {
@@ -25,7 +32,9 @@ function pickSpec(raw: unknown): Partial<Record<SpecKey, string>> {
   if (!raw || typeof raw !== "object") return out;
   for (const k of SPEC_KEYS) {
     const v = (raw as Record<string, unknown>)[k];
-    if (typeof v === "string" && v.trim()) out[k] = v;
+    // 자리표시자는 값이 아니다 — 화면 시작값·등록 본문 어느 쪽에서도 빈 칸으로 본다
+    const cleaned = typeof v === "string" ? cleanSpecValue(k, v) : null;
+    if (cleaned !== null) out[k] = cleaned;
   }
   return out;
 }
@@ -39,11 +48,13 @@ interface LegacyPrepare {
   categoryPredictionError: string | null;
   draft: { id: string; price: { mid: number } } | null;
   /** resaleMinimum = 도매꾹 상세 공급사 최소 재판매가 그대로(0 = 미설정) */
-  source: { costPrice: number; costNote: string | null; priceSupply: number; priceDome: number; resaleMinimum: number; shippingFee: number; shippingBearer: string; shippingError?: string | null; shippingNote?: string | null; shippingBasis?: RegisterPrepare["source"]["shippingBasis"]; shippingByUnits?: RegisterPrepare["source"]["shippingByUnits"]; inventory: number; domeMoq?: number; apiModel: string; imageReusable: boolean; heroImage: string; categoryPath: string[] };
+  source: { returnPolicy?: { initialFee: number; returnFee: number } | null; costPrice: number; costNote: string | null; priceSupply: number; priceDome: number; resaleMinimum: number; shippingFee: number; shippingBearer: string; shippingError?: string | null; shippingNote?: string | null; shippingBasis?: RegisterPrepare["source"]["shippingBasis"]; shippingByUnits?: RegisterPrepare["source"]["shippingByUnits"]; inventory: number; domeMoq?: number; apiModel: string; imageReusable: boolean; heroImage: string; categoryPath: string[] };
   vision: { spec?: unknown } | { error: string };
   meta: {
-    mandatoryAttributes: { attributeTypeName: string; exposureStandard?: string; dataType?: string; basicUnit?: string; usableUnits?: string[]; inputValues?: string[] }[];
+    mandatoryAttributes: { attributeTypeName: string; exposureStandard?: string; dataType?: string; basicUnit?: string; usableUnits?: string[]; inputValues?: string[]; exposed?: string }[];
     noticeGroups: string[];
+    allowSingleItem?: boolean | null;
+    requiredDocuments?: { templateName: string; required: string }[];
     noticeCategories?: NoticeCategory[];
     certifications: unknown[];
   } | null;
@@ -52,6 +63,46 @@ interface LegacyPrepare {
   /** 매입처 옵션(lib/domeggook.ts parseSupplyOptions 그대로) · 못 읽은 사유 */
   options: SupplyOptions | null;
   optionsError: string | null;
+}
+
+/**
+ * 판매가를 사람이 직접 정해야 하는 초안.
+ *   추천가 근거(evidence.pricing, lib/pricing.ts)가 있는 초안 — 추천 판매가가 없으면(판매가 근거 없음 · 최소 수익가 미달) 사람이 정한다.
+ *   옛 초안(추천가 근거 없음) — 초안 가격이 판매가 근거가 아닌 floor(최소마진가 임시값)·pool(옛 키워드 표본가)이면 사람이 정한다.
+ */
+export function priceNeedsHuman(draft: Pick<ProductDraft, "priceBasis" | "evidence">): boolean {
+  const pricing = draft.evidence.pricing;
+  if (pricing) return pricing.salePrice == null;
+  return draft.priceBasis === "floor" || draft.priceBasis === "pool";
+}
+
+/** 등록 화면 판매가 칸의 시작값 — 추천 판매가가 있으면 그것, 사람이 정해야 하면 0(빈 칸), 옛 근거 있는 초안은 초안 가격 */
+export function defaultSellPrice(draft: Pick<ProductDraft, "priceBasis" | "evidence" | "price">): number {
+  if (priceNeedsHuman(draft)) return 0;
+  return draft.evidence.pricing?.salePrice ?? draft.price.mid;
+}
+
+/**
+ * 근거 없는 초안의 임시 판매가가 그대로 왔나 — 등록(create)이 거절한다.
+ * 단일 상품은 판매가가 초안 임시값과 같으면, 옵션 상품은 1개 구성 옵션 판매가가 (임시값 + 그 옵션 추가금) 그대로면 "사람이 안 정한 값"으로 본다.
+ * (사람이 정확히 같은 값을 원하면 10원이라도 다르게 적으면 된다 — 서버가 볼 수 있는 "직접 적었다"의 증거는 이것뿐이다)
+ */
+export function untypedPlaceholderPrice(
+  draft: Pick<ProductDraft, "priceBasis" | "evidence">,
+  placeholder: number,
+  sent: { sellPrice: number; items?: readonly { salePrice: number; addPrice: number; units: number }[] | null },
+): string | null {
+  if (!priceNeedsHuman(draft)) return null;
+  const why = draft.priceBasis === "pool" ? "옛 키워드 표본가" : "최소마진가 임시값";
+  if (sent.items?.length) {
+    const same = sent.items.filter((it) => it.units === 1 && it.salePrice === placeholder + it.addPrice);
+    return same.length
+      ? `옵션 판매가가 초안의 ${why}(${placeholder.toLocaleString("ko-KR")}원 + 추가금) 그대로입니다 — 판매가 근거가 없는 초안이라 사람이 직접 정한 판매가로만 등록합니다`
+      : null;
+  }
+  return sent.sellPrice === placeholder
+    ? `판매가 ${placeholder.toLocaleString("ko-KR")}원은 초안의 ${why} 그대로입니다 — 판매가 근거가 없는 초안이라 사람이 직접 정한 판매가로만 등록합니다`
+    : null;
 }
 
 /** 옛 prepare 에서 옮기는 몫 — 상품명·법무·대표이미지·이미지 문구 검사는 v2 prepare 라우트가 따로 채운다(외부 조회·DB 읽기) */
@@ -118,6 +169,7 @@ export function reshapePrepare(
       imageReusable: j.source.imageReusable,
       heroImage: j.source.heroImage,
       categoryPath: j.source.categoryPath ?? [],
+      returnPolicy: j.source.returnPolicy ?? null,
     },
     spec: withApiModel("spec" in j.vision ? pickSpec(j.vision.spec) : {}, j.source.apiModel),
     meta: j.meta
@@ -129,14 +181,28 @@ export function reshapePrepare(
             basicUnit: a.basicUnit && a.basicUnit !== "없음" ? a.basicUnit : null,
             usableUnits: a.usableUnits ?? [],
             inputValues: a.inputValues ?? [],
+            ...(a.exposed === "NONE" ? { searchFilter: true } : {}),
           })),
           noticeGroups: j.meta.noticeGroups,
+          allowSingleItem: j.meta.allowSingleItem ?? null,
+          requiredDocuments: j.meta.requiredDocuments ?? [],
           noticeCategories: j.meta.noticeCategories ?? [],
           certifications: certOptions(j.meta.certifications),
         }
       : null,
     margin: j.margin,
-    sellPrice: j.draft?.price.mid ?? 0,
+    // 🔴 판매가 근거가 없는 초안(floor 최소마진가 임시값 · pool 옛 키워드 표본가)은 그 값을 판매가 칸의 시작값으로 두지 않는다 —
+    //    "막지 않는다"며 임시값이 그대로 쿠팡 판매가로 나갈 수 있었다(2026-10-10 floor 39건). 사람이 직접 적어야 하고, 등록(create)도
+    //    임시값 그대로면 거절한다. 임시값은 참고(priceRequired.placeholder)로만 보인다.
+    // 추천 판매가(evidence.pricing.salePrice)가 있으면 그것이 시작값이다(CP-35)
+    sellPrice: defaultSellPrice(draft),
+    priceRequired: priceNeedsHuman(draft)
+      ? {
+          placeholder: j.draft?.price.mid ?? draft.price.mid,
+          why: draft.evidence.pricing ? (draft.evidence.pricing.reasons.find((r) => /추천가 (없음|를 만들지)/.test(r)) ?? "추천 판매가 없음 — 판매가 근거가 없거나 최소 수익가를 못 맞춥니다") : basisLabel,
+        }
+      : null,
+    pricing: draft.evidence.pricing ?? null,
     sale: {
       basis: decision.basis,
       basisLabel,
@@ -226,6 +292,15 @@ export function parseRegister(body: unknown): { ok: true; req: RegisterReq } | {
   }
   if (b.certExemptReason !== undefined && typeof b.certExemptReason !== "string") return { ok: false, reason: "certExemptReason 은 글자여야 합니다" };
   if (b.claimAck !== undefined && typeof b.claimAck !== "boolean") return { ok: false, reason: "claimAck 는 true·false 여야 합니다" };
+  if (b.imageRightsAck !== undefined && typeof b.imageRightsAck !== "boolean") return { ok: false, reason: "imageRightsAck 는 true·false 여야 합니다" };
+  if (b.generalProductName !== undefined && (typeof b.generalProductName !== "string" || b.generalProductName.length > MAX_GENERAL_NAME)) {
+    return { ok: false, reason: `generalProductName 은 ${MAX_GENERAL_NAME}자 이하 글자여야 합니다` };
+  }
+  if (b.extraImages !== undefined && (!Array.isArray(b.extraImages) || b.extraImages.length > MAX_EXTRA_IMAGES || b.extraImages.some((u) => typeof u !== "string" || !/^https?:\/\//i.test(u)))) {
+    return { ok: false, reason: `extraImages 는 http(s) 주소 ${MAX_EXTRA_IMAGES}개 이하 배열이어야 합니다(쿠팡 추가 이미지 한도)` };
+  }
+  const policy = parseDetailPolicy(b.policy);
+  if (!policy.ok) return policy;
   return {
     ok: true,
     req: {
@@ -245,6 +320,10 @@ export function parseRegister(body: unknown): { ok: true; req: RegisterReq } | {
       legalAck: Array.isArray(b.legalAck) ? (b.legalAck as string[]) : [],
       certExemptReason: typeof b.certExemptReason === "string" ? b.certExemptReason.trim() : "",
       claimAck: b.claimAck === true,
+      ...(b.imageRightsAck === true ? { imageRightsAck: true } : {}),
+      ...(typeof b.generalProductName === "string" && b.generalProductName.trim() ? { generalProductName: b.generalProductName.trim() } : {}),
+      ...(Array.isArray(b.extraImages) ? { extraImages: b.extraImages as string[] } : {}),
+      ...(policy.value ? { policy: policy.value } : {}),
     },
   };
 }
@@ -304,5 +383,47 @@ export function rejection(status: number, j: Record<string, unknown>) {
     missing: Array.isArray(j.missing) ? j.missing.filter((m): m is string => typeof m === "string") : [],
     payload: j.payload ?? null,
     httpStatus: status,
+  };
+}
+
+/**
+ * 해외 초안의 등록 값(CP-28) — 등록 준비 화면이 보일 방식별 칸·상품코드·1인 구매 한도·상세페이지 고지. 순수 함수(시험 대상).
+ * 🔴 등록(app/api/products/create)이 같은 함수(coupangModeFields · overseasVendorSku · proxyBuyLimit)로 보낸다 — 화면과 전송이 갈라지지 않게.
+ * 국내 초안이면 null.
+ */
+export function overseasRegisterView(draft: Pick<ProductDraft, "sourcingMode" | "overseas" | "registration">): RegisterOverseas | null {
+  const o = draft.overseas;
+  const mode = draft.sourcingMode ?? "domestic";
+  if (mode === "domestic" || !o) return null;
+  const notice = overseasNoticeOf(draft, draft.registration?.spec?.kcCert);
+  const sku = overseasVendorSku(mode, o.platform, o.itemId);
+  const limit = proxyBuyLimit(o, mode === "overseas_proxy" ? o.inputs.unitsPerOrder : 1);
+  return {
+    mode,
+    platformLabel: o.platformLabel,
+    itemId: o.itemId,
+    url: o.url,
+    vendorSku: sku.ok ? sku.sku : null,
+    vendorSkuError: sku.ok ? null : sku.reason,
+    fields: coupangModeFields(mode),
+    maximumBuyForPerson: limit.ok ? limit.limit : null,
+    buyLimitError: limit.ok ? null : limit.reason,
+    notices: notice ? overseasNoticeLines(notice) : [],
+    consignment: mode === "overseas_proxy" ? overseasConsignmentNotice(o.inputs.forwarderName) : null,
+    same: o.same,
+    costLines: o.cost.lines,
+    legal: o.legal,
+    imageRightsAckRequired: true,
+    unverified: [
+      ...(mode === "overseas_proxy"
+        ? [
+            "쿠팡이 구매대행 본문(deliveryMethod AGENT_BUY · overseasPurchased OVERSEAS_PURCHASED · pccNeeded \"true\")을 받는지 — 실호출 전",
+            "구매대행 인보이스 서류 — 문서는 제출이 필요하다고 적고 FAQ 는 2021-03 부터 없이 등록 가능하다고 적는다(서류 첨부는 보내지 않는다)",
+            "Wing 업체정보 '해외상품 배송: 유' 설정이 사전 조건(쿠팡 FAQ) — 설정 여부는 이 앱이 확인하지 못한다",
+          ]
+        : []),
+      `출고 소요일 ${o.inputs.outboundDays}일 — 쿠팡 문서에 상한이 없고 기본값은 가정입니다`,
+      `상품코드 길이 — 쿠팡 한도가 문서에 없어 자체 상한 50자로 둡니다`,
+    ],
   };
 }

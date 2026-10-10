@@ -68,3 +68,63 @@ test("묶음 판매 발주 — 판매자 상품코드 @개수(DOMEGGOOK-번호[-
   const plain = purchaseOf({ externalVendorSkuCode: "DOMEGGOOK-49959915@2", shippingCount: 1 }, listings);
   assert.deepEqual([plain?.optionKey, plain?.qty], [null, 2], "옵션 없는 상품의 2개 묶음");
 });
+
+import { bundleUnitsOf, overseasTaskOf, phoneKey } from "../app/api/v2/_lib/orders.ts";
+
+test("🔴 구매대행 주문(OVS-P-) — 해외 구매 할 일: 판매처 주소·옵션·수량 · 통관부호 · 통관용 전화(안심번호 아님)", () => {
+  const listings = [{ coupang_product_id: "777", dome_no: "", market: "", sourcingMode: "overseas_proxy" as const, sourceItemId: "123456", options: [{ key: "01", label: "화이트", itemName: "화이트" }] }];
+  const order = {
+    shipmentBoxId: 9,
+    orderId: 99,
+    ordererName: "홍길동",
+    receiver: { name: "홍길동", safeNumber: "050-1234-5678", receiverNumber: "010-1111-2222", addr1: "서울 중구", addr2: "1층", postCode: "04524" },
+    overseaShippingInfoDto: { personalCustomsClearanceCode: "P123456789012", ordererPhoneNumber: "+82-10-1111-2222" },
+    orderItems: [{ externalVendorSkuCode: "OVS-P-1688-123456-01@2", sellerProductId: 777, shippingCount: 3, vendorItemId: 5 }],
+  };
+  const t = overseasTaskOf(order, listings)!;
+  assert.deepEqual(
+    [t.mode, t.platform, t.itemId, t.url, t.optionKey, t.optionLabel, t.qty],
+    ["overseas_proxy", "1688", "123456", "https://detail.1688.com/offer/123456.html", "01", "화이트", 6],
+    "주문 3건 × 2개 묶음 = 6개",
+  );
+  assert.deepEqual(t.customs, { pcc: "P123456789012", oneTimePccc: null, recipientName: "홍길동", phone: "+82-10-1111-2222", postCode: "04524", address: "서울 중구 1층" });
+  assert.ok(!JSON.stringify(t).includes("050-1234-5678"), "안심번호는 통관에 쓰지 않는다");
+  assert.equal(t.warnings.length, 1, "이름·전화가 맞으면 우편번호 대조 불가 안내만");
+  assert.match(t.warnings[0]!, /우편번호를 대조하지 못합니다/);
+  assert.match(t.note, /자동 구매·결제 없음/);
+  // 도매 발주 안내는 없다(DOMEGGOOK 코드가 아니다) · invoiceRows 에 실린다
+  const row = invoiceRows([order], listings)[0]!;
+  assert.equal(row.purchase, null);
+  assert.equal(row.overseasTask?.qty, 6);
+});
+
+test("구매대행 통관 위험 — 통관부호 없음 · 주문자≠수취인 · 통관용 전화≠수취인 전화", () => {
+  const t = overseasTaskOf(
+    {
+      ordererName: "김철수",
+      receiver: { name: "홍길동", receiverNumber: "010-3333-4444", postCode: "04524" },
+      overseaShippingInfoDto: { ordererPhoneNumber: "+821011112222" },
+      orderItems: [{ externalVendorSkuCode: "OVS-P-aliexpress-1005001", shippingCount: 1 }],
+    },
+    [],
+  )!;
+  assert.equal(t.url, "https://www.aliexpress.com/item/1005001.html");
+  assert.ok(t.warnings.some((w) => w.includes("개인통관고유부호가 발주서에 없습니다")));
+  assert.ok(t.warnings.some((w) => w.includes("주문자(김철수)와 수취인(홍길동)이 다릅니다")));
+  assert.ok(t.warnings.some((w) => w.includes("통관용 전화번호와 수취인 연락처가 다릅니다")));
+  assert.equal(phoneKey("+82-10-1111-2222"), phoneKey("010-1111-2222"));
+});
+
+test("사입 주문(OVS-S-) — 국내 재고 출고 안내 · 테무는 장부 주소가 없으면 사유 · 도매 코드는 해외 할 일 없음", () => {
+  const stock = overseasTaskOf({ orderItems: [{ externalVendorSkuCode: "OVS-S-temu-601099", shippingCount: 2 }] }, [])!;
+  assert.deepEqual([stock.mode, stock.customs, stock.url, stock.qty], ["overseas_stock", null, null, 2]);
+  assert.match(stock.urlNote ?? "", /주소를 ID 만으로 만들 수 없습니다/);
+  assert.match(stock.note, /국내 재고에서 출고/);
+  const withUrl = overseasTaskOf(
+    { orderItems: [{ externalVendorSkuCode: "OVS-S-temu-601099", shippingCount: 1 }] },
+    [{ coupang_product_id: "1", dome_no: "", market: "", sourceItemId: "601099", sourceUrl: "https://www.temu.com/x-g-601099.html" }],
+  )!;
+  assert.equal(withUrl.url, "https://www.temu.com/x-g-601099.html");
+  assert.equal(overseasTaskOf({ orderItems: [{ externalVendorSkuCode: "DOMEGGOOK-123" }] }, []), null);
+  assert.deepEqual([bundleUnitsOf("OVS-P-1688-1@4"), bundleUnitsOf("OVS-P-1688-1-02"), bundleUnitsOf("DOMEGGOOK-1@3")], [4, null, 3]);
+});

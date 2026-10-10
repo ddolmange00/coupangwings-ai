@@ -4,9 +4,9 @@ import type { DraftEditRes, DraftRes } from "@/ui/src/lib/api/contract/drafts";
 import { refreshDraftFile } from "@/lib/approvalQueue";
 import { invalidate } from "@/lib/coupangCache";
 import { DB_PATH } from "@/lib/db";
-import { draftRegistrationPending, readDraft, recordReview, saveSections } from "@/lib/productDraft";
+import { draftRegistrationPending, readDraft, recordReview, saveRegistration, saveSections } from "@/lib/productDraft";
 import { ensureSourcingSchema } from "@/lib/sourcingSchema";
-import { buildDraftDetail, draftIdFromPath, parseEdit, withEdit } from "../../_lib/drafts";
+import { buildDraftDetail, draftIdFromPath, parseEdit, registrationChange, withEdit } from "../../_lib/drafts";
 import { NO_DB_REASON, fail, logWrite, message, openReadOnly, workerName } from "../../_lib/http";
 import { trashResponse } from "../../_lib/draftTrash";
 
@@ -30,8 +30,10 @@ export async function GET(req: NextRequest) {
 }
 
 /**
- * #32 편집 저장(C-5) — 요약 · 강조 문구 · 사양 · 사진 고르기를 초안 조각에 되돌려 쓴다(lib/draftEdit.ts).
- * 🔴 등록됨·접음은 고치지 않는다. 승인됨을 고치면 승인을 풀고 사람이 볼 차례로 돌린다 — 승인한 것과 나갈 것이 달라지지 않게.
+ * #32 편집 저장(C-5) — 요약 · 강조 문구 · 사양 · 사진 고르기 · 검색어 · 상세 내용을 초안 조각에 되돌려 쓴다(lib/draftEdit.ts).
+ * 🔴 등록됨·접음은 고치지 않는다. 승인됨에서 **조각**을 고치면 승인을 풀고 사람이 볼 차례로 돌린다 — 승인한 것과 나갈 것이 달라지지 않게.
+ * 쿠팡 등록 입력(registration — 카테고리·고시·구매옵션·인증·판매가·추가 이미지)은 등록 단계의 입력이라 승인을 풀지 않는다.
+ *    그 값이 바꾸는 상세페이지(사양 덮기)는 등록 직전 미리보기 해시(previewDigest)가 사람이 본 것과 같은지 다시 확인한다.
  */
 export async function PATCH(req: NextRequest) {
   const parsed = draftIdFromPath(req.nextUrl.pathname);
@@ -57,21 +59,39 @@ export async function PATCH(req: NextRequest) {
     }
     const next = withEdit(draft, edit.edit);
     if (!next.ok) return fail(next.reason, 400);
+    // 등록 입력 — 추가 이미지는 초안 사진 안에서만. 조각 편집과 같은 요청이면 조각을 먼저 적용한 사진 목록으로 본다
+    let registrationChanged = false;
+    if (edit.registration) {
+      const check = registrationChange(next.draft, edit.registration);
+      if (!check.ok) return fail(check.reason, 400);
+      if (check.changed) {
+        saveRegistration(db, draft.id, edit.registration);
+        registrationChanged = true;
+        next.changed.push("등록 입력");
+      }
+    }
     let reopened = false;
-    if (next.changed.length > 0) {
+    const sectionChanges = next.changed.filter((c) => c !== "등록 입력");
+    if (sectionChanges.length > 0) {
       const now = new Date();
       saveSections(db, draft.id, next.draft.sections ?? [], now);
-      if (draft.status === "approved") {
+      // 검색어만 바꾼 것은 상세페이지가 아니다(쿠팡 검색어 칸) — 승인을 풀지 않는다
+      if (draft.status === "approved" && sectionChanges.some((c) => !c.startsWith("검색어"))) {
         const stamp = now.toISOString().slice(0, 16).replace("T", " ");
         const prior = draft.reviewNotes ? `${draft.reviewNotes}\n` : "";
-        recordReview(db, draft.id, "ai_reviewed", `${prior}↩ 승인 뒤 수정 — 다시 승인 필요 (${stamp}${worker ? ` · ${worker}` : ""}) — ${next.changed.join(", ")}`, now);
+        recordReview(db, draft.id, "ai_reviewed", `${prior}↩ 승인 뒤 수정 — 다시 승인 필요 (${stamp}${worker ? ` · ${worker}` : ""}) — ${sectionChanges.join(", ")}`, now);
         reopened = true;
       }
+    }
+    if (sectionChanges.length > 0 || registrationChanged) {
       invalidate("sourcing");
       const saved = readDraft(db, draft.id);
       if (saved) refreshDraftFile(db, saved);
     }
-    const logReason = next.changed.length ? logWrite(worker, "draft-edit", draft.id, next.changed.join(", ")) : null;
+    // 등록 입력 자동 저장만이면 따로 기록한다 — 검수 목록의 '마지막 처리'가 화면을 열었다는 이유로 '편집'으로 바뀌지 않게
+    const logReason = next.changed.length
+      ? logWrite(worker, sectionChanges.length ? "draft-edit" : "draft-registration", draft.id, next.changed.join(", "))
+      : null;
     const status = readDraft(db, draft.id)?.status ?? draft.status;
     return Response.json({
       ok: true,

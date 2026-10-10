@@ -15,9 +15,12 @@ import { applyDraftEdit, draftImagePool, draftSpecValues, type DraftEdit } from 
 import { renderDraft, searchTags, type DraftOverride } from "../../../../lib/draftRender.ts";
 import { draftCounts, draftNeighbors, judgeDraftSale, readDraft, searchDrafts, type ProductDraft } from "../../../../lib/productDraft.ts";
 import { lastAccessByTarget } from "../../../../lib/worker.ts";
-import type { SaleDecision } from "../../../../lib/margin.ts";
+import { calcMargin, MAX_FEE_CHOICE, type SaleDecision } from "../../../../lib/margin.ts";
 import { draftMarketEvidence } from "./marketEvidence.ts";
 import { parseSaleComposition } from "../../../../ui/src/lib/api/contract/saleComposition.ts";
+import { parseRegistration, type DraftRegistration } from "../../../../ui/src/lib/api/contract/registration.ts";
+import { isDetailBlock, parseDetailPolicy, type DetailBlock } from "../../../../ui/src/lib/api/contract/detailContent.ts";
+import { contentStatus } from "../../../../lib/draftDetailContent.ts";
 
 /**
  * S7·S8 어댑터 모양(#28·#29·#34) — 순수 변환 + 읽기 전용 질의. 쓰기는 라우트가 한다.
@@ -36,6 +39,9 @@ const ACTION_LABEL: Record<string, string> = {
   "draft-create": "초안 만들기",
   "draft-trash": "휴지통 이동",
   "draft-restore": "휴지통 복원",
+  "draft-content": "상세 내용 채움",
+  "draft-registration": "등록 입력 저장",
+  "draft-image-scan": "사진 글자 읽기",
   register: "쿠팡 등록",
   "register-fail": "등록 실패",
 };
@@ -86,6 +92,7 @@ export function listRow(d: ProductDraft, handled: Handled | null): DraftListRow 
     supplyCost: draftCostOf(d).realCost,
     price: d.price,
     marginRate: decision.margin?.marginRate ?? null,
+    marginRateAtPrice: marginRateAtPrice(d, decision),
     priceBasis: d.priceBasis,
     status: d.status,
     heroImage: heroOf(d),
@@ -146,7 +153,26 @@ export function editStateOf(draft: ProductDraft): DraftEditState {
     hero: pool.hero,
     images: pool.detail,
     pool: pool.all,
+    searchTags: searchTags(draft),
+    registration: draft.registration ?? null,
+    content: contentOf(draft),
   };
+}
+
+/** 내용 블록(핵심 셀링포인트 + 구성품·사이즈·…)의 지금 줄과 출처 — 화면의 섹션 편집 칸과 "채울 것" 목록 */
+export function contentOf(draft: ProductDraft): DraftEditState["content"] {
+  const sections = draft.sections ?? [];
+  return contentStatus(draft).map((c) => {
+    const s = c.block === "points" ? sections.find((x) => x.kind === "highlight") : sections.find((x) => x.kind === "detail" && x.data?.block === c.block);
+    return {
+      block: c.block,
+      label: c.label,
+      lines: s ? s.body.split("\n").map((l) => l.trim()).filter(Boolean) : [],
+      from: c.from,
+      source: s?.data?.source ?? null,
+      quotes: s?.data?.quotes ? s.data.quotes.split("\n").filter(Boolean) : [],
+    };
+  });
 }
 
 /** 편집을 적용한 복사본(저장하지 않는다) — #34 미리보기와 #32 저장이 같은 적용 함수를 쓴다 */
@@ -162,6 +188,19 @@ function draftCostOf(d: ProductDraft): { unit: number | null; shipBorne: number 
   if (!cost) return { unit: null, shipBorne: null, realCost: d.supplyCost };
   const shipBorne = cost.shipBearer === "S" ? 0 : cost.shipFee;
   return { unit: cost.unit, shipBorne, realCost: cost.unit + shipBorne };
+}
+
+/**
+ * 초안 판매가(price.mid)에 팔았을 때의 마진율 — 판정이 '판단 보류'(판매 흔적 없는 동일상품·재검증 못 한 시세)여도 숫자는 보인다.
+ * 판매가 근거가 아니라 "이 가격이면"이다. floor(최소마진가 임시값)·pool(옛 키워드 표본가)은 가격 자체가 근거 없는 값이라 내지 않는다.
+ */
+function marginRateAtPrice(d: ProductDraft, decision: SaleDecision): number | null {
+  if (decision.margin) return decision.margin.marginRate;
+  if (d.priceBasis === "floor" || d.priceBasis === "pool") return null;
+  const cost = draftCostOf(d).realCost;
+  if (!(cost > 0) || !(d.price.mid > 0)) return null;
+  const rate = d.evidence.pricing?.fee?.rate ?? MAX_FEE_CHOICE.rate;
+  return calcMargin({ sellPrice: d.price.mid, costPrice: cost, shippingFee: 0, shippingBearer: "C", categoryFeeRate: rate }).marginRate;
 }
 
 /** 검수 화면의 판정 — 저장 원가 분해에서 무료배송 판매자가 부담할 배송비를 다시 계산한다. */
@@ -233,6 +272,9 @@ export function detailOf(d: ProductDraft): DraftDetail {
       supply: null,
       supplyNote: "위탁·사입 두 칸과 묶음 원가표는 도매꾹 조회가 필요해 등록 단계([등록 정보 불러오기])와 SKU 상세에서 봅니다",
     }),
+    // 매입 방식·해외 매입 원문(CP-28) — 검수 화면이 방식별 칸과 구매대행 고지를 보인다
+    sourcingMode: d.sourcingMode ?? "domestic",
+    overseas: d.overseas ?? null,
   };
 }
 
@@ -270,7 +312,7 @@ export function buildDraftDetail(db: DatabaseSync, id: string) {
 }
 
 /** 요청 본문 → DraftEdit. 모양이 틀리면 사유 */
-export function parseEdit(body: unknown): { ok: true; edit: DraftEdit } | { ok: false; reason: string } {
+export function parseEdit(body: unknown): { ok: true; edit: DraftEdit; registration?: DraftRegistration } | { ok: false; reason: string } {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return { ok: false, reason: "JSON 객체 본문이 필요합니다" };
   const b = body as Record<string, unknown>;
   const edit: DraftEdit = {};
@@ -299,7 +341,38 @@ export function parseEdit(body: unknown): { ok: true; edit: DraftEdit } | { ok: 
     if (typeof b.hero !== "string") return { ok: false, reason: "hero 는 URL 글자여야 합니다" };
     edit.hero = b.hero;
   }
+  if (b.searchTags !== undefined) {
+    if (!Array.isArray(b.searchTags) || b.searchTags.length > 100 || b.searchTags.some((t) => typeof t !== "string")) return { ok: false, reason: "searchTags 는 글자 배열이어야 합니다" };
+    edit.searchTags = b.searchTags as string[];
+  }
+  if (b.detail !== undefined) {
+    if (!b.detail || typeof b.detail !== "object" || Array.isArray(b.detail)) return { ok: false, reason: "detail 은 { 블록: 줄[] } 객체여야 합니다" };
+    const detail: Partial<Record<DetailBlock, string[]>> = {};
+    for (const [k, v] of Object.entries(b.detail as Record<string, unknown>)) {
+      if (!isDetailBlock(k)) return { ok: false, reason: `detail 의 '${k}' 는 내용 블록 이름이 아닙니다` };
+      if (!Array.isArray(v) || v.some((l) => typeof l !== "string")) return { ok: false, reason: `detail.${k} 는 글자 배열이어야 합니다` };
+      detail[k] = v as string[];
+    }
+    edit.detail = detail;
+  }
+  if (b.registration !== undefined) {
+    const r = parseRegistration(b.registration);
+    if (!r.ok) return r;
+    return { ok: true, edit, registration: r.value };
+  }
   return { ok: true, edit };
+}
+
+/**
+ * 등록 입력을 저장해도 되나 — 추가 이미지는 초안 사진 안에서만(사용권 확인된 공급사 원본). 바뀐 것이 없으면 changed false.
+ * 🔴 updatedAt 만 다른 것은 바뀐 것이 아니다(자동 저장이 기록을 흔들지 않게).
+ */
+export function registrationChange(draft: ProductDraft, next: DraftRegistration): { ok: true; changed: boolean } | { ok: false; reason: string } {
+  const pool = draftImagePool(draft).all;
+  const outside = (next.extraImages ?? []).filter((u) => !pool.includes(u));
+  if (outside.length) return { ok: false, reason: `초안에 없는 사진은 쿠팡 추가 이미지로 넣을 수 없습니다(사용권 미확인) — ${outside.length}장` };
+  const strip = (r: DraftRegistration | null | undefined) => (r ? JSON.stringify({ ...r, updatedAt: "" }) : null);
+  return { ok: true, changed: strip(draft.registration) !== strip(next) };
 }
 
 /** 등록 화면의 입력을 create와 동일한 override로 미리 본다. */
@@ -313,7 +386,9 @@ export function parseRegistrationPreview(raw: unknown): { ok: true; override?: D
   if (!parsed.ok) return parsed;
   const composition = parseSaleComposition(b.saleComposition);
   if (!composition.ok) return composition;
-  return { ok: true, override: { title: b.title, spec: parsed.edit.spec, detailImages: parsed.edit.images, supplier: b.supplier as string | null | undefined, saleComposition: composition.value } };
+  const policy = parseDetailPolicy(b.policy);
+  if (!policy.ok) return policy;
+  return { ok: true, override: { title: b.title, spec: parsed.edit.spec, detailImages: parsed.edit.images, supplier: b.supplier as string | null | undefined, saleComposition: composition.value, ...(policy.value ? { policy: policy.value } : {}) } };
 }
 
 /** 경로 `/api/v2/drafts/{id}/…` 의 초안 id — 한 번만 디코드 */

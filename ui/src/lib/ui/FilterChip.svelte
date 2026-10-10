@@ -12,11 +12,12 @@
     label,
     on = false,
     count = null,
+    title,
     onchange,
-  }: { label: string; on?: boolean; count?: number | null; onchange: (next: boolean) => void } = $props();
+  }: { label: string; on?: boolean; count?: number | null; title?: string; onchange: (next: boolean) => void } = $props();
 </script>
 
-<button type="button" class="chip" aria-pressed={on} onclick={() => onchange(!on)}>
+<button type="button" class="chip" aria-pressed={on} {title} onclick={() => onchange(!on)}>
   {#if on}<span class="tick" transition:slide={{ axis: "x", duration: ms(DUR_FAST), easing: easeOut }}><Icon name="check" size={16} /></span>{/if}
   <span>{label}</span>
   {#if count !== null}<span class="count num">{count.toLocaleString("ko-KR")}</span>{/if}

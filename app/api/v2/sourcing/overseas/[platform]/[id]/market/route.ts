@@ -5,6 +5,7 @@ import type { MultiSourcePayload } from "@/lib/multiSource";
 import { sourceProductSnapshot } from "@/lib/multiSourceCache";
 import { fail, message } from "../../../../../_lib/http";
 import { overseasFromPath, overseasSkuOf } from "../../../../../_lib/skuCompare";
+import { overseasAssessOptions } from "../../../../../_lib/overseasOptions";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -30,7 +31,7 @@ export async function POST(req: NextRequest) {
     const j = (await res.json()) as MultiSourcePayload | { ok: false; reason: string };
     if (!("items" in j)) return fail(j.reason ?? `국내 시세 조회 실패 — HTTP ${res.status}`, 502);
     if (!j.ok) return fail(`국내 시세 조회 실패 — ${j.attempts.filter((a) => !a.ok).map((a) => `${a.platform}: ${a.reason}`).join(" · ") || "상품을 못 받았습니다"}`, 502);
-    return Response.json({ ok: true, asOf: new Date().toISOString(), sku: overseasSkuOf(keyword, snap, j) } satisfies OverseasSkuRes);
+    return Response.json({ ok: true, asOf: new Date().toISOString(), sku: overseasSkuOf(keyword, snap, j, await overseasAssessOptions(keyword, req.nextUrl.searchParams, true)) } satisfies OverseasSkuRes);
   } catch (error) {
     return fail(`국내 시세 조회에 실패했습니다 — ${message(error)}`, 500);
   }

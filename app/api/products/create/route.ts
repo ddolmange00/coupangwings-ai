@@ -1,23 +1,27 @@
 import { supplyDetail, detailImages } from "@/lib/domeggook";
 import { buildDetailHtml, pickDetailImages, type DetailPageInput, type ProductSpec } from "@/lib/detailPage";
 import { coupangGet, coupangWrite } from "@/lib/coupang";
-import { addListing } from "@/lib/listings";
+import { addListing, readListings } from "@/lib/listings";
 import { appendApprovalLog } from "@/lib/approvalsLog";
 import { WORKER_COOKIE, workerNameFromCookie } from "@/lib/worker";
 import { cookies } from "next/headers";
 import { writeCost } from "@/lib/costs";
-import { buildOptionItems, commonAttributeValues, unitsPerSale, type AttributeMeta } from "@/lib/coupangAttributes";
+import { attributeEntry, buildOptionItems, commonAttributeValues, unitsPerSale, type AttributeMeta } from "@/lib/coupangAttributes";
 import { env } from "@/lib/env";
-import { purchaseCost } from "@/lib/margin";
 import { readSettings } from "@/lib/settings";
-import { shippingCostForSale } from "@/lib/supplyCompare";
 import { isBlocked, judge as legalJudge } from "@/lib/legalGate";
+import { domesticSnapshot, overseasSnapshot, type SupplySnapshot } from "@/lib/supplySnapshot";
+import { draftModeOf, type ProductDraft } from "@/lib/productDraft";
+import { overseasLegalPath } from "@/lib/overseasLegal";
+import { overseasLegalBook } from "@/lib/overseasLegalBook";
+import { overseasLegalName } from "@/lib/overseasDraft";
+import { SOURCING_MODE_LABEL, coupangModeFields, overseasVendorSku, proxyBuyLimit, type SourcingMode } from "@/ui/src/lib/api/contract/overseas";
 import { CERT_EXEMPT_MIN, suggestTitle, titleProblems } from "@/ui/src/lib/api/contract/listingRules";
 import { checkDetailImages, inspectHero } from "@/lib/heroImage";
 import { readScan, scanGate } from "@/lib/imageClaims";
-import { outboundDays, vacationStop } from "@/lib/shippingLead";
 import { certificationOptions, certificationProblem, noticeProblems, noticeSuggestion, type NoticeInput } from "@/ui/src/lib/api/contract/productNotices";
 import { parseSaleComposition } from "@/ui/src/lib/api/contract/saleComposition";
+import { isRealMaker, isRealModel, isRealSpecValue } from "@/ui/src/lib/api/contract/specValues";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -74,6 +78,17 @@ interface Body {
   certExemptReason?: string;
   /** 이미지 문구 검사에서 찾은 것(또는 수동 등록이라 검사를 못 한 것)을 사람이 확인했다 */
   claimAck?: boolean;
+  /** 쿠팡 상품군 이름(generalProductName) — 옵션 말 없는 이름. 없으면 보내지 않는다 */
+  generalProductName?: string;
+  /** 쿠팡 추가 이미지(DETAIL, 최대 9장) — 초안 사진 안에서만. 쿠팡 규격(정사각·500~5000px·3MB·JPG/PNG)에 안 맞는 것은 빼고 note */
+  extraImages?: string[];
+  /** 미리보기가 쓴 배송·반품·AS 숫자 — 지금 값과 다르면 상세페이지가 달라져 해시 대조에서 멈춘다(사유를 정확히 알린다) */
+  policy?: import("@/ui/src/lib/api/contract/detailContent").DetailPolicy;
+  /**
+   * 해외 초안(CP-28) — 사진 사용권을 사람이 확인했다. 해외 판매처는 도매꾹처럼 외부 마켓 사용 허가(license.usable)를 주지 않아
+   * 판정 근거가 없다 — 직접 촬영했거나 판매처 허락을 받았다는 사람 확인이 있어야 등록한다.
+   */
+  imageRightsAck?: boolean;
 }
 
 interface Place {
@@ -144,6 +159,14 @@ export async function POST(req: Request) {
     keyword: string;
     /** 쿠팡 상품명(renderDraft title — 사람이 고친 제목, 없으면 규칙 제안). 상세페이지 머리와 같은 값 */
     title: string;
+    /** 초안 판매가 근거 · 초안 가격 — 근거 없는 초안(추천가 없음 · 옛 floor·pool)의 임시값이 그대로 오면 거절한다 */
+    priceBasis: import("@/lib/productDraft").PriceBasis;
+    evidence: import("@/lib/productDraft").DraftEvidence;
+    priceMid: number;
+    /** 쿠팡 검색어(seo 조각) — items[].searchTags */
+    searchTags: string[];
+    /** 초안 사진 전체(사용권 확인된 공급사 원본) — 추가 이미지는 이 안에서만 */
+    imagePool: string[];
   } | null = null;
   const vendorId = e.COUPANG_VENDOR_ID;
   const vendorUserId = e.COUPANG_VENDOR_USER_ID;
@@ -168,22 +191,59 @@ export async function POST(req: Request) {
         { status: 409 },
       );
     }
+    // 🔴 같은 초안이 이미 장부에 있으면 다시 올리지 않는다 — 등록 직후 초안 상태를 '등록됨'으로 못 바꾼 경우(DB 잠김 등)에
+    //    승인 상태로 남은 초안을 다시 누르면 쿠팡 상품이 하나 더 생긴다(검수 2026-10-10 S2).
+    const already = readListings().find((l) => l.draftId === b.draftId);
+    if (already) {
+      return Response.json(
+        { error: `이 초안은 이미 쿠팡에 등록됐습니다 — 상품ID ${already.coupang_product_id}(${already.registered_at})`, field: "draftStatus" },
+        { status: 409 },
+      );
+    }
   }
   // --- 재료 수집 -------------------------------------------------------------
   // ⚠️ 자기 상품번호로 다시 검색(searchSupply)하지 않는다 — 제목·배송비는 상세가 이미 준다
   //    (lib/domeggook.ts:264-265). 불필요한 단일 실패점이었다.
-  // 초안 렌더(위탁 고지의 공급사 이름)가 상세를 쓰므로 초안보다 먼저 읽는다.
+  // 🔴 매입 방식(CP-28)은 초안의 열(sourcing_mode)로 정한다 — 도매꾹 조회보다 먼저. 해외 초안은 도매꾹 상품이 아니라 조회하면 502 가 난다.
+  //    방식마다 공급원 스냅샷(lib/supplySnapshot.ts)만 다르고 아래 관문은 한 벌이다(라우트를 방식마다 복제하지 않는다).
+  let draftRow: ProductDraft | null = null;
+  if (b.draftId) {
+    const { DatabaseSync } = await import("node:sqlite");
+    const { dataPath } = await import("@/lib/paths");
+    const { readDraft } = await import("@/lib/productDraft");
+    const database = new DatabaseSync(dataPath("sourcing.db"), { readOnly: true });
+    try {
+      draftRow = readDraft(database, b.draftId);
+    } finally {
+      database.close();
+    }
+    if (!draftRow) return Response.json({ error: `초안을 찾을 수 없습니다 — ${b.draftId}` }, { status: 404 });
+  }
+  const mode: SourcingMode = draftRow ? draftModeOf(draftRow) : "domestic";
+  const outboundShippingFee = readSettings().outboundShippingFee;
+  // 초안 렌더(위탁 고지의 공급사 이름)가 상세를 쓰므로 초안 렌더보다 먼저 읽는다.
   const market = b.market === "dome" ? ("dome" as const) : ("supply" as const);
-  const detail = await supplyDetail(b.no, market);
-  if (!detail.ok) return Response.json({ error: detail.reason }, { status: 502 });
-  const supplierName = detail.data.supplierCompany?.name ?? null;
-  if (!supplierName) notes.push("공급사 사업자명을 받지 못해 위탁 고지에 '공급사'로만 적었습니다(개인 정회원 공급사)");
+  let src: SupplySnapshot;
+  if (mode === "domestic") {
+    const detail = await supplyDetail(b.no, market);
+    if (!detail.ok) return Response.json({ error: detail.reason }, { status: 502 });
+    src = domesticSnapshot(detail.data, market, outboundShippingFee);
+  } else {
+    const snap = overseasSnapshot(draftRow!, outboundShippingFee);
+    if (!snap.ok) return Response.json({ error: snap.reason, field: "overseas" }, { status: 409 });
+    src = snap.snap;
+    notes.push(`${SOURCING_MODE_LABEL[mode]} 등록 — 해외 매입 원문은 초안(${draftRow!.overseas!.collectedAt.slice(0, 10)})에 굳힌 값입니다(해외 판매처 재조회 없음)`);
+  }
+  const overseas = mode === "domestic" ? null : draftRow!.overseas!;
+  const supplierName = src.supplier;
+  if (mode === "domestic" && !supplierName) notes.push("공급사 사업자명을 받지 못해 위탁 고지에 '공급사'로만 적었습니다(개인 정회원 공급사)");
+  if (overseas?.mode === "overseas_proxy" && !overseas.inputs.forwarderName) notes.push("배송대행업체 이름이 없어 개인정보 처리 위탁 고지에 '배송대행업체'로만 적었습니다");
   // 🔴 공급사 휴가 중 — 그 기간 주문은 출고되지 않는다(출고 지연 → 판매자 점수·직권 환불). 예정이면 경고만.
-  const vacation = vacationStop(detail.data.vacation);
+  const vacation = src.vacation;
   if (vacation?.block) return Response.json({ error: vacation.reason, field: "vacation" }, { status: 409 });
   if (vacation) notes.push(vacation.reason);
-  // 🔴 출고 소요일 — 공급사 실제 발송 속도(준비기간·평균 발송일) + 위탁 발주 하루(lib/shippingLead.ts). 예전에는 2일 고정이었다.
-  const outboundPlan = outboundDays(detail.data.shipSpeed);
+  // 🔴 출고 소요일 — 국내: 공급사 실제 발송 속도(준비기간·평균 발송일) + 위탁 발주 하루(lib/shippingLead.ts) · 해외: 초안 입력(기본값 가정).
+  const outboundPlan = src.outbound;
   notes.push(`출고 소요일 ${outboundPlan.days}일 — ${outboundPlan.basis}`);
   if (outboundPlan.warning) notes.push(outboundPlan.warning);
 
@@ -191,7 +251,7 @@ export async function POST(req: Request) {
     const { DatabaseSync } = await import("node:sqlite");
     const { dataPath } = await import("@/lib/paths");
     const { readDraft } = await import("@/lib/productDraft");
-    const { renderDraft } = await import("@/lib/draftRender");
+    const { renderDraft, searchTags } = await import("@/lib/draftRender");
     const database = new DatabaseSync(dataPath("sourcing.db"));
     try {
       const draft = readDraft(database, b.draftId);
@@ -260,6 +320,12 @@ export async function POST(req: Request) {
         overriddenSpec: r.overriddenSpec,
         keyword: draft.keyword,
         title: r.title,
+        priceBasis: draft.priceBasis,
+        evidence: draft.evidence,
+        priceMid: draft.price.mid,
+        searchTags: searchTags(draft),
+        // 쿠팡 추가 이미지로 보낼 수 있는 사진 = 상세페이지에 실린 사진(이미지 문구 검사가 본 것)뿐 — 상품 사진 전체 칸이 아니다
+        imagePool: [r.heroImage ?? "", ...r.detailImages].filter(Boolean),
       };
     } finally {
       database.close();
@@ -272,14 +338,21 @@ export async function POST(req: Request) {
   if (fromDraft?.overriddenSpec.length) {
     notes.push(`초안 사양을 등록 화면 입력으로 덮음: ${fromDraft.overriddenSpec.join(", ")}`);
   }
-  if (!specIn?.modelNo) {
+  if (!specIn?.modelNo?.trim()) {
     return Response.json(
-      { error: "모델명이 없습니다. 쿠팡 필수 항목이라 등록할 수 없습니다." },
+      { error: "모델명이 없습니다. 쿠팡 필수 항목이라 등록할 수 없습니다.", field: "modelNo" },
+      { status: 400 },
+    );
+  }
+  // 🔴 비어 있지 않다고 모델명이 아니다 — 공급사 자리표시자("," · "상세정보 별도표기" · "1")가 modelNo 로 나가던 구멍(2026-10-10)
+  if (!isRealModel(specIn.modelNo)) {
+    return Response.json(
+      { error: `모델명 "${specIn.modelNo.trim()}" 은(는) 모델명이 아니라 공급사 안내 문구입니다 — 실제 모델명(품번)을 넣으십시오`, field: "modelNo" },
       { status: 400 },
     );
   }
 
-  const supplierTitle = detail.data.title;
+  const supplierTitle = src.title;
   /**
    * 🔴 쿠팡 상품명 — 도매 원문("[도매라인]최저가*…")을 그대로 보내지 않는다. 사람이 확인·수정한 제목, 없으면 규칙 제안.
    *    어느 쪽이든 쿠팡 규칙(listingRules titleProblems)에 남은 문제가 있으면 거절한다 — 노출 중지 ~ 영구 이용 제한 사유다.
@@ -289,28 +362,40 @@ export async function POST(req: Request) {
   if (titleIssues.length) {
     return Response.json({ error: `상품명이 쿠팡 규칙에 맞지 않습니다 — ${titleIssues.join(" / ")}`, field: "title" }, { status: 400 });
   }
-  const outboundShippingFee = readSettings().outboundShippingFee;
-  const shippingBase = shippingCostForSale(detail.data, market, outboundShippingFee);
+  const shippingBase = src.shipping(src.baseUnits);
   if (!shippingBase.ok) return Response.json({ error: shippingBase.reason, field: "shipping" }, { status: 400 });
-  // 원가 = lib/margin.ts purchaseCost(해당 시장·최소 주문 수량의 상세 공급가) — 초안·SKU 화면·등록 준비와 같은 함수.
+  // 원가 = 국내 lib/margin.ts purchaseCost(해당 시장·최소 주문 수량의 상세 공급가 — 초안·SKU 화면·등록 준비와 같은 함수) · 해외 초안의 방식별 개당 원가.
   //    원가 장부·감시 기준가에만 쓴다(쿠팡으로 보내는 본문에는 안 들어간다). 못 정하면 null — 장부에 틀린 원가를 쓰지 않고 사유를 남긴다.
-  const bought = purchaseCost(detail.data, market);
+  const bought = src.cost;
   const costPrice = bought.ok ? bought.cost : null;
+  // 🔴 해외: 원가 미입력(0 으로 계산한 하한)으로는 등록하지 않는다 — 국내가 배송비 미확인이면 막는 것과 같은 규칙
+  if (mode !== "domestic" && !bought.ok) return Response.json({ error: bought.reason, field: "overseas" }, { status: 400 });
 
   // 🔴 품절 상품은 등록하지 않는다. 재고 0 을 1 로 올려 구매 가능 상태로 만들면
-  //    주문을 받고도 보낼 물건이 없다(위탁 1번 사망원인, 레포트 §4-1).
-  if (!(detail.data.inventory > 0)) {
+  //    주문을 받고도 보낼 물건이 없다(위탁 1번 사망원인, 레포트 §4-1). 사입은 국내 창고에 입고되기 전에는 등록하지 않는다.
+  if (!(src.inventory > 0)) {
     return Response.json(
       {
-        error: `품절 상품입니다 — 도매꾹 재고 ${detail.data.inventory}개. 구매 가능 상태로 등록할 수 없습니다.`,
+        error: mode === "overseas_stock"
+          ? "사입 재고가 국내 창고에 없습니다(입고 수량 0) — 입고된 뒤 입고 수량을 넣고 초안을 다시 만드십시오. 미입고 상태로는 등록하지 않습니다."
+          : `품절 상품입니다 — 도매꾹 재고 ${src.inventory}개. 구매 가능 상태로 등록할 수 없습니다.`,
         field: "inventory",
       },
       { status: 400 },
     );
   }
-  // 도매꾹 공식 getItemView의 desc.license.usable=false는 다른 마켓에서 상세이미지를
-  // 사용할 수 없다는 뜻이다. 등록 화면을 우회해도 공급사 이미지를 전송하지 못하게 막는다.
-  if (!detail.data.imageReusable) {
+  // 해외 사진은 사용권 판정 근거가 없다 — 사람이 확인했다는 표시가 있어야 한다(직접 촬영 · 판매처 허락)
+  if (src.imageAckRequired) {
+    if (b.imageRightsAck !== true) {
+      return Response.json(
+        { error: "해외 판매처 사진은 사용권을 확인할 근거가 없습니다 — 직접 촬영했거나 판매처 허락을 받았다는 확인이 있어야 등록합니다", field: "imageRights" },
+        { status: 400 },
+      );
+    }
+    notes.push("해외 상품 사진 사용권 — 사람이 확인하고 등록");
+  } else if (!src.imageReusable) {
+    // 도매꾹 공식 getItemView의 desc.license.usable=false는 다른 마켓에서 상세이미지를
+    // 사용할 수 없다는 뜻이다. 등록 화면을 우회해도 공급사 이미지를 전송하지 못하게 막는다.
     return Response.json(
       {
         error: "공급사가 상세이미지의 외부 마켓 사용을 허용하지 않았습니다. 자체 촬영·제작 이미지를 준비한 뒤 등록하십시오.",
@@ -322,7 +407,7 @@ export async function POST(req: Request) {
 
   // 🔴 공급사 최소 재판매가 — 그 아래 판매가는 공급사 규정 위반이다. 판정(lib/margin.ts judgeSale)은 비추천으로 경고만 하고
   //    등록 준비 기본 판매가(초안 가격)가 그 아래일 수 있다 — 화면을 우회해도 여기서 막는다(최종 방어선). 0 = 미설정.
-  const resaleMinimum = detail.data.resaleMinimum > 0 ? detail.data.resaleMinimum : null;
+  const resaleMinimum = src.resaleMinimum;
   if (resaleMinimum != null && b.sellPrice < resaleMinimum) {
     return Response.json(
       {
@@ -335,13 +420,23 @@ export async function POST(req: Request) {
 
   // 🔴 법무 최종 관문 — 초안 만들기(lib/sourcingRun.ts draftOne)·SKU 상세와 같은 함수·같은 입력(상품명·분류 경로·원산지·키워드).
   //    초안 없이 오는 수동 등록·차단 전에 만든 옛 초안도 여기서 막힌다. 규칙표를 못 읽으면 판정을 못 한 것이라 막는다(fail-closed).
-  const legal = legalJudge({
-    // 법무 판정은 도매 원문으로 — 다듬은 제목에서 빠진 말에 걸리는 규칙을 놓치지 않게
-    name: supplierTitle,
-    categoryPath: detail.data.categoryPath,
-    origin: detail.data.countryName,
-    keyword: fromDraft?.keyword ?? null,
-  });
+  const legal = legalJudge(
+    mode === "domestic"
+      ? {
+          // 법무 판정은 도매 원문으로 — 다듬은 제목에서 빠진 말에 걸리는 규칙을 놓치지 않게
+          name: supplierTitle,
+          categoryPath: src.categoryPath,
+          origin: src.countryName,
+          keyword: fromDraft?.keyword ?? null,
+        }
+      : {
+          // 해외 — 원문(중국어·영어)에 쿠팡 상품명·운영자 국내 동일상품명(한국어)을 더해 판정한다(초안 만들기와 같은 입력 — lib/overseasDraft.ts)
+          name: overseasLegalName(supplierTitle, overseas!.same.title, title),
+          categoryPath: [],
+          origin: specIn.madeIn ?? null,
+          keyword: fromDraft?.keyword ?? null,
+        },
+  );
   if (legal.reason) {
     return Response.json({ error: `법무 판정 불가 — ${legal.reason} · 판정 전에는 등록하지 않습니다`, field: "legal" }, { status: 400 });
   }
@@ -352,14 +447,52 @@ export async function POST(req: Request) {
   /**
    * 🔴 확인 대상(인허가 GATE · 인증 CERT · 연령 AGE) — 예전에는 BLOCK 만 막고 나머지는 조용히 통과했다(2026-10-01 조사:
    *    인증 대상 초안 115건 중 104건이 인증번호 없이 "인증대상 아님"으로 나갈 수 있었다). 항목마다 사람이 확인했다는 표시가 있어야 한다.
+   * 해외(CP-28): 방식별 법무 경로(lib/overseasLegal.ts — 구매대행 별표13·어린이제품 §30 · 사입 수입자 인증번호). 막힘이면 거절하고,
+   *    확인(gate)·고지(notice) 단계는 같은 legalAck(단계의 hitId — 등록 준비 legal.hits 와 같은 id)로 사람이 확인해야 한다. 규칙표를 못 읽으면 막는다.
    */
-  const ackable = legal.hits.filter((h) => h.level === "GATE" || h.level === "CERT" || h.level === "AGE");
+  let ackable: { id: string; label: string; matchedOn: string; action: string }[];
+  if (mode === "domestic") {
+    ackable = legal.hits.filter((h) => h.level === "GATE" || h.level === "CERT" || h.level === "AGE");
+  } else {
+    const book = overseasLegalBook();
+    if (!book) return Response.json({ error: "해외 법무 규칙표(legal_gates.json overseas)를 읽지 못했습니다 — 판정 전에는 등록하지 않습니다", field: "legal" }, { status: 400 });
+    const path = overseasLegalPath(mode, legal.hits, {
+      name: overseasLegalName(supplierTitle, overseas!.same.title, title),
+      book,
+      certNumbers: specIn.kcCert ? [specIn.kcCert] : [],
+      kcMarked: overseas!.inputs.kcMarked,
+      kcClassConfirmed: overseas!.inputs.kcClass,
+    });
+    const blocked = path.steps.filter((st) => st.status === "blocked");
+    if (blocked.length) {
+      return Response.json({ error: `법무 차단(${SOURCING_MODE_LABEL[mode]}) — ${blocked.map((st) => st.text).join(" / ")}`, field: "legal" }, { status: 400 });
+    }
+    ackable = path.steps
+      .filter((st) => st.status === "gate" || st.status === "notice")
+      .map((st) => ({ id: st.hitId, label: st.text, matchedOn: SOURCING_MODE_LABEL[mode], action: "" }));
+    if (mode === "overseas_proxy") {
+      // 🔴 제품에 KC 표시가 있으면 도안+번호를 고지해야 한다(시행규칙 §57①) — 번호 없이 "(번호 확인 필요)" 자리표시를 내보내지 않는다
+      if (overseas!.inputs.kcMarked && !specIn.kcCert?.trim()) {
+        return Response.json({ error: "제품에 KC 표시가 있는 구매대행 상품입니다 — KC 인증·신고번호를 사양(KC 칸)에 넣어야 상세페이지 고지(도안·번호)를 채워 등록합니다", field: "kcCert" }, { status: 400 });
+      }
+      // 구매대행 §36 고지 문구는 상세페이지가 초안에 굳힌 문구로 그린다(번호는 사양 KC 칸으로 채움 — lib/draftRender.ts overseasNoticeOf).
+      //    ① 규칙표 문구가 바뀌었으면 다시 만들게 한다 ② 지금 판정(쿠팡 상품명·사양 포함)은 안전관리대상인데 초안에 고지가 없으면 막는다
+      const stored = overseas!.legal.notice;
+      const always = book.proxyNotice.always;
+      if (stored && JSON.stringify(stored.slice(0, always.length)) !== JSON.stringify(always)) {
+        return Response.json({ error: "구매대행 KC 고지 문구(규칙표)가 초안을 만들 때와 달라졌습니다 — SKU 화면에서 초안을 다시 만드십시오", field: "legal" }, { status: 409 });
+      }
+      if (path.notice && !stored) {
+        return Response.json({ error: "쿠팡 상품명·사양 기준으로 안전관리대상(KC) 품목에 걸리는데 초안에 구매대행 §36 고지가 없습니다 — 국내 동일상품명을 확인해 SKU 화면에서 초안을 다시 만드십시오", field: "legal" }, { status: 409 });
+      }
+    }
+  }
   const acked = new Set((Array.isArray(b.legalAck) ? b.legalAck : []).filter((x): x is string => typeof x === "string"));
   const unacked = ackable.filter((h) => !acked.has(h.id));
   if (unacked.length) {
     return Response.json(
       {
-        error: `법무 확인이 필요합니다 — ${unacked.map((h) => `${h.label}(${h.matchedOn}) — ${h.action}`).join(" / ")} · 항목마다 확인했다고 표시해야 등록합니다`,
+        error: `법무 확인이 필요합니다 — ${unacked.map((h) => (h.action ? `${h.label}(${h.matchedOn}) — ${h.action}` : h.label)).join(" / ")} · 항목마다 확인했다고 표시해야 등록합니다`,
         field: "legalAck",
         hits: unacked.map((h) => h.id),
       },
@@ -500,53 +633,73 @@ export async function POST(req: Request) {
       { status: 400 },
     );
   }
-  if (detail.data.inventory < perSale) {
+  if (src.inventory < perSale) {
     return Response.json(
-      { error: `도매 재고 ${detail.data.inventory}개 < 한 건에 보내는 수량 ${perSale}개 — 한 건도 보낼 수 없습니다`, field: "attributes" },
+      { error: `${mode === "domestic" ? "도매 재고" : "판매 가능 수량"} ${src.inventory}개 < 한 건에 보내는 수량 ${perSale}개 — 한 건도 보낼 수 없습니다`, field: "attributes" },
       { status: 400 },
     );
+  }
+  // 해외(CP-28): 옵션 수집이 없어 옵션 등록을 받지 않는다 · 구매대행은 주문 1건 개수가 초안의 원가·소액면세 계산 단위와 같아야 한다
+  if (mode !== "domestic" && b.options) {
+    return Response.json({ error: "해외 상품은 옵션 등록을 아직 받지 않습니다 — 해외 판매처 옵션(SKU) 수집이 없습니다. 옵션 없이 한 아이템으로 올리십시오", field: "options" }, { status: 400 });
+  }
+  if (mode === "overseas_proxy") {
+    const per = overseas!.inputs.unitsPerOrder;
+    if (b.bundles?.length || perSale !== per) {
+      return Response.json(
+        { error: `구매대행 초안은 주문 1건 ${per}개로 원가·소액면세를 계산했습니다 — 구매옵션 수량을 ${per}개로 두고 묶음 없이 올리거나, 다른 개수는 초안을 그 개수로 다시 만드십시오`, field: "attributes" },
+        { status: 400 },
+      );
+    }
   }
 
   // 🔴 옵션 등록 — 지금 읽은 도매꾹 옵션으로 고른 키·재고·판매 가능·숨김·재판매가·아이템 이름·값 규격을 본다(lib/coupangAttributes.ts buildOptionItems)
   let optionPlan: Extract<ReturnType<typeof buildOptionItems>, { ok: true }> | null = null;
   if (b.options || b.bundles?.length) {
     const built = buildOptionItems({
-      options: detail.data.options,
-      optionsError: detail.data.optionsError,
+      options: src.options,
+      optionsError: src.optionsError,
       picks: b.options ? b.options.items : b.bundles!.map((x) => ({ key: "", label: "", sellPrice: x.sellPrice, units: x.units })),
       setAttributes: b.options?.setAttributes ?? [],
       metaByName,
       perSale,
       resaleMinimum,
       baseCost: costPrice,
-      inventory: detail.data.inventory,
+      inventory: src.inventory,
     });
     if (!built.ok) return Response.json({ error: built.reason, field: "options" }, { status: 400 });
     optionPlan = built;
-  } else if (detail.data.options) {
+  } else if (src.options) {
     // 옛 화면·수동 경로 호환 — 막지 않고 한 아이템으로 올리되, 구매자가 옵션을 못 고른다는 사실을 숨기지 않는다
-    notes.push(`매입처 옵션 ${detail.data.options.items.length}개 중 하나만 올림 — 구매자가 옵션(${detail.data.options.sets.map((s) => s.name).join(" · ")})을 고를 수 없습니다. 옵션 등록은 새 등록 화면에서 옵션을 고르십시오`);
-  } else if (detail.data.optionsError) {
-    notes.push(`${detail.data.optionsError} — 옵션 상품인지 확인하지 못한 채 한 아이템으로 올림`);
+    notes.push(`매입처 옵션 ${src.options.items.length}개 중 하나만 올림 — 구매자가 옵션(${src.options.sets.map((s) => s.name).join(" · ")})을 고를 수 없습니다. 옵션 등록은 새 등록 화면에서 옵션을 고르십시오`);
+  } else if (src.optionsError) {
+    notes.push(`${src.optionsError} — 옵션 상품인지 확인하지 못한 채 한 아이템으로 올림`);
+  }
+
+  // 🔴 판매가 근거가 없는 초안(floor·pool)의 임시값을 그대로 쿠팡 판매가로 보내지 않는다 — 사람이 직접 정한 값만(2026-10-10)
+  if (fromDraft) {
+    const { untypedPlaceholderPrice } = await import("@/app/api/v2/_lib/register");
+    const untyped = untypedPlaceholderPrice({ priceBasis: fromDraft.priceBasis, evidence: fromDraft.evidence }, fromDraft.priceMid, { sellPrice: b.sellPrice, items: optionPlan?.items ?? null });
+    if (untyped) return Response.json({ error: untyped, field: "sellPrice" }, { status: 400 });
   }
 
   // 판매하는 각 구성 수량으로 배송비를 확인한다. 사입 입고비 배분·고객 출고비도 같은 공통 계산이다.
   const shippingPlans: { units: number; fee: number; note: string }[] = [];
   for (const units of new Set(optionPlan?.items.map((item) => item.units) ?? [perSale])) {
-    const plan = shippingCostForSale(detail.data, market, outboundShippingFee, units);
+    const plan = src.shipping(units);
     if (!plan.ok) return Response.json({ error: `${units}개 구성: ${plan.reason}`, field: "shipping" }, { status: 400 });
     shippingPlans.push({ units, fee: plan.fee, note: plan.note });
   }
   const shippingFee = Math.max(...shippingPlans.map((plan) => plan.fee));
   notes.push(...shippingPlans.map((plan) => plan.note));
-  if (detail.data.shippingBearer === "C") notes.push("고객 무료배송 — 공급처 발주 시 선불 선택 또는 판매자 배송비 정산이 필요합니다");
+  if (src.shippingBearer === "C") notes.push("고객 무료배송 — 공급처 발주 시 선불 선택 또는 판매자 배송비 정산이 필요합니다");
 
   // ── 🔴 등록 법무 검증 (SOURCING-REPORT §7 P2-6) ──────────────────────────
   //    화면에서 막아도 서버가 다시 막는다 — 여기가 최종 게이트다.
   const PLACEHOLDER = /상세\s*페이지\s*참조|상세정보\s*별도\s*표시|별도\s*표기|해당\s*없음/;
 
   // ① 인증/허가에 "상세페이지 참조"류 금지 — 상품정보제공고시 Ⅳ.2 위반
-  if (specIn.kcCert && PLACEHOLDER.test(specIn.kcCert)) {
+  if (specIn.kcCert && (PLACEHOLDER.test(specIn.kcCert) || !isRealSpecValue(specIn.kcCert))) {
     return Response.json(
       {
         error:
@@ -560,7 +713,7 @@ export async function POST(req: Request) {
   // ② 원산지 필수 — 도매처 표기를 복붙해도 책임은 판매자에게 있다
   //    (대외무역법 — 5년 이하 징역 또는 1억원 이하 벌금 + 과징금 3억, RESEARCH·레포트 §4-7)
   const madeIn = (specIn.madeIn ?? "").trim();
-  if (!madeIn || PLACEHOLDER.test(madeIn)) {
+  if (!madeIn || PLACEHOLDER.test(madeIn) || !isRealSpecValue(madeIn)) {
     return Response.json(
       {
         error:
@@ -595,7 +748,8 @@ export async function POST(req: Request) {
       : [{ certificationType: "NOT_REQUIRED", certificationCode: "" }];
   // ④ 🔴 인증 대상(CERT)으로 걸렸는데 인증번호 없이 "인증대상 아님"으로 보내려면 이유가 있어야 한다 — 이유 없이 보내면 허위 신고가 될 수 있다
   const certExemptReason = (b.certExemptReason ?? "").trim();
-  if (certHit && certifications[0]!.certificationType === "NOT_REQUIRED") {
+  // 해외는 방식별 법무 경로가 인증을 본다(사입 = 번호 없으면 위에서 막힘 · 구매대행 = 별표13 특례·사람 확인) — '인증대상 아님 사유'는 국내만
+  if (mode === "domestic" && certHit && certifications[0]!.certificationType === "NOT_REQUIRED") {
     if (certExemptReason.length < CERT_EXEMPT_MIN) {
       return Response.json(
         {
@@ -660,7 +814,7 @@ export async function POST(req: Request) {
    *    흰 배경 아님 등 가이드 위반 소지는 note 로만(lib/heroImage.ts). 초안 경로는 검수에서 고른 대표이미지를 보낸다
    *    (예전에는 초안의 대표이미지와 무관하게 도매꾹 썸네일을 보냈다).
    */
-  const heroUrl = fromDraft?.heroImage ?? detail.data.thumbOriginal;
+  const heroUrl = fromDraft?.heroImage ?? src.heroImage;
   const noticeIssues = noticeProblems(noticeCategory, noticeInputs, [heroUrl, ...gallery].filter((url): url is string => Boolean(url)));
   if (noticeIssues.length) return Response.json({ error: `상품정보고시 확인 필요 — ${noticeIssues.join(" / ")}`, field: "notices" }, { status: 400 });
   const heroCheck = await inspectHero(heroUrl);
@@ -676,6 +830,12 @@ export async function POST(req: Request) {
   }]);
   if (!composition.ok) return Response.json({ error: composition.reason, field: "options" }, { status: 400 });
   // 초안에서 병합·이미지 확인한 입력은 보존하고, 검증한 판매 구성만 더해 미리보기와 같은 렌더러를 쓴다.
+  /**
+   * 🔴 배송·교환·반품·AS 안내의 숫자 — **지금 보내는 값**(무료배송 · 반품 때 첫 배송비 deliveryChargeOnReturn · 반품 배송비 returnCharge ·
+   *    출고 소요일 · 반품지 연락처)으로 상세페이지에 적는다. 미리보기는 등록 준비 때 값으로 그렸으니, 그 사이 바뀌었으면 해시가 달라 멈춘다.
+   */
+  const returnCharge = src.returnFee > 0 ? src.returnFee : shippingBase.outbound;
+  const livePolicy = { initialFee: shippingBase.outbound, returnFee: returnCharge, outboundDays: outboundPlan.days, phone: addr.companyContactNumber?.trim() || null };
   const html = buildDetailHtml({
     ...(fromDraft?.input ?? {
       title,
@@ -687,22 +847,83 @@ export async function POST(req: Request) {
       supplier: supplierName,
     }),
     saleComposition: composition.value,
+    // 초안 경로만 — 옛 수동 등록 화면(/products/new)은 이 숫자 없이 미리보기를 그려 같은 HTML 을 보내야 한다
+    ...(fromDraft ? { policy: livePolicy } : {}),
   });
 
   if (fromDraft || b.previewDigest) {
     const { detailHtmlDigest } = await import("@/lib/draftRender");
     if (detailHtmlDigest(html) !== b.previewDigest) {
-      return Response.json({ error: "최종 상세페이지가 확인한 미리보기와 달라졌습니다 — 등록 정보를 다시 불러온 뒤 상세페이지를 확인하십시오", field: "preview" }, { status: 409 });
+      const drift = b.policy && JSON.stringify(b.policy) !== JSON.stringify(livePolicy)
+        ? ` (배송·반품 안내 숫자가 바뀜: 미리보기 ${JSON.stringify(b.policy)} → 지금 ${JSON.stringify(livePolicy)})`
+        : "";
+      return Response.json({ error: `최종 상세페이지가 확인한 미리보기와 달라졌습니다${drift} — 등록 정보를 다시 불러온 뒤 상세페이지를 확인하십시오`, field: "preview" }, { status: 409 });
     }
   }
 
+  /**
+   * 쿠팡 추가 이미지(DETAIL, 문서상 최대 9장) — 초안 사진 안에서만, 대표이미지와 같은 쿠팡 규격 검사(lib/heroImage.ts inspectHero)를 통과한 것만.
+   * 🔴 공급사 상세 사진은 대개 세로로 긴 그림이라 규격(정사각형)에 안 맞는다 — 하나라도 어긋난 사진을 보내면 등록 전체가 거절될 수 있어 빼고 알린다.
+   */
+  const extraImages: string[] = [];
+  if (fromDraft && Array.isArray(b.extraImages) && b.extraImages.length) {
+    const { MAX_EXTRA_IMAGES } = await import("@/ui/src/lib/api/contract/registration");
+    const pool = new Set(fromDraft.imagePool);
+    const asked = [...new Set(b.extraImages.filter((u): u is string => typeof u === "string" && HTTP_URL.test(u) && u !== heroUrl))];
+    const outside = asked.filter((u) => !pool.has(u));
+    if (outside.length) {
+      return Response.json({ error: `상세페이지에 실리지 않은 사진은 쿠팡 추가 이미지로 보낼 수 없습니다(이미지 문구 검사·사용권 미확인) — ${outside.length}장`, field: "extraImages" }, { status: 400 });
+    }
+    const checked = await Promise.all(asked.slice(0, MAX_EXTRA_IMAGES).map(async (u) => ({ u, r: await inspectHero(u) })));
+    for (const { u, r } of checked) {
+      if (r.problems.length === 0) extraImages.push(r.url || u);
+      else notes.push(`추가 이미지 1장 뺌 — ${r.problems[0]}`);
+    }
+    if (asked.length > MAX_EXTRA_IMAGES) notes.push(`추가 이미지 ${asked.length - MAX_EXTRA_IMAGES}장은 쿠팡 한도(${MAX_EXTRA_IMAGES}장)를 넘어 뺌`);
+  }
+
+  // 쿠팡 검색어(items[].searchTags) — seo 조각을 쿠팡 규칙(20자 · 20개 · 허용 특수문자)으로 맞춘다. 예전에는 화면에 "등록용"이라 써 놓고 보내지 않았다
+  const { searchTagsForCoupang } = await import("@/ui/src/lib/api/contract/registration");
+  const tagPlan = searchTagsForCoupang(fromDraft?.searchTags ?? []);
+  if (tagPlan.dropped.length) notes.push(`검색어 ${tagPlan.dropped.length}개 뺌 — ${tagPlan.dropped.slice(0, 3).join(", ")}`);
+  // 제조사(쿠팡 manufacture) — 실제 회사 이름일 때만. 문서: 모르면 브랜드와 같은 값을 넣을 수 있다
+  const manufacture = isRealMaker(specIn.maker) ? specIn.maker!.trim() : isRealSpecValue(specIn.brand) ? specIn.brand!.trim() : null;
+  const generalProductName = (b.generalProductName ?? "").replace(/\s+/g, " ").trim().slice(0, 100);
+
   // 필수 구매옵션 — 화면에서 받은 값을 규격대로 맞춘 것(optionValues)을 전부 싣는다. 비면 MOTA_V2(노출제한)가 된다.
   //    옵션 등록이면 아이템마다 옵션 값(optionPlan.items[].attributes)을 뒤에 더 붙인다.
-  const attributes = [{ attributeTypeName: "모델명/품번", attributeValueName: specIn.modelNo }, ...optionValues];
+  // 🔴 모델명은 items[].modelNo 로 늘 간다. 구매옵션 '모델명/품번'은 **카테고리 메타에 그 칸이 있을 때만** 싣는다 —
+  //    메타에 없는 이름을 구매옵션으로 보내는 것은 쿠팡 문서(옵션명은 카테고리 메타와 일치)에 어긋난다(2026-10-10 실패 카테고리 3곳 모두 그 칸이 없었다).
+  const modelMeta = metaByName.get("모델명/품번");
+  const attributes = [...(modelMeta ? [attributeEntry("모델명/품번", specIn.modelNo, modelMeta)] : []), ...optionValues];
+
+  /**
+   * 방식별 쿠팡 칸(ui/src/lib/api/contract/overseas.ts coupangModeFields — 상품 생성 문서 2026-10-10):
+   *   구매대행 = AGENT_BUY · OVERSEAS_PURCHASED · pccNeeded "true" · 사입·국내 = SEQUENCIAL · NOT_OVERSEAS_PURCHASED · false.
+   * 판매자 상품코드 — 국내 DOMEGGOOK-… · 해외 OVS-{P|S}-{플랫폼}-{상품ID}[@N](주문 발주 안내가 이 코드로 매입처를 안다).
+   * 🔴 구매대행 1인 구매 한도(maximumBuyForPerson · 기간 1일) = 소액면세 한도 안 개수 ÷ 한 건 개수 — 같은 날 같은 구매자의 합산 과세(수입통관고시 §68)를
+   *    한 상품 안에서는 넘지 않게. 쿠팡 판매 가능 수량(maximumBuyCount)과 다른 칸이다. 관부가세 포함 판매(taxBearer seller)면 한도를 두지 않는다.
+   */
+  const modeFields = coupangModeFields(mode);
+  let maximumBuyForPerson = 0;
+  if (overseas) {
+    const lim = proxyBuyLimit(overseas, perSale);
+    if (!lim.ok) return Response.json({ error: lim.reason, field: "overseas" }, { status: 400 });
+    maximumBuyForPerson = lim.limit;
+    if (lim.note) notes.push(lim.note);
+  }
+  const vendorSkuOf = (key: string | null, units: number | null): string | null => {
+    if (mode === "domestic") return `DOMEGGOOK-${b.no}${key ? `-${key}` : ""}${units != null ? `@${units}` : ""}`;
+    const r = overseasVendorSku(mode, overseas!.platform, overseas!.itemId, units);
+    return r.ok ? r.sku : null;
+  };
+  const basePlan = mode === "domestic" ? ({ ok: true, sku: `DOMEGGOOK-${b.no}` } as const) : overseasVendorSku(mode, overseas!.platform, overseas!.itemId);
+  if (!basePlan.ok) return Response.json({ error: basePlan.reason, field: "overseas" }, { status: 400 });
+  const baseSku = basePlan.sku;
 
   // 아이템 공통 필드 — 옵션 등록이어도 아이템마다 같다(대표이미지는 쿠팡 문서상 아이템마다 필수)
   const sharedItem = {
-    maximumBuyForPerson: 0,
+    maximumBuyForPerson,
     maximumBuyForPersonPeriod: 1,
     outboundShippingTimeDay: outboundPlan.days,
     // 단위가격(개당 가격) 표시용 구성 개수 — 구매옵션 수량과 같다(쿠팡 문서: 단일 단위면 1)
@@ -711,9 +932,9 @@ export async function POST(req: Request) {
     adultOnly: adultHit ? "ADULT_ONLY" : "EVERYONE",
     taxType: "TAX",
     parallelImported: "NOT_PARALLEL_IMPORTED",
-    overseasPurchased: "NOT_OVERSEAS_PURCHASED",
-    pccNeeded: false,
-    externalVendorSku: `DOMEGGOOK-${b.no}`,
+    overseasPurchased: modeFields.overseasPurchased,
+    pccNeeded: modeFields.pccNeeded,
+    externalVendorSku: baseSku,
     emptyBarcode: true,
     emptyBarcodeReason: "바코드 없음",
     modelNo: specIn.modelNo,
@@ -721,7 +942,10 @@ export async function POST(req: Request) {
     // 🔴 반드시 thumb.original — 리스트 썸네일(150px)은 최소요건 미달로 반려된다
     images: [
       { imageOrder: 0, imageType: "REPRESENTATION", vendorPath: heroUrl },
+      // 쿠팡 '추가 이미지' — 규격을 통과한 초안 사진(위 extraImages)
+      ...extraImages.map((u, i) => ({ imageOrder: i + 1, imageType: "DETAIL", vendorPath: u })),
     ],
+    ...(tagPlan.tags.length ? { searchTags: tagPlan.tags } : {}),
     contents: [
       { contentsType: "HTML", contentDetails: [{ content: html, detailType: "TEXT" }] },
     ],
@@ -740,7 +964,7 @@ export async function POST(req: Request) {
         unitCount: o.units,
         // 아이템마다 다른 판매자 상품코드 — 도매꾹 조합 키(옵션 없는 묶음은 생략)와 묶음 개수(@N)를 붙인다.
         //    주문 화면 발주 안내(app/api/v2/_lib/orders.ts purchaseOf)가 이 코드로 도매 상품·옵션·발주 개수를 안다.
-        externalVendorSku: `DOMEGGOOK-${b.no}${o.key ? `-${o.key}` : ""}${optionPlan.bundle ? `@${o.units}` : ""}`,
+        externalVendorSku: vendorSkuOf(o.key || null, optionPlan.bundle ? o.units : null) ?? baseSku,
         attributes: [...attributes, ...o.attributes],
       }))
     : [
@@ -750,7 +974,7 @@ export async function POST(req: Request) {
           originalPrice: b.sellPrice,
           salePrice: b.sellPrice,
           // 한 건에 perSale 개를 보낸다 — 도매 재고를 그 개수로 나눈 만큼만 팔 수 있다
-          maximumBuyCount: Math.min(Math.floor(detail.data.inventory / perSale), 999),
+          maximumBuyCount: Math.min(Math.floor(src.inventory / perSale), 999),
           ...sharedItem,
           attributes,
         },
@@ -765,8 +989,11 @@ export async function POST(req: Request) {
     saleEndedAt: "2099-12-31T23:59:59",
     displayProductName: title.slice(0, 100),
     // 브랜드가 없으면 싣지 않는다(쿠팡 문서상 선택 항목). 예전 기본값 "노브랜드"는 실제 등록 상표(이마트 PB)와 같은 이름이었다.
-    ...(specIn.brand?.trim() ? { brand: specIn.brand.trim() } : {}),
-    deliveryMethod: "SEQUENCIAL",
+    ...(specIn.brand?.trim() && isRealSpecValue(specIn.brand) ? { brand: specIn.brand.trim() } : {}),
+    // 제조사·상품군 이름 — 쿠팡 상품 생성 문서의 manufacture · generalProductName(둘 다 선택 항목). 모르면 싣지 않는다
+    ...(manufacture ? { manufacture } : {}),
+    ...(generalProductName ? { generalProductName } : {}),
+    deliveryMethod: modeFields.deliveryMethod,
     deliveryCompanyCode: "CJGLS",
     // 🔴 무료배송(대표님 2026-10-01 "(라)") — 판매가에 공급사 배송비가 이미 들어 있다(lib/margin.ts 가 셀러 부담으로 뺀다).
     //    예전에는 고객에게 배송비를 또 받았다(NOT_FREE) — 같은 배송비를 두 번 받아 가격이 3,000원 비싸 보였다.
@@ -785,7 +1012,7 @@ export async function POST(req: Request) {
     returnAddress: addr.returnAddress ?? "",
     returnAddressDetail: addr.returnAddressDetail ?? "",
     // 반품 배송비(편도) — 공급사가 정한 반품비가 있으면 그것(예전에는 출고 배송비를 그대로 넣었다)
-    returnCharge: detail.data.returnShippingFee > 0 ? detail.data.returnShippingFee : shippingBase.outbound,
+    returnCharge,
     outboundShippingPlaceCode: outbound.outboundShippingPlaceCode,
     vendorUserId,
     requested: Boolean(b.requestApproval),
@@ -798,8 +1025,10 @@ export async function POST(req: Request) {
   const logBase = {
     action: "product-create",
     worker,
-    target: String(b.no),
+    target: mode === "domestic" ? String(b.no) : baseSku,
     before: {
+      sourcingMode: mode,
+      ...(overseas ? { overseas: { platform: overseas.platform, itemId: overseas.itemId, url: overseas.url, deliveryMethod: modeFields.deliveryMethod, pccNeeded: modeFields.pccNeeded, maximumBuyForPerson, imageRightsAck: b.imageRightsAck === true } } : {}),
       market, title, supplierTitle, legalAck: [...acked], certExemptReason: certExemptReason || null, claimAck: Boolean(b.claimAck), sellPrice: b.sellPrice, costPrice, unitsPerSale: perSale, shippingFee, categoryCode: b.categoryCode, draftId: b.draftId ?? null, requestApproval: Boolean(b.requestApproval),
       itemCount: items.length,
       // 옵션 등록이면 고른 도매꾹 조합 키(아이템 순서) — 옵션 없이 올리면 null
@@ -808,6 +1037,12 @@ export async function POST(req: Request) {
       bundle: optionPlan?.bundle ?? false,
       shippingPlans,
       deliveryChargeType: payload.deliveryChargeType,
+      // 2026-10-10 이후 — 새로 싣는 칸이 실제로 무엇이었는지(쿠팡 거절 사유 대조용)
+      searchTags: tagPlan.tags,
+      extraImages: extraImages.length,
+      manufacture,
+      generalProductName: generalProductName || null,
+      attributes: items.map((it) => it.attributes),
     },
   } as const;
   appendApprovalLog({ ...logBase, at: new Date().toISOString(), result: "attempt" });
@@ -843,12 +1078,15 @@ export async function POST(req: Request) {
     try {
       addListing({
         coupang_product_id: sellerProductId,
-        dome_no: String(b.no),
-        market,
+        // 해외는 도매꾹 번호가 없다 — 감시(lib/watch.ts)는 dome_no 없는 줄을 건너뛴다. 발주 안내는 source* 와 상품코드로 매입처를 찾는다
+        dome_no: mode === "domestic" ? String(b.no) : "",
+        market: mode === "domestic" ? market : mode,
         name: title,
+        ...(b.draftId ? { draftId: b.draftId } : {}),
+        ...(overseas ? { sourcingMode: mode, sourcePlatform: overseas.platform, sourceItemId: overseas.itemId, ...(overseas.url ? { sourceUrl: overseas.url } : {}) } : {}),
         // 감시(lib/watch.ts)의 price_up 판정 기준가 — 등록 시점 원가를 함께 남긴다(원가 미확인이면 싣지 않는다 — 아래 costWarning)
         //    기준가를 잰 원가 기준도 함께 — 감시가 같은 기준(purchaseCost)으로 현재 원가를 잰다
-        ...(costPrice != null ? { supplyPrice: costPrice, supplyPriceBasis: "purchaseCost" as const } : {}),
+        ...(costPrice != null && mode === "domestic" ? { supplyPrice: costPrice, supplyPriceBasis: "purchaseCost" as const } : {}),
         shipFee: shippingFee,
         // 발주 수량 = 쿠팡 주문 수량 × 한 건에 보내는 개수(주문 화면 발주 안내 — app/api/v2/_lib/orders.ts purchaseOf)
         unitsPerSale: perSale,

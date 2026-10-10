@@ -286,7 +286,10 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
       review_notes TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
-      reviewed_at TEXT
+      reviewed_at TEXT,
+      registration_json TEXT,
+      sourcing_mode TEXT NOT NULL DEFAULT 'domestic',
+      overseas_json TEXT
     );
 
     /**
@@ -412,6 +415,14 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
   // 상품 목록에서 내부 분석 화면으로 이동한 뒤에도 선택한 판매가·판매처·원문을 복원한다.
   // 예전 DB는 제목만 보관하므로 JSON 스냅샷 열을 가산하고, 이후 수집분부터 채운다.
   addColumn(db, "source_product_seen", "payload_json", "TEXT");
+  // 쿠팡 등록 입력(카테고리·고시·구매옵션·인증·판매가·추가 이미지 — ui/src/lib/api/contract/registration.ts DraftRegistration).
+  // 예전에는 등록 화면 상태로만 살아 새로고침하면 사라졌다(2026-10-10). 옛 행은 NULL = 아직 안 정함.
+  addColumn(db, "product_draft", "registration_json", "TEXT");
+  // 매입 방식(CP-28 2단계 · 대표님 2026-10-10 해외 사입·구매대행 둘 다) — domestic(도매꾹·도매매) · overseas_stock(사입) · overseas_proxy(구매대행).
+  // 🔴 방식은 이 열에서만 읽는다(supply_source 글자로 추정하지 않는다). 옛 행은 기본값 domestic.
+  // overseas_json = 해외 매입 원문(ui/src/lib/api/contract/overseas.ts OverseasDraftSource — 환율 출처·운영자 입력·원가 분해·법무 경로). 국내 초안은 NULL.
+  addColumn(db, "product_draft", "sourcing_mode", "TEXT NOT NULL DEFAULT 'domestic'");
+  addColumn(db, "product_draft", "overseas_json", "TEXT");
   // 구 파이썬 워처가 만든 watch_alert 가 이미 있으면 열이 모자랄 수 있다.
   // 화면 SELECT 가 읽는 열만 가산한다(기존 행이 있으므로 NOT NULL 은 붙이지 않는다).
   addColumn(db, "watch_alert", "created_at", "TEXT");

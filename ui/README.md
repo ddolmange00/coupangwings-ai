@@ -131,7 +131,7 @@ DDOL X 윙스                               [상단 바] 화면 이름 · 기준
 | --- | --- | --- | --- |
 | 1 카테고리/주제 | S2 좌측 범위 트리 | 켜진 큐레이션 시장의 상위›중위, 키워드 수·통과 수 | CURATED_MARKETS lib/sourcingSeeds.ts:185 · categoryReport lib/db.ts:856 |
 | 2 키워드 데이터 | S2 표 · S3 판정 근거 | 월 검색·클릭단가 3위·공급 후보·12개월 추이 | KeywordEvidence lib/keywordResolve.ts:26-45 |
-| 3 키워드 판정 | S2 판정 열 · S3 성분 표 | 통과/확인 대기/제외 + 사유, 점수·근거 비율. **가격·마진 칸 없음** | recommendKeywords lib/sourcingRun.ts:783 · KeywordTable.tsx:5-11 |
+| 3 키워드 판정 | S2 판정 열 · S3 성분 표 | 한 줄 결론(팔 만함·후보 미탐색·미달 등) + 사유, 목록 안 순위. **키워드 평균 가격은 없음** — 대표 후보 상품 1개의 매입가→판매가·1개당 남는 돈만(대표님 2026-10-10, /api/v2/sourcing/keyword-economics) | recommendKeywords lib/sourcingRun.ts:783 · KeywordTable.tsx:5-11 |
 | 4 통과 | S2 기본 필터 | 판정=통과가 기본, 확인 대기는 접힘 | KeywordRecommendations.tsx:258-281 |
 | 5 SKU 후보 | S3 SKU 후보 표 | 매입처·매입가·판매 근거 | resolveProducts lib/productResolve.ts:740 |
 | 6 2경로 | S3 표의 "경로" 열 · S5 배지 | EXACT = quadrant `confirmed` · 신규등록 = `band`·`overseas` · `unknown` = 관찰 | Quadrant lib/productResolve.ts:52-60 |

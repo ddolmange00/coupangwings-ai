@@ -56,6 +56,8 @@
      */
     detail?: Snippet<[T]>;
     detailLabel?: string;
+    /** 행 높이(px) — 두세 줄 칸을 쓰는 표(키워드 결론 등). 없으면 40px(터치 48px). 가상 스크롤도 이 높이로 센다 */
+    rowHeight?: number;
   };
 
   let {
@@ -74,11 +76,12 @@
     empty,
     detail,
     detailLabel = "자세히",
+    rowHeight,
   }: Props = $props();
 
   const narrow = new MediaQuery("max-width: 767.98px");
   const coarse = new MediaQuery("pointer: coarse");
-  const rowH = $derived(coarse.current ? 48 : 40);
+  const rowH = $derived(rowHeight ?? (coarse.current ? 48 : 40));
   let boxW = $state(0);
   const fold = $derived(narrow.current || (foldBelow !== undefined && boxW > 0 && boxW < foldBelow));
 
@@ -230,6 +233,8 @@
   function onkeydown(event: KeyboardEvent) {
     if (event.altKey || event.metaKey || event.ctrlKey) return;
     const target = event.target as HTMLElement;
+    // 펼침 칸 안의 단추·링크(★ 확정 등)는 자기 키를 쓴다 — 표의 Enter(열기)·Space(선택)가 가로채지 않게
+    if (target.closest(".expansion")) return;
     const pageRows = Math.max(1, Math.floor((viewportH - rowH) / rowH) - 1);
 
     if (target.closest("thead")) {
@@ -307,8 +312,10 @@
   {/if}
 {/snippet}
 
+<!-- folded = 좁은 칸(핵심 열만) — 칸 그림이 :global(.folded) 로 좁을 때만 보일 줄(예: 행 제목 아래 결론)을 켤 수 있다 -->
 <div
   class="scroller"
+  class:folded={fold}
   class:clickable={onopen !== undefined || expandable}
   bind:this={scroller}
   bind:clientHeight={viewportH}
@@ -336,11 +343,12 @@
       <tr aria-rowindex={1}>
         {#each shown as col (col.id)}
           {@const j = sortable.indexOf(col)}
-          <th scope="col" class:num={col.numeric} aria-sort={ariaSort(col)}>
+          <th scope="col" class:num={col.numeric} aria-sort={ariaSort(col)} title={col.help}>
             {#if col.sortable !== false}
               <button
                 type="button"
                 class="sort"
+                class:help={col.help !== undefined}
                 data-head={j}
                 tabindex={tabZone === "head" && headAt === j ? 0 : -1}
                 onclick={() => {
@@ -350,12 +358,14 @@
                 }}
               >
                 <span class="head-label">{col.header}</span>
+                {#if col.help}<span class="visually-hidden"> — {col.help}</span>{/if}
                 <span class="sort-mark" class:on={sort?.id === col.id}>
                   <Icon name={sort?.id !== col.id ? "sort-none" : sort.dir === "asc" ? "arrow-up" : "arrow-down"} size={14} />
                 </span>
               </button>
             {:else}
-              <span class="head-label">{col.header}</span>
+              <span class="head-label" class:help={col.help !== undefined}>{col.header}</span>
+              {#if col.help}<span class="visually-hidden"> — {col.help}</span>{/if}
             {/if}
           </th>
         {/each}
@@ -398,9 +408,9 @@
         >
           {#each shown as col (col.id)}
             {#if col.rowHeader}
-              <th scope="row" class="row-head" class:num={col.numeric}>{@render value(row, col)}</th>
+              <th scope="row" class="row-head" class:num={col.numeric} class:wrap={col.wrap}>{@render value(row, col)}</th>
             {:else}
-              <td class:num={col.numeric}>{@render value(row, col)}</td>
+              <td class:num={col.numeric} class:wrap={col.wrap}>{@render value(row, col)}</td>
             {/if}
           {/each}
           {#if expandable}
@@ -488,6 +498,20 @@
   .num {
     text-align: end;
     font-variant-numeric: tabular-nums;
+  }
+  /* 두 줄 칸 — 칸 높이는 행 높이로 고정(가상 스크롤 계산이 맞도록), 넘치는 글은 칸 안의 그림이 줄 수를 자른다 */
+  td.wrap,
+  th.wrap {
+    white-space: normal;
+    text-overflow: clip;
+    padding-block: 8px;
+    vertical-align: middle;
+  }
+  /* 열 머리 설명이 있다 — 점선 밑줄로 "가리키면 설명" 을 알린다 */
+  .help .head-label,
+  .head-label.help {
+    text-decoration: underline dotted var(--rule-strong);
+    text-underline-offset: 3px;
   }
 
   thead th {

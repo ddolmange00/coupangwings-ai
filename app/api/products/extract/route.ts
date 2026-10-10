@@ -14,6 +14,7 @@ import {
 } from "@/lib/extractionRun";
 import { resolveProductDetail, resolveProducts, type ProductDetail } from "@/lib/productResolve";
 import { realProductDeps } from "@/lib/sourcingDeps";
+import { readSettings } from "@/lib/settings";
 
 export const dynamic = "force-dynamic";
 
@@ -66,6 +67,7 @@ async function run(keyword: string, maxOpen: number): Promise<void> {
             minMarginRate: criteria.minMarginRate,
             minMarginRateDome: criteria.minMarginRateDome,
             sellPricePercentile: criteria.sellPricePercentile,
+            adCvr: readSettings().adCvr ?? null,
           },
           d,
         );

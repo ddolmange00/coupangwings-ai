@@ -1,4 +1,5 @@
 import { getJson, sendJson, type CallFail, type Fetcher } from "./client";
+import type { OverseasDraftReq, OverseasDraftRes } from "./contract/overseas";
 import type { OverseasAltReq, OverseasAltRes, OverseasSkuRes, SkuCompareRes, SkuDetailRes, SkuLane, SkuListRes, SkuMatchRes, SkuSort } from "./contract/skus";
 
 /** S4·S5 호출 — #17~#20 */
@@ -27,9 +28,18 @@ export function crossCheckOverseas(origin: string, no: string, req: OverseasAltR
   return sendJson<OverseasAltRes>("POST", `/api/v2/sourcing/skus/${encodeURIComponent(origin)}/${encodeURIComponent(no)}/overseas`, req);
 }
 
-/** #18b 해외 SKU 상세(읽기만) */
-export function fetchOverseasSku(platform: string, id: string, keyword: string, fetcher?: Fetcher): Promise<OverseasSkuRes | CallFail> {
-  return getJson<OverseasSkuRes>(`/api/v2/sourcing/overseas/${encodeURIComponent(platform)}/${encodeURIComponent(id)}?keyword=${encodeURIComponent(keyword)}`, { fetcher });
+/**
+ * #18b 해외 SKU 상세(읽기만 — 외부 호출 0). params = 운영자 입력(국내 동일상품 sameUrl·samePrice·sameReviews·sameShip·sameTitle ·
+ * 원가 재료 platformShipping·forwarderKrw·unitsPerOrder·taxBearer·vatBasis·orderQty·freightKrw·customsFeeKrw·inboundKrw·outboundShipKrw) — 방식별 판정을 다시 낸다(저장 없음)
+ */
+export function fetchOverseasSku(platform: string, id: string, keyword: string, fetcher?: Fetcher, params?: Record<string, string>): Promise<OverseasSkuRes | CallFail> {
+  const sp = new URLSearchParams({ keyword, ...(params ?? {}) });
+  return getJson<OverseasSkuRes>(`/api/v2/sourcing/overseas/${encodeURIComponent(platform)}/${encodeURIComponent(id)}?${sp.toString()}`, { fetcher });
+}
+
+/** 해외 SKU → 초안(CP-28) — 운영자 국내 동일상품 + 방식 + 원가 재료. 만든 초안은 검수 큐(사람이 볼 차례)로 간다 */
+export function createOverseasDraft(platform: string, id: string, keyword: string, req: OverseasDraftReq): Promise<OverseasDraftRes | CallFail> {
+  return sendJson<OverseasDraftRes>("POST", `/api/v2/sourcing/overseas/${encodeURIComponent(platform)}/${encodeURIComponent(id)}/draft?${new URLSearchParams({ keyword }).toString()}`, req);
 }
 
 /** #18b 국내 시세 조회(네이버·쿠팡, 6시간 캐시 · refresh 면 새로) */

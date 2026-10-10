@@ -3,6 +3,7 @@ import type { OverseasSkuRes } from "@/ui/src/lib/api/contract/skus";
 import { readSourceCache, sourceCacheKey, sourceProductSnapshot } from "@/lib/multiSourceCache";
 import { fail, message } from "../../../../_lib/http";
 import { overseasFromPath, overseasSkuOf } from "../../../../_lib/skuCompare";
+import { overseasAssessOptions } from "../../../../_lib/overseasOptions";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +21,7 @@ export async function GET(req: NextRequest) {
     const snap = sourceProductSnapshot({ keyword, platform: p.platform, itemId: p.id });
     if (!snap) return fail(`상품 스냅샷을 찾지 못했습니다 — "${keyword}" 로 다시 조회하면 새 스냅샷이 저장됩니다`, 404);
     const market = readSourceCache(sourceCacheKey({ keyword, overseasKeyword: keyword, mode: "market" }));
-    return Response.json({ ok: true, asOf: new Date().toISOString(), sku: overseasSkuOf(keyword, snap, market?.ok ? market : null) } satisfies OverseasSkuRes);
+    return Response.json({ ok: true, asOf: new Date().toISOString(), sku: overseasSkuOf(keyword, snap, market?.ok ? market : null, await overseasAssessOptions(keyword, req.nextUrl.searchParams, false)) } satisfies OverseasSkuRes);
   } catch (error) {
     return fail(`해외 SKU 를 읽지 못했습니다 — ${message(error)}`, 500);
   }

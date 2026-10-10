@@ -1,7 +1,7 @@
 import type { OverseasAlt, OverseasPlatform, OverseasSku } from "@/ui/src/lib/api/contract/skus";
 import { calcMargin } from "../../../../lib/margin.ts";
 import { SOURCE_LABEL, type MultiSourcePayload, type SourceItem } from "../../../../lib/multiSource.ts";
-import { assessOverseasOpportunity } from "../../../../lib/overseasOpportunity.ts";
+import { assessOverseasOpportunity, type DomesticSameEvidence, type OverseasAssessOptions } from "../../../../lib/overseasOpportunity.ts";
 import { PRODUCT_MARGIN_POLICY } from "../../../../lib/sourcingPolicy.ts";
 import { legalJudgement } from "./keywordDetail.ts";
 
@@ -82,14 +82,33 @@ export function overseasFromPath(pathname: string): { ok: true; platform: Overse
   return { ok: true, platform, id };
 }
 
+/**
+ * 운영자가 붙인 국내 동일상품(CP-28) — 쿼리 sameUrl·samePrice·sameReviews·sameShip·sameTitle. 주소·가격이 없으면 null.
+ * 🔴 키워드 시세에서 고르지 않는다 — 사람이 같은 물건이라고 확인한 링크만 판매가 근거가 된다.
+ */
+export function sameFromQuery(q: URLSearchParams): DomesticSameEvidence | null {
+  const url = q.get("sameUrl")?.trim() ?? "";
+  const price = Number(q.get("samePrice"));
+  if (!/^https?:\/\//i.test(url) || !Number.isFinite(price) || price <= 0) return null;
+  const num = (k: string) => {
+    const raw = q.get(k);
+    if (raw == null || raw.trim() === "") return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  };
+  return { url: url.slice(0, 1000), price, reviewCount: num("sameReviews"), shippingFee: num("sameShip"), title: q.get("sameTitle")?.trim().slice(0, 200) || null };
+}
+
 export function overseasSkuOf(
   keyword: string,
   snap: { item: SourceItem; firstSeen: string; lastSeen: string },
   market: MultiSourcePayload | null,
+  opts: OverseasAssessOptions = {},
 ): OverseasSku {
   const it = snap.item;
   const platform = OVERSEAS_PLATFORMS.find((p) => p === it.platform) ?? "aliexpress";
   const note = [it.retrievalLabel, it.freshnessNote].filter(Boolean).join(" · ");
+  const legal = legalJudgement({ name: it.title, categoryPath: it.category ? [it.category] : [], keyword });
   return {
     platform,
     platformLabel: SOURCE_LABEL[it.platform] ?? it.platform,
@@ -114,10 +133,12 @@ export function overseasSkuOf(
     market: market
       ? { collectedAt: market.collectedAt, sampleN: market.items.length, attempts: market.attempts.map((a) => ({ platform: a.platform, ok: a.ok, itemCount: a.itemCount, reason: a.reason })) }
       : null,
-    opportunity: market ? assessOverseasOpportunity(it, market.items) : null,
-    legal: legalJudgement({ name: it.title, categoryPath: it.category ? [it.category] : [], keyword }),
-    // 해외 SKU 초안·등록은 2단계 — 버튼 자리만 두고 사유를 보인다(도매 초안 경로 /api/v2/drafts/from-sku 는 supply·dome 만 받는다)
+    // 국내 시세가 없어도 판정한다(CP-28 2단계) — 판매가 근거는 운영자가 붙인 국내 동일상품뿐이고 키워드 시세는 참고 분포다.
+    //    시세 분포 칸(marketSampleN 0)은 화면이 "아직 조회 전"으로 보인다.
+    opportunity: assessOverseasOpportunity(it, market?.items ?? [], opts),
+    legal,
+    // 해외 초안은 POST …/overseas/{platform}/{id}/draft(운영자 입력 폼) — 주소 이동이 아니라 화면의 [초안 만들기]. 법무 차단이면 사유만
     registerHref: null,
-    registerDisabledReason: "해외 상품 등록은 2단계 작업입니다 — 지금은 국내 도매(위탁·사입) 상품만 초안을 만들 수 있습니다",
+    registerDisabledReason: legal.blocked ? `법무 차단 — ${legal.summary}` : null,
   };
 }

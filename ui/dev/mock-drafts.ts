@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { buildDetailHtml } from "../../lib/detailPage.ts";
+import { buildDetailHtml, overseasConsignmentNotice, overseasNoticeLines, type OverseasDetailNotice } from "../../lib/detailPage.ts";
+import { coupangModeFields, type OverseasDraftSource, type SourcingMode } from "../src/lib/api/contract/overseas.ts";
 import { parseSaleComposition, type SaleComposition } from "../src/lib/api/contract/saleComposition.ts";
 import type {
   DecisionRes,
@@ -20,11 +21,13 @@ import type {
 } from "../src/lib/api/contract/drafts.ts";
 import type { DraftEditReq, DraftEvidence, DraftSaleView, DraftSectionView, PriceBasis, RegisterPrepare, SpecKey } from "../src/lib/api/contract/drafts.ts";
 import type { MarketEvidence } from "../src/lib/api/contract/market.ts";
+import type { DraftRegistration } from "../src/lib/api/contract/registration.ts";
+import { DETAIL_BLOCKS, isDetailBlock, type DetailBlock, type DetailContent, type DetailPolicy } from "../src/lib/api/contract/detailContent.ts";
 import { suggestTitle, titleProblems } from "../src/lib/api/contract/listingRules.ts";
 import { judgeOf, mockMarket, mockSupply } from "./mock-skus.ts";
 
 /**
- * 가짜 S7·S8 응답(dev:mock 전용) — 초안 6건. 판정·편집은 메모리에만 남는다. 사진은 /api/img 가짜(색 네모 SVG).
+ * 가짜 S7·S8 응답(dev:mock 전용) — 초안 7건(마지막 1건은 해외 구매대행 — CP-28). 판정·편집은 메모리에만 남는다. 사진은 /api/img 가짜(색 네모 SVG).
  * 미리보기 입력은 메모리 fixture이고 HTML은 운영의 순수 buildDetailHtml을 공유한다. 이 파일은 mock 개발 서버에서만 실행된다.
  * 판정(sale) 세 경우: 추천 = 0(동일상품) · 1(판매가 예측) / 판단 보류 = 2·3(판매가 미상) / 비추천 = 4.
  * 등록 준비(#33): 근거가 floor 인 초안(3, 승인됨)은 도매꾹 원가를 못 읽은 경우(원가 0 + costNote)를 흉내 낸다.
@@ -48,6 +51,18 @@ interface ProductDraft {
   createdAt: string;
   updatedAt: string;
   reviewedAt: string | null;
+  /** 저장된 쿠팡 등록 입력(메모리) */
+  registration?: DraftRegistration | null;
+  /** 해외 초안(CP-28) — 매입 방식·해외 매입 원문 */
+  sourcingMode?: SourcingMode;
+  overseas?: OverseasDraftSource | null;
+}
+
+/** 해외 초안 상세페이지 고지 재료 — 운영 lib/draftRender.ts overseasNoticeOf 와 같은 규칙 */
+function overseasNotice(d: ProductDraft): OverseasDetailNotice | null {
+  const o = d.overseas;
+  if (!o || !d.sourcingMode || d.sourcingMode === "domestic") return null;
+  return { mode: o.mode, platformLabel: o.platformLabel, kcNotice: o.mode === "overseas_proxy" ? o.legal.notice : null, forwarder: o.inputs.forwarderName, deMinimisUsd: o.cost.deMinimis?.limitUsd ?? null, taxBearer: o.inputs.taxBearer };
 }
 type DraftSection = NonNullable<ProductDraft["sections"]>[number];
 
@@ -69,10 +84,13 @@ function draftSpecValues(d: ProductDraft): Partial<Record<SpecKey, string>> {
 }
 const searchTags = (d: ProductDraft) => ((d.sections ?? []).find((s) => s.kind === "seo")?.body ?? "").split(",").map((t) => t.trim()).filter(Boolean);
 
-function renderDraft(d: ProductDraft, registration?: { saleComposition?: SaleComposition; supplier?: string | null }) {
+function renderDraft(d: ProductDraft, registration?: { saleComposition?: SaleComposition; supplier?: string | null; policy?: DetailPolicy }) {
   const sec = d.sections ?? [];
   const pool = draftImagePool(d);
-  const spec = draftSpecValues(d);
+  // 저장된 등록 입력의 사양이 조각 위에 덮인다(운영 renderDraft 와 같은 규칙)
+  const spec = { ...draftSpecValues(d), ...(d.registration?.spec ?? {}) };
+  const content: DetailContent = {};
+  for (const s of sec) if (s.kind === "detail" && isDetailBlock(s.data?.block)) content[s.data!.block as DetailBlock] = linesOf(s.body);
   const summary = sec.find((s) => s.kind === "hero")?.body ?? null;
   const hl = sec.find((s) => s.kind === "highlight");
   const highlights = hl ? linesOf(hl.body) : sec.filter((s) => s.kind === "option" || s.kind === "caution").filter((s) => !(s.kind === "option" && s.from !== "human" && /^\d+가지 옵션 중에서 고르실 수 있습니다\.$/.test(s.body.trim()))).map((s) => linesOf(s.body)[0] ?? "").filter(Boolean);
@@ -82,13 +100,24 @@ function renderDraft(d: ProductDraft, registration?: { saleComposition?: SaleCom
   const localImage = (url: string) => `/api/img?u=${encodeURIComponent(url)}`;
   const html = buildDetailHtml({ title: d.title, heroImage: pool.hero ? localImage(pool.hero) : "",
     detailImages: pool.detail.map(localImage), spec, summary: summary ?? undefined, highlights,
-    supplier: registration?.supplier ?? "개발용 예시 공급사", saleComposition: registration?.saleComposition });
+    supplier: registration?.supplier ?? "개발용 예시 공급사", saleComposition: registration?.saleComposition, content, ...(registration?.policy ? { policy: registration.policy } : {}),
+    ...(overseasNotice(d) ? { overseas: overseasNotice(d)! } : {}) });
   return { html, heroImage: pool.hero, detailImages: pool.detail, spec, summary, highlights, missing, overriddenSpec: [] as string[] };
 }
 
-function applyDraftEdit(d: ProductDraft, e: DraftEditReq): { ok: true; sections: DraftSection[]; changed: string[] } | { ok: false; reason: string } {
+function applyDraftEdit(d: ProductDraft, e: Omit<DraftEditReq, "registration">): { ok: true; sections: DraftSection[]; changed: string[] } | { ok: false; reason: string } {
   let sec: DraftSection[] = (d.sections ?? []).map((s) => ({ ...s, data: s.data ? { ...s.data } : undefined }));
   const changed: string[] = [];
+  if (e.searchTags) {
+    sec = sec.filter((s) => s.kind !== "seo");
+    if (e.searchTags.length) sec.push({ kind: "seo", heading: "검색어", body: e.searchTags.join(", "), from: "human" });
+    changed.push(`검색어 ${e.searchTags.length}개`);
+  }
+  for (const [block, lines] of Object.entries(e.detail ?? {})) {
+    sec = sec.filter((s) => !(s.kind === "detail" && s.data?.block === block));
+    if (lines?.length) sec.push({ kind: "detail", heading: block, body: lines.join("\n"), from: "human", data: { block } });
+    changed.push(block);
+  }
   if (e.summary !== undefined) {
     if (e.summary.length > 300) return { ok: false, reason: "요약은 300자 이하여야 합니다" };
     sec = sec.filter((s) => s.kind !== "hero");
@@ -177,6 +206,55 @@ function make(n: number, title: string, status: DraftStatus, patch: Partial<Prod
   };
 }
 
+
+/**
+ * 해외 구매대행 초안 흉내(CP-28) — 1688 CNY 20 · 배대지 6,000원 · 운영자 국내 동일상품 19,900원(리뷰 120). 숫자는 tests/overseasDraft.test.ts 와 같다.
+ */
+const OVERSEAS_SOURCE: OverseasDraftSource = {
+  mode: "overseas_proxy", platform: "1688", platformLabel: "1688", itemId: "123456", url: "https://detail.1688.com/offer/123456.html", title: "便携式迷你加湿器 USB 300ml",
+  image: img("ovs-main"), currency: "CNY", unitPrice: 20, platformShippingSnapshot: 0, moq: 2, seller: "义乌某工厂", shipFrom: "CN",
+  fx: { rate: 190, usdKrw: 1380, source: "open.er-api.com 참고 환율(일 1회 갱신) — 관세청 과세환율(주간 고시)과 다를 수 있음", asOf: "2026-10-10T00:00:00Z" },
+  same: { url: "https://www.coupang.com/vp/products/1", price: 19900, reviewCount: 120, shippingFee: 0, title: "휴대용 미니 가습기 USB" },
+  inputs: { platformShipping: null, forwarderKrw: 6000, forwarderName: "트리오링크(흉내)", weightKg: 0.4, unitsPerOrder: 1, taxBearer: "customer", vatBasis: "full_sale", orderQty: null, freightKrw: null, customsFeeKrw: null, inboundKrw: null, outboundShipKrw: null, stockQty: null, outboundDays: 10, kcMarked: false, kcClass: null },
+  cost: {
+    perSaleKrw: 10691, shipBorneKrw: 0, shippingMissing: false,
+    lines: [
+      { key: "fx", label: "환율 1 CNY = 190원", amountKrw: 0, tag: "확인", note: "open.er-api.com 참고 환율 · 기준 2026-10-10", inCost: false },
+      { key: "goods", label: "상품가 20 CNY", amountKrw: 3800, tag: "확인", note: "판매처 게시가 × 환율", inCost: true },
+      { key: "platformShipping", label: "판매처 배송비", amountKrw: 0, tag: "확인", note: "판매처 게시 배송비 × 환율", inCost: true },
+      { key: "forwarder", label: "배대지(국제 운송·국내 배송)", amountKrw: 6000, tag: "가정", note: "운영자 입력 요금 — 실주문 실측 전", inCost: true },
+      { key: "deMinimis", label: "주문 1건 상품가 USD 2.75 ≤ 한도 USD 150 → 관·부가세 면제", amountKrw: 0, tag: "확인", note: "관세법 시행규칙 §45②1", inCost: false },
+      { key: "inputVatGap", label: "매출 부가세 차이(해외 매입분 매입세액 공제 없음)", amountKrw: 891, tag: "가정", note: "세무 확인 전 보수 기준", inCost: true },
+    ],
+    warnings: ["한 주문 54개까지 한도 안 — 쿠팡 최대 구매 수량을 이 값 이하로 두십시오"],
+    deMinimis: { status: "exempt", limitUsd: 150, goodsUsd: 2.75, maxUnitsWithinLimit: 54, basis: "관세법 시행규칙 §45②1 — 상품가(운임·보험 제외) USD 150 이하 자가사용 면세" },
+    customerPaysTax: false,
+  },
+  legal: {
+    status: "notice",
+    steps: [{ hitId: "cert-electric", status: "notice", text: "전기용품 — 구매대행 특례 품목(가습기 및 유사기기) — §36 고지 후 가능. 품목 행이 맞는지 사람이 확인하십시오" }],
+    notice: ["이 상품은 해외 구매대행을 통하여 유통되는 제품입니다.", "이 상품은 「전기용품 및 생활용품 안전관리법」에 따른 안전관리대상제품입니다."],
+    exemptRows: [{ id: "b13-1-humidifier", row: "가습기 및 유사기기" }], classificationNeeded: true, requiresCertNumber: false, listClearanceExcluded: false,
+  },
+  collectedAt: "2026-10-10T01:00:00Z",
+};
+function overseasDraft(): ProductDraft {
+  const base = make(6, "휴대용 미니 가습기 USB 300ml", "approved", { reviewNotes: "· 해외 구매대행 초안 — 운영자가 붙인 국내 동일상품 기준 · AI 문장·판독·검수 없이 사람 검토로 보냄\n⚠️ 전기용품 — 구매대행 특례 품목(가습기 및 유사기기) — §36 고지 후 가능\n⚠️ 모델명·원산지·KC 를 사양에 직접 넣으십시오(해외 판매처는 주지 않습니다) · 사진 사용권을 확인하십시오" });
+  return {
+    ...base,
+    id: "ovs-p-1688-123456@2026-10-10", keyword: "미니가습기", supplySource: "1688", supplyNo: "123456", supplyUrl: OVERSEAS_SOURCE.url!, supplyCost: 10691,
+    priceBasis: "confirmed", price: { low: 14700, mid: 19800, high: 19800, floor: 14644 }, marginRate: 0.34,
+    evidence: { matched: { title: "휴대용 미니 가습기 USB", price: 19900, url: OVERSEAS_SOURCE.same.url, basis: "title", priceEvidence: "sold", reviewCount: 120 }, band: null, competition: null, alternatives: [], quality: null, marketQuality: { rating: null, reviewCount: 120 }, collectedAt: OVERSEAS_SOURCE.collectedAt, cost: { unit: 10691, shipBorne: 0, shipFee: 0, shipBearer: "P" } },
+    sections: [
+      { kind: "image", heading: "대표이미지", body: img("ovs-main"), from: "supply" },
+      { kind: "image", heading: "상품 사진", body: img("ovs-main"), from: "supply" },
+      { kind: "seo", heading: "검색어", body: "미니가습기", from: "generated" },
+      { kind: "spec", heading: "상품 정보", body: "모델 · HM-300\n원산지 · 중국", from: "human", data: { 모델: "HM-300", 원산지: "중국" } },
+    ],
+    sourcingMode: "overseas_proxy",
+    overseas: OVERSEAS_SOURCE,
+  };
+}
 const drafts: ProductDraft[] = [
   make(0, "스텐 수저통 3구 물빠짐 걸이형", "ai_reviewed", { reviewNotes: "· [가격] 다시 조회해 대조했고 시세가 그대로입니다" }),
   make(1, "TPE 요가매트 8mm 양면 논슬립", "ai_reviewed", { reviewNotes: "⚠️ [사진] 공급사 배너가 섞였을 수 있습니다 (3장 → 2장)\n→ 판매가 제안 11,900원~12,900원 · 시세 중앙이 올랐습니다" }),
@@ -184,6 +262,7 @@ const drafts: ProductDraft[] = [
   make(3, "로우 캠핑체어 폴딩 경량", "approved", { reviewNotes: "✅ 화면 승인 (2026-09-24 09:10 · 대표)" }),
   make(4, "라텍스 요가매트 6mm", "dropped", { supplyCost: 12900, reviewNotes: "🔴 [마진] 최소마진 미달 6.1%\n⛔ 화면 반려 (2026-09-23 18:02 · 민수) — 마진 미달" }),
   make(5, "대나무 수저통 원형", "draft"),
+  overseasDraft(),
 ];
 
 const history = new Map<string, { at: string; name: string; action: string; detail: string | null }[]>([
@@ -343,12 +422,23 @@ function detail(d: ProductDraft): DraftRes {
       searchTags: searchTags(d),
       sale: draftSale(d),
       marketEvidence: draftMarket(d, false),
+      sourcingMode: d.sourcingMode ?? "domestic",
+      overseas: d.overseas ?? null,
     },
     preview: preview(d),
     edit: {
       summary: (d.sections ?? []).find((s) => s.kind === "hero")?.body ?? null,
       highlights: hl ? hl.body.split("\n") : r.highlights,
       spec: draftSpecValues(d), hero: pool.hero, images: pool.detail, pool: pool.all,
+      searchTags: searchTags(d),
+      registration: d.registration ?? null,
+      content: [
+        { block: "points" as const, label: "핵심 셀링포인트", lines: hl ? linesOf(hl.body) : [], from: hl?.from ?? null, source: hl?.data?.source ?? null, quotes: (hl?.data?.quotes ?? "").split("\n").filter(Boolean) },
+        ...DETAIL_BLOCKS.map((b) => {
+          const s = (d.sections ?? []).find((x) => x.kind === "detail" && x.data?.block === b.block);
+          return { block: b.block, label: b.label, lines: s ? linesOf(s.body) : [], from: s?.from ?? null, source: s?.data?.source ?? null, quotes: (s?.data?.quotes ?? "").split("\n").filter(Boolean) };
+        }),
+      ],
     },
     handled: history.get(d.id)?.[0] ?? null,
     history: history.get(d.id) ?? [],
@@ -393,7 +483,8 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
       if (!composition.ok) return { status: 400, body: { ok: false, reason: composition.reason } };
     }
     const input = b.registration ? { ...d, title: b.registration.title || d.title } : d;
-    const edits = b.registration ? { spec: Object.fromEntries(Object.entries(b.registration.spec).filter(([, value]) => value?.trim())), images: b.registration.images } : b;
+    const { registration: _reg, ...plain } = b;
+    const edits = b.registration ? { spec: Object.fromEntries(Object.entries(b.registration.spec).filter(([, value]) => value?.trim())), images: b.registration.images } : plain;
     const r = applyDraftEdit(input, edits);
     if (!r.ok) return { status: 400, body: { ok: false, reason: r.reason } };
     const res: PreviewRes = { ok: true, asOf: now(), preview: preview({ ...input, sections: r.sections }, b.registration) };
@@ -402,7 +493,9 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
   if (method === "GET" && p === "/api/v2/register/prepare") {
     const d = drafts.find((x) => x.id === url.searchParams.get("draftId"));
     if (!d) return { status: 404, body: { ok: false, reason: "초안을 찾지 못했습니다" } };
-    const category = url.searchParams.get("category") || "78797";
+    const savedCategory = d.registration?.category?.code ?? "";
+    const category = url.searchParams.get("category") || savedCategory || "78797";
+    const categorySource = url.searchParams.get("category") ? "param" as const : savedCategory ? "saved" as const : "predicted" as const;
     const pool = draftImagePool(d);
     const cost = prepareCost(d);
     const res: RegisterPrepareRes = {
@@ -426,7 +519,13 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
           certifications: [{ value: "KC_SAFE", label: "안전확인 · OPTIONAL", dataType: "CODE", required: "OPTIONAL" }],
         },
         margin: cost.confirmed ? { margin: 2100, marginRate: d.marginRate ?? 0, grade: "B", breakEvenPrice: d.price.floor } : null,
-        sellPrice: d.price.mid,
+        // 판매가 근거가 없는 초안(floor·pool)은 빈 칸에서 시작한다(운영 app/api/v2/_lib/register.ts defaultSellPrice)
+        sellPrice: d.priceBasis === "floor" || d.priceBasis === "pool" ? 0 : d.price.mid,
+        priceRequired: d.priceBasis === "floor" || d.priceBasis === "pool" ? { placeholder: d.price.mid, why: "판매가 미상 — 최소마진가 임시값(흉내)" } : null,
+        categorySource,
+        policy: { initialFee: 3000, returnFee: 3500, outboundDays: 2, phone: "02-0000-0000(흉내)" },
+        // 쿠팡 규격 흉내 — 첫 사진만 정사각형으로 본다
+        extraImageCheck: pool.all.filter((u) => u !== pool.hero).map((u, i) => ({ url: u, ok: i === 0, why: i === 0 ? null : "세로 760×4200px — 정사각형이어야 합니다(흉내)" })),
         sale: cost.sale,
         blockers: [],
         ...prepareOptions(d),
@@ -442,6 +541,28 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
         shipping: { outboundDays: 2, basis: "공급사 준비기간 즉시 · 평균 발송 0.3일 → 발송 1일 + 위탁 발주 1일 = 2일", warning: null, vacation: null, supplier: "주식회사 디에이치트레이딩(흉내)", extraFee: { jeju: 3000, islands: 7000 } },
       },
     };
+    const ov = d.overseas;
+    if (res.ok && ov && d.sourcingMode && d.sourcingMode !== "domestic") {
+      // 해외 초안 흉내 — 운영 app/api/products/prepare overseasPrepare · app/api/v2/_lib/register.ts overseasRegisterView 모양
+      const n = overseasNotice(d)!;
+      res.prepare = {
+        ...res.prepare,
+        market: "supply",
+        title: ov.same.title ?? d.title,
+        source: { ...res.prepare.source, costPrice: ov.cost.perSaleKrw, costNote: "해외 구매대행 주문 1건 원가(초안 2026-10-10 · 환율 2026-10-10)", shippingFee: 0, shippingBearer: "S", inventory: 100, priceSupply: ov.cost.perSaleKrw, priceDome: 0, domeMoq: 0, imageReusable: false, categoryPath: [], shippingBasis: undefined, returnPolicy: { initialFee: 6000, returnFee: 6000 } },
+        policy: { initialFee: 6000, returnFee: 6000, outboundDays: ov.inputs.outboundDays, phone: "02-0000-0000(흉내)" },
+        legal: { hits: ov.legal.steps.map((st) => ({ id: st.hitId, level: "GATE" as const, label: st.status === "notice" ? "고지 후 가능" : "사람 확인", action: st.text, matchedOn: "해외 구매대행" })), certNeeded: false },
+        shipping: { outboundDays: ov.inputs.outboundDays, basis: `해외 구매대행 초안 입력 ${ov.inputs.outboundDays}일(기본 구매대행 10일 — 가정 · 쿠팡 문서에 상한 없음, 실측 전)`, warning: "구매대행 출고 소요일은 해외 발주·현지 배송·배대지 처리를 합친 추정입니다", vacation: null, supplier: ov.inputs.forwarderName, extraFee: { jeju: null, islands: null } },
+        marketEvidence: draftMarket(d, false),
+        sourcingMode: ov.mode,
+        overseas: {
+          mode: ov.mode, platformLabel: ov.platformLabel, itemId: ov.itemId, url: ov.url, vendorSku: "OVS-P-1688-123456", vendorSkuError: null, fields: coupangModeFields(ov.mode),
+          maximumBuyForPerson: 54, buyLimitError: null, notices: overseasNoticeLines(n), consignment: overseasConsignmentNotice(ov.inputs.forwarderName),
+          same: ov.same, costLines: ov.cost.lines, legal: ov.legal, imageRightsAckRequired: true,
+          unverified: ["쿠팡이 구매대행 본문(AGENT_BUY · OVERSEAS_PURCHASED · pccNeeded \"true\")을 받는지 — 실호출 전", "출고 소요일 10일 — 쿠팡 문서에 상한이 없고 기본값은 가정입니다", "상품코드 길이 — 쿠팡 한도가 문서에 없어 자체 상한 50자"],
+        },
+      };
+    }
     return { status: 200, body: res };
   }
   if (method === "POST" && /^\/api\/v2\/drafts\/[^/]+\/image-scan$/.test(p)) {
@@ -515,7 +636,7 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
     const res: RegisterRes = { ok: true, asOf: now(), created: true, sellerProductId: `15000${d.supplyNo}`, itemCount: b.options ? b.options.items.length : 1, requested: Boolean(b.requestApproval), note: "임시저장됐습니다(흉내)", notes: ["고시 3개 항목이 '상세페이지 참조'로 전송됨 — Wing에서 보완 권장"], listingWarning: null, costWarning: null, draftStatus: "listed", logReason: null };
     return { status: 200, body: res };
   }
-  const m = /^\/api\/v2\/drafts\/([^/]+)(\/(decision|rebuild|restore))?$/.exec(p);
+  const m = /^\/api\/v2\/drafts\/([^/]+)(\/(decision|rebuild|restore|content))?$/.exec(p);
   if (!m) return null;
   const id = decodeURIComponent(m[1] ?? "");
   const d = drafts.find((x) => x.id === id);
@@ -533,9 +654,13 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
   if (d.status === "trashed") return { status: 409, body: { ok: false, reason: "휴지통의 초안입니다 — 먼저 복원하십시오" } };
   if (method === "PATCH" && sub === "") {
     if (d.status === "listed" || d.status === "dropped") return { status: 409, body: { ok: false, reason: "등록·접은 초안은 고치지 않습니다" } };
-    const r = applyDraftEdit(d, JSON.parse(body || "{}") as DraftEditReq);
+    const { registration, ...edit } = JSON.parse(body || "{}") as DraftEditReq;
+    const r = applyDraftEdit(d, edit);
     if (!r.ok) return { status: 400, body: { ok: false, reason: r.reason } };
-    const reopened = d.status === "approved" && r.changed.length > 0;
+    // 등록 입력은 메모리에 남기고 승인을 풀지 않는다(운영 PATCH 와 같은 규칙) · 검색어만 바꿔도 풀지 않는다
+    if (registration) d.registration = registration;
+    const reopened = d.status === "approved" && r.changed.some((c) => !c.startsWith("검색어"));
+    if (registration) r.changed.push("등록 입력");
     if (r.changed.length) {
       d.sections = r.sections;
       d.updatedAt = now();
@@ -553,6 +678,20 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
     log(d.id, b.decision === "approve" ? "승인" : b.decision === "reject" ? "반려" : "다시 열기", b.note || null);
     const res: DecisionRes = { ok: true, asOf: now(), id: d.id, status: d.status, fileReason: null, logReason: null };
     return { status: 200, body: res };
+  }
+  if (method === "POST" && sub === "content") {
+    // 상세 내용 채우기 흉내 — 운영은 사진 글자(이미지 문구 검사)에서 근거 있는 줄만(lib/draftDetailContent.ts)
+    const fresh: DraftSection[] = [
+      { kind: "highlight", heading: "핵심 셀링포인트", body: "물이 고이지 않는 물빠짐 구조\n스테인리스 304 본체\n벽걸이·거치 두 가지로 사용", from: "generated", data: { source: "사진 글자·공급사 원문(흉내)", quotes: "물빠짐 구조\n스테인리스 304\n벽걸이 겸용" } },
+      { kind: "detail", heading: "구성품", body: "수저통 본체 1개\n벽걸이 브라켓 1개", from: "generated", data: { block: "composition", source: "사진 글자(흉내)", quotes: "본체 1 / 브라켓 1" } },
+      { kind: "detail", heading: "사이즈·규격", body: "가로 · 12cm\n세로 · 9cm\n높이 · 15cm", from: "generated", data: { block: "size", source: "사진 글자(흉내)", quotes: "12 x 9 x 15cm" } },
+    ];
+    const kept = (d.sections ?? []).filter((s) => !(s.from !== "human" && (s.kind === "highlight" || (s.kind === "detail" && fresh.some((f) => f.data?.block === s.data?.block)))));
+    d.sections = [...kept, ...fresh.filter((f) => !kept.some((k) => k.kind === f.kind && k.data?.block === f.data?.block))];
+    const reopened = d.status === "approved";
+    if (reopened) d.status = "ai_reviewed";
+    log(d.id, "상세 내용 채움", "핵심 셀링포인트·구성품·사이즈·규격");
+    return { status: 200, body: { ok: true, asOf: now(), id: d.id, status: d.status, filled: ["핵심 셀링포인트", "구성품", "사이즈·규격"], missing: ["옵션 안내 — 원문에서 근거를 찾지 못했습니다", "사용 방법 — 원문에서 근거를 찾지 못했습니다", "관리·보관 — 원문에서 근거를 찾지 못했습니다", "주의사항 — 원문에서 근거를 찾지 못했습니다"], rejected: ["핵심 셀링포인트 \"업계 1위 품질\" — 광고 규칙 — 순위·최상급은 근거가 있어야 씁니다"], reopened, logReason: null } };
   }
   if (method === "POST" && sub === "rebuild") {
     const res: RebuildRes = { ok: true, asOf: now(), id: d.id, status: d.status, note: "사진 4장 · 판독 3항목 · 재검증 경고 1", missing: [], failures: [], logReason: null };

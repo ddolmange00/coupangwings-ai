@@ -11,6 +11,7 @@ import type {
   SkuListRow,
 } from "../src/lib/api/contract/skus.ts";
 import type { LegalJudgement } from "../src/lib/api/contract/keywordDetail.ts";
+import type { OverseasDraftRes } from "../src/lib/api/contract/overseas.ts";
 
 /**
  * 가짜 S4·S5 응답(dev:mock 전용). 판정 세 경우가 한 번씩은 나온다 — 흉내는 lib/margin.ts judgeSale 의 모양만 따른다:
@@ -110,6 +111,8 @@ export function handleSkus(method: string, url: URL): { status: number; body: un
     };
     return { status: 200, body: res };
   }
+  const ovd = /^\/api\/v2\/sourcing\/overseas\/([^/]+)\/([^/]+)\/draft$/.exec(p);
+  if (ovd && method === "POST") return overseasDraft();
   const ov = /^\/api\/v2\/sourcing\/overseas\/([^/]+)\/([^/]+)(\/market)?$/.exec(p);
   if (ov) return overseas(method, url, ov[1] ?? "", decodeURIComponent(ov[2] ?? ""), Boolean(ov[3]));
   const cm = /^\/api\/v2\/sourcing\/skus\/([^/]+)\/([^/]+)\/(compare|overseas)$/.exec(p);
@@ -308,16 +311,89 @@ function overseasJudge(id: string): SaleJudgementView {
   return { ...judge, basisLabel: "판매가 미상 — 국내 키워드 시세 30건 중앙값 22,900원(키워드로 모은 표본이라 같은 종류 판매가 예측이 아님)" };
 }
 const noFx = (id: string) => id.endsWith("1");
-function overseasOpportunity(id: string): NonNullable<OverseasSku["opportunity"]> {
+/**
+ * 방식별 원가·판정 흉내(CP-28) — 서버 lib/overseasOpportunity.ts modes 모양. 쿼리(운영자 입력)를 읽는다:
+ *   구매대행 원가 = 상품 7,900 + 판매처 배송비 + 배대지 + 매출 부가세 차이(÷11) · 사입 개당 원가 = (상품×수량 + 운임) × 1.08 + 통관 + 입고 ÷ 수량
+ *   국내 동일상품(samePrice·sameReviews ≥ 1)이 있어야 판매가 근거(동일상품), 아니면 판단 보류.
+ */
+function overseasModes(id: string, q: URLSearchParams): NonNullable<NonNullable<OverseasSku["opportunity"]>["modes"]> {
+  const num = (k: string) => (q.get(k)?.trim() ? Number(q.get(k)) : null);
+  const samePrice = num("samePrice");
+  const sold = (num("sameReviews") ?? 0) > 0;
+  const sell = samePrice && sold ? samePrice : null;
+  const landed = !noFx(id);
+  const goods = 7900;
+  const fwd = num("forwarderKrw");
+  const plat = num("platformShipping");
+  const proxyCost = landed ? goods + (plat ?? 0) * 188 + (fwd ?? 0) + Math.round((goods + (fwd ?? 0)) / 11) : null;
+  const qty = Math.max(2, num("orderQty") ?? 2);
+  const freight = num("freightKrw");
+  const customs = num("customsFeeKrw");
+  const inbound = num("inboundKrw");
+  const cif = goods * qty + (freight ?? 0);
+  const stockCost = landed ? Math.round((cif * 1.08 + (customs ?? 0) + (inbound ?? 0)) / qty) : null;
+  const out = num("outboundShipKrw");
+  const line = (key: string, label: string, amountKrw: number, tag: "확인" | "가정" | "미확인", note: string, inCost = true) => ({ key, label, amountKrw, tag, note, inCost });
+  const pricing = (cost: number | null) => (cost && sell ? { salePrice: sell - 100, originalPrice: sell - 100, originalPriceNote: "", range: { low: Math.ceil((cost + 300) / 0.73), high: sell - 100 }, minViablePrice: Math.ceil((cost + 300) / 0.73), floorBinding: "margin" as const, expected: { margin: Math.round((sell - 100) * 0.88 - cost - 300), marginRate: ((sell - 100) * 0.88 - cost - 300) / (sell - 100), breakEvenPrice: Math.ceil((cost + 300) / 0.88), effectiveFeeRate: 0.12, lines: [] }, fee: { rate: 0.109, source: "max" as const, label: "카테고리 미확인 — 상한 10.9%(흉내)" }, position: { anchor: sell, diff: -100, label: "동일상품보다 100원 아래(흉내)" }, ad: { status: "none" as const, includedInMargin: false as const, bid: null, cvr: null, perOrder: null, marginAfterAd: null, marginRateAfterAd: null, note: "광고비 미확인(흉내)" }, returns: { applied: false, note: "반품 충당 미적용(흉내)" }, reasons: ["흉내 추천가"] } : null);
+  const judge = (cost: number | null) => judgeOf(cost, sell, 0.15, false, cost === null ? "원화 환산가가 없어 원가를 계산할 수 없습니다" : null);
+  return {
+    overseas_proxy: {
+      mode: "overseas_proxy",
+      costKrw: proxyCost,
+      breakdown: landed
+        ? [
+            line("fx", "환율 1 CNY = 188원", 0, "확인", "open.er-api.com 참고 환율(흉내)", false),
+            line("goods", "상품가 42 CNY", goods, "확인", "판매처 게시가 × 환율"),
+            plat === null ? line("platformShipping", "판매처 배송비", 0, "미확인", "게시 배송비 없음 — 0 으로 계산(원가 하한)") : line("platformShipping", "판매처 배송비", plat * 188, "확인", "운영자 확인값 × 환율"),
+            fwd === null ? line("forwarder", "배대지(국제 운송·국내 배송)", 0, "미확인", "배대지 요금 미입력 — 0 으로 계산(원가 하한)") : line("forwarder", "배대지(국제 운송·국내 배송)", fwd, "가정", "운영자 입력 요금 — 실주문 실측 전"),
+            line("deMinimis", "주문 1건 상품가 USD 5.72 ≤ 한도 USD 150 → 관·부가세 면제", 0, "확인", "관세법 시행규칙 §45②1", false),
+            line("inputVatGap", "매출 부가세 차이(해외 매입분 매입세액 공제 없음)", Math.round((goods + (fwd ?? 0)) / 11), "가정", "세무 확인 전 보수 기준"),
+          ]
+        : [],
+      warnings: landed ? ["한 주문 26개까지 한도 안 — 쿠팡 최대 구매 수량을 이 값 이하로 두십시오", ...(fwd === null || plat === null ? ["배송비 일부가 미입력이라 원가는 하한입니다"] : [])] : ["환율이 없어 원화 원가를 계산할 수 없습니다"],
+      judge: judge(proxyCost),
+      pricing: pricing(proxyCost),
+      ...(landed ? { deMinimis: { status: "exempt" as const, limitUsd: 150, goodsUsd: 5.72, maxUnitsWithinLimit: 26, basis: "관세법 시행규칙 §45②1" }, customerPaysTax: false } : {}),
+    },
+    overseas_stock: {
+      mode: "overseas_stock",
+      costKrw: stockCost,
+      breakdown: landed
+        ? [
+            line("goods", `상품가 42 CNY × ${qty}개`, goods * qty, "확인", "판매처 게시가 × 환율"),
+            freight === null ? line("freight", "국제 운임", 0, "미확인", "해운·항공 견적 미입력 — 0 으로 계산(원가 하한)") : line("freight", "국제 운임", freight, "가정", "운영자 입력 견적"),
+            line("duty", "관세 8%", Math.round(cif * 0.08), "가정", "소비재 기본 8% · 판매용 수입이라 소액면세 없음"),
+            customs === null ? line("customsFee", "통관수수료", 0, "미확인", "미입력 — 0 으로 계산(원가 하한)") : line("customsFee", "통관수수료", customs, "가정", "운영자 입력 견적"),
+            inbound === null ? line("inbound", "국내 입고 운송", 0, "미확인", "미입력 — 0 으로 계산(원가 하한)") : line("inbound", "국내 입고 운송", inbound, "가정", "운영자 입력 견적"),
+            line("importVat", "수입부가세 10%(선납 — 매입세액 공제로 회수)", Math.round(cif * 1.08 * 0.1), "확인", "원가가 아니라 운전자본", false),
+            out === null ? line("outbound", "국내 출고 택배(개당)", 0, "미확인", "택배 계약 단가 미입력", false) : line("outbound", "국내 출고 택배(개당)", out, "가정", "운영자 입력 — 판매자 부담", false),
+          ]
+        : [],
+      warnings: landed ? [`로트 ${qty}개를 팔기 전까지 운전자본이 묶입니다`] : ["환율이 없어 원화 원가를 계산할 수 없습니다"],
+      judge: judge(stockCost),
+      pricing: pricing(stockCost),
+      ...(landed ? { lot: { qty, moq: 2, workingCapitalKrw: Math.round(cif * 1.08 * 1.1 + (customs ?? 0) + (inbound ?? 0)), vatPrepayKrw: Math.round(cif * 1.08 * 0.1) } } : {}),
+    },
+  };
+}
+function overseasOpportunity(id: string, q: URLSearchParams): NonNullable<OverseasSku["opportunity"]> {
   const judge = overseasJudge(id);
   const landed = !noFx(id);
   return {
     priceKrw: landed ? 7900 : null, shippingKrw: null, landedCostKrw: landed ? 8530 : null, shippingMissing: true, dutyKrw: landed ? 630 : null, vatPrepayKrw: landed ? 916 : null,
-    marketSampleN: 30, soldSampleN: 12, marketLow: 12900, marketP25: 17900, marketMedian: 22900, marketP75: 29800, marketHigh: 45000,
-    floorPrice: judge.minMarginPrice, minMarginRate: 0.15, priceGapRatio: landed ? 2.7 : null, priceGapWarning: false,
+    ...(marketLoaded
+      ? { marketSampleN: 30, soldSampleN: 12, marketLow: 12900, marketP25: 17900, marketMedian: 22900, marketP75: 29800, marketHigh: 45000 }
+      : { marketSampleN: 0, soldSampleN: 0, marketLow: null, marketP25: null, marketMedian: null, marketP75: null, marketHigh: null }),
+    floorPrice: judge.minMarginPrice, minMarginRate: 0.15, priceGapRatio: landed && marketLoaded ? 2.7 : null, priceGapWarning: false,
     note: landed ? "국제배송비 미확정 — 현재 수입원가는 하한입니다." : "원화 환산가가 없어 수입원가를 계산할 수 없습니다",
     judge,
+    same: q.get("sameUrl") ? { url: q.get("sameUrl")!, price: Number(q.get("samePrice") ?? 0), reviewCount: q.get("sameReviews") ? Number(q.get("sameReviews")) : null } : null,
+    modes: overseasModes(id, q),
   };
+}
+/** 초안 만들기 흉내 — 운영은 POST …/overseas/{platform}/{id}/draft(lib/overseasDraft.ts). 늘 mock-drafts 의 해외 초안을 연다 */
+function overseasDraft(): { status: number; body: OverseasDraftRes } {
+  return { status: 200, body: { ok: true, asOf: now(), draftId: "ovs-p-1688-123456@2026-10-10", existing: false, note: "초안 만듦 — 판정 추천 · 추천 판매가 19,800원 · 상품코드 OVS-P-1688-123456(흉내)" } };
 }
 function overseas(method: string, url: URL, platform: string, id: string, market: boolean): { status: number; body: OverseasSkuRes | { ok: false; reason: string } } {
   if (market && method === "POST") marketLoaded = true;
@@ -327,10 +403,11 @@ function overseas(method: string, url: URL, platform: string, id: string, market
     image: null, url: "https://detail.1688.com/offer/5.html", currency: "CNY", priceOriginal: 42, priceKrw: noFx(id) ? null : 7900, fxRate: noFx(id) ? null : 188, shippingOriginal: null, moq: 2, seller: "义乌某工厂", rating: 4.7, reviewCount: 311, salesText: "월 3천+",
     firstSeen: "2026-09-18T02:00:00Z", lastSeen: "2026-09-23T02:00:00Z", sourceNote: "검색 인덱스 경유 — 원문 시점 보증 못 함",
     market: marketLoaded ? { collectedAt: now(), sampleN: 38, attempts: [{ platform: "naver", ok: true, itemCount: 30, reason: "" }, { platform: "coupang", ok: false, itemCount: 0, reason: "크롤러 시간 초과" }] } : null,
-    opportunity: marketLoaded ? overseasOpportunity(id) : null,
+    // 운영과 같이 시세 조회 전에도 방식별 판정을 싣는다(분포 칸은 0건)
+    opportunity: overseasOpportunity(id, url.searchParams),
     legal: LEGAL_OK,
     registerHref: null,
-    registerDisabledReason: "해외 상품 등록은 2단계 작업입니다 — 지금은 국내 도매(위탁·사입) 상품만 초안을 만들 수 있습니다",
+    registerDisabledReason: null,
   };
   return { status: 200, body: { ok: true, asOf: now(), sku } };
 }

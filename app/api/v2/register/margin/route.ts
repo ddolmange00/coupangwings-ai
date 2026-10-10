@@ -1,5 +1,6 @@
 import type { RegisterMarginLine, RegisterMarginReq, RegisterMarginRes } from "@/ui/src/lib/api/contract/drafts";
-import { calcMargin, minMarginPrice } from "@/lib/margin";
+import { calcMargin, minMarginPrice, MAX_FEE_CHOICE } from "@/lib/margin";
+import { resolveCategoryFee } from "@/lib/fees";
 import { shippingCostForSale } from "@/lib/supplyCompare";
 import { fail } from "../../_lib/http";
 
@@ -42,17 +43,24 @@ export async function POST(req: Request) {
     shippingBearer = shipping.bearer;
   }
   const minMarginRate = b.minMarginRate;
+  // 판매수수료 — 등록 카테고리 경로(상품 단위)가 오면 그 요율, 아니면 초안이 쓴 요율, 둘 다 없으면 상한(옛 화면). 초안 판정과 같은 요율로 본다.
+  const path = Array.isArray(b.categoryPath) ? b.categoryPath.filter((s): s is string => typeof s === "string" && s.trim() !== "").slice(0, 8) : [];
+  const fee = path.length
+    ? resolveCategoryFee({ coupangPath: path, productLevel: true, coupangWhy: "등록 카테고리" })
+    : typeof b.categoryFeeRate === "number" && Number.isFinite(b.categoryFeeRate) && b.categoryFeeRate >= 0 && b.categoryFeeRate < 1
+      ? { ...MAX_FEE_CHOICE, rate: b.categoryFeeRate, label: "초안 판정 요율" }
+      : MAX_FEE_CHOICE;
   const lines: RegisterMarginLine[] = b.lines.map((l) => {
     const goodsCost = l.unitCost * qty;
-    const m = calcMargin({ sellPrice: l.sellPrice, costPrice: goodsCost, shippingFee, shippingBearer });
+    const m = calcMargin({ sellPrice: l.sellPrice, costPrice: goodsCost, shippingFee, shippingBearer, categoryFeeRate: fee.rate });
     return {
       goodsCost,
       shippingBorne: m.shippingBorne,
-      minMarginPrice: minMarginPrice(goodsCost, shippingFee, shippingBearer, minMarginRate),
+      minMarginPrice: minMarginPrice(goodsCost, shippingFee, shippingBearer, minMarginRate, fee.rate),
       margin: m.margin,
       marginRate: m.marginRate,
       breakEvenPrice: m.breakEvenPrice,
     };
   });
-  return Response.json({ ok: true, asOf: new Date().toISOString(), lines } satisfies RegisterMarginRes);
+  return Response.json({ ok: true, asOf: new Date().toISOString(), lines, fee: { rate: fee.rate, label: fee.label } } satisfies RegisterMarginRes);
 }

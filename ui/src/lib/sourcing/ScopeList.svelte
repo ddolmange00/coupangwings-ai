@@ -5,7 +5,8 @@
   import { formatAsOf } from "../shell/time";
   import Button from "../ui/Button.svelte";
   import Skeleton from "../ui/Skeleton.svelte";
-  import { enabledMarkets, foldAfter, ratioText, topExpanded, topToggle, type TopFold } from "./filters";
+  import { enabledMarkets, foldAfter, marketEntries, ratioText, topExpanded, topToggle, type TopFold } from "./filters";
+  import type { TreeTop } from "../api/contract/keywords";
   import { withScope, type ExploreQuery } from "./query";
   import { slide } from "svelte/transition";
   import { DUR, easeOut, ms } from "../ui/motion";
@@ -15,6 +16,7 @@
    * 켜진 범위 = E-1 "위치"(accent-tint 면 + 700). 항목은 링크라 뒤로가기로 돌아온다(S2 완료 조건 ②).
    * 트리를 못 읽어도 여기에만 사유를 쓰고, 추천·★·검색은 그대로 동작한다(S2 빈 상태).
    * 펼쳐진 상위를 다시 누르면 접힌다(filters.ts topToggle) — 접힘은 화면 안 상태라 다른 상위로 가면 풀린다.
+   * 시장 한 줄(filters.ts marketEntries): 시장이 중위 하나면 그 중위로, 상위 하나 전체면 그 상위로 가는 한 줄. 통과 수 많은 순.
    */
   let {
     tree,
@@ -29,6 +31,7 @@
   } = $props();
 
   const markets = $derived(tree?.ok ? enabledMarkets(tree.markets) : null);
+  const entries = $derived(tree?.ok ? marketEntries(tree.markets) : []);
   const isTop = (top: string) => query.scope === "cat" && query.top === top && query.mid === null;
   const isMid = (top: string, mid: string) => query.scope === "cat" && query.top === top && query.mid === mid;
 
@@ -48,6 +51,41 @@
   }
 </script>
 
+{#snippet topRow(t: TreeTop, label: string, note: string)}
+  {@const open = topExpanded(query, t.name, fold)}
+  <a
+    class="item"
+    class:on={isTop(t.name)}
+    class:within={query.scope === "cat" && query.top === t.name && !isTop(t.name)}
+    aria-current={isTop(t.name) ? "page" : undefined}
+    aria-expanded={t.mids.length > 0 ? open : undefined}
+    href={hrefFor(withScope(query, "cat", { top: t.name }))}
+    title={note ? `${note} · ${t.name}` : t.name}
+    onclick={(event) => clickTop(event, t.name)}
+  >
+    <span class="name">{label}</span>
+    <span class="n num" title="통과 / 전체 키워드">{ratioText(t.passed, t.keywords)}</span>
+  </a>
+  {#if open && t.mids.length > 0}
+    <ul class="mids" transition:slide={{ duration: ms(DUR), easing: easeOut }}>
+      {#each t.mids as mid (mid.name)}
+        <li>
+          <a
+            class="item mid"
+            class:on={isMid(t.name, mid.name)}
+            aria-current={isMid(t.name, mid.name) ? "page" : undefined}
+            href={hrefFor(withScope(query, "cat", { top: t.name, mid: mid.name }))}
+            title={mid.partial ? "이 중위의 일부만 이 시장입니다(시장 기준이 중위보다 깊음)" : undefined}
+          >
+            <span class="name">{mid.name}{mid.partial ? " ·일부" : ""}</span>
+            <span class="n num">{ratioText(mid.passed, mid.keywords)}</span>
+          </a>
+        </li>
+      {/each}
+    </ul>
+  {/if}
+{/snippet}
+
 <nav class="scope" aria-label="범위">
   <a class="item" class:on={query.scope === "recommend"} aria-current={query.scope === "recommend" ? "page" : undefined} href={hrefFor(withScope(query, "recommend"))}>
     오늘 추천
@@ -56,7 +94,7 @@
     ★ 확정
   </a>
 
-  <p class="group">카테고리 · 켜진 시장</p>
+  <p class="group">켜진 시장 · 통과/전체 키워드</p>
   {#if tree === null}
     <div class="sk">
       {#each [0, 1, 2, 3, 4] as i (i)}<Skeleton height="28px" />{/each}
@@ -68,52 +106,39 @@
       <Button kind="quiet" onclick={onretry}>다시 읽기</Button>
     </div>
   {:else if markets}
-    {#each markets.on as m (m.label)}
-      <p class="market" title={m.note}>{m.label}</p>
-      {#if m.tops.length === 0}
-        <p class="note">{tree.countsReason ?? "이 시장의 상위 분류가 아직 요약되지 않았습니다"}</p>
-      {/if}
-      <ul>
-        {#each m.tops as t (t.name)}
-          {@const open = topExpanded(query, t.name, fold)}
-          <li>
+    <ul class="markets">
+      {#each entries as m (m.label)}
+        <li>
+          {#if m.target && m.target.mid !== null}
+            {@const t = m.target}
             <a
               class="item"
-              class:on={isTop(t.name)}
-              class:within={query.scope === "cat" && query.top === t.name && !isTop(t.name)}
-              aria-current={isTop(t.name) ? "page" : undefined}
-              aria-expanded={t.mids.length > 0 ? open : undefined}
-              href={hrefFor(withScope(query, "cat", { top: t.name }))}
-              onclick={(event) => clickTop(event, t.name)}
+              class:on={isMid(t.top, t.mid ?? "")}
+              aria-current={isMid(t.top, t.mid ?? "") ? "page" : undefined}
+              href={hrefFor(withScope(query, "cat", { top: t.top, mid: t.mid }))}
+              title="{m.note ? `${m.note} · ` : ''}{t.top} › {t.mid}{t.partial ? ' (이 중위의 일부만 이 시장)' : ''}"
             >
-              <span class="name">{t.name}</span>
-              <span class="n num" title="통과 / 전체 키워드">{ratioText(t.passed, t.keywords)}</span>
+              <span class="name">{m.label}</span>
+              <span class="n num" title="통과 / 전체 키워드">{ratioText(m.passed, m.keywords)}</span>
             </a>
-            {#if open && t.mids.length > 0}
-              <ul class="mids" transition:slide={{ duration: ms(DUR), easing: easeOut }}>
-                {#each t.mids as mid (mid.name)}
-                  <li>
-                    <a
-                      class="item mid"
-                      class:on={isMid(t.name, mid.name)}
-                      aria-current={isMid(t.name, mid.name) ? "page" : undefined}
-                      href={hrefFor(withScope(query, "cat", { top: t.name, mid: mid.name }))}
-                      title={mid.partial ? "이 중위의 일부만 이 시장입니다(시장 기준이 중위보다 깊음)" : undefined}
-                    >
-                      <span class="name">{mid.name}{mid.partial ? " ·일부" : ""}</span>
-                      <span class="n num">{ratioText(mid.passed, mid.keywords)}</span>
-                    </a>
-                  </li>
-                {/each}
-              </ul>
+          {:else if m.target}
+            {@const top = m.tops[0]}
+            {#if top}{@render topRow(top, m.label, m.note)}{/if}
+          {:else}
+            <p class="market" title={m.note}>{m.label}</p>
+            {#if m.tops.length === 0}
+              <p class="note">{tree.countsReason ?? "이 시장의 상위 분류가 아직 요약되지 않았습니다"}</p>
             {/if}
-          </li>
-        {/each}
-      </ul>
-    {:else}
-      <p class="note">켜진 시장이 없습니다 — 기준에서 수집 시장을 켜십시오</p>
-    {/each}
-    <p class="legend">숫자 = 통과 / 전체 키워드{#if tree.countsReason} · {tree.countsReason}{/if}</p>
+            <ul>
+              {#each m.tops as t (t.name)}<li>{@render topRow(t, t.name, "")}</li>{/each}
+            </ul>
+          {/if}
+        </li>
+      {:else}
+        <li><p class="note">켜진 시장이 없습니다 — 기준에서 수집 시장을 켜십시오</p></li>
+      {/each}
+    </ul>
+    {#if tree.countsReason}<p class="legend">{tree.countsReason}</p>{/if}
     {#if markets.off > 0}
       <p class="legend">꺼진 시장 {markets.off}개 — <a href="{resolve('/sourcing/setup')}#markets">기준에서 켜기</a></p>
     {/if}

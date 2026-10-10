@@ -327,11 +327,11 @@ export function marketUnitOf(decision: Pick<SaleDecision, "basis" | "price" | "s
  *   위탁 = 개당가 + 공급사 1건 배송비(SupplyDetail.shippingFee · 선결제일 때만 셀러 부담 — calcMargin 의 shippingBearer 규칙)
  * 반품배송비는 넣지 않는다(반품률 실측 전 — lib/margin.ts calcMargin returnRate 기본 0).
  */
-function sideView(side: SupplySide, got: SideInput, current: boolean, salePrice: number | null, outboundShippingFee: number): MarketSupplySide {
+function sideView(side: SupplySide, got: SideInput, current: boolean, salePrice: number | null, outboundShippingFee: number, categoryFeeRate?: number): MarketSupplySide {
   const minMarginRate = minMarginRateFor(side.market);
   const d = got.ok ? got.detail : null;
   const cost = side.unitPrice;
-  const one = side.market === "dome" ? bundleTable({ side, units: [1], outboundShippingFee, minMarginRate })[0] : null;
+  const one = side.market === "dome" ? bundleTable({ side, units: [1], outboundShippingFee, minMarginRate, categoryFeeRate })[0] : null;
   const unitCost =
     side.market === "dome"
       ? one && one.totalCost != null
@@ -340,8 +340,8 @@ function sideView(side: SupplySide, got: SideInput, current: boolean, salePrice:
       : d && cost != null
         ? { costPrice: cost, shippingFee: d.shippingFee, shippingBearer: d.shippingBearer }
         : null;
-  const breakEven = unitCost ? calcMargin({ sellPrice: 0, ...unitCost }).breakEvenPrice : null;
-  const m = unitCost && salePrice != null && salePrice > 0 ? calcMargin({ sellPrice: salePrice, ...unitCost }) : null;
+  const breakEven = unitCost ? calcMargin({ sellPrice: 0, ...unitCost, categoryFeeRate }).breakEvenPrice : null;
+  const m = unitCost && salePrice != null && salePrice > 0 ? calcMargin({ sellPrice: salePrice, ...unitCost, categoryFeeRate }) : null;
   return {
     market: side.market,
     label: side.label,
@@ -360,8 +360,8 @@ function sideView(side: SupplySide, got: SideInput, current: boolean, salePrice:
   };
 }
 
-function bundleRows(side: SupplySide, outboundShippingFee: number, unit: MarketSupply["marketUnit"]): MarketBundleRow[] {
-  return bundleTable({ side, outboundShippingFee, minMarginRate: minMarginRateFor(side.market) }).map((r) => {
+function bundleRows(side: SupplySide, outboundShippingFee: number, unit: MarketSupply["marketUnit"], categoryFeeRate?: number): MarketBundleRow[] {
+  return bundleTable({ side, outboundShippingFee, minMarginRate: minMarginRateFor(side.market), categoryFeeRate }).map((r) => {
     const marketPrice = unit ? unit.price * r.units : null;
     const recommended = marketPrice != null && r.minMarginPrice != null ? r.minMarginPrice <= marketPrice : null;
     const vsMarket =
@@ -394,14 +394,16 @@ export function supplySection(input: {
   got: { supply: SideInput; dome: SideInput };
   salePrice: number | null;
   outboundShippingFee: number;
-  decision: Pick<SaleDecision, "basis" | "price" | "sampleN">;
+  decision: Pick<SaleDecision, "basis" | "price" | "sampleN" | "fee">;
 }): MarketSupply {
   const sides = supplySides(input.no, input.got);
   const { unit, reason } = marketUnitOf(input.decision);
+  // 판정이 쓴 카테고리 수수료(lib/fees.ts)를 두 칸·묶음표에도 — 한 화면에 요율이 둘이 되지 않게. 옛 판정(fee 없음)은 상한.
+  const feeRate = input.decision.fee?.rate;
   return {
-    supply: sideView(sides.supply, input.got.supply, input.current === "supply", input.salePrice, input.outboundShippingFee),
-    dome: sideView(sides.dome, input.got.dome, input.current === "dome", input.salePrice, input.outboundShippingFee),
-    bundles: { supply: bundleRows(sides.supply, input.outboundShippingFee, unit), dome: bundleRows(sides.dome, input.outboundShippingFee, unit) },
+    supply: sideView(sides.supply, input.got.supply, input.current === "supply", input.salePrice, input.outboundShippingFee, feeRate),
+    dome: sideView(sides.dome, input.got.dome, input.current === "dome", input.salePrice, input.outboundShippingFee, feeRate),
+    bundles: { supply: bundleRows(sides.supply, input.outboundShippingFee, unit, feeRate), dome: bundleRows(sides.dome, input.outboundShippingFee, unit, feeRate) },
     outboundShippingFee: input.outboundShippingFee,
     marketUnit: unit,
     marketUnitReason: reason,

@@ -5,6 +5,7 @@ import type {
   Decision,
   DecisionReq,
   DecisionRes,
+  DraftContentRes,
   DraftEditReq,
   DraftEditRes,
   DraftRes,
@@ -97,4 +98,9 @@ export function registerDraft(req: RegisterReq): Promise<RegisterRes | CallFail>
 /** 원격 사진을 작업대 서버를 거쳐 받는다(공급사 핫링크 차단 회피) — 옛 /api/img(#36 은 이 경로를 옮길 예정) */
 export function imgSrc(url: string): string {
   return `/api/img?u=${encodeURIComponent(url)}`;
+}
+
+/** 상세 내용 블록 채우기 — 사진 글자(이미지 문구 검사 결과)·사양에서 근거 있는 줄만(LLM 1회 · 수십 초). 사람이 고친 블록은 덮지 않는다 */
+export function fillDraftContent(id: string): Promise<DraftContentRes | CallFail> {
+  return sendJson<DraftContentRes>("POST", `${draftPath(id)}/content`, undefined);
 }

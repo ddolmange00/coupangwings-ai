@@ -1,4 +1,4 @@
-import type { ApproveRow, InquiryRow, InvoiceRow, ReturnRow } from "@/ui/src/lib/api/contract/orders";
+import type { ApproveRow, InquiryRow, InvoiceRow, OverseasTask, ReturnRow } from "@/ui/src/lib/api/contract/orders";
 import type { CostBook } from "../../../../lib/costs.ts";
 import type { Inquiry, OrderSheet, ReturnRequest, SellerProduct } from "../../../../lib/coupangOps.ts";
 import { calcMargin } from "../../../../lib/margin.ts";
@@ -56,13 +56,22 @@ export function approveRows(orders: readonly OrderSheet[], products: readonly Se
  */
 const SKU = /^DOMEGGOOK-(\d+)(?:-([^@]+))?(?:@(\d+))?$/;
 
-/** 판매자 상품코드의 묶음 개수 — 없으면 null */
+/**
+ * 해외 매입 판매자 상품코드(CP-28) — "OVS-{P|S}-{플랫폼}-{상품ID}[-{옵션 키}][@{개수}]". P = 구매대행 · S = 사입.
+ * 예: "OVS-P-1688-123456-01@2" = 1688 상품 123456 의 옵션 01 을 2개 묶음으로 구매대행
+ */
+const OVS_SKU = /^OVS-([PS])-([a-z0-9]+)-([^-@]+)(?:-([^@]+))?(?:@(\d+))?$/i;
+
+/** 판매자 상품코드의 묶음 개수 — 없으면 null(도매·해외 공통) */
 export function bundleUnitsOf(sku: string | undefined): number | null {
   const m = SKU.exec(sku ?? "");
-  return m?.[3] ? Number(m[3]) : null;
+  if (m) return m[3] ? Number(m[3]) : null;
+  const o = OVS_SKU.exec(sku ?? "");
+  return o?.[5] ? Number(o[5]) : null;
 }
 
-type ListingLike = Pick<Listing, "coupang_product_id" | "dome_no" | "market" | "options" | "unitsPerSale">;
+type ListingLike = Pick<Listing, "coupang_product_id" | "dome_no" | "market" | "options" | "unitsPerSale"> &
+  Partial<Pick<Listing, "sourcingMode" | "sourcePlatform" | "sourceItemId" | "sourceUrl">>;
 
 /** 발주 안내 한 건 — 판매자 상품코드 + 등록 장부(시장·한 건 개수·옵션 이름). 순수 함수(시험 대상) */
 export function purchaseOf(it: NonNullable<OrderSheet["orderItems"]>[number] | undefined, listings: readonly ListingLike[]): InvoiceRow["purchase"] {
@@ -92,6 +101,91 @@ export function purchaseOf(it: NonNullable<OrderSheet["orderItems"]>[number] | u
   };
 }
 
+/** 해외 판매처 상품 주소 — ID 만으로 만들 수 있는 플랫폼만. 테무는 주소에 상품 이름 조각이 들어가 장부 원문(sourceUrl)이 필요하다 */
+export function overseasItemUrl(platform: string, itemId: string): string | null {
+  const id = encodeURIComponent(itemId);
+  switch (platform.toLowerCase()) {
+    case "1688":
+      return `https://detail.1688.com/offer/${id}.html`;
+    case "aliexpress":
+      return `https://www.aliexpress.com/item/${id}.html`;
+    case "taobao":
+      return `https://item.taobao.com/item.htm?id=${id}`;
+    default:
+      return null;
+  }
+}
+
+/** 전화번호 대조용 — 숫자만, 국가번호 82 는 0 으로("+82-10-1234-5678" = "010-1234-5678") */
+export function phoneKey(raw: string | null | undefined): string {
+  const d = (raw ?? "").replace(/\D/g, "");
+  return d.startsWith("82") ? `0${d.slice(2).replace(/^0/, "")}` : d;
+}
+
+/**
+ * 해외 매입 주문의 할 일(CP-28) — 순수 함수(시험 대상). 🔴 자동 구매·결제는 없다 — 사람이 해외 판매처에서 산다.
+ * 구매대행 통관(2026-02-02~, 관세청 — 언론 보도 근거·원문 미조회): 수하인 성명·전화·우편번호가 PCC 등록 정보와 모두 같아야 반출된다.
+ *   이 앱은 PCC 등록 정보를 볼 수 없다 — 발주서 안에서 보이는 불일치(주문자 ≠ 수취인 · 통관용 전화 ≠ 수취인 전화)만 경고하고, 우편번호는 안내만 한다.
+ */
+export function overseasTaskOf(o: OrderSheet, listings: readonly ListingLike[]): OverseasTask | null {
+  const it = o.orderItems?.[0];
+  const m = OVS_SKU.exec(it?.externalVendorSkuCode ?? "");
+  if (!m) return null;
+  const mode = m[1]!.toUpperCase() === "P" ? "overseas_proxy" : "overseas_stock";
+  const platform = m[2]!.toLowerCase();
+  const itemId = m[3]!;
+  const optionKey = m[4] ?? null;
+  const bundleUnits = m[5] ? Number(m[5]) : null;
+  const listing =
+    listings.find((l) => l.sourceItemId === itemId && (it?.sellerProductId == null || l.coupang_product_id === String(it.sellerProductId))) ??
+    listings.find((l) => l.sourceItemId === itemId) ??
+    (it?.sellerProductId != null ? listings.find((l) => l.coupang_product_id === String(it.sellerProductId)) : undefined);
+  const per = bundleUnits ?? listing?.unitsPerSale ?? null;
+  const ordered = it?.shippingCount ?? 1;
+  const qty = ordered * (per ?? 1);
+  const qtyNote = per == null || per === 1 ? `쿠팡 주문 ${ordered}개` : `쿠팡 주문 ${ordered}건 × ${bundleUnits ? `${per}개 묶음` : `한 건 ${per}개`}`;
+  const optionLabel = optionKey ? (listing?.options?.find((x) => x.key === optionKey)?.label ?? null) : null;
+  const built = overseasItemUrl(platform, itemId);
+  const url = listing?.sourceUrl || built;
+  const urlNote = url ? null : `${platform} 상품 주소를 ID 만으로 만들 수 없습니다 — 등록 장부에 매입처 주소가 없습니다. 판매처에서 상품 ${itemId} 를 직접 찾으십시오`;
+  const base = { mode, platform, itemId, url, urlNote, optionKey, optionLabel, qty, qtyNote } as const;
+
+  if (mode === "overseas_stock") {
+    return { ...base, customs: null, warnings: [], note: "사입 상품 — 국내 재고에서 출고합니다(해외 발주 없음). 포장해 보낸 뒤 송장을 등록하십시오." };
+  }
+
+  const dto = o.overseaShippingInfoDto;
+  const r = o.receiver;
+  const pcc = dto?.personalCustomsClearanceCode?.trim() || null;
+  const oneTimePccc = dto?.oneTimePccc?.trim() || null;
+  const phone = dto?.ordererPhoneNumber?.trim() || null;
+  const recipientName = r?.name?.trim() || null;
+  const warnings: string[] = [];
+  if (!pcc && !oneTimePccc) warnings.push("개인통관고유부호가 발주서에 없습니다 — 통관할 수 없습니다. 고객에게 요청하십시오");
+  if (!phone) warnings.push("통관용 전화번호(ordererPhoneNumber)가 발주서에 없습니다 — 안심번호는 통관에 쓸 수 없습니다(특송고시 별표3 ⑩)");
+  if (!recipientName) warnings.push("발주서에 수취인 이름이 없습니다 — 쿠팡 Wing 에서 확인하십시오");
+  if (recipientName && o.ordererName && o.ordererName.trim() !== recipientName) {
+    warnings.push(`주문자(${o.ordererName.trim()})와 수취인(${recipientName})이 다릅니다 — 고객이 넣은 통관부호가 수취인 명의가 아니면 통관이 보류됩니다`);
+  }
+  if (phone && r?.receiverNumber && phoneKey(phone) !== phoneKey(r.receiverNumber)) {
+    warnings.push("통관용 전화번호와 수취인 연락처가 다릅니다 — 통관부호 등록 전화와 수하인 전화가 다르면 통관이 보류됩니다");
+  }
+  warnings.push("통관부호 등록 정보(성명·전화·우편번호)와 수하인 정보가 모두 같아야 반출됩니다(2026-02-02~) — 이 앱은 등록 정보를 볼 수 없어 우편번호를 대조하지 못합니다");
+  return {
+    ...base,
+    customs: {
+      pcc,
+      oneTimePccc,
+      recipientName,
+      phone,
+      postCode: r?.postCode?.trim() || null,
+      address: [r?.addr1, r?.addr2].filter(Boolean).join(" ") || null,
+    },
+    warnings,
+    note: "구매대행 — 해외 판매처에서 직접 구매해 배대지로 보내십시오(자동 구매·결제 없음). 통관부호·통관용 전화는 배대지 신청에만 쓰십시오. 국내 송장이 나오면 아래에 등록하십시오.",
+  };
+}
+
 /** 수취인 — 공급사에는 안심번호를 준다(실번호 receiverNumber 는 쓰지 않는다) */
 export function receiverOf(o: OrderSheet): InvoiceRow["receiver"] {
   const r = o.receiver;
@@ -117,6 +211,7 @@ export function invoiceRows(orders: readonly OrderSheet[], listings: readonly Li
       orderedAt: o.orderedAt ?? null,
       purchase: purchaseOf(it, listings),
       receiver: receiverOf(o),
+      overseasTask: overseasTaskOf(o, listings),
     };
   });
 }

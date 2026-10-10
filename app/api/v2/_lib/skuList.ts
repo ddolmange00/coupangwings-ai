@@ -2,7 +2,7 @@ import type { SkuLane, SkuListRow, SkuSort } from "@/ui/src/lib/api/contract/sku
 import type { DraftStatus } from "@/ui/src/lib/api/contract/keywordDetail";
 import type { ProductMatch } from "../../../../lib/db.ts";
 import { priceComparable } from "../../../../lib/goal.ts";
-import { calcMargin, judgeSale, saleView } from "../../../../lib/margin.ts";
+import { calcMargin, judgeSale, saleView, type FeeChoice } from "../../../../lib/margin.ts";
 import { minMarginRateFor } from "../../../../lib/sourcingPolicy.ts";
 import { parseSamples, revalidateStoredProductEvidence, storedSameSignal, type StoredSample } from "../../../../lib/storedProductEvidence.ts";
 import { registerHrefOf, skuVerdictOf } from "./skuDetail.ts";
@@ -37,6 +37,8 @@ export interface SkuListInput {
   starred: ReadonlySet<string>;
   /** 공급 시장:상품번호 → 휴지통을 제외한 최신 초안 */
   drafts: ReadonlyMap<string, { id: string; status: DraftStatus }>;
+  /** 키워드 → 판매수수료(lib/fees.ts keywordCategoryFee). 없으면 judgeSale 이 상한 10.9% */
+  feeOf?: (keyword: string) => FeeChoice;
 }
 
 export function competitionLabel(value: number | undefined): string | null {
@@ -95,6 +97,7 @@ export function buildSkuList(input: SkuListInput): { rows: SkuListRow[]; exclude
       shippingFee: shipFee,
       shippingBearer: shipWho,
       minMarginRate: minRate,
+      ...(input.feeOf ? { fee: input.feeOf(m.keyword) } : {}),
       same: evidence.same,
       predicted: evidence.predicted,
     });

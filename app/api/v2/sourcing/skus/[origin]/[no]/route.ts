@@ -1,7 +1,10 @@
 import { NextRequest } from "next/server";
 import type { SkuDetail, SkuDetailRes } from "@/ui/src/lib/api/contract/skus";
 import { GET as legacyItem } from "@/app/api/item/route";
-import { productByNo } from "@/lib/db";
+import { DatabaseSync } from "node:sqlite";
+import { DB_PATH, productByNo } from "@/lib/db";
+import { keywordCategoryFee } from "@/lib/fees";
+import { MAX_FEE_CHOICE, type FeeChoice } from "@/lib/margin";
 import { supplyPageUrl } from "@/lib/sourcingLinks";
 import { judgeSale, saleView } from "@/lib/margin";
 import { minMarginRateFor } from "@/lib/sourcingPolicy";
@@ -46,6 +49,19 @@ interface LegacyItem {
  * 판매 근거 = 저장된 상품단위 대조(같은 상품) → 없으면 근거 없음(손익분기만 + [시장가 대조]).
  * 🔴 도매꾹 최소 재판매가는 시장 근거가 아니다 — 판매 근거로 쓰지 않고 판매가 하한 규칙으로만 쓴다(lib/margin.ts judgeSale resaleMinimum).
  */
+/** 읽기 전용으로 잠깐 열어 수수료만 고른다. DB 를 못 열면 상한(라벨에 사유) */
+function feeFor(keyword: string | null, categoryPath: readonly string[] | null | undefined): FeeChoice {
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(DB_PATH, { readOnly: true });
+    return keywordCategoryFee(db, keyword ?? "", categoryPath ?? null);
+  } catch (error) {
+    return { ...MAX_FEE_CHOICE, label: `${MAX_FEE_CHOICE.label} (DB 읽기 실패 — ${error instanceof Error ? error.message : String(error)})` };
+  } finally {
+    db?.close();
+  }
+}
+
 export async function GET(req: NextRequest) {
   const parsed = skuFromPath(req.nextUrl.pathname);
   if (!parsed.ok) return fail(parsed.reason, parsed.status);
@@ -78,8 +94,11 @@ export async function GET(req: NextRequest) {
     // 발견 키워드 — productByNo 가 keyword 열도 읽는다(KeywordProduct 타입에는 없는 열)
     const sameKeyword = (picked.same as { keyword?: string } | null)?.keyword || null;
     const minRate = minMarginRateFor(origin);
+    // 판매수수료 — 야간 초안·SKU 목록과 같은 근거(키워드 쿠팡 경로 → 이 상품의 도매꾹 분류 → 상한)
+    const fee = feeFor(keyword ?? sameKeyword, it.categoryPath);
     // 🔴 원가·판매가·판정은 목록(#17)·초안·등록 준비와 같은 함수(lib/margin.ts purchaseCost → judgeSale)
     const decision = judgeSale({
+      fee,
       cost: it.cost > 0 ? it.cost : null,
       costNote: it.costReason,
       shippingFee: it.shippingFee,

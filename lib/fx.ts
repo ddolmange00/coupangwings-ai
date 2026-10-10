@@ -65,6 +65,12 @@ export async function fxTable(): Promise<FxResult> {
   }
 }
 
+/** 이미 받아 둔 환율표(24시간 안) — 네트워크를 부르지 않는다. 읽기 전용 화면(GET)이 쓴다. 없으면 null */
+export function cachedFxTable(): FxTable | null {
+  const cached = g[KEY];
+  return cached && Date.now() - cached.at < TTL_MS ? cached.table : null;
+}
+
 /** 통화 문자열 정규화 — "US$"·"$"·"위안" 같은 표기를 ISO 코드로. 모르면 null. */
 export function normalizeCurrency(raw: string | null | undefined): string | null {
   const c = (raw ?? "").trim().toUpperCase();

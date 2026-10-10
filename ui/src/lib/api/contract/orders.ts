@@ -56,6 +56,40 @@ export interface InvoiceRow {
   purchase: { domeNo: string; market: "supply" | "dome"; url: string; optionKey: string | null; optionLabel: string | null; qty: number; qtyNote: string } | null;
   /** 수취인 — 공급사에 넘길 배송지. phone 은 쿠팡 안심번호(실번호를 넘기지 않는다) */
   receiver: { name: string; phone: string; postCode: string; address: string; message: string } | null;
+  /**
+   * 해외 매입 상품(판매자 상품코드 "OVS-{P|S}-{플랫폼}-{상품ID}[-{옵션}][@{개수}]", CP-28)의 할 일. 해외 상품이 아니면 null.
+   *   overseas_proxy(구매대행) = 사람이 해외 판매처에서 사서 배대지로 보내는 할 일 — 🔴 자동 구매·결제 없음.
+   *       통관 정보(customs)는 쿠팡 발주서 overseaShippingInfoDto 원문 — 전화는 통관용 실번호(ordererPhoneNumber), 안심번호가 아니다.
+   *   overseas_stock(사입) = 국내 재고에서 출고(해외 발주 없음).
+   */
+  overseasTask?: OverseasTask | null;
+}
+
+export interface OverseasTask {
+  mode: "overseas_proxy" | "overseas_stock";
+  platform: string;
+  itemId: string;
+  /** 해외 판매처 상품 주소 — 등록 장부의 원문 주소, 없으면 ID 로 만든 주소. 못 만들면 null(urlNote 가 사유) */
+  url: string | null;
+  urlNote: string | null;
+  optionKey: string | null;
+  optionLabel: string | null;
+  /** 해외에서 살 개수(주문 수량 × 묶음) */
+  qty: number;
+  qtyNote: string;
+  /** 구매대행만 — 배대지 신청서에 넣을 통관 정보 */
+  customs: {
+    pcc: string | null;
+    oneTimePccc: string | null;
+    recipientName: string | null;
+    /** 통관용 전화(E.164 원문) — 안심번호 아님 */
+    phone: string | null;
+    postCode: string | null;
+    address: string | null;
+  } | null;
+  /** 통관 보류 위험·누락 경고 — 화면에 그대로 */
+  warnings: string[];
+  note: string;
 }
 
 export interface InquiryRow {

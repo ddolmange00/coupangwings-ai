@@ -18,7 +18,8 @@ import {
   type ResolveProductsDeps,
   type SupplyRaw,
 } from "../../../../lib/productResolve.ts";
-import { judgeSale, minMarginPrice } from "../../../../lib/margin.ts";
+import { judgeSale, minMarginPrice, type FeeChoice } from "../../../../lib/margin.ts";
+import { keywordCategoryFee } from "../../../../lib/fees.ts";
 import { minMarginRateFor } from "../../../../lib/sourcingPolicy.ts";
 import { parseSamples, revalidateStoredProductEvidence, storedSameSignal } from "../../../../lib/storedProductEvidence.ts";
 import { legalJudgement, NO_EXTERNAL_REASON } from "./keywordDetail.ts";
@@ -279,7 +280,7 @@ function fromCandidate(c: ProductCandidate, image: string | null, checkedAt: str
  * 상품단위 대조 결과를 겹친다 — 원가(cost_source)·동일상품가·판매가 예측을 판정 단일 규칙(judgeSale)에 넣는다.
  * 목록(#17)·SKU 상세(#18)와 같은 입력·같은 함수다.
  */
-function applyMatch(row: Draftless, m: MatchRow, keyword: string): Draftless {
+function applyMatch(row: Draftless, m: MatchRow, keyword: string, fee: FeeChoice): Draftless {
   const costConfirmed = m.cost_source === "detail";
   let samples: ReturnType<typeof parseSamples> = [];
   let broken: string | null = null;
@@ -298,6 +299,8 @@ function applyMatch(row: Draftless, m: MatchRow, keyword: string): Draftless {
     shippingFee: m.deli_fee ?? 0,
     shippingBearer: m.deli_who ?? "C",
     minMarginRate: row.minMarginRate,
+    // 야간 초안과 같은 카테고리 수수료(lib/fees.ts keywordCategoryFee) — 같은 상품이 초안 "추천"·SKU "탈락"으로 갈리지 않게
+    fee,
     same: evidence.same,
     predicted: evidence.predicted,
   });
@@ -578,10 +581,11 @@ export async function buildSkus(
       }
     }
   }
+  const fee = keywordCategoryFee(db, keyword);
   for (const m of matches) {
     const id = `${m.dome_market === "dome" ? "dome" : "supply"}:${m.dome_no}`;
     const row = rows.get(id);
-    if (row) rows.set(id, applyMatch(row, m, keyword));
+    if (row) rows.set(id, applyMatch(row, m, keyword, fee));
   }
   if (detailResult && extraction) {
     const finishedAt = extraction.finishedAt ?? extraction.startedAt;

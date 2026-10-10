@@ -99,12 +99,49 @@ test("동일상품 배송비가 판정·표시·등급 마진에 한 번만 적�
       }] } }),
     }));
     assert.ok(r.ok);
-    const expected = calcMargin({ sellPrice: 13_000, costPrice: 5_900, shippingFee: 3_000, shippingBearer: "P" });
+    // 판매수수료는 도매꾹 분류(주방 > 정리)로 맺은 쿠팡 주방용품 10.8%(CP-35) — 키워드 추천 경로가 없는 DB 라 도매꾹 분류가 근거다
+    assert.equal(r.data.saleDecision.fee?.source, "supplier-path");
+    assert.equal(r.data.saleDecision.fee?.rate, 0.108);
+    const expected = calcMargin({ sellPrice: 13_000, costPrice: 5_900, shippingFee: 3_000, shippingBearer: "P", categoryFeeRate: 0.108 });
     assert.equal(r.data.saleDecision.price, 13_000);
     assert.equal(r.data.sale?.price, 10_000, "원문 상품가는 보존한다");
     assert.equal(r.data.margin?.amount, expected.margin);
     assert.equal(r.data.saleDecision.margin?.margin, expected.margin);
     assert.equal(r.data.margin?.rate, r.data.saleDecision.margin?.marginRate);
+  } finally { database.close(); }
+});
+
+test("CP-35 — 키워드의 쿠팡 카테고리 추천 경로로 수수료를 고르고, 동일상품 합계(13,000원) 바로 아래 12,900원을 추천가로 낸다", async () => {
+  const database = db();
+  try {
+    database.exec(`CREATE TABLE keyword_category_predict (keyword TEXT PRIMARY KEY, category_id TEXT, category_path TEXT, top_category TEXT,
+      mid_category TEXT, predicted_at TEXT NOT NULL, status TEXT NOT NULL, reason TEXT, retry_after TEXT);
+      CREATE TABLE keyword_daily (snapshot_date TEXT NOT NULL, keyword TEXT NOT NULL, bid1 INTEGER, bid3 INTEGER, PRIMARY KEY (snapshot_date, keyword));`);
+    database.prepare("INSERT INTO keyword_category_predict(keyword, category_path, predicted_at, status) VALUES(?,?,?,?)")
+      .run("칼꽂이", "가구/홈데코 > 수납/정리 > 주방수납 > 칼꽂이", DATE, "ok");
+    database.prepare("INSERT INTO keyword_daily(snapshot_date, keyword, bid1, bid3) VALUES(?,?,?,?)").run(DATE, "칼꽂이", 900, 600);
+    const r = await resolveProductDetail(database, { keyword: "칼꽂이", origin: "supply", no: "1", adCvr: 0.02 }, detailDeps({
+      searchMarket: async () => ({ ok: true, data: { source: "brightdata_naver", items: [{
+        title: "로에드 스테인레스 칼블럭 칼꽂이 칼집", price: 10_000, shippingFee: 3_000,
+        reviewCount: 10, link: "https://smartstore.naver.com/shop/products/123", productId: "123",
+      }] } }),
+    }));
+    assert.ok(r.ok);
+    // 2026 이름 '가구/홈데코' → 2019 표 '가구/홈인테리어' 기본 10.8%(도매꾹 분류보다 쿠팡 경로가 먼저)
+    assert.equal(r.data.saleDecision.fee?.source, "coupang-path");
+    assert.equal(r.data.saleDecision.fee?.rate, 0.108);
+    assert.match(r.data.saleDecision.fee!.label, /키워드 «칼꽂이»/);
+    const p = r.data.pricing!;
+    assert.equal(p.salePrice, 12_900);
+    assert.equal(p.originalPrice, 12_900, "기준가 근거가 없으면 정가 = 판매가");
+    assert.equal(p.position.diff, -100);
+    const m = calcMargin({ sellPrice: 12_900, costPrice: 5_900, shippingFee: 3_000, shippingBearer: "P", categoryFeeRate: 0.108 });
+    assert.equal(p.expected?.margin, m.margin);
+    // 광고: 네이버 3위 입찰가 600원 ÷ 2% = 주문당 30,000원 — 시나리오로만, 기대 이익에서 빼지 않는다
+    assert.equal(p.ad.status, "assumed");
+    assert.equal(p.ad.perOrder, 30_000);
+    assert.equal(p.ad.marginAfterAd, m.margin - 30_000);
+    assert.equal(p.ad.includedInMargin, false);
   } finally { database.close(); }
 });
 

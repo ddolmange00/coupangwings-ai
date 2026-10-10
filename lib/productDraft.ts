@@ -2,10 +2,13 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ProductDetail } from "./productResolve.ts";
 import { judgeSale, priceEvidenceOf, type PriceEvidence, type SaleDecision } from "./margin.ts";
 import { revalidateStoredProductEvidence } from "./storedProductEvidence.ts";
+import type { PriceRecommendation } from "./pricing.ts";
 import type { MarketLinkKind } from "./marketLinks.ts";
 import { minMarginRateFor } from "./sourcingPolicy.ts";
 import { supplyPageUrl } from "./sourcingLinks.ts";
 import type { KeywordReason } from "../ui/src/lib/api/contract/keywords.ts";
+import { parseRegistration, type DraftRegistration } from "../ui/src/lib/api/contract/registration.ts";
+import type { OverseasDraftSource, SourcingMode } from "../ui/src/lib/api/contract/overseas.ts";
 
 /**
  * 등록 초안 — 상세페이지 생성부터 사람 승인까지가 여기서 산다.
@@ -57,9 +60,10 @@ export interface DraftSection {
   /**
    * hero=대표 문구 · spec=규격 · option=옵션 · shipping=배송 · caution=주의 · seo=검색어 ·
    * image=상품 사진(body 에 URL 을 줄바꿈으로 나열) ·
-   * highlight=강조 문구(사람이 검수 화면에서 쓴 셀링포인트, 줄마다 1개 — 있으면 option·caution 첫 줄 대신 쓴다)
+   * highlight=강조 문구(핵심 셀링포인트, 줄마다 1개 — 있으면 option·caution 첫 줄 대신 쓴다) ·
+   * detail=내용 블록(data.block = 구성품 composition · 사이즈 size · 옵션 안내 options · 사용법 usage · 관리 care · 주의 caution — ui/src/lib/api/contract/detailContent.ts)
    */
-  kind: "hero" | "spec" | "option" | "shipping" | "caution" | "seo" | "image" | "highlight";
+  kind: "hero" | "spec" | "option" | "shipping" | "caution" | "seo" | "image" | "highlight" | "detail";
   heading: string;
   body: string;
   /**
@@ -168,6 +172,12 @@ export interface DraftEvidence {
    * 미리보기(외부 조회 0)가 등록과 같은 고지를 그리게 초안에 남긴다. 2026-10-01 이전 초안·개인 정회원 공급사는 없다(등록 때 상세로 채운다).
    */
   supplier?: string | null;
+  /**
+   * 추천 판매가와 그 근거(lib/pricing.ts recommendPrice — 카테고리 수수료 · 최소 수익가 · 시장 위치 · 광고 시나리오 [가정]).
+   * 2026-10-10 이후 초안부터 있다(lib/sourcingRun.ts 가 applyPriceRecommendation 으로 싣는다). 옛 초안은 undefined.
+   * 🔴 판정(judgeDraftSale)은 여기 fee(카테고리 수수료)로 다시 본다 — 고정 10.9% 로 다시 보면 저수수료 카테고리가 추천→비추천으로 뒤집힌다.
+   */
+  pricing?: PriceRecommendation;
 }
 
 export interface ProductDraft {
@@ -188,6 +198,22 @@ export interface ProductDraft {
   createdAt: string;
   updatedAt: string;
   reviewedAt: string | null;
+  /**
+   * 쿠팡 등록 입력(카테고리·고시·구매옵션·인증·판매가·추가 이미지). 없으면 null(아직 안 정함 · 옛 DB).
+   * 🔴 saveDraft 는 이 칸을 쓰지 않는다 — 사람이 정한 것을 재생성이 덮지 않게, 저장은 saveRegistration 한 곳.
+   */
+  registration?: DraftRegistration | null;
+  /**
+   * 매입 방식(CP-28) — product_draft.sourcing_mode. 없으면(옛 행·옛 DB) domestic. 🔴 supplySource 글자로 추정하지 않는다.
+   */
+  sourcingMode?: SourcingMode;
+  /** 해외 매입 원문(product_draft.overseas_json) — 해외 초안만. 국내는 null */
+  overseas?: OverseasDraftSource | null;
+}
+
+/** 초안의 매입 방식 — 열 값(없으면 domestic) */
+export function draftModeOf(draft: Pick<ProductDraft, "sourcingMode">): SourcingMode {
+  return draft.sourcingMode ?? "domestic";
 }
 
 /**
@@ -197,25 +223,40 @@ export interface ProductDraft {
  * 공급사 최소 재판매가도 같은 규칙으로 본다 — 호출자가 지금 도매꾹 값을 주면(등록 준비) 그것, 안 주면(undefined) 초안에 기록된 값.
  */
 export function judgeDraftSale(
-  draft: Pick<ProductDraft, "title" | "keyword" | "supplySource" | "priceBasis" | "price" | "evidence">,
+  draft: Pick<ProductDraft, "title" | "keyword" | "supplySource" | "priceBasis" | "price" | "evidence" | "sourcingMode">,
   cost: { cost: number | null; costNote: string | null; shippingFee: number; shippingBearer: string; resaleMinimum?: number | null },
 ): SaleDecision {
-  const origin = draft.supplySource === "도매꾹" ? "dome" : draft.supplySource === "도매매" ? "supply" : "overseas";
+  // 🔴 방식은 열에서(CP-28) — 예전에는 supplySource 글자로 추정했다(도매꾹·도매매가 아니면 해외)
+  const mode = draftModeOf(draft);
+  const origin = mode !== "domestic" ? "overseas" : draft.supplySource === "도매꾹" ? "dome" : "supply";
   const mid = draft.price.mid;
   const band = draft.evidence.band;
   const matched = draft.evidence.matched;
   const eligibleMatch = matched && (draft.priceBasis === "confirmed" || (draft.priceBasis === "floor" && priceEvidenceOf(matched.reviewCount) !== "sold"));
-  const checked = revalidateStoredProductEvidence({
-    sourceTitle: draft.evidence.sourceTitle ?? draft.title,
-    keyword: draft.keyword,
-    cost: cost.cost ?? 0,
-    same: eligibleMatch ? { ...matched, label: matched.title } : null,
-    band: draft.priceBasis === "band" && band ? { sampleN: band.sampleN, samples: band.samples } : null,
-  });
+  /**
+   * 🔴 해외 초안의 동일상품은 **운영자가 같은 물건이라고 확인해 붙인 국내 상품**이다 — 상품명 대조(storedSameSignal)를 다시 하지 않는다.
+   *    해외 원문(중국어·영어)과 국내 상품명(한국어)은 글자 유사도가 낮아(실측 "Portable mini humidifier" ↔ "휴대용 미니 가습기" 0.4) 다시 대조하면
+   *    초안을 만들 때 '추천'이던 판정이 검수·등록 준비에서 '판매가 미상'으로 뒤집힌다.
+   */
+  const checked = mode !== "domestic"
+    ? {
+        same: eligibleMatch ? { price: matched.price, label: `운영자 확인 국내 동일상품 ${matched.title}`, reviewCount: matched.reviewCount, shippingFee: matched.shippingFee ?? null } : null,
+        predicted: null,
+        notes: [] as string[],
+      }
+    : revalidateStoredProductEvidence({
+        sourceTitle: draft.evidence.sourceTitle ?? draft.title,
+        keyword: draft.keyword,
+        cost: cost.cost ?? 0,
+        same: eligibleMatch ? { ...matched, label: matched.title } : null,
+        band: draft.priceBasis === "band" && band ? { sampleN: band.sampleN, samples: band.samples } : null,
+      });
   const decision = judgeSale({
     ...cost,
     resaleMinimum: cost.resaleMinimum !== undefined ? cost.resaleMinimum : (draft.evidence.resaleMinimum ?? null),
     minMarginRate: minMarginRateFor(origin),
+    // 초안을 만들 때 고른 카테고리 수수료(추천가와 같은 요율) — 없으면(옛 초안) judgeSale 이 상한 요율로 본다
+    ...(draft.evidence.pricing?.fee ? { fee: draft.evidence.pricing.fee } : {}),
     // 등록할 무료배송 판매가가 mid다. 원문 경쟁상품 배송비를 다시 더하지 않는다.
     same: checked.same ? { ...checked.same, price: mid, shippingFee: 0 } : null,
     predicted: checked.predicted ? { ...checked.predicted, price: mid, shipped: null } : null,
@@ -376,6 +417,92 @@ export function draftFrom(
   };
 }
 
+/**
+ * 해외 초안(CP-28 2단계) — 운영자가 붙인 **국내 동일상품**과 고른 방식(사입·구매대행)으로 초안을 만든다. 순수 함수(시험 대상).
+ * 가격 규칙은 국내와 같다: 판매 흔적 있는 동일상품이 있으면 추천 판매가(lib/pricing.ts recommendPrice — 해외 최소마진·카테고리 수수료)를
+ * 초안 가격으로(confirmed), 없거나 추천가를 못 만들면 최소마진가를 임시로 적고 floor — 사람이 판매가를 직접 정해야 등록된다(app/api/v2/_lib/register.ts priceNeedsHuman).
+ * @param source  해외 매입 원문(lib/overseasDraft.ts overseasDraftSource — 환율·원가 분해·법무 경로 포함)
+ * @param judged  그 방식의 판정·추천가(lib/overseasOpportunity.ts OverseasModeAssessment)
+ */
+export function draftFromOverseas(
+  source: OverseasDraftSource,
+  keyword: string,
+  judged: {
+    judge: { basis: "same" | "predicted" | "unknown"; judgement: "추천" | "비추천" | "판단 보류"; reason: string; minMarginPrice: number | null };
+    pricing: PriceRecommendation | null;
+  },
+  now: () => Date = () => new Date(),
+): ProductDraft | null {
+  const perSale = Math.round(source.cost.perSaleKrw);
+  if (!(perSale > 0)) return null;
+  const at = now().toISOString();
+  const sale = judged.pricing?.salePrice ?? null;
+  const basis: PriceBasis = judged.judge.basis === "same" && sale != null ? "confirmed" : "floor";
+  const floorPrice = judged.pricing?.minViablePrice ?? judged.judge.minMarginPrice;
+  const price =
+    basis === "confirmed"
+      ? { low: judged.pricing!.range?.low ?? sale!, mid: sale!, high: judged.pricing!.range?.high ?? sale!, floor: floorPrice ?? sale! }
+      : floorPrice != null && floorPrice > 0
+        ? { low: floorPrice, mid: floorPrice, high: floorPrice, floor: floorPrice }
+        : null;
+  if (!price) return null;
+  const same = source.same;
+  let mall: string | null = null;
+  try {
+    mall = new URL(same.url).hostname.replace(/^www\./, "");
+  } catch {
+    mall = null;
+  }
+  const code = source.mode === "overseas_proxy" ? "p" : "s";
+  return {
+    // 국내 초안 id("{도매 상품 id}@날짜")와 겹치지 않게 접두를 둔다 — 같은 상품도 방식이 다르면 다른 초안
+    id: `ovs-${code}-${source.platform}-${source.itemId}@${at.slice(0, 10)}`,
+    keyword,
+    title: source.title,
+    supplySource: source.platformLabel,
+    supplyNo: source.itemId,
+    supplyUrl: source.url ?? "",
+    supplyCost: perSale + Math.round(source.cost.shipBorneKrw),
+    priceBasis: basis,
+    price,
+    marginRate: basis === "confirmed" ? (judged.pricing?.expected?.marginRate ?? null) : null,
+    evidence: {
+      sourceTitle: source.title,
+      matched: {
+        title: same.title ?? mall ?? same.url,
+        price: same.price,
+        url: same.url,
+        // 운영자가 같은 물건이라고 확인한 링크다 — 상품명·사진 자동 대조가 아니다(판정은 judgeDraftSale 이 방식 열로 가른다)
+        basis: "title",
+        priceEvidence: priceEvidenceOf(same.reviewCount),
+        reviewCount: same.reviewCount,
+        mall,
+        shippingFee: same.shippingFee,
+        linkKind: "product",
+      },
+      band: null,
+      competition: null,
+      alternatives: [],
+      quality: null,
+      marketQuality: same.reviewCount != null ? { rating: null, reviewCount: same.reviewCount } : null,
+      collectedAt: at,
+      cost: { unit: perSale, shipBorne: Math.round(source.cost.shipBorneKrw), shipFee: Math.round(source.cost.shipBorneKrw), shipBearer: "P" },
+      judgement: { basis: judged.judge.basis, judgement: judged.judge.judgement, reason: judged.judge.reason, minMarginPrice: judged.judge.minMarginPrice },
+      resaleMinimum: null,
+      supplier: null,
+      ...(judged.pricing ? { pricing: judged.pricing } : {}),
+    },
+    sections: null,
+    status: "draft",
+    reviewNotes: null,
+    createdAt: at,
+    updatedAt: at,
+    reviewedAt: null,
+    sourcingMode: source.mode,
+    overseas: source,
+  };
+}
+
 interface Row {
   id: string;
   keyword: string;
@@ -397,6 +524,38 @@ interface Row {
   created_at: string;
   updated_at: string;
   reviewed_at: string | null;
+  /** 옛 DB(열 가산 전)·읽기 전용 연결에서는 없을 수 있다 — SELECT * 로 읽고 없으면 null */
+  registration_json?: string | null;
+  /** 2026-10-10 가산(CP-28) — 옛 DB·읽기 전용 연결에서는 없을 수 있다 */
+  sourcing_mode?: string | null;
+  overseas_json?: string | null;
+}
+
+/** 저장된 해외 매입 원문 — 깨졌거나 모양이 틀리면 null(등록 게이트가 "해외 매입 원문 없음"으로 막는다) */
+function overseasOf(raw: string | null | undefined): OverseasDraftSource | null {
+  if (!raw) return null;
+  try {
+    const o = JSON.parse(raw) as OverseasDraftSource;
+    return o && typeof o === "object" && typeof o.itemId === "string" && typeof o.platform === "string" && o.cost && o.inputs ? o : null;
+  } catch {
+    return null;
+  }
+}
+
+function modeOf(raw: string | null | undefined): SourcingMode {
+  return raw === "overseas_stock" || raw === "overseas_proxy" ? raw : "domestic";
+}
+
+/** 저장된 등록 입력 — 깨졌거나 모양이 틀리면 null(등록 화면이 다시 미리 채운다) */
+function registrationOf(raw: string | null | undefined): DraftRegistration | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const r = parseRegistration(parsed, typeof parsed.updatedAt === "string" ? parsed.updatedAt : undefined);
+    return r.ok ? r.value : null;
+  } catch {
+    return null;
+  }
 }
 
 function toDraft(row: Row): ProductDraft {
@@ -422,7 +581,18 @@ function toDraft(row: Row): ProductDraft {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     reviewedAt: row.reviewed_at,
+    registration: registrationOf(row.registration_json),
+    sourcingMode: modeOf(row.sourcing_mode),
+    overseas: overseasOf(row.overseas_json),
   };
+}
+
+/**
+ * 쿠팡 등록 입력을 저장한다 — 호출부가 ensureSourcingSchema 를 먼저 부른다(열이 없으면 여기서 던진다).
+ * 🔴 updated_at 은 건드리지 않는다: 검수 목록의 "최근 처리순"이 등록 입력 자동 저장으로 흔들리지 않게(등록 입력 자체의 시각은 registration.updatedAt).
+ */
+export function saveRegistration(db: DatabaseSync, id: string, registration: DraftRegistration): void {
+  db.prepare("UPDATE product_draft SET registration_json=? WHERE id=? AND status NOT IN ('trashed','listed')").run(JSON.stringify(registration), id);
 }
 
 /**
@@ -457,6 +627,11 @@ export function saveDraft(db: DatabaseSync, draft: ProductDraft): { saved: boole
     JSON.stringify(draft.evidence), draft.sections ? JSON.stringify(draft.sections) : null,
     draft.status, draft.reviewNotes, draft.createdAt, draft.updatedAt, draft.reviewedAt,
   );
+  // 해외 초안만 방식·원문 열을 쓴다 — 국내 저장은 열 가산 전 DB 에서도 그대로 돈다(호출부가 ensureSourcingSchema 를 먼저 부른다)
+  const mode = draftModeOf(draft);
+  if (mode !== "domestic") {
+    db.prepare("UPDATE product_draft SET sourcing_mode=?, overseas_json=? WHERE id=?").run(mode, draft.overseas ? JSON.stringify(draft.overseas) : null, draft.id);
+  }
   return { saved: true, reason: null };
 }
 

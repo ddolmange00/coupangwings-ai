@@ -34,8 +34,21 @@ export interface Listing {
    * 🔴 쿠팡 vendorItemId 는 상품 생성 응답에 없다 — itemName(아이템마다 겹치지 않는다)으로 잇는다. 옵션 없이 올린 상품은 없다.
    */
   options?: { key: string; label: string; itemName: string; addPrice?: number }[];
+  /** 등록한 초안 id(검수·등록 화면 경로). 같은 초안 재등록을 막는 데 쓴다. 2026-10-10 이전 등록분은 없다 */
+  draftId?: string;
   /** 쿠팡 주문 1건에 보내는 개수(구매옵션 수량 — lib/coupangAttributes.ts unitsPerSale). 발주 수량 = 주문 수량 × 이 값. 2026-10-01 이전 등록분은 없다 */
   unitsPerSale?: number;
+  /**
+   * 매입 방식(CP-28). 없으면 domestic(도매꾹·도매매 — 2026-10-10 이전 등록 전부). 해외 매입이면 dome_no 는 비우고 아래 source* 를 쓴다.
+   * 🔴 쓰는 쪽(등록 라우트)은 2단계 — 지금은 주문 발주 안내(app/api/v2/_lib/orders.ts)가 읽기만 한다.
+   */
+  sourcingMode?: "domestic" | "overseas_stock" | "overseas_proxy";
+  /** 해외 매입처 플랫폼(1688·taobao·aliexpress·temu) */
+  sourcePlatform?: string;
+  /** 해외 매입처 상품 ID — 판매자 상품코드 OVS-…-{상품ID} 와 같다 */
+  sourceItemId?: string;
+  /** 해외 매입처 상품 주소 — 테무처럼 ID 만으로 주소를 못 만드는 플랫폼 때문에 원문을 둔다 */
+  sourceUrl?: string;
   registered_at: string;
 }
 

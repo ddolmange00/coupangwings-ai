@@ -1,4 +1,4 @@
-import type { KeywordsRes, Lane, TreeMarket } from "../api/contract/keywords";
+import type { KeywordsRes, Lane, TreeMarket, TreeTop } from "../api/contract/keywords";
 import { withScope, type ExploreQuery } from "./query.ts";
 import { count } from "./format.ts";
 
@@ -12,12 +12,20 @@ export type NumFilter = keyof typeof PRESET;
 
 export const VERDICT_CHIPS: readonly Lane[] = ["통과", "확인 대기", "제외"];
 
+/** 칩 글자 — 내부 말(공급·근거 ≥) 대신 뜻을 쓴다(대표님 2026-10-10 "뭘 알아볼 수가 없어") */
 export function numChipLabel(kind: NumFilter, value: number | null): string {
   const v = value ?? PRESET[kind];
-  if (kind === "minQc") return `월 검색 ≥ ${count(v)}`;
-  if (kind === "minSupply") return `공급 ≥ ${count(v)}`;
-  return `근거 ≥ ${v}%`;
+  if (kind === "minQc") return `월 검색 ${count(v)}회 이상`;
+  if (kind === "minSupply") return `도매 매물 ${count(v)}개 이상`;
+  return `판단 재료 ${v}% 이상`;
 }
+
+/** 칩 설명(툴팁) */
+export const NUM_CHIP_HELP: Readonly<Record<NumFilter, string>> = {
+  minQc: "네이버 월간 검색 수가 이 값 이상인 키워드만",
+  minSupply: "도매매·도매꾹에 이 키워드로 올라온 상품이 이 수 이상인 키워드만(매입처를 찾을 수 있는지)",
+  minCoverage: "점수 계산 재료를 이 비율 이상 확보한 키워드만(낮으면 점수를 덜 믿습니다)",
+};
 
 /** 칩 한 번 누름 — 꺼져 있으면 기본 문턱으로 켜고, 켜져 있으면 끈다 */
 export function toggleNum(query: ExploreQuery, kind: NumFilter): ExploreQuery {
@@ -68,6 +76,35 @@ export function recommendLine(res: KeywordsOk): string | null {
 export function enabledMarkets(markets: readonly TreeMarket[]): { on: TreeMarket[]; off: number } {
   const on = markets.filter((m) => m.enabled);
   return { on, off: markets.length - on.length };
+}
+
+/**
+ * 좌측 범위 목록의 시장 한 줄 — 대표님 2026-10-10 "카테고리 목록이 길고 시끄럽다": 시장 이름 + 같은 상위 이름이 두 줄씩 반복됐다
+ * (예: "수납/정리" 아래 "생활용품 25/84"). 시장이 상위 하나·중위 하나로 끝나면 그 중위로 가는 **한 줄**, 상위 하나 전체면 그 상위로 가는 한 줄,
+ * 상위가 여럿이면 target null(시장 이름 아래 상위 줄들). 순서 = 통과 수 많은 순(모르면 뒤) — 어디에 볼 키워드가 많은지 먼저.
+ */
+export interface MarketEntry {
+  label: string;
+  note: string;
+  passed: number | null;
+  keywords: number | null;
+  target: { top: string; mid: string | null; partial: boolean } | null;
+  tops: TreeTop[];
+}
+
+export function marketEntries(markets: readonly TreeMarket[]): MarketEntry[] {
+  const out = markets
+    .filter((m) => m.enabled)
+    .map((m): MarketEntry => {
+      const only = m.tops.length === 1 ? m.tops[0] : undefined;
+      const mid = only && only.mids.length === 1 ? only.mids[0] : undefined;
+      const target = only ? { top: only.name, mid: mid ? mid.name : null, partial: mid?.partial ?? false } : null;
+      return { label: m.label, note: m.note, passed: m.passed, keywords: m.keywords, target, tops: m.tops };
+    });
+  return out
+    .map((e, i) => ({ e, i }))
+    .sort((a, b) => (b.e.passed ?? -1) - (a.e.passed ?? -1) || a.i - b.i)
+    .map((x) => x.e);
 }
 
 /** "통과/전체" — 모르면 "—" */

@@ -1,8 +1,10 @@
-import { buildDetailHtml, type DetailPageInput, type ProductSpec } from "./detailPage.ts";
+import { buildDetailHtml, type DetailPageInput, type OverseasDetailNotice, type ProductSpec } from "./detailPage.ts";
 import type { ProductDraft } from "./productDraft.ts";
 import { createHash } from "node:crypto";
 import { suggestTitle } from "../ui/src/lib/api/contract/listingRules.ts";
 import type { SaleComposition } from "../ui/src/lib/api/contract/saleComposition.ts";
+import { cleanSpecValue } from "../ui/src/lib/api/contract/specValues.ts";
+import { isDetailBlock, type DetailContent, type DetailPolicy } from "../ui/src/lib/api/contract/detailContent.ts";
 
 /**
  * 초안(조각) → **쿠팡 상세페이지**. 검수를 통과한 그 내용이 그대로 등록되게 하는 이음매다.
@@ -34,6 +36,8 @@ export interface RenderedDraft {
   missing: string[];
   /** 등록 화면이 채워 초안 값을 덮은 사양 라벨. 조용히 바꾸지 않는다 — 호출부가 기록한다. */
   overriddenSpec: string[];
+  /** 초안 조각에 있었지만 값이 아니라 안내 문구("," · "상세정보 별도표기")라 뺀 사양 — `라벨 "원래 값"` */
+  placeholderDropped: string[];
   /** 상세페이지 머리·쿠팡 상품명에 쓰는 제목 — 사람이 고친 제목, 없으면 도매 원문을 쿠팡 규칙으로 다듬은 제안(listingRules suggestTitle) */
   title: string;
 }
@@ -56,6 +60,8 @@ export interface DraftOverride {
   /** 공급사 사업자명(도매꾹 상세 seller.company.name) — 위탁판매·개인정보 처리 위탁 고지의 수탁자. 모르면 "공급사"로만 적힌다 */
   supplier?: string | null;
   saleComposition?: SaleComposition;
+  /** 배송·반품·AS 숫자 — 등록 준비(미리보기)와 등록(create)이 각자 지금 값으로 넘긴다. 다르면 해시가 달라 등록이 멈춘다 */
+  policy?: DetailPolicy;
 }
 
 /** 조각의 구조 값(data)을 쿠팡 ProductSpec 자리에 놓는다. 이름이 다르면 extra 로 간다. */
@@ -98,6 +104,8 @@ export function renderDraft(draft: ProductDraft, override?: DraftOverride | null
   const sections = draft.sections ?? [];
   const missing: string[] = [];
   const overriddenSpec: string[] = [];
+  /** 값이 아니라 안내 문구라 뺀 사양 — 등록을 막지는 않는다(빈 칸은 각 게이트가 본다). 사람이 알게 화면에 보인다 */
+  const placeholderDropped: string[] = [];
 
   const heroImage = imagesOf(draft, "대표이미지")[0] ?? null;
   if (!heroImage) missing.push("대표이미지 — 쿠팡은 대표이미지 없이 등록되지 않습니다");
@@ -117,7 +125,12 @@ export function renderDraft(draft: ProductDraft, override?: DraftOverride | null
     sections.find((x) => x.kind === "spec")?.data ?? {},
   )) {
     const key = SPEC_MAP[label];
-    if (key) spec[key] = value;
+    // 🔴 자리표시자("," · "상세정보 별도표기")는 값이 아니다 — 옛 초안 조각에 남아 있어도 사양표·모델명·고시로 내보내지 않는다(2026-10-10)
+    if (key) {
+      const v = cleanSpecValue(key, value);
+      if (v !== null) spec[key] = v;
+      else placeholderDropped.push(`${label} "${value}"`);
+    }
     // 🔴 분류는 쿠팡 카테고리로 따로 가는 값이라 사양표에 넣지 않는다(중복 표시가 된다). 출처는 검수 표기다.
     else if (!META_LABELS.has(label)) extra[label] = value;
   }
@@ -125,8 +138,11 @@ export function renderDraft(draft: ProductDraft, override?: DraftOverride | null
 
   // 🔴 사람이 등록 화면에서 채운 값이 초안 값을 덮는다. 이 병합 뒤의 spec 이 사양표 HTML·
   //    고시정보·쿠팡 속성에 **한 벌로** 쓰인다 — 여기서 갈라지면 상세페이지와 등록값이 어긋난다.
+  //    저장된 등록 입력(registration.spec)이 먼저 덮고, 이번 요청의 화면 값(override.spec)이 그 위에 덮는다 —
+  //    새로고침한 검수 화면 미리보기도 사람이 저장한 사양을 그대로 보인다(2026-10-10).
+  const saved = draft.registration ?? null;
   for (const [key, label] of Object.entries(SPEC_LABEL) as [SpecTextKey, string][]) {
-    const given = override?.spec?.[key]?.trim();
+    const given = cleanSpecValue(key, override?.spec?.[key]) ?? cleanSpecValue(key, saved?.spec?.[key]);
     if (!given || given === spec[key]) continue;
     spec[key] = given;
     overriddenSpec.push(label);
@@ -155,7 +171,18 @@ export function renderDraft(draft: ProductDraft, override?: DraftOverride | null
    *    본문에 나열할 것이 아니다 — 본문에 키워드를 늘어놓는 것은 쿠팡이 어뷰징으로 본다.
    */
   // 🔴 도매 원문 제목("[도매라인]최저가*…")을 상세페이지 머리에 그대로 싣지 않는다 — 쿠팡 상품명 규칙과 같은 잣대(listingRules)
-  const title = override?.title?.trim() || suggestTitle(draft.title).title || draft.title;
+  const title = override?.title?.trim() || saved?.title?.trim() || suggestTitle(draft.title).title || draft.title;
+
+  // 내용 블록(구성품·사이즈·옵션 안내·사용법·관리·주의) — 원문 근거가 확인된 줄만 조각에 있다(lib/draftDetailContent.ts)
+  const content: DetailContent = {};
+  for (const s of sections) {
+    const block = s.data?.block;
+    if (s.kind !== "detail" || !isDetailBlock(block)) continue;
+    const lines = s.body.split("\n").map((l) => l.trim()).filter(Boolean);
+    if (lines.length) content[block] = lines;
+  }
+  // 해외 초안이면 위탁판매 고지 대신 방식별 고지(구매대행 안내·관부가세·§36·배송대행업체 위탁) — 초안 값에서만
+  const overseasNotice = overseasNoticeOf(draft, spec.kcCert);
   const input: DetailPageInput = {
     title,
     heroImage: heroImage ?? "",
@@ -166,6 +193,9 @@ export function renderDraft(draft: ProductDraft, override?: DraftOverride | null
     // 등록(create)은 그 순간 도매꾹 상세의 공급사 이름을 넘긴다 — 없으면 초안을 만들 때 남긴 이름(미리보기도 같은 고지를 그린다)
     supplier: override?.supplier ?? draft.evidence?.supplier ?? null,
     saleComposition: override?.saleComposition,
+    ...(Object.keys(content).length ? { content } : {}),
+    ...(override?.policy ? { policy: override.policy } : {}),
+    ...(overseasNotice ? { overseas: overseasNotice } : {}),
   };
 
   const html = buildDetailHtml(input);
@@ -180,7 +210,32 @@ export function renderDraft(draft: ProductDraft, override?: DraftOverride | null
     highlights,
     missing,
     overriddenSpec,
+    placeholderDropped,
     title,
+  };
+}
+
+/** lib/overseasLegal.ts 가 KC 표시 고지에 번호 대신 넣는 자리표시 */
+export const KC_NUMBER_PLACEHOLDER = "(번호 확인 필요)";
+
+/**
+ * 해외 초안(CP-28)의 상세페이지 고지 재료 — 초안에 굳힌 해외 매입 원문(overseas_json)에서만 만든다(미리보기·등록이 같은 값).
+ * 국내 초안이면 null(위탁판매 고지 그대로).
+ */
+export function overseasNoticeOf(draft: Pick<ProductDraft, "sourcingMode" | "overseas">, certNumber?: string | null): OverseasDetailNotice | null {
+  const mode = draft.sourcingMode ?? "domestic";
+  if (mode === "domestic") return null;
+  const o = draft.overseas;
+  // 제품에 KC 표시가 있으면 도안+번호 고지(시행규칙 §57①) — 초안은 번호 없이 만들어져 자리표시가 있다. 사양 KC 칸(사람이 넣은 번호)으로 채운다
+  const cert = certNumber?.trim() || null;
+  const kc = mode === "overseas_proxy" ? (o?.legal.notice ?? null) : null;
+  return {
+    mode,
+    platformLabel: o?.platformLabel ?? "해외 판매처",
+    kcNotice: kc && cert ? kc.map((line) => line.replace(KC_NUMBER_PLACEHOLDER, cert)) : kc,
+    forwarder: o?.inputs.forwarderName ?? null,
+    deMinimisUsd: o?.cost.deMinimis?.limitUsd ?? null,
+    taxBearer: o?.inputs.taxBearer ?? "customer",
   };
 }
 

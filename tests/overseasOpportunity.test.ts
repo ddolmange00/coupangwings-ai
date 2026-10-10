@@ -108,3 +108,59 @@ test("국내 중앙값 ÷ 수입원가가 비현실적이면 경고하되 후보
   assert.equal(result.marketSampleN, 8, "후보에서 지우지 않는다 — 신규 발굴 lane 을 유지한다");
   assert.equal(result.judge.judgement, "판단 보류");
 });
+
+// --- CP-28 해외 매입 방식별 판정 ---------------------------------------------------
+
+const FEE = { rate: 0.078, source: "coupang-path" as const, label: "시험용 7.8%" };
+
+test("🔴 운영자가 붙인 국내 동일상품(리뷰 ≥ 1)이면 판단 보류가 아니다 — 방식별 원가·카테고리 수수료·추천가", () => {
+  const same = { url: "https://www.coupang.com/vp/products/1", price: 15_000, reviewCount: 12, shippingFee: 0, title: "플라스틱 화분" };
+  const r = assessOverseasOpportunity(item(), market, { same, fee: FEE, usdKrw: 1_400, proxy: { forwarderKrw: 5_000 } });
+  assert.equal(r.same?.url, same.url);
+  assert.equal(r.judge.basis, "same");
+  assert.notEqual(r.judge.judgement, "판단 보류");
+  const p = r.modes.overseas_proxy;
+  // 구매대행 1건 = 상품 2,400 + 판매처 배송 600 + 배대지 5,000 + 매출 부가세 차이 8,000 ÷ 11 = 727
+  assert.equal(p.costKrw, 8_727);
+  assert.equal(p.deMinimis?.status, "exempt");
+  assert.equal(p.judge.judgement, "추천");
+  assert.equal(p.pricing?.fee.rate, 0.078, "판정·추천가가 카테고리 수수료를 쓴다");
+  assert.equal(p.pricing?.salePrice, 14_900, "동일상품 합계 15,000원 바로 아래 100원 단위(lib/pricing.ts)");
+  assert.ok(p.breakdown.every((l) => ["확인", "가정", "미확인"].includes(l.tag)));
+  assert.ok(p.judge.assumptions.some((a) => a.includes("매출 부가세 차이")));
+  // 사입 — MOQ 2개 로트, 견적 미입력은 하한
+  const s = r.modes.overseas_stock;
+  assert.equal(s.lot?.qty, 2);
+  assert.ok(s.warnings.some((w) => w.includes("국내 출고 택배비 미입력")));
+});
+
+test("동일상품 리뷰 0 이면 판단 보류 유지 · 주소가 없거나 이상하면 근거로 쓰지 않는다", () => {
+  const listed = assessOverseasOpportunity(item(), market, { same: { url: "https://x.example/p", price: 15_000, reviewCount: 0 }, usdKrw: 1_400 });
+  assert.equal(listed.judge.judgement, "판단 보류");
+  assert.equal(listed.modes.overseas_proxy.judge.judgement, "판단 보류");
+  const bad = assessOverseasOpportunity(item(), market, { same: { url: "javascript:alert(1)", price: 15_000, reviewCount: 9 } });
+  assert.equal(bad.same, null);
+  assert.equal(bad.judge.basis, "unknown");
+});
+
+test("🔴 구매대행 주문 1건 상품가가 USD 150 을 넘으면 구매자 세금 부담 — 비추천 · 추천가 없음", () => {
+  const pricey = item({ platform: "aliexpress", currency: "USD", priceMin: 200, priceKrw: 280_000, fxRate: 1_400, shippingPrice: 0 });
+  const r = assessOverseasOpportunity(pricey, market, { same: { url: "https://x.example/p", price: 900_000, reviewCount: 40 } });
+  const p = r.modes.overseas_proxy;
+  assert.equal(p.customerPaysTax, true);
+  assert.equal(p.judge.judgement, "비추천");
+  assert.match(p.judge.reason, /USD 200\.00 > 소액면세 한도 USD 150/);
+  assert.equal(p.pricing, null);
+  // 관부가세 포함 판매로 바꾸면 세금이 원가에 들어가고 다시 판정한다
+  const seller = assessOverseasOpportunity(pricey, market, { same: { url: "https://x.example/p", price: 900_000, reviewCount: 40 }, proxy: { taxBearer: "seller" } });
+  assert.equal(seller.modes.overseas_proxy.customerPaysTax, false);
+  assert.equal(seller.modes.overseas_proxy.judge.judgement, "추천");
+  assert.ok(seller.modes.overseas_proxy.costKrw! > p.costKrw!);
+});
+
+test("USD 환율이 없으면 구매대행 소액면세 미확인 — 추천을 판단 보류로 낮춘다", () => {
+  const r = assessOverseasOpportunity(item(), market, { same: { url: "https://x.example/p", price: 50_000, reviewCount: 3 } });
+  assert.equal(r.modes.overseas_proxy.deMinimis?.status, "unknown");
+  assert.equal(r.modes.overseas_proxy.judge.judgement, "판단 보류");
+  assert.match(r.modes.overseas_proxy.judge.reason, /^소액면세 판정 불가/);
+});

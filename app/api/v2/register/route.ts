@@ -39,6 +39,7 @@ export async function POST(req: NextRequest) {
     if (!draft) return fail(`초안을 찾지 못했습니다 — ${r.draftId}`, 404);
     if (draft.status !== "approved") return fail(`승인된 초안만 등록합니다 — 지금 '${draft.status}'`, 409);
     no = draft.supplyNo;
+    // 시장 구분은 국내만 — 해외 초안(CP-28)은 create 가 초안의 방식 열로 갈라 공급원 스냅샷을 쓴다(market 은 무시된다)
     market = draft.supplySource === "도매꾹" ? "dome" : "supply";
   } finally {
     ro.close();
@@ -72,6 +73,10 @@ export async function POST(req: NextRequest) {
           legalAck: r.legalAck,
           certExemptReason: r.certExemptReason,
           claimAck: r.claimAck,
+          ...(r.imageRightsAck ? { imageRightsAck: true } : {}),
+          ...(r.generalProductName ? { generalProductName: r.generalProductName } : {}),
+          ...(r.extraImages ? { extraImages: r.extraImages } : {}),
+          ...(r.policy ? { policy: r.policy } : {}),
         }),
       }),
     );
@@ -86,6 +91,8 @@ export async function POST(req: NextRequest) {
     const warnings: string[] = [];
     const db = new DatabaseSync(DB_PATH);
     try {
+      // 18:00 수집이 쓰는 중이어도 기다렸다 쓴다 — 쿠팡 쪽은 이미 성공했으니 여기서 SQLITE_BUSY 로 '승인' 상태에 남으면 재등록 위험(검수 2026-10-10)
+      db.exec("PRAGMA busy_timeout = 15000");
       ensureSourcingSchema(db);
       const draft = readDraft(db, r.draftId);
       if (draft) {

@@ -27,6 +27,10 @@ export interface Column<T> {
   width?: string;
   /** 값이 null 일 때의 사유(툴팁) */
   missing?: (row: T) => string;
+  /** 열 머리 설명(툴팁·화면 읽기) — 뜻이 바로 안 보이는 지표에 쓴다 */
+  help?: string;
+  /** 칸 안 글자가 줄을 바꿀 수 있다(두 줄 칸 — rowHeight 와 함께 쓴다). 기본은 한 줄 말줄임 */
+  wrap?: boolean;
 }
 
 export type SortDir = "asc" | "desc";

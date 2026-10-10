@@ -20,7 +20,7 @@ test("판정 뒤 다음 초안 — 다음, 없으면 앞, 없으면 목록", () 
   assert.equal(afterDecision({ prev: null, next: null }), null);
 });
 
-test("상태 주소 — 모르는 값은 사람이 볼 차례", () => {
+test("상태 주소 — 모르는 값은 검수할 것(ai_reviewed)", () => {
   assert.equal(statusFrom("approved"), "approved");
   assert.equal(statusFrom("x"), "ai_reviewed");
   assert.equal(statusFrom(null), "ai_reviewed");
@@ -303,4 +303,70 @@ test("🔴 묶음 판매 — 옵션 × 개수마다 한 줄 · 가격 = 1개 × 
   assert.equal(registerGate(prep, formFromPrepare(prep)).find((i) => i.id === "bundle"), undefined, "1개만이면 묶음 줄이 없다");
   const resale = { ...prep, sale: { ...prep.sale, resaleMinimum: 10_600 } };
   assert.equal(registerGate(resale, f).find((i) => i.id === "bundle")?.ok, false, "개당 10,500원(2개 21,000) < 재판매가 10,600원");
+});
+
+test("🔴 판매가 근거가 없는 초안(floor) — 판매가 칸은 비어 시작하고, 임시값을 그대로 적으면 막는다", () => {
+  const floor: RegisterPrepare = { ...prep, sellPrice: 0, priceRequired: { placeholder: 9000, why: "판매가 미상 — 최소마진가 임시값" } };
+  const f = formFromPrepare(floor);
+  assert.equal(f.sellPrice, 0);
+  const why = (form: typeof f) => registerGate(floor, form).find((i) => i.id === "sellPrice");
+  assert.equal(why(f)?.ok, false);
+  assert.match(why(f)?.why ?? "", /직접 정하십시오/);
+  assert.equal(why({ ...f, sellPrice: 9000 })?.ok, false, "임시값 그대로는 사람이 정한 값이 아니다");
+  assert.equal(why({ ...f, sellPrice: 11900 })?.ok, true);
+  const opt: RegisterPrepare = { ...floor, options: { sets: [{ name: "색상", values: ["블랙"] }], items: [{ key: "00", values: ["블랙"], label: "블랙", addPrice: 500, stock: 3, sellable: true, hidden: false }] } };
+  assert.deepEqual(formFromPrepare(opt).options?.prices, { "00": 0 }, "옵션 판매가도 추가금만으로 채우지 않는다");
+});
+
+import { registrationOf, suggestNoticeGroup } from "../src/lib/review/register.ts";
+import { contentDiff, contentFormFrom, contentMissing, previewBlocking, tagsDiff } from "../src/lib/review/detailEditor.ts";
+import { emptyRegistration } from "../src/lib/api/contract/registration.ts";
+
+test("🔴 저장된 등록 입력이 다시 불러와도 남는다 — 고시 그룹·값·구매옵션·판매가·카테고리 확인", () => {
+  const p: RegisterPrepare = { ...prep, meta: { ...prep.meta!, noticeGroups: ["기타", "가방"], noticeCategories: [{ name: "기타", fields: [{ name: "제품소재", required: false }] }, { name: "가방", fields: [{ name: "종류", required: true }] }] } };
+  const saved = { ...emptyRegistration(), category: { code: "100", name: "의자", how: "human" as const }, notice: { group: "가방", values: { 종류: "보스턴백" }, references: {} }, attributes: { 색상: "네이비" }, sellPrice: 13900, spec: { modelNo: "K-9" } };
+  const f = formFromPrepare(p, saved);
+  assert.equal(f.noticeGroup, "가방");
+  assert.equal(f.noticeValues["종류"], "보스턴백");
+  assert.equal(f.attrs["색상"], "네이비");
+  assert.equal(f.sellPrice, 13900);
+  assert.equal(f.spec.modelNo, "K-9");
+  assert.equal(f.categoryHow, "human");
+  // 저장 → 다시 불러오기: 같은 값이 나온다(사람 손댄 사양만 저장)
+  const reg = registrationOf(p, f);
+  assert.deepEqual(reg.spec, { modelNo: "K-9" });
+  assert.deepEqual(formFromPrepare(p, reg).attrs, f.attrs);
+  // 다른 카테고리를 불러왔으면 그 카테고리의 고시·구매옵션은 버리고 제안값을 쓴다
+  const other = formFromPrepare({ ...p, categoryCode: "200" }, saved);
+  assert.equal(other.noticeValues["종류"], undefined);
+});
+
+test("🔴 고시 그룹 — 카테고리·상품명과 하나만 맞을 때만 고른다(예전에는 늘 첫 그룹)", () => {
+  const groups = (names: string[]): RegisterPrepare => ({ ...prep, predictedCategory: { id: "62681", name: "여행가방" }, source: { ...prep.source, categoryPath: ["패션잡화", "가방"] }, meta: { ...prep.meta!, noticeGroups: names } });
+  assert.equal(suggestNoticeGroup(groups(["가정용 전기제품(냉장고/세탁기)", "가방", "기타 재화"]), "보스턴백"), "가방");
+  assert.equal(suggestNoticeGroup(groups(["주방용품", "생활화학제품", "기타 재화"]), "보스턴백"), "", "모르면 비워 두고 사람이 고른다");
+  assert.equal(suggestNoticeGroup(groups(["기타 재화"]), "보스턴백"), "기타 재화");
+  const f = formFromPrepare(groups(["주방용품", "가방(백팩)", "기타 재화"]));
+  assert.equal(f.noticeGroup, "가방(백팩)");
+  const g = registerGate(groups(["주방용품", "생활화학제품"]), formFromPrepare(groups(["주방용품", "생활화학제품"]))).find((i) => i.id === "notice");
+  assert.equal(g?.ok, false);
+  assert.match(g?.why ?? "", /고르십시오/);
+});
+
+test("상세 내용·검색어 편집 — 바뀐 블록만 보내고, 빈 블록은 '빠진 내용'으로", () => {
+  const content = [
+    { block: "points" as const, label: "핵심 셀링포인트", lines: ["가볍다"], from: "generated" as const, source: null, quotes: [] },
+    { block: "size" as const, label: "사이즈·규격", lines: ["가로 · 39cm"], from: "generated" as const, source: null, quotes: [] },
+    { block: "usage" as const, label: "사용 방법", lines: [], from: null, source: null, quotes: [] },
+  ];
+  const base = contentFormFrom(content);
+  assert.equal(contentDiff(base, { ...base }), null);
+  assert.deepEqual(contentDiff(base, { ...base, usage: " 지퍼를 연다 \n\n 넣는다" }), { usage: ["지퍼를 연다", "넣는다"] });
+  assert.equal(tagsDiff(["가방", "보스턴백"], "가방, 보스턴백"), null);
+  assert.deepEqual(tagsDiff(["가방"], "가방\n여행가방"), ["가방", "여행가방"]);
+  const miss = contentMissing(content).map((m) => m.label);
+  assert.deepEqual(miss, ["핵심 셀링포인트", "사용 방법"]);
+  // 대표이미지·사진·사양표 부족은 등록을 막는다 — 빨간 목록으로, 사진 칸으로 이동
+  const block = previewBlocking({ html: "", heroImage: null, detailImages: [], spec: {}, summary: null, highlights: [], missing: ["대표이미지 — 쿠팡은 대표이미지 없이 등록되지 않습니다"], overriddenSpec: [] });
+  assert.equal(block[0]?.anchor, "w-photos");
 });

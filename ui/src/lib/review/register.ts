@@ -2,6 +2,8 @@ import type { RegisterPrepare, RegisterReq, SpecKey, SupplyOptionItem } from "..
 import { CERT_EXEMPT_MIN, bundlePrice, titleProblems } from "../api/contract/listingRules.ts";
 import { certificationProblem, noticeProblems, noticeSuggestion, type NoticeInput } from "../api/contract/productNotices.ts";
 import { MAX_SALE_ITEMS, parseSaleComposition } from "../api/contract/saleComposition.ts";
+import { isRealModel, isRealSpecValue } from "../api/contract/specValues.ts";
+import { MAX_ATTRIBUTE_VALUE, MAX_EXTRA_IMAGES, type DraftRegistration } from "../api/contract/registration.ts";
 
 /**
  * S8 등록 게이트 — 화면에서 먼저 막는 체크(ui/README.md S8 "등록 게이트 체크"). 순수 함수(시험 대상).
@@ -33,8 +35,18 @@ export interface RegisterForm {
   certExemptReason: string;
   /** 이미지 문구 검사에서 찾은 것을 확인했다 */
   claimAck: boolean;
+  /** 해외 초안(CP-28) — 사진 사용권을 사람이 확인했다(직접 촬영 · 판매처 허락). 저장하지 않는다(등록할 때 다시 확인) */
+  imageRightsAck?: boolean;
   /** 묶음 판매 개수 — [1] 이면 묶음 없음. [1, 2, 3] 이면 1개·2개 세트·3개 세트를 옵션으로(무료배송 묶음 가격 — listingRules bundlePrice) */
   bundleUnits: number[];
+  /** 카테고리를 사람이 확인했나 — predicted = 쿠팡 추천을 받아 둔 것(확인 전) · human = 사람이 고르거나 확인함 */
+  categoryHow: "predicted" | "human";
+  /** 카테고리 이름 — 쿠팡 추천에서 온 이름, 저장된 이름. 모르면 null(코드만) */
+  categoryName: string | null;
+  /** 쿠팡 상품군 이름(generalProductName) — 옵션 말이 없는 이름 */
+  generalProductName: string;
+  /** 쿠팡 추가 이미지(DETAIL) — 쿠팡 규격을 통과한 초안 사진에서 최대 9장 */
+  extraImages: string[];
 }
 
 /** 쿠팡 한 상품에 올릴 옵션(아이템) — 고른 조합과 조합마다 판매가, 단계마다 쿠팡 구매옵션 이름 */
@@ -70,6 +82,13 @@ type MandatoryAttr = NonNullable<RegisterPrepare["meta"]>["mandatoryAttributes"]
  * 고르는 칸(inputValues)은 목록 값만, 글자 칸은 값 하나(쉼표로 여러 값 = 옵션 상품이라 단일 상품 등록에 못 싣는다).
  */
 export function normalizeAttr(raw: string, a: MandatoryAttr): { ok: true; value: string } | { ok: false; reason: string } {
+  const r = normalizeAttrShape(raw, a);
+  // 쿠팡 상품 생성 문서 attributeValueName 최대 30자 — 서버(lib/coupangAttributes.ts)와 같은 한도
+  if (r.ok && [...r.value].length > MAX_ATTRIBUTE_VALUE) return { ok: false, reason: `${a.name} "${r.value}" — ${[...r.value].length}자입니다. 쿠팡 구매옵션 값은 ${MAX_ATTRIBUTE_VALUE}자까지입니다(줄이십시오)` };
+  return r;
+}
+
+function normalizeAttrShape(raw: string, a: MandatoryAttr): { ok: true; value: string } | { ok: false; reason: string } {
   const value = raw.trim();
   if (!value) return { ok: false, reason: `${a.name} — 비었습니다` };
   if (a.inputValues.length > 0 && !a.inputValues.includes(value)) return { ok: false, reason: `${a.name} "${value}" — 쿠팡이 정한 값 중에서 고르십시오: ${a.inputValues.join(", ")}` };
@@ -248,7 +267,91 @@ export function marginLines(p: RegisterPrepare, f: RegisterForm, qty: number | n
   return { keys: priced.map((it) => it.key), lines: priced.map((it) => ({ unitCost: cost + it.addPrice, sellPrice: o.prices[it.key]! })) };
 }
 
-export function formFromPrepare(p: RegisterPrepare): RegisterForm {
+/**
+ * 고시 그룹 제안 — 쿠팡 카테고리 이름·경로·상품명과 글자가 겹치는 그룹이 **하나뿐일 때만** 고른다.
+ * 🔴 예전에는 늘 첫 그룹이었다(가방 카테고리인데 "가정용 전기제품" 고시) — 확실하지 않으면 비워 두고 '채울 것'으로 보인다.
+ * 그룹이 '기타 재화' 하나뿐이면 그것.
+ */
+export function suggestNoticeGroup(p: RegisterPrepare, title: string): string {
+  const groups = p.meta?.noticeGroups ?? [];
+  if (groups.length === 1) return groups[0]!;
+  const hay = [p.predictedCategory?.name ?? "", ...p.source.categoryPath, title].join(" ").replace(/\s+/g, "");
+  const hits = groups.filter((g) => !/^기타\s*재화$/.test(g)).filter((g) =>
+    g
+      .split(/[\s/(),·]+/)
+      .map((w) => w.replace(/(용품|제품|기기|류)$/, ""))
+      .filter((w) => w.length >= 2)
+      .some((w) => hay.includes(w)),
+  );
+  return hits.length === 1 ? hits[0]! : "";
+}
+
+/**
+ * 등록 화면 시작값 — 등록 재료(prepare)로 미리 채우고, **저장된 등록 입력(saved)이 있으면 그것이 이긴다**.
+ * 🔴 사람이 정한 것은 새로고침·다시 불러오기로 사라지지 않는다(2026-10-10 대표님 "쓸 수가 없다"의 한 원인).
+ *    저장값이 지금 재료와 안 맞으면(그 고시 그룹이 없다 · 그 옵션 키가 없다) 그 칸만 버리고 제안값을 쓴다.
+ */
+export function formFromPrepare(p: RegisterPrepare, saved: DraftRegistration | null = null): RegisterForm {
+  const base = formFromPrepareOnly(p);
+  if (!saved) return base;
+  const sameCategory = saved.category?.code === base.category;
+  const groupOk = saved.notice && (p.meta?.noticeGroups ?? []).includes(saved.notice.group);
+  const keys = new Set(p.options?.items.map((it) => it.key) ?? []);
+  const options =
+    base.options && saved.options && saved.options.setAttributes.length === base.options.setAttributes.length
+      ? {
+          setAttributes: saved.options.setAttributes,
+          picked: saved.options.picked.filter((k) => keys.has(k)),
+          prices: { ...base.options.prices, ...Object.fromEntries(Object.entries(saved.options.prices).filter(([k]) => keys.has(k))) },
+        }
+      : base.options;
+  const attrs = sameCategory ? { ...base.attrs, ...saved.attributes } : base.attrs;
+  const pool = new Set((p.extraImageCheck ?? []).filter((c) => c.ok).map((c) => c.url));
+  return {
+    ...base,
+    categoryHow: sameCategory ? (saved.category?.how ?? base.categoryHow) : base.categoryHow,
+    categoryName: base.categoryName ?? (sameCategory ? (saved.category?.name ?? null) : null),
+    title: saved.title ?? base.title,
+    generalProductName: saved.generalProductName ?? base.generalProductName,
+    spec: { ...base.spec, ...saved.spec },
+    sellPrice: saved.sellPrice ?? base.sellPrice,
+    attrs,
+    options,
+    bundleUnits: saved.bundleUnits.length ? saved.bundleUnits : base.bundleUnits,
+    noticeGroup: sameCategory && groupOk ? saved.notice!.group : base.noticeGroup,
+    noticeValues: sameCategory && groupOk ? saved.notice!.values : {},
+    noticeReferences: sameCategory && groupOk ? saved.notice!.references : {},
+    certType: saved.certification.type && (saved.certification.type === NOT_REQUIRED || p.meta?.certifications.some((c) => c.value === saved.certification.type)) ? saved.certification.type : base.certType,
+    certExemptReason: saved.certification.exemptReason,
+    extraImages: saved.extraImages ? saved.extraImages.filter((u) => pool.size === 0 || pool.has(u)).slice(0, MAX_EXTRA_IMAGES) : base.extraImages,
+  };
+}
+
+/** 저장할 등록 입력 — 화면 상태에서 사람이 정하는 것만(법무 확인·문구 확인·승인요청 여부는 저장하지 않는다) */
+export function registrationOf(p: RegisterPrepare, f: RegisterForm): DraftRegistration {
+  const spec: DraftRegistration["spec"] = {};
+  // 초안 사양과 다른 칸만 — 저장값이 초안 사양을 통째로 덮어 두면 초안을 다시 읽어도(재생성) 옛 값이 남는다
+  for (const [k, v] of Object.entries(f.spec) as [SpecKey, string | undefined][]) {
+    const t = (v ?? "").trim();
+    if (t && t !== (p.spec[k] ?? "").trim()) spec[k] = t;
+  }
+  return {
+    category: /^\d+$/.test(f.category.trim()) ? { code: f.category.trim(), name: f.category.trim() === p.categoryCode ? f.categoryName : null, how: f.categoryHow } : null,
+    title: f.title.trim() && f.title.trim() !== p.titleCheck.suggested ? f.title.trim() : null,
+    generalProductName: f.generalProductName.trim() || null,
+    spec,
+    sellPrice: Number.isInteger(f.sellPrice) && f.sellPrice > 0 ? f.sellPrice : null,
+    attributes: Object.fromEntries(Object.entries(f.attrs).filter(([, v]) => v.trim())),
+    options: f.options ? { setAttributes: f.options.setAttributes, picked: f.options.picked, prices: f.options.prices } : null,
+    bundleUnits: f.bundleUnits,
+    notice: f.noticeGroup ? { group: f.noticeGroup, values: f.noticeValues, references: f.noticeReferences } : null,
+    certification: { type: f.certType, exemptReason: f.certExemptReason },
+    extraImages: f.extraImages,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function formFromPrepareOnly(p: RegisterPrepare): RegisterForm {
   const opts = p.options && p.optionsError === null ? p.options : null;
   const metaNames = optionAttrNames(p);
   const setAttributes = opts ? opts.sets.map((s) => coupangOptionName(s.name, metaNames, s.values)) : [];
@@ -265,7 +368,7 @@ export function formFromPrepare(p: RegisterPrepare): RegisterForm {
   return {
     category: p.categoryCode ?? "",
     sellPrice: p.sellPrice,
-    noticeGroup: p.meta?.noticeGroups[0] ?? "",
+    noticeGroup: suggestNoticeGroup(p, p.titleCheck.suggested),
     noticeValues: {},
     noticeReferences: {},
     certType: NOT_REQUIRED,
@@ -277,7 +380,8 @@ export function formFromPrepare(p: RegisterPrepare): RegisterForm {
     options: opts
       ? {
           picked: opts.items.filter((it) => optionBlockReason(p, it) === null).map((it) => it.key),
-          prices: Object.fromEntries(opts.items.map((it) => [it.key, p.sellPrice + it.addPrice])),
+          // 판매가 근거가 없는 초안(priceRequired)은 시작값이 0 — 옵션 판매가도 추가금만으로 채우지 않는다(사람이 정한다)
+          prices: Object.fromEntries(opts.items.map((it) => [it.key, p.sellPrice > 0 ? p.sellPrice + it.addPrice : 0])),
           setAttributes,
         }
       : null,
@@ -285,7 +389,14 @@ export function formFromPrepare(p: RegisterPrepare): RegisterForm {
     legalAck: [],
     certExemptReason: "",
     claimAck: false,
+    imageRightsAck: false,
     bundleUnits: [1],
+    // 카테고리를 화면이 골라 다시 불러왔으면 사람이 정한 것 · 저장값에서 왔으면 저장된 how 를 formFromPrepare 가 덮는다
+    categoryHow: p.categorySource === "param" ? "human" : "predicted",
+    categoryName: p.predictedCategory?.id === p.categoryCode ? p.predictedCategory.name : null,
+    generalProductName: "",
+    // 추가 이미지 제안 — 쿠팡 규격을 통과한 초안 사진(최대 9장). 공급사 상세 사진은 대개 세로로 길어 통과하는 것이 적다
+    extraImages: (p.extraImageCheck ?? []).filter((c) => c.ok).map((c) => c.url).slice(0, MAX_EXTRA_IMAGES),
   };
 }
 
@@ -299,7 +410,8 @@ export function noticeInputs(p: RegisterPrepare, f: RegisterForm): NoticeInput[]
   const certification = f.certType === NOT_REQUIRED ? "인증대상 아님" : (f.spec.kcCert?.trim() || cert?.label || "");
   return (selectedNoticeCategory(p, f)?.fields ?? []).map((field) => ({
     name: field.name,
-    content: f.noticeValues[field.name] ?? noticeSuggestion(field.name, { title: f.title.trim(), spec: f.spec, certification }),
+    // 연락처 제안 = 쿠팡 반품지 전화(등록 준비가 읽은 것 — 상세페이지 A/S 안내와 같은 번호)
+    content: f.noticeValues[field.name] ?? noticeSuggestion(field.name, { title: f.title.trim(), spec: f.spec, certification, contact: p.policy?.phone ?? undefined }),
     ...(f.noticeReferences[field.name] ? { referenceImage: f.noticeReferences[field.name] } : {}),
   }));
 }
@@ -526,6 +638,8 @@ export function registerGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
   // 공급사 최소 재판매가보다 낮으면 create 라우트가 400 으로 거절한다 — 누르기 전에 막는다
   const resale = p.sale.resaleMinimum;
   const underResale = resale !== null && f.sellPrice > 0 && f.sellPrice < resale;
+  // 근거 없는 초안의 임시값 그대로 — 등록(create untypedPlaceholderPrice)이 거절한다(옵션 상품은 기본 판매가를 옵션마다 + 추가금으로 쓰므로 같이 본다)
+  const placeholderPrice = Boolean(p.priceRequired) && f.sellPrice === p.priceRequired?.placeholder;
   const bundleShippingErrors = isBundle(f) && p.source.shippingByUnits ? f.bundleUnits.flatMap((units) => {
     const row = p.source.shippingByUnits!.find((value) => value.units === units);
     return row?.fee != null ? [] : [`${units}개: ${row?.reason ?? "배송비 계산 없음"}`];
@@ -535,15 +649,21 @@ export function registerGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
     {
       id: "modelNo",
       label: "모델명",
-      ok: filled(f.spec.modelNo),
-      why: filled(f.spec.modelNo) ? f.spec.modelNo!.trim() : "모델명 확보 실패 — 초안·이미지·도매꾹에서 못 찾았습니다. 쿠팡 필수 항목이라 직접 넣으십시오",
+      ok: isRealModel(f.spec.modelNo),
+      why: !filled(f.spec.modelNo)
+        ? "모델명 확보 실패 — 초안·이미지·도매꾹에서 못 찾았습니다. 쿠팡 필수 항목이라 직접 넣으십시오"
+        : !isRealModel(f.spec.modelNo)
+          ? `"${f.spec.modelNo!.trim()}" 은(는) 모델명이 아니라 공급사 안내 문구입니다 — 실제 모델명(품번)을 넣으십시오`
+          : f.spec.modelNo!.trim(),
     },
     {
       id: "sellPrice",
       label: f.options ? "기본 판매가" : "판매가",
-      ok: Number.isInteger(f.sellPrice) && f.sellPrice > 0 && !underResale,
+      ok: Number.isInteger(f.sellPrice) && f.sellPrice > 0 && !underResale && !placeholderPrice,
       why: !(f.sellPrice > 0)
-        ? "판매가를 정하십시오"
+        ? p.priceRequired ? `판매가를 직접 정하십시오 — ${p.priceRequired.why}` : "판매가를 정하십시오"
+        : placeholderPrice
+          ? `${f.sellPrice.toLocaleString("ko-KR")}원은 초안의 임시값 그대로입니다 — 판매가 근거가 없는 초안이라 직접 정한 값으로만 등록됩니다`
         : underResale
           ? `공급사 최소 재판매가 ${resale.toLocaleString("ko-KR")}원 미만 — 등록이 거절됩니다`
           : `${f.sellPrice.toLocaleString("ko-KR")}원`,
@@ -560,7 +680,22 @@ export function registerGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
             ? "카테고리 메타를 받지 못했습니다"
             : `${f.category}${p.predictedCategory?.id === f.category ? ` · ${p.predictedCategory.name}` : ""}`,
     },
-    { id: "notice", label: "상품정보고시", ok: noticeIssues.length === 0, why: noticeIssues.length ? noticeIssues.join(" / ") : `${f.noticeGroup} · 필수 항목 확인` },
+    {
+      id: "notice",
+      label: "상품정보고시",
+      ok: Boolean(f.noticeGroup) && noticeIssues.length === 0,
+      why: !f.noticeGroup ? "고시 그룹을 고르십시오 — 카테고리만으로 하나로 정해지지 않았습니다" : noticeIssues.length ? noticeIssues.join(" / ") : `${f.noticeGroup} · 필수 항목 확인`,
+    },
+    {
+      id: "categoryHow",
+      label: "카테고리 확인",
+      ok: true,
+      warn: f.categoryHow !== "human",
+      why: f.categoryHow === "human" ? "사람이 확인한 카테고리" : "쿠팡 추천 카테고리 그대로 — 맞는지 확인하십시오(고시·구매옵션이 카테고리를 따라갑니다)",
+    },
+    ...(p.meta?.allowSingleItem === false && !f.options && !isBundle(f)
+      ? [{ id: "singleItem", label: "단일 상품", ok: true, warn: true, why: "이 카테고리는 쿠팡 메타상 단일 상품 등록을 허용하지 않습니다(isAllowSingleItem false) — 예전 거절 3곳이 모두 이 경우였습니다. 묶음(2개·3개) 또는 옵션으로 올리는 것을 검토하십시오" }]
+      : []),
     {
       id: "attributes",
       label: "필수 구매옵션",
@@ -590,9 +725,23 @@ export function registerGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
                 : "인증대상 아님",
       warn: !kc && certCount > 0,
     },
-    { id: "madeIn", label: "원산지", ok: filled(madeIn) && !PLACEHOLDER.test(madeIn), why: !filled(madeIn) ? "원산지 표기 책임은 판매자에게 있습니다 — 반드시 입력" : PLACEHOLDER.test(madeIn) ? "'상세페이지 참조'류는 안 됩니다" : madeIn },
-    { id: "inventory", label: "재고", ok: p.source.inventory > 0, why: `도매 재고 ${p.source.inventory.toLocaleString("ko-KR")}개${p.source.inventory > 0 ? "" : " — 품절 상품은 등록하지 않습니다"}` },
-    { id: "images", label: "이미지 사용권", ok: p.source.imageReusable, why: p.source.imageReusable ? "공급사가 외부 마켓 사용 허용" : "공급사가 상세이미지 외부 사용을 허용하지 않았습니다 — 자체 이미지 필요" },
+    { id: "madeIn", label: "원산지", ok: filled(madeIn) && !PLACEHOLDER.test(madeIn) && isRealSpecValue(madeIn), why: !filled(madeIn) ? "원산지 표기 책임은 판매자에게 있습니다 — 반드시 입력" : PLACEHOLDER.test(madeIn) || !isRealSpecValue(madeIn) ? "'상세페이지 참조'류는 안 됩니다" : madeIn },
+    p.overseas
+      ? {
+          id: "inventory",
+          label: p.overseas.mode === "overseas_stock" ? "사입 입고 수량" : "판매 가능 수량",
+          ok: p.source.inventory > 0,
+          why: p.overseas.mode === "overseas_stock"
+            ? `국내 창고 ${p.source.inventory.toLocaleString("ko-KR")}개${p.source.inventory > 0 ? "" : " — 입고 전에는 등록하지 않습니다(SKU 화면에서 입고 수량을 넣고 초안을 다시 만드십시오)"}`
+            : `${p.source.inventory.toLocaleString("ko-KR")}개 상한(해외 판매처 실재고 보증 아님 — 발주 때 확인)`,
+        }
+      : { id: "inventory", label: "재고", ok: p.source.inventory > 0, why: `도매 재고 ${p.source.inventory.toLocaleString("ko-KR")}개${p.source.inventory > 0 ? "" : " — 품절 상품은 등록하지 않습니다"}` },
+    p.overseas
+      ? { id: "imageRights", label: "사진 사용권(해외)", ok: f.imageRightsAck === true, why: f.imageRightsAck ? "사람이 확인함 — 직접 촬영 또는 판매처 허락" : "해외 판매처 사진은 사용 허가 근거가 없습니다 — 직접 촬영했거나 판매처 허락을 받았다고 확인하십시오" }
+      : { id: "images", label: "이미지 사용권", ok: p.source.imageReusable, why: p.source.imageReusable ? "공급사가 외부 마켓 사용 허용" : "공급사가 상세이미지 외부 사용을 허용하지 않았습니다 — 자체 이미지 필요" },
+    ...(p.overseas?.mode === "overseas_proxy" && isBundle(f)
+      ? [{ id: "bundle", label: "구매대행 묶음", ok: false, why: "구매대행 초안은 주문 1건 개수로 원가·소액면세를 계산했습니다 — 묶음(2개·3개)은 초안을 그 개수로 다시 만드십시오" }]
+      : []),
     ...optionGate(p, f),
     ...listingGate(p, f),
   ];

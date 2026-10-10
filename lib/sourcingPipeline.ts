@@ -3,7 +3,8 @@ import { searchSupply, supplyDetail, type Result as DomeResult, type SupplyDetai
 import { shopItems, shopItemsForProduct, type MarketResult, type ShopItem, type ShopSearchData } from "./marketSearch.ts";
 import { classifyShopChannel } from "./priceCompare.ts";
 import { classifyMarket, type MarketRow, type ProductCandidate } from "./productResolve.ts";
-import { judgeSale, purchaseCost, shippedTotalMedian } from "./margin.ts";
+import { judgeSale, purchaseCost, shippedTotalMedian, type FeeChoice } from "./margin.ts";
+import { keywordCategoryFee } from "./fees.ts";
 import { marketLink } from "./marketLinks.ts";
 import { regularOfferIssue } from "./marketOffer.ts";
 import { KEYWORD_POLICY, keywordSupplyState, minMarginRateFor } from "./sourcingPolicy.ts";
@@ -1020,6 +1021,7 @@ async function runMatchStage(
         // 🔴 상세 조회 실패는 원가 미확인 사유로만 두지 않는다 — 실패로 세고 오류로 남긴다(단계가 성공처럼 보이지 않게).
         //    인증(401/403)·키 없음·한도(429)는 다음 후보도 똑같이 막히므로 이 상품까지 목록가로 남기고 단계를 멈춘다.
         let detailBlocked = false;
+        let supplyCategoryPath: string[] | null = null;
         if ((confirmed || band) && deps.supplyDetail) {
           const detail = await deps.supplyDetail(item.no, "supply");
           if (!detail.ok) {
@@ -1035,13 +1037,15 @@ async function runMatchStage(
             }
           } else {
             const bought = purchaseCost(detail.data, "supply");
+            supplyCategoryPath = detail.data.categoryPath ?? null;
             cost = bought.ok
               ? { price: bought.cost, shippingFee: detail.data.shippingFee, shippingBearer: detail.data.shippingBearer, source: "detail", note: null }
               : { ...cost, note: bought.reason };
           }
         }
 
-        const evaluation = summarizeAutoMatch(confirmed, band, cost);
+        // 판매수수료 — 키워드의 쿠팡 카테고리 추천 경로 → 도매꾹 분류(상세가 있으면) → 상한(lib/fees.ts). 화면·초안과 같은 요율
+        const evaluation = summarizeAutoMatch(confirmed, band, cost, keywordCategoryFee(db, target.keyword, supplyCategoryPath));
         const pairLink = confirmed ? marketLink(confirmed.row.link, confirmed.row.name) : null;
         persistProductMatchRow(db, {
           matchedDate: snapshotDate,
@@ -1111,6 +1115,8 @@ function summarizeAutoMatch(
   confirmed: { row: MarketRow; similarity: number } | null,
   band: ProductCandidate["band"],
   cost: { price: number; shippingFee: number; shippingBearer: string; source: "detail" | "list"; note: string | null },
+  /** 카테고리 판매수수료. 생략하면 상한 10.9% */
+  fee?: FeeChoice | null,
 ): {
   verdict: "matched" | "ambiguous" | "no_match";
   marketName: string | null;
@@ -1128,6 +1134,7 @@ function summarizeAutoMatch(
     shippingFee: cost.shippingFee,
     shippingBearer: cost.shippingBearer,
     minMarginRate: minMarginRateFor("supply"),
+    fee: fee ?? null,
     // 🔴 동일상품가는 판매 흔적(리뷰 1건 이상)이 있을 때만 판매가 근거 — 화면(buildCandidate)·초안과 같은 규칙(judgeSale)
     same: confirmed
       ? {

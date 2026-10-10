@@ -111,6 +111,19 @@ if ($Auto) {
   }
 }
 
+# 🔴 빌드는 이 작업 트리 그대로 짓는다 — 커밋 안 된 변경(다른 세션·에이전트가 고치는 중인 코드)이 있으면 그것까지 운영에 올라간다.
+#    2026-10-10 push 직후 자동 반영이 에이전트 4개의 미완성 작업 트리를 지어 올렸다(초안 마진 빈칸 290/500). 깨끗해질 때까지 미룬다.
+$dirty = @(git status --porcelain -- app lib ui rust scripts electron defaults instrumentation.ts next.config.ts package.json package-lock.json 2>$null)
+if ($dirty.Count -gt 0) {
+  $quiet = $Auto -and (Test-Path $deferFile) -and (((Get-Date) - (Get-Item -LiteralPath $deferFile).LastWriteTime).TotalMinutes -lt 60)
+  if (-not $quiet) {
+    Log "미룸 — 작업 트리에 커밋 안 된 변경 $($dirty.Count)개(예: $(($dirty | Select-Object -First 3) -join ' | ')) — 커밋하거나 정리한 뒤 반영합니다"
+    if ($Auto) { Set-Content -LiteralPath $deferFile -Value $target }
+  }
+  if (-not $Auto) { Write-Host '작업 트리에 커밋 안 된 변경이 있어 반영하지 않습니다(로그 참조).' }
+  exit 0
+}
+
 $next = Join-Path $root '.next'
 $nextPrev = Join-Path $root '.next-prev'
 $uiBuild = Join-Path $root 'ui\build'

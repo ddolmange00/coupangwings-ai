@@ -3,15 +3,17 @@
   import { goto, invalidate } from "$app/navigation";
   import { resolve } from "$app/paths";
   import type { Fail } from "$lib/api/contract/common";
-  import type { Decision, DraftPreview, DraftRes } from "$lib/api/contract/drafts";
+  import type { Decision, DraftEditReq, DraftPreview, DraftRes } from "$lib/api/contract/drafts";
+  import { DETAIL_BLOCKS } from "$lib/api/contract/detailContent";
   type DraftOk = Extract<DraftRes, { ok: true }>;
-  import { decideDraft, imgSrc, previewDraft, rebuildDraft, restoreDraft, saveDraftEdit, trashDraft } from "$lib/api/drafts";
+  import { decideDraft, fillDraftContent, imgSrc, previewDraft, rebuildDraft, restoreDraft, saveDraftEdit, trashDraft } from "$lib/api/drafts";
+  import WingSection from "$lib/review/WingSection.svelte";
+  import { FROM_WORD, contentDiff, contentFormFrom, contentMissing, previewBlocking, tagProblems, tagsDiff, type ContentForm } from "$lib/review/detailEditor";
   import { setPage } from "$lib/shell/pageMeta.svelte";
   import { formatAsOf } from "$lib/shell/time";
   import {
     BASIS_LABEL,
     LEVEL_LABEL,
-    SPEC_FIELDS,
     afterDecision,
     editDiff,
     evidenceLines,
@@ -25,6 +27,8 @@
   import Button from "$lib/ui/Button.svelte";
   import EmptyState from "$lib/ui/EmptyState.svelte";
   import RegisterPanel from "$lib/review/RegisterPanel.svelte";
+  import OverseasDraftPanel from "$lib/review/OverseasDraftPanel.svelte";
+  import { SOURCING_MODE_LABEL } from "$lib/api/contract/overseas";
   import InlineConfirm from "$lib/ui/InlineConfirm.svelte";
   import MarketEvidence from "$lib/market/MarketEvidence.svelte";
   import Icon from "$lib/ui/Icon.svelte";
@@ -58,17 +62,33 @@
   // ───── 편집 ─────
   let base = $state<EditForm>({ summary: "", highlights: "", spec: {}, hero: null, images: [] });
   let form = $state<EditForm>({ summary: "", highlights: "", spec: {}, hero: null, images: [] });
+  // 상세 내용 블록(구성품·사이즈·옵션 안내·사용법·관리·주의) · 검색어 — 같은 저장(#32)으로 간다
+  const emptyContent = () => Object.fromEntries(DETAIL_BLOCKS.map((b) => [b.block, ""])) as ContentForm;
+  let contentBase = $state<ContentForm>(emptyContent());
+  let contentForm = $state<ContentForm>(emptyContent());
+  let tagsText = $state("");
   $effect(() => {
     const e = ok?.edit;
     if (!e) return;
     untrack(() => {
       base = formFrom(e);
       form = formFrom(e);
+      contentBase = contentFormFrom(e.content);
+      contentForm = contentFormFrom(e.content);
+      tagsText = e.searchTags.join(", ");
       live = null;
       saveMsg = null;
     });
   });
-  const diff = $derived(editDiff(base, form));
+  /** 저장할 것 — 요약·셀링포인트·사진(검수 편집) + 내용 블록 + 검색어. 하나도 안 바뀌면 null */
+  const diff = $derived.by((): Omit<DraftEditReq, "registration"> | null => {
+    const e = editDiff(base, form);
+    const c = contentDiff(contentBase, contentForm);
+    const t = tagsDiff(ok?.edit.searchTags ?? [], tagsText);
+    if (!e && !c && !t) return null;
+    return { ...(e ?? {}), ...(c ? { detail: c } : {}), ...(t ? { searchTags: t } : {}) };
+  });
+  const tagIssues = $derived(tagProblems(tagsText));
 
   /** 고치는 중 미리보기(#34, 저장 없이) — 입력이 멈추고 0.5초 뒤 */
   let live = $state<DraftPreview | Fail | null>(null);
@@ -94,7 +114,7 @@
   let registrationPreview = $state<DraftPreview | null>(null);
   let registrationPending = $state(false);
   let registrationError = $state<string | null>(null);
-  const preview = $derived(live && "html" in live ? live : (!diff && d?.status === "approved" && registrationPreview ? registrationPreview : (ok?.preview ?? null)));
+  const preview = $derived(live && "html" in live ? live : (!diff && registrationPreview ? registrationPreview : (ok?.preview ?? null)));
   const liveFail = $derived(live && "ok" in live && !live.ok ? live.reason : null);
 
   let saving = $state(false);
@@ -150,6 +170,30 @@
     actMsg = { bad: false, text: `${d.title.slice(0, 24)} → ${statusLabel(res.status)}${res.logReason ? ` · 기록 실패: ${res.logReason}` : ""}` };
   }
 
+  /** 상세 내용 채우기 — 사진 글자(이미지 문구 검사 결과)에서 근거 있는 줄만. 사람이 고친 블록은 덮지 않는다 */
+  let filling = $state(false);
+  let fillMsg = $state<{ bad: boolean; text: string; rejected: string[] } | null>(null);
+  async function fillContent() {
+    if (!d) return;
+    if (diff && !(await save())) return;
+    filling = true;
+    fillMsg = null;
+    const res = await fillDraftContent(d.id);
+    filling = false;
+    if (!res.ok) {
+      fillMsg = { bad: true, text: res.reason, rejected: [] };
+      return;
+    }
+    await invalidate("app:draft");
+    fillMsg = {
+      bad: res.reopened,
+      text: `${res.filled.length ? `채움: ${res.filled.join(", ")}` : "새로 채운 블록 없음"}${res.missing.length ? ` · 근거 없음: ${res.missing.map((m) => m.split(" — ")[0]).join(", ")}` : ""}${res.reopened ? " · 승인이 풀렸습니다 — 다시 승인하십시오" : ""}`,
+      rejected: res.rejected,
+    };
+  }
+  /** 사진 글자를 막 읽었다 — 내용 채우기를 권한다 */
+  let scanned = $state(false);
+
   async function rebuild() {
     if (!d) return;
     busy = "rebuild";
@@ -189,49 +233,92 @@
 
 <svelte:window onkeydown={onKey} />
 
-{#snippet editor(o: DraftOk)}
-          <section class="block edit" aria-labelledby="ed-title">
-            <h3 id="ed-title">편집 <span class="sub">저장하면 이 초안이 곧 전송본입니다</span></h3>
-            <label class="f">
-              <span>요약 <span class="opt">한 줄 소개 · 300자</span></span>
-              <textarea rows="2" maxlength="300" bind:value={form.summary}></textarea>
-            </label>
-            <label class="f">
-              <span>강조 문구 <span class="opt">줄마다 1개 · 8줄 · 줄당 80자</span></span>
-              <textarea rows="4" bind:value={form.highlights}></textarea>
-            </label>
-            <fieldset class="spec">
-              <legend>사양 <span class="opt">비우면 지웁니다</span></legend>
-              {#each SPEC_FIELDS as f (f.key)}
-                <label class="sf"><span>{f.label}</span><input maxlength="100" bind:value={form.spec[f.key]} /></label>
-              {/each}
-            </fieldset>
-            <fieldset class="pics">
-              <legend>사진 <span class="opt">누른 순서대로 상세에 실립니다 · 대표는 ◎</span></legend>
-              <ul class="pool">
-                {#each o.edit.pool as url (url)}
-                  {@const at = form.images.indexOf(url)}
-                  <li class:picked={at >= 0}>
-                    <button type="button" class="pic" aria-pressed={at >= 0} onclick={() => (form.images = toggleImage(form.images, url))} title={at >= 0 ? "상세에서 빼기" : "상세에 넣기"}>
-                      <img src={imgSrc(url)} alt="" width="72" height="72" loading="lazy" decoding="async" />
-                      {#if at >= 0}<span class="order num">{at + 1}</span>{/if}
-                    </button>
-                    <button type="button" class="hero" class:on={form.hero === url} aria-pressed={form.hero === url} onclick={() => (form.hero = url)} title="대표이미지로">◎</button>
-                  </li>
-                {/each}
-              </ul>
-            </fieldset>
-            <div class="save">
-              <Button kind="secondary" disabled={!diff || saving} busy={saving} busyLabel="저장 중…" onclick={() => void save()}>편집 저장</Button>
-              {#if diff}
-                <Button kind="quiet" onclick={() => (form = formFrom(o.edit))}>되돌리기</Button>
-                <span class="fine">저장 전 · 미리보기에는 반영 중</span>
-              {/if}
-            </div>
-            {#if liveFail}<p class="msg bad">{liveFail}</p>{/if}
-            {#if saveMsg}<p class="msg" class:bad={saveMsg.bad} role="status">{saveMsg.text}</p>{/if}
-          </section>
+{#snippet middleSections(o: DraftOk)}
+  <WingSection n={4} id="w-photos" title="이미지 ② 상세페이지 사진" hint="누른 순서대로 상세페이지에 실립니다 · ◎ = 대표이미지" check={o.preview.heroImage ? [] : ["대표이미지가 없습니다"]}>
+    <ul class="pool">
+      {#each o.edit.pool as url (url)}
+        {@const at = form.images.indexOf(url)}
+        <li class:picked={at >= 0}>
+          <button type="button" class="pic" aria-pressed={at >= 0} onclick={() => (form.images = toggleImage(form.images, url))} title={at >= 0 ? "상세에서 빼기" : "상세에 넣기"}>
+            <img src={imgSrc(url)} alt="" width="72" height="72" loading="lazy" decoding="async" />
+            {#if at >= 0}<span class="order num">{at + 1}</span>{/if}
+          </button>
+          <button type="button" class="hero" class:on={form.hero === url} aria-pressed={form.hero === url} aria-label="대표이미지로" onclick={() => (form.hero = url)} title="대표이미지로">◎</button>
+        </li>
+      {/each}
+    </ul>
+  </WingSection>
+
+  <WingSection
+    n={5}
+    id="w-detail"
+    title="상세설명"
+    hint={d?.status === "approved" ? "상세페이지 본문 — 고쳐서 저장하면 승인이 풀려 다시 승인해야 합니다" : "상세페이지 본문 — 줄마다 한 항목. 빈 블록은 상세페이지에 싣지 않습니다"}
+    check={o.edit.content.filter((c) => !c.lines.length).map((c) => `${c.label} 비었음`)}
+  >
+    <label class="f">
+      <span>한 줄 소개 <span class="opt">300자</span></span>
+      <textarea rows="2" maxlength="300" bind:value={form.summary}></textarea>
+    </label>
+    <label class="f">
+      <span>핵심 셀링포인트 <span class="opt">줄마다 1개 · 3~5줄 · 줄당 80자 {o.edit.content[0]?.from ? `· ${FROM_WORD[o.edit.content[0].from] ?? o.edit.content[0].from}` : ""}</span></span>
+      <textarea rows="4" bind:value={form.highlights}></textarea>
+    </label>
+    {#each DETAIL_BLOCKS as b (b.block)}
+      {@const cur = o.edit.content.find((c) => c.block === b.block)}
+      <label class="f">
+        <span>{b.label} <span class="opt">{b.hint}{cur?.from ? ` · ${FROM_WORD[cur.from] ?? cur.from}` : ""}</span></span>
+        <textarea rows={b.block === "size" ? 3 : 2} bind:value={contentForm[b.block]} placeholder={b.block === "size" ? "가로 · 39cm" : "원문에 근거가 없으면 비워 둡니다"}></textarea>
+      </label>
+      {#if cur?.quotes.length}
+        <details class="quotes">
+          <summary>원문 근거 {cur.quotes.length}줄 <span class="opt">{cur.source ?? ""}</span></summary>
+          <ul>{#each cur.quotes as q, i (i)}<li>“{q}”</li>{/each}</ul>
+        </details>
+      {/if}
+    {/each}
+    <div class="fill">
+      <Button kind="secondary" busy={filling} busyLabel="원문에서 채우는 중… (수십 초)" disabled={busy !== null} onclick={() => void fillContent()}>사진 글자로 빈 내용 채우기</Button>
+      <span class="opt">{scanned ? "사진 글자를 방금 읽었습니다 — 채울 수 있습니다 · " : ""}사진 글자는 아래 쿠팡 등록 정보 4번 [사진 글자 읽기]가 옮겨 적습니다 · 원문에 없는 내용은 쓰지 않습니다</span>
+    </div>
+    {#if fillMsg}
+      <p class="msg" class:bad={fillMsg.bad} role="status">{fillMsg.text}</p>
+      {#if fillMsg.rejected.length}
+        <details class="quotes">
+          <summary>버린 줄 {fillMsg.rejected.length}개 <span class="opt">원문에 근거가 없거나 광고 규칙에 걸림</span></summary>
+          <ul>{#each fillMsg.rejected as r, i (i)}<li>{r}</li>{/each}</ul>
+        </details>
+      {/if}
+    {/if}
+  </WingSection>
+
+
+
+  {@render saveBar(o)}
 {/snippet}
+
+{#snippet saveBar(o: DraftOk)}
+  <div class="save">
+    <Button kind="secondary" disabled={!diff || saving || tagIssues.length > 0} busy={saving} busyLabel="저장 중…" onclick={() => void save()}>상세설명·사진·검색어 저장</Button>
+    {#if diff}
+      <Button kind="quiet" onclick={() => { form = formFrom(o.edit); contentForm = contentFormFrom(o.edit.content); tagsText = o.edit.searchTags.join(", "); }}>되돌리기</Button>
+      <span class="fine">저장 전 · 미리보기에는 반영 중</span>
+    {/if}
+  </div>
+  {#if liveFail}<p class="msg bad">{liveFail}</p>{/if}
+  {#if saveMsg}<p class="msg" class:bad={saveMsg.bad} role="status">{saveMsg.text}</p>{/if}
+{/snippet}
+
+{#snippet tagsSection(o: DraftOk)}
+  <WingSection n={7} id="w-tags" title="검색어" hint="쿠팡 검색어 — 쉼표로 나눔 · 한 개 20자 · 20개까지 · 상세페이지 본문에는 싣지 않습니다" todo={tagIssues.map((t) => `규칙에 안 맞음: ${t}`)} check={o.edit.searchTags.length ? [] : ["검색어가 없습니다"]}>
+    <label class="f">
+      <span>검색어 <span class="opt">{o.edit.searchTags.length}개 저장됨</span></span>
+      <textarea rows="2" bind:value={tagsText}></textarea>
+    </label>
+  </WingSection>
+  {@render saveBar(o)}
+{/snippet}
+
 
 
 {#if !data.res.ok}
@@ -252,7 +339,7 @@
     <div class="grid">
       <section class="col" aria-label="검수">
         <header class="head">
-          <p class="meta"><span class="st st-{d.status}">{statusLabel(d.status)}</span> {d.keyword} · {d.supplySource} {d.supplyNo} · 만든 때 {formatAsOf(d.createdAt).text}</p>
+          <p class="meta"><span class="st st-{d.status}">{statusLabel(d.status)}</span>{#if d.sourcingMode && d.sourcingMode !== "domestic"} <span class="st">{SOURCING_MODE_LABEL[d.sourcingMode]}</span>{/if} {d.keyword} · {d.supplySource} {d.supplyNo} · 만든 때 {formatAsOf(d.createdAt).text}</p>
           <h2 class="title">{d.title}</h2>
           {#if saleUnknown}
             <p class="money"><span class="lbl">마진</span><span class="key">판매가 미상</span></p>
@@ -266,7 +353,7 @@
           {#if sale?.badge}<p class="judge {sale.tone}"><VerdictBadge verdict={sale.badge} /><span>{sale.text}</span></p>{/if}
           <p class="basis">
             {d.sale.basisLabel} ·
-            {#if d.sale.costUnit !== null}{d.supplySource === "도매매" ? "도매매 위탁" : d.supplySource === "도매꾹" ? "도매꾹 사입" : d.supplySource} 공급가(1개) <span class="num">{won(d.sale.costUnit)}</span> + 셀러 부담 배송 <span class="num">{won(d.sale.shipBorne)}</span> = 실질원가 <span class="num">{won(d.sale.realCost)}</span>{:else}실질원가 <span class="num">{won(d.sale.realCost)}</span>(옛 초안 — 원가 분해 없음){/if}
+            {#if d.sale.costUnit !== null}{d.supplySource === "도매매" ? "도매매 위탁" : d.supplySource === "도매꾹" ? "도매꾹 사입" : `${d.supplySource} ${d.sourcingMode === "overseas_proxy" ? "구매대행" : "사입"}`} {d.sourcingMode === "overseas_proxy" ? "주문 1건 원가" : "공급가(1개)"} <span class="num">{won(d.sale.costUnit)}</span> + 셀러 부담 배송 <span class="num">{won(d.sale.shipBorne)}</span> = 실질원가 <span class="num">{won(d.sale.realCost)}</span>{:else}실질원가 <span class="num">{won(d.sale.realCost)}</span>(옛 초안 — 원가 분해 없음){/if}
           </p>
           {#if ok.handled}<p class="handled">마지막 처리 {ok.handled.action} · <b>{ok.handled.name}</b> · {formatAsOf(ok.handled.at).text}</p>{/if}
         </header>
@@ -288,7 +375,7 @@
           {#if d.status === "dropped"}
             <Button kind="secondary" busy={busy === "reopen"} busyLabel="여는 중…" disabled={busy !== null} onclick={() => void decide("reopen")}>다시 열기</Button>
           {/if}
-          {#if reviewable}
+          {#if reviewable && (d.sourcingMode ?? "domestic") === "domestic"}
             <Button kind="quiet" busy={busy === "rebuild"} busyLabel="다시 읽는 중… 수 분" disabled={busy !== null} onclick={() => void rebuild()} title="사진·사양 판독·문장·AI 재검증을 다시 만듭니다(가격·근거는 그대로)">사진·사양 다시 읽기</Button>
           {/if}
           {#if d.status === "trashed"}
@@ -315,25 +402,29 @@
           </form>
         {/if}
         {#if actMsg}<p class="msg" class:bad={actMsg.bad} role="status">{actMsg.text}</p>{/if}
-        {#if d.status === "approved"}
-          <RegisterPanel
-            draftId={d.id}
-            disabled={diff !== null}
-            onpreview={(value, pending, reason) => { registrationPreview = value; registrationPending = pending; registrationError = reason; }}
-            onregistered={async (summary) => {
-              actMsg = { bad: false, text: summary };
-              await invalidate("app:draft");
-            }}
-          />
-        {/if}
-
-        {#if editable && d.status === "approved"}
-          <details class="fold block disclosure">
-            <summary><Icon name="chevron-right" size={16} />내용 편집 <span class="sub">저장하면 다시 승인해야 합니다</span></summary>
-            {@render editor(ok)}
-          </details>
-        {:else if editable}
-          {@render editor(ok)}
+        <!-- 해외 초안(CP-28) — 방식·매입처·국내 동일상품·원가 분해·법무 경로(읽기 전용, 초안에 굳힌 값) -->
+        {#if d.overseas}<OverseasDraftPanel o={d.overseas} keyword={d.keyword} />{/if}
+        {#if editable}
+          <!-- 쿠팡 Wing 등록 칸 순서(1 기본정보 · 2 카테고리 · 3 옵션 · 4 이미지 · 5 상세설명 · 6 고시 · 7 검색어 · 8 배송·반품 · 9 인증·구비서류) -->
+          {#key d.id}
+            <RegisterPanel
+              draftId={d.id}
+              canSubmit={d.status === "approved"}
+              saved={ok.edit.registration}
+              disabled={diff !== null}
+              extraMissing={contentMissing(ok.edit.content)}
+              blockingMissing={previewBlocking(preview)}
+              onscan={() => (scanned = true)}
+              onpreview={(value, pending, reason) => { registrationPreview = value; registrationPending = pending; registrationError = reason; }}
+              onregistered={async (summary) => {
+                actMsg = { bad: false, text: summary };
+                await invalidate("app:draft");
+              }}
+            >
+              {#snippet middle()}{@render middleSections(ok)}{/snippet}
+              {#snippet after()}{@render tagsSection(ok)}{/snippet}
+            </RegisterPanel>
+          {/key}
         {/if}
 
         <section class="block" aria-labelledby="ai-title">
@@ -366,9 +457,9 @@
           />
         </details>
 
-        {#if d.searchTags.length > 0}
+        {#if !editable && d.searchTags.length > 0}
           <details class="fold block disclosure">
-            <summary><Icon name="chevron-right" size={16} />검색태그 <span class="sub">{d.searchTags.length}개 · 등록용</span></summary>
+            <summary><Icon name="chevron-right" size={16} />검색어 <span class="sub">{d.searchTags.length}개 · 쿠팡 검색어로 보냄</span></summary>
             <p class="tags">{d.searchTags.join(" · ")}</p>
           </details>
         {/if}
@@ -423,8 +514,9 @@
   }
   .grid {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(360px, 440px);
-    grid-template-areas: "pv col";
+    /* 쿠팡 Wing 처럼 칸을 채우는 쪽이 넓고, 미리보기는 오른쪽에 붙어 따라온다(디자인 시안 docs/design-lab/editor — 가운데 편집 · 오른쪽 미리보기) */
+    grid-template-columns: minmax(0, 1fr) minmax(360px, 480px);
+    grid-template-areas: "col pv";
     gap: var(--sp-3);
     align-items: start;
   }
@@ -550,8 +642,7 @@
     font-weight: 600;
   }
   .reject input,
-  .f textarea,
-  .sf input {
+  .f textarea {
     width: 100%;
     min-height: var(--control-h);
     padding: 6px 10px;
@@ -563,8 +654,7 @@
     font-size: var(--fs-table);
   }
   .reject input:focus-visible,
-  .f textarea:focus-visible,
-  .sf input:focus-visible {
+  .f textarea:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: -1px;
   }
@@ -701,31 +791,31 @@
     font-weight: 400;
     line-height: 1.5;
   }
-  fieldset {
-    margin: 0;
-    padding: 0;
-    border: 0;
-    min-width: 0;
-  }
-  legend {
-    margin-bottom: 6px;
-    padding: 0;
-    font-size: 13px;
-    font-weight: 600;
-  }
-  .spec {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px var(--sp-1);
-  }
-  .spec legend {
-    grid-column: 1 / -1;
-  }
-  .sf {
+  .fill {
     display: flex;
-    flex-direction: column;
-    gap: 2px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+  .quotes {
+    margin: -2px 0 0;
     font-size: var(--fs-aux);
+    color: var(--ink-3);
+  }
+  .quotes summary {
+    min-height: 28px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+  }
+  .quotes summary:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .quotes ul {
+    margin: 0;
+    padding-left: 18px;
     color: var(--ink-2);
   }
   .pool {
@@ -846,9 +936,6 @@
       padding: 8px 16px calc(8px + env(safe-area-inset-bottom));
       background: var(--canvas);
       border-top: var(--line);
-    }
-    .spec {
-      grid-template-columns: minmax(0, 1fr);
     }
   }
   @media (max-width: 479.98px) {

@@ -12,6 +12,8 @@ import { buildReasons, gradeSignalsOf, readKeywordSignals, supplyCountEvidence, 
 import type { KeywordReason } from "../ui/src/lib/api/contract/keywords.ts";
 import { isBlocked, judge as legalJudge, type GateInput, type GateVerdict } from "./legalGate.ts";
 import { calcMargin, purchaseCost } from "./margin.ts";
+import { applyPriceRecommendation } from "./pricing.ts";
+import { readSettings } from "./settings.ts";
 import { KEYWORD_POLICY, PRODUCT_MARGIN_POLICY, minMarginRateFor } from "./sourcingPolicy.ts";
 import { readMarketStats, type MarketStats } from "./marketStats.ts";
 import { keywordLegalBlock, type CuratedJudge } from "./sourcingSeeds.ts";
@@ -87,6 +89,9 @@ export function minAbsProfitKrw(): number {
  *    리뷰 0 등록가 10,200원 짝 · 판정 판매가 = 판매 흔적 있는 같은 종류 중앙값 → 등록가 마진으로 이익 하한을 넘기면 없는 이익이다.
  */
 export function unitProfit(detail: ProductDetail, draft: ProductDraft): number {
+  // 초안 판매가가 추천가(lib/pricing.ts)로 바뀌었으면 그 값의 기대 이익이 개당 이익이다 — 판정 판매가(비교 합계)보다 낮을 수 있다
+  const rec = detail.pricing;
+  if (rec?.salePrice != null && rec.expected && rec.salePrice === draft.price.mid) return rec.expected.margin;
   const decided = detail.saleDecision.margin;
   if (decided && Number.isFinite(decided.margin)) return decided.margin;
   // supplyCost 는 셀러 부담 배송비를 이미 더한 값이다(lib/productDraft.ts draftFrom) — 여기서 다시 더하지 않는다.
@@ -386,6 +391,8 @@ export async function runSourcing(
   const held: string[] = [];
 
   const { write: guardedWrite, doubtBand: guardedDoubt } = llmGuards(deps);
+  // 광고 전환율 가정(settings.adCvr) — 추천가의 '광고 집행 시' 시나리오에만 쓴다(마진 미차감, lib/pricing.ts)
+  const adCvr = readSettings().adCvr ?? null;
 
   const list = await resolveProducts(
     db,
@@ -429,6 +436,7 @@ export async function runSourcing(
         no,
         minMarginRate: input.minMarginRate ?? PRODUCT_MARGIN_POLICY.minimum,
         minMarginRateDome: input.minMarginRateDome ?? PRODUCT_MARGIN_POLICY.minimumDome,
+        adCvr,
       },
       deps,
     );
@@ -462,7 +470,8 @@ export async function runSourcing(
     }
 
     // 🔴 초안의 시각도 실행의 시계(deps.now)를 따른다 — 검수·시도 기록·승인 대기함 출력이 같은 "오늘"을 봐야 한다.
-    const draft = draftFrom(detail.data, keyword, deps.now ?? (() => new Date()), draftReasons(db, keyword, failures));
+    // 추천 판매가(lib/pricing.ts)를 초안 가격·마진율·근거에 싣는다 — 아래 마진·이익 게이트도 추천가 기준으로 본다
+    const draft = applyPriceRecommendation(draftFrom(detail.data, keyword, deps.now ?? (() => new Date()), draftReasons(db, keyword, failures)), detail.data.pricing);
     if (!draft) {
       // 판매가 미상(짝 유무 무관)은 최소마진가 임시 초안이 나오므로 여기 오지 않는다 — 남는 것은 매입처·원가가 없는 경우뿐이다
       step.note = "초안 불가 — 살 곳이나 팔 값이 없습니다";
@@ -1191,7 +1200,7 @@ export async function rebuildDraft(db: DatabaseSync, id: string, deps: RunDeps):
     return { ok: false, note: `${draft.status} 상태의 초안은 다시 만들지 않습니다 — 사람이 손댄 것을 덮지 않습니다`, missing: [], failures: [], status: draft.status };
   }
   const origin: "supply" | "dome" = draft.supplySource === "도매꾹" ? "dome" : "supply";
-  const detail = await resolveProductDetail(db, { keyword: draft.keyword, origin, no: draft.supplyNo, minMarginRate: 0 }, deps);
+  const detail = await resolveProductDetail(db, { keyword: draft.keyword, origin, no: draft.supplyNo, minMarginRate: 0, adCvr: readSettings().adCvr ?? null }, deps);
   if (!detail.ok) return { ok: false, note: `상세 조회 실패 — ${detail.reason}`, missing: [], failures: [], status: draft.status };
 
   const failures: string[] = [];
@@ -1234,7 +1243,13 @@ export async function draftOne(
   judgeFn: (input: GateInput) => GateVerdict = legalJudge,
 ): Promise<DraftOneResult> {
   const source = input.origin === "dome" ? "도매꾹" : "도매매";
-  const detail = await resolveProductDetail(db, { keyword: input.keyword, origin: input.origin, no: input.no, minMarginRate: 0 }, deps);
+  // 최소마진은 정책값(위탁 10%·사입 15%) — 판정·추천가의 최소 수익가가 검수 화면(judgeDraftSale)과 같은 문턱을 쓴다.
+  // 사람이 고른 것이라 판정으로 막지는 않는다(아래 흐름 그대로).
+  const detail = await resolveProductDetail(
+    db,
+    { keyword: input.keyword, origin: input.origin, no: input.no, minMarginRate: minMarginRateFor("supply"), minMarginRateDome: minMarginRateFor("dome"), adCvr: readSettings().adCvr ?? null },
+    deps,
+  );
   if (!detail.ok) return { ok: false, draftId: null, existing: false, note: `상세 조회 실패 — ${detail.reason}`, missing: [], failures: [] };
 
   const legal = legalStop(detail.data, input.keyword, judgeFn);
@@ -1248,7 +1263,7 @@ export async function draftOne(
   const resale = resaleViolation(detail.data);
   if (resale) return { ok: false, draftId: null, existing: false, missing: [], failures: [], note: resale };
   const failures: string[] = [];
-  const draft = draftFrom(detail.data, input.keyword, deps.now ?? (() => new Date()), draftReasons(db, input.keyword, failures));
+  const draft = applyPriceRecommendation(draftFrom(detail.data, input.keyword, deps.now ?? (() => new Date()), draftReasons(db, input.keyword, failures)), detail.data.pricing);
   if (!draft) return { ok: false, draftId: null, existing: false, note: "초안 불가 — 살 곳이나 팔 값이 없습니다", missing: [], failures };
   const saved = saveDraft(db, draft);
   if (!saved.saved) return { ok: false, draftId: draft.id, existing: true, note: `저장 안 됨 — ${saved.reason}`, missing: [], failures };
