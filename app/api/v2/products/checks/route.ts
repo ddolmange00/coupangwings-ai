@@ -5,7 +5,7 @@ import { cachedCall, invalidate } from "@/lib/coupangCache";
 import { fetchProductDetail, fetchProductHistories } from "@/lib/coupangOps";
 import { DB_PATH } from "@/lib/db";
 import { env } from "@/lib/env";
-import { readListings } from "@/lib/listings";
+import { activeListings } from "@/lib/listings";
 import { assembleCheck, readStoredChecks, refreshChecks, withCheckInputs, writeStoredChecks } from "@/lib/listingCheckStore";
 import type { NextRequest } from "next/server";
 import { fail, message } from "../../_lib/http";
@@ -70,7 +70,7 @@ export async function POST(req: NextRequest) {
             db.close();
           }
         }
-        const r = await refreshChecks(readListings(), prev, {
+        const r = await refreshChecks(activeListings(), prev, {
           detail: (id) => cachedCall(`products:detail:${id}`, () => fetchProductDetail(id)),
           histories: (id) => cachedCall(`products:histories:${id}`, () => fetchProductHistories(id)),
         });

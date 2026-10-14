@@ -5,7 +5,7 @@ import { invalidate } from "@/lib/coupangCache";
 import { fetchProductDetail, requestProductApproval } from "@/lib/coupangOps";
 import { listingChip } from "@/lib/listingCheck";
 import { recordApprovalRequest } from "@/lib/listingCheckStore";
-import { readListings } from "@/lib/listings";
+import { activeListings } from "@/lib/listings";
 import { fail, message, workerName } from "../../../_lib/http";
 import { productIdFromPath } from "../../../_lib/products";
 
@@ -22,7 +22,7 @@ export async function POST(req: NextRequest) {
   const id = productIdFromPath(req.nextUrl.pathname);
   if (!id) return fail("쿠팡 상품ID(숫자)가 필요합니다", 400);
   try {
-    const listing = readListings().find((l) => l.coupang_product_id === id);
+    const listing = activeListings().find((l) => l.coupang_product_id === id);
     if (!listing) return fail("이 앱으로 등록한 상품만 승인요청을 보냅니다 — 쿠팡 Wing 에서 직접 확인하십시오", 403);
     const now = await fetchProductDetail(id);
     if (!now.ok) return fail(`지금 상태를 확인하지 못해 보내지 않았습니다 — ${now.status ?? "-"} ${now.reason}`, 502);

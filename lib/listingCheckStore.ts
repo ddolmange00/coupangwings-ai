@@ -15,7 +15,7 @@ import type { CoupangResult } from "./coupang.ts";
 import type { SellerProductDetail } from "./coupangOps.ts";
 import { resolveCategoryFee } from "./fees.ts";
 import { watchAlerts } from "./db.ts";
-import { listingsFileIssue, readListings, type Listing } from "./listings.ts";
+import { listingsFileIssue, activeListings, type Listing } from "./listings.ts";
 import {
   compareBasis,
   listingChip,
@@ -266,6 +266,21 @@ export function recordApprovalRequest(id: string, worker: string | null, now = n
     return null;
   } catch (error) {
     return `승인요청 시각을 남기지 못했습니다 — ${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    db?.close();
+  }
+}
+
+/** 쿠팡에서 삭제한 상품의 점검 행을 지운다(화면용 사본 — 원장은 approvals.log). 실패하면 사유 */
+export function deleteStoredCheck(id: string): string | null {
+  let db: DatabaseSync | null = null;
+  try {
+    db = openWritable();
+    if (!db) return null;
+    db.prepare("DELETE FROM listing_check WHERE seller_product_id = ?").run(id);
+    return null;
+  } catch (error) {
+    return `등록 점검 행을 지우지 못했습니다 — ${error instanceof Error ? error.message : String(error)}`;
   } finally {
     db?.close();
   }
@@ -574,7 +589,7 @@ export function withCheckInputs<T>(run: (inputs: CheckInputs, issues: string[]) 
     issues.push(...stored.issues);
     return run(
       {
-        listings: readListings(),
+        listings: activeListings(),
         creates: createRecords(log.records),
         costs: readCosts(),
         costAlerts: alerts.ok ? alerts.data.filter((a) => !a.resolved) : [],

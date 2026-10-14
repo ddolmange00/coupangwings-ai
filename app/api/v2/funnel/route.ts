@@ -5,7 +5,7 @@ import { readApprovalLog } from "@/lib/approvalsLog";
 import { peekCached } from "@/lib/coupangCache";
 import type { SellerProduct } from "@/lib/coupangOps";
 import { buildFunnel, type ApprovedDraft, type BatchLog, type CoupangStatusFacts, type DraftFacts, type EconomicsFacts, type FunnelInput, type Got, type ListingFacts, type OrderFacts, type RecommendFacts } from "@/lib/funnel";
-import { listingsFileIssue, readListings } from "@/lib/listings";
+import { listingsFileIssue, activeListings } from "@/lib/listings";
 import { daysBefore, lastOrdersOkAt, tableExists } from "@/lib/operations";
 import { draftCounts, searchDrafts } from "@/lib/productDraft";
 import { recommendKeywords } from "@/lib/sourcingRun";
@@ -117,7 +117,7 @@ function batchOf(db: DatabaseSync): BatchLog | null {
 function listingsOf(): Got<ListingFacts> {
   const issue = listingsFileIssue();
   if (issue) return { ok: false, reason: issue };
-  const ids = [...new Set(readListings().map((l) => String(l.coupang_product_id)))];
+  const ids = [...new Set(activeListings().map((l) => String(l.coupang_product_id)))];
   const requested = new Map<string, boolean>();
   try {
     for (const r of readApprovalLog().records) {

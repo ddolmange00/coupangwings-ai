@@ -591,6 +591,24 @@ export async function requestProductApproval(sellerProductId: number | string): 
   return r;
 }
 
+/**
+ * 상품 삭제 — 🔴 되돌릴 수 없는 쿠팡 쓰기. 사람이 상품ID 를 다시 확인한 뒤에만(app/api/v2/products/[id]/route.ts DELETE).
+ * 명세(developers.coupang.com/ko/api/products/delete-a-product, 2026-10-14 확인):
+ *   DELETE /v2/providers/seller_api/apis/api/v1/marketplace/seller-products/{sellerProductId} — 본문 없음
+ *   응답 { code: "SUCCESS", message: "삭제되었습니다", data: "{sellerProductId}" } · 400 "삭제할 수 없는 상품" → 모든 옵션 판매중지 뒤 다시
+ *   삭제 가능 조건은 명세가 엇갈린다(lib/productRemoval.ts 머리말) — 실호출 미검증(2026-10-14).
+ */
+export async function deleteProduct(sellerProductId: number | string): Promise<CoupangResult<{ code?: string; message?: string; data?: unknown }>> {
+  if (!/^\d{1,20}$/.test(String(sellerProductId))) return { ok: false, status: null, reason: `쿠팡 상품ID 는 숫자여야 합니다 — ${sellerProductId}` };
+  const r = await coupangWrite<{ code?: string; message?: string; data?: unknown }>("DELETE", `/v2/providers/seller_api/apis/api/v1/marketplace/seller-products/${sellerProductId}`);
+  if (!r.ok) return r;
+  // HTTP 200 이어도 code 가 ERROR 면 실패다(사유 원문)
+  if (r.data?.code && String(r.data.code).toUpperCase() !== "SUCCESS" && String(r.data.code) !== "200") {
+    return { ok: false, status: 200, reason: r.data.message ?? `삭제 응답 code ${r.data.code}` };
+  }
+  return r;
+}
+
 const ITEM_BASE = "/v2/providers/seller_api/apis/api/v1/marketplace/vendor-items";
 
 type ItemChangeResponse = { code?: string; message?: string };

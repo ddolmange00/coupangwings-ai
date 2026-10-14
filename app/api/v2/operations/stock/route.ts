@@ -1,5 +1,5 @@
 import type { StockRes } from "@/ui/src/lib/api/contract/operations";
-import { listingsFileIssue, readListings } from "@/lib/listings";
+import { listingsFileIssue, activeListings } from "@/lib/listings";
 import { buildStockRows, readLots, readStockSettings, recentOrderLines } from "@/lib/operations";
 import { NO_DB_REASON, fail, message, openReadOnly } from "../../_lib/http";
 
@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   const now = new Date();
   try {
-    const listings = readListings();
+    const listings = activeListings();
     const reasons: string[] = [];
     const issue = listingsFileIssue();
     if (issue) reasons.push(issue);

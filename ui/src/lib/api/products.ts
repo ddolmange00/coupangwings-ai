@@ -1,5 +1,5 @@
 import { getJson, sendJson, type CallFail, type Fetcher } from "./client";
-import type { ApprovalRes, CheckRes, ChecksRes, CostReq, CostRes, ItemChangeReq, ItemChangeRes, ProductFilter, ProductModeTab, ProductRes, ProductsRes, WatchCheckRes } from "./contract/products";
+import type { ApprovalRes, CheckRes, ChecksRes, CostReq, CostRes, ItemChangeReq, ItemChangeRes, ProductDeleteRes, ProductFilter, ProductModeTab, ProductRes, ProductsRes, WatchCheckRes } from "./contract/products";
 
 /** S9·S10 호출 — #37~#41 */
 
@@ -45,4 +45,9 @@ export function fetchCheck(id: string, fetcher?: Fetcher): Promise<CheckRes | Ca
 /** #41d 🔴 쿠팡 쓰기 — 승인요청 */
 export function requestApproval(id: string): Promise<ApprovalRes | CallFail> {
   return sendJson<ApprovalRes>("POST", `/api/v2/products/${encodeURIComponent(id)}/approval`, undefined);
+}
+
+/** #42 🔴 쿠팡 쓰기 — 상품 삭제(옵션 판매중지 → 삭제). confirm 은 사람이 다시 적은 상품ID */
+export function deleteProduct(id: string, confirm: string): Promise<ProductDeleteRes | CallFail> {
+  return sendJson<ProductDeleteRes>("DELETE", `/api/v2/products/${encodeURIComponent(id)}`, { confirm });
 }

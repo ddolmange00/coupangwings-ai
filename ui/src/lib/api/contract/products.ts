@@ -136,6 +136,8 @@ export interface RegistrationDetail {
   categoryCode: number | string | null;
   draftId: string | null;
   requestApproval: boolean | null;
+  /** 이 앱에서 쿠팡 삭제를 한 시각(장부 deletedAt) — 없으면 null */
+  deletedAt: string | null;
 }
 
 export interface AlertRow {
@@ -172,6 +174,41 @@ export type ProductRes = Res<{
   alerts: AlertRow[];
   writes: WriteRow[];
   fileIssues: string[];
+  /**
+   * 이 상품 옵션의 진행 중 주문(배송완료 전) 줄 수 — 운영 원장(ops_order_line, 최근 적재분). 모르면 null.
+   * 삭제 확인 문장에 경고로 싣는다(막지 않는다 — 이미 받은 주문은 삭제와 무관하게 발송해야 한다).
+   */
+  openOrders: number | null;
+}>;
+
+// ─────────────────────────────────────────────────────────────────────────
+// #42 상품 삭제(쿠팡) — 수정은 옵션 가격·재고·판매중지(#39)와 삭제 → 초안 고치기 → 재등록
+// ─────────────────────────────────────────────────────────────────────────
+
+export interface ProductDeleteReq {
+  /** 사람이 다시 적은 쿠팡 상품ID — 경로의 상품ID 와 같아야 한다(잘못 누른 삭제를 막는다) */
+  confirm: string;
+}
+
+export interface ProductDeleteStep {
+  /** stop = 옵션 판매중지 · delete = 상품 삭제 · ledger = 이 앱 장부 표시 */
+  kind: "stop" | "delete" | "ledger";
+  target: string;
+  ok: boolean;
+  text: string;
+}
+
+export type ProductDeleteRes = Res<{
+  sellerProductId: string;
+  /** 쿠팡에서 실제로 삭제됐나 — false 면 reason(판매중지까지만 됐는지 등) */
+  deleted: boolean;
+  /** 판매중지한 옵션 수(이미 중지였던 것 포함) */
+  stopped: number;
+  steps: ProductDeleteStep[];
+  reason: string | null;
+  /** 초안을 다시 등록할 수 있게 돌렸으면 그 초안 id */
+  draftReopened: string | null;
+  warnings: string[];
 }>;
 
 // ─────────────────────────────────────────────────────────────────────────

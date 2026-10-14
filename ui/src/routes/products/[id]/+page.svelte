@@ -1,7 +1,9 @@
 <script lang="ts">
   import { invalidate } from "$app/navigation";
   import { resolve } from "$app/paths";
-  import { saveCost } from "$lib/api/products";
+  import { deleteProduct, saveCost } from "$lib/api/products";
+  import type { ProductDeleteRes } from "$lib/api/contract/products";
+  import InlineConfirm from "$lib/ui/InlineConfirm.svelte";
   import { invalidateCache } from "$lib/api/today";
   import ItemEditor from "$lib/products/ItemEditor.svelte";
   import ListingCheckPanel from "$lib/products/ListingCheckPanel.svelte";
@@ -51,6 +53,40 @@
   }
 
   const won = (n: number | null) => (n === null ? "—" : `${n.toLocaleString("ko-KR")}원`);
+
+  // ───── 삭제(#42) — 옵션 판매중지 → 쿠팡 삭제 → 장부 표시 · 초안 되돌림. 서버가 같은 규칙으로 다시 막는다 ─────
+  /** 쿠팡이 삭제·수정을 받지 않는 상태(lib/productRemoval.ts BLOCKED 와 같다) */
+  const DELETE_BLOCKED: Readonly<Record<string, string>> = {
+    승인대기중: "쿠팡이 승인 심사 중이라 지금은 삭제할 수 없습니다 — 승인완료·반려가 된 뒤 다시",
+    임시저장중: "쿠팡이 아직 상품을 만드는 중이라 지금은 삭제할 수 없습니다 — 처리가 끝난 뒤 다시",
+  };
+  let confirmText = $state("");
+  let deleted = $state<Extract<ProductDeleteRes, { ok: true }> | null>(null);
+  const deleteBlocked = $derived(ok?.status ? (DELETE_BLOCKED[ok.status] ?? null) : null);
+  const onSale = $derived(ok ? ok.items.filter((i) => i.vendorItemId !== null).length : 0);
+  const deleteMessage = $derived(
+    ok
+      ? [
+          `쿠팡 상품 ${ok.sellerProductId}을(를) 삭제합니다 — 되돌릴 수 없습니다.`,
+          onSale ? `옵션 ${onSale}개를 먼저 판매중지합니다.` : "",
+          ok.openOrders ? `⚠ 아직 발송 전인 주문이 ${ok.openOrders}건 있습니다 — 삭제해도 이미 받은 주문은 발송해야 합니다.` : ok.openOrders === null ? "진행 중 주문 수를 확인하지 못했습니다(주문 화면에서 확인하십시오)." : "",
+          ok.registration?.draftId ? "초안은 '승인' 상태로 돌아가 고친 뒤 다시 등록할 수 있습니다." : "",
+        ]
+          .filter(Boolean)
+          .join(" ")
+      : "",
+  );
+  async function removeProduct(): Promise<string | null> {
+    if (!ok) return "상품 정보가 없습니다";
+    if (confirmText.trim() !== ok.sellerProductId) return `확인 칸에 상품ID ${ok.sellerProductId} 를 그대로 적으십시오`;
+    const r = await deleteProduct(ok.sellerProductId, confirmText.trim());
+    if (!r.ok) return r.reason;
+    deleted = r;
+    await invalidateCache("products");
+    if (r.deleted) return null;
+    await invalidate("app:product");
+    return r.reason ?? "삭제되지 않았습니다";
+  }
 </script>
 
 {#if !data.res.ok}
@@ -64,7 +100,7 @@
         쿠팡 상품ID <b class="num">{ok.sellerProductId}</b>
       </p>
       <h2 class="title">{ok.name ?? "(상품명을 받지 못했습니다)"}</h2>
-      <p class="fine">상품명·상세페이지 수정은 쿠팡 API 가 없어 Wing 에서 합니다(C-7).</p>
+      <p class="fine">가격·재고·판매중지는 아래 옵션 칸에서 바로 고칩니다. 상품명·상세페이지·사진·고시가 잘못됐으면 맨 아래 [상품 삭제] 뒤 초안에서 고쳐 다시 등록합니다.</p>
     </header>
     {#if done}<p class="msg" role="status">{done}</p>{/if}
     {#each ok.fileIssues as e (e)}<p class="warnline" role="status"><Icon name="alert" size={16} />{e}</p>{/each}
@@ -149,6 +185,47 @@
         </section>
       </div>
     </div>
+
+    <section class="block danger" aria-labelledby="del-title">
+      <h3 id="del-title">수정 · 삭제 <span class="sub">잘못 등록한 상품 바로잡기</span></h3>
+      <ul class="how">
+        <li><b>판매가·재고·판매중지</b> — 위 옵션 칸에서 바로 고칩니다(쿠팡에 즉시 반영).</li>
+        <li>
+          <b>상품명·상세페이지·사진·고시·옵션 구성</b> — 이 상품을 삭제한 뒤
+          {#if ok.registration?.draftId}<a href="{resolve('/review')}/{encodeURIComponent(ok.registration.draftId)}">초안</a>{:else}초안{/if}에서 고쳐 다시 등록합니다.
+          쿠팡은 승인된 상품의 가격·옵션 삭제·카테고리를 상품 수정으로 바꾸지 못하고, 수정하면 다시 승인을 받습니다.
+        </li>
+      </ul>
+      {#if deleted?.deleted}
+        <p class="msg" role="status">쿠팡에서 삭제했습니다 — 판매중지 {deleted.stopped}개 · 상품 삭제{deleted.draftReopened ? " · 초안을 승인 상태로 되돌림" : ""}</p>
+        {#if deleted.draftReopened}<p><Button kind="secondary" icon="chevron-right" href="{resolve('/review')}/{encodeURIComponent(deleted.draftReopened)}">초안에서 고쳐 다시 등록</Button></p>{/if}
+      {:else if ok.registration?.deletedAt}
+        <p class="fine">이 앱에서 {formatAsOf(ok.registration.deletedAt).text}에 삭제한 상품입니다.</p>
+      {:else if deleteBlocked}
+        <p class="fine">{deleteBlocked}</p>
+      {:else}
+        <label class="confirm">
+          <span>삭제하려면 쿠팡 상품ID <b class="num">{ok.sellerProductId}</b> 를 그대로 적으십시오</span>
+          <input inputmode="numeric" autocomplete="off" bind:value={confirmText} placeholder={ok.sellerProductId} />
+        </label>
+        <InlineConfirm
+          label="상품 삭제"
+          confirmLabel="쿠팡에서 삭제"
+          busyLabel="삭제 중…"
+          message={deleteMessage}
+          disabled={confirmText.trim() !== ok.sellerProductId}
+          onconfirm={removeProduct}
+        />
+      {/if}
+      {#if deleted}
+        <ul class="list">
+          {#each deleted.steps as s, i (i)}
+            <li><span class="res" class:res-ok={s.ok} class:res-fail={!s.ok}>{s.ok ? "완료" : "실패"}</span> {s.kind === "stop" ? `옵션 ${s.target}` : s.kind === "delete" ? `상품 ${s.target}` : "장부"} — {s.text}</li>
+          {/each}
+          {#each deleted.warnings as w (w)}<li class="bad">{w}</li>{/each}
+        </ul>
+      {/if}
+    </section>
   </div>
 {/if}
 
@@ -326,6 +403,35 @@
   }
   .tag.neg {
     border-color: transparent;
+  }
+  .how {
+    margin: 0;
+    padding-left: 18px;
+    color: var(--ink-2);
+    font-size: 13px;
+  }
+  .how li + li {
+    margin-top: 4px;
+  }
+  .confirm {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-width: 360px;
+    font-size: var(--fs-aux);
+    color: var(--ink-2);
+  }
+  .confirm input {
+    min-height: var(--control-h);
+    padding: 4px 10px;
+    border: var(--line-strong);
+    border-radius: var(--radius-sm);
+    font: inherit;
+    font-size: var(--fs-table);
+  }
+  .confirm input:focus-visible {
+    outline: 2px solid var(--danger);
+    outline-offset: -1px;
   }
   @media (max-width: 1023.98px) {
     .grid {

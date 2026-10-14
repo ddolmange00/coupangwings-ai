@@ -4,7 +4,7 @@ import { cachedCall } from "@/lib/coupangCache";
 import { fetchProductDetail, fetchProductHistories } from "@/lib/coupangOps";
 import { env } from "@/lib/env";
 import { assembleCheck, mergeLive, readLive, withCheckInputs } from "@/lib/listingCheckStore";
-import { readListings } from "@/lib/listings";
+import { activeListings } from "@/lib/listings";
 import { fail, message } from "../../../_lib/http";
 import { productIdFromPath } from "../../../_lib/products";
 
@@ -18,7 +18,7 @@ export async function GET(req: NextRequest) {
   const id = productIdFromPath(req.nextUrl.pathname);
   if (!id) return fail("쿠팡 상품ID(숫자)가 필요합니다", 400);
   try {
-    const listing = readListings().find((l) => l.coupang_product_id === id);
+    const listing = activeListings().find((l) => l.coupang_product_id === id);
     if (!listing) {
       return Response.json({ ok: true, asOf: new Date().toISOString(), check: null, reason: "이 앱으로 등록한 상품이 아니라 등록 상태·가격 점검을 하지 않습니다(원가·등록 근거가 없습니다)", live: false } satisfies CheckRes);
     }

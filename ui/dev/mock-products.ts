@@ -252,6 +252,25 @@ export function handleProducts(method: string, url: URL, body: string): { status
     return { status: 200, body: { ok: true, asOf: now(), done: b.action === "stop" ? "판매를 중지했습니다" : "판매를 재개했습니다" } };
   }
   const one = /^\/api\/v2\/products\/(\d+)$/.exec(p);
+  // #42 삭제 흉내 — 확인 상품ID 대조 · 승인대기중이면 409 · 옵션 판매중지 → 삭제 단계(쿠팡 호출 없음)
+  if (method === "DELETE" && one) {
+    const id = one[1] ?? "";
+    const b = JSON.parse(body || "{}") as { confirm?: string };
+    if (String(b.confirm ?? "") !== id) return { status: 400, body: { ok: false, reason: `확인용 상품ID 가 다릅니다 — 삭제할 상품ID(${id})를 그대로 적어야 합니다` } };
+    const r = baseRows.find((x) => x.sellerProductId === id);
+    if (r?.status === "승인대기중") return { status: 409, body: { ok: false, reason: "쿠팡이 승인 심사 중인 상품은 삭제할 수 없습니다(쿠팡 규칙) — 승인완료·승인반려가 된 뒤 다시 시도하십시오" } };
+    const its = items.get(id) ?? [{ vendorItemId: r?.status === "임시저장" ? null : `77${id.slice(-3)}`, itemName: "1개" }];
+    const stops = its.filter((it) => it.vendorItemId).map((it) => ({ kind: "stop" as const, target: String(it.vendorItemId), ok: true, text: "판매중지" }));
+    const draftId = r?.registration.draftId ?? null;
+    return {
+      status: 200,
+      body: {
+        ok: true, asOf: now(), sellerProductId: id, deleted: true, stopped: stops.length,
+        steps: [...stops, { kind: "delete", target: id, ok: true, text: "쿠팡에서 삭제됨" }, { kind: "ledger", target: id, ok: true, text: "등록 장부에 삭제 표시(주문 발주 연결은 남김)" }],
+        reason: null, draftReopened: draftId, warnings: [],
+      },
+    };
+  }
   if (method === "GET" && one) {
     const id = one[1] ?? "";
     const r = baseRows.find((x) => x.sellerProductId === id);
@@ -260,10 +279,10 @@ export function handleProducts(method: string, url: URL, body: string): { status
       ok: true, asOf: now(), sellerProductId: id, name: r?.name ?? null, status: r?.status ?? null, itemsReason: null,
       items: items.get(id) ?? [{ vendorItemId: r?.status === "임시저장" ? null : `77${id.slice(-3)}`, itemName: "1개", modelNo: null, salePrice: 11900, quantity: 10 }],
       cost: costs.get(id) ?? null,
-      registration: app ? { at: r?.registration.at ?? "", by: r?.registration.by ?? null, market: "supply", domeNo: "5000", sourceUrl: "https://domeggook.com/5000", title: r?.name ?? null, sellPrice: 11500, costPrice: 5200, shippingFee: 3000, categoryCode: 78797, draftId: r?.registration.draftId ?? null, requestApproval: true } : null,
+      registration: app ? { at: r?.registration.at ?? "", by: r?.registration.by ?? null, market: "supply", domeNo: "5000", sourceUrl: "https://domeggook.com/5000", title: r?.name ?? null, sellPrice: 11500, costPrice: 5200, shippingFee: 3000, categoryCode: 78797, draftId: r?.registration.draftId ?? null, requestApproval: true, deletedAt: null } : null,
       registrationReason: app ? null : "이 앱의 등록 기록 없음(외부 등록 또는 장부 이전)",
       alerts: r && r.alerts > 0 ? [{ at: ago(5), kind: "soldout", label: "품절", detail: "도매 재고 0", resolved: false }] : [],
-      writes: app ? writes : [], fileIssues: [],
+      writes: app ? writes : [], fileIssues: [], openOrders: 0,
     };
     return { status: 200, body: res };
   }

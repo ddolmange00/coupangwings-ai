@@ -43,6 +43,7 @@ const WRITE_LABEL: Readonly<Record<string, string>> = {
   "item-resume": "판매재개",
   "product-create": "상품 등록",
   "product-approval-request": "승인요청",
+  "product-delete": "상품 삭제",
 };
 
 interface CreateBefore {
@@ -181,6 +182,7 @@ export function registrationDetail(id: string, index: Map<string, ApprovalRecord
     categoryCode: b.categoryCode ?? null,
     draftId: b.draftId ?? null,
     requestApproval: typeof b.requestApproval === "boolean" ? b.requestApproval : null,
+    deletedAt: l?.deletedAt ?? null,
   };
 }
 
@@ -199,7 +201,7 @@ function detailOf(r: ApprovalRecord): string | null {
 export function writesFor(records: readonly ApprovalRecord[], sellerProductId: string, vendorItemIds: readonly string[]): WriteRow[] {
   const mine = records.filter((r) => {
     if (r.action === "product-create") return String(r.extra?.sellerProductId ?? "") === sellerProductId;
-    if (r.action === "product-approval-request") return String(r.target ?? "") === sellerProductId;
+    if (r.action === "product-approval-request" || r.action === "product-delete") return String(r.target ?? "") === sellerProductId;
     return r.action.startsWith("item-") && r.target != null && vendorItemIds.includes(String(r.target));
   });
   const out: WriteRow[] = [];

@@ -1,7 +1,7 @@
 import { supplyDetail, detailImages } from "@/lib/domeggook";
 import { buildDetailHtml, pickDetailImages, type DetailPageInput, type ProductSpec } from "@/lib/detailPage";
 import { coupangGet, coupangWrite } from "@/lib/coupang";
-import { addListing, readListings } from "@/lib/listings";
+import { addListing, activeListings } from "@/lib/listings";
 import { appendApprovalLog } from "@/lib/approvalsLog";
 import { WORKER_COOKIE, workerNameFromCookie } from "@/lib/worker";
 import { cookies } from "next/headers";
@@ -198,7 +198,7 @@ export async function POST(req: Request) {
     }
     // 🔴 같은 초안이 이미 장부에 있으면 다시 올리지 않는다 — 등록 직후 초안 상태를 '등록됨'으로 못 바꾼 경우(DB 잠김 등)에
     //    승인 상태로 남은 초안을 다시 누르면 쿠팡 상품이 하나 더 생긴다(검수 2026-10-10 S2).
-    const already = readListings().find((l) => l.draftId === b.draftId);
+    const already = activeListings().find((l) => l.draftId === b.draftId);
     if (already) {
       return Response.json(
         { error: `이 초안은 이미 쿠팡에 등록됐습니다 — 상품ID ${already.coupang_product_id}(${already.registered_at})`, field: "draftStatus" },

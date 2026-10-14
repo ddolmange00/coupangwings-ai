@@ -50,6 +50,13 @@ export interface Listing {
   /** 해외 매입처 상품 주소 — 테무처럼 ID 만으로 주소를 못 만드는 플랫폼 때문에 원문을 둔다 */
   sourceUrl?: string;
   registered_at: string;
+  /**
+   * 쿠팡에서 삭제한 시각(2026-10-14~). 줄을 지우지 않고 표시만 한다 — 삭제 전에 들어온 주문의 발주 안내·운영 원장이
+   * 이 줄로 도매 상품을 찾는다. 감시·점검·재등록 막기처럼 "지금 팔고 있는 상품"을 보는 쪽은 activeListings() 를 쓴다.
+   */
+  deletedAt?: string;
+  /** 삭제를 누른 사람(쿠키 이름) — 없으면 null */
+  deletedBy?: string | null;
 }
 
 export function readListings(): Listing[] {
@@ -59,6 +66,27 @@ export function readListings(): Listing[] {
   } catch {
     return [];
   }
+}
+
+/** 지금 쿠팡에 있는 상품만 — 삭제 표시(deletedAt)된 줄을 뺀다. 감시·등록 점검·재등록 막기·홈 집계가 쓴다 */
+export function activeListings(): Listing[] {
+  return readListings().filter((l) => !l.deletedAt);
+}
+
+/**
+ * 쿠팡 삭제를 장부에 표시한다 — 줄은 남긴다(위 deletedAt 설명). 장부에 없는 상품이면 null(이 앱으로 등록하지 않은 상품).
+ * 🔴 쓰기 실패는 예외로 올린다 — 호출부가 "삭제는 됐지만 장부 표시 실패"를 사유로 돌려준다.
+ */
+export function markListingDeleted(coupangProductId: string, by: string | null, at = new Date()): Listing | null {
+  const list = readListings();
+  const i = list.findIndex((l) => l.coupang_product_id === coupangProductId);
+  if (i < 0) return null;
+  const next: Listing = { ...list[i]!, deletedAt: at.toISOString(), deletedBy: by };
+  list[i] = next;
+  const file = FILE();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(list, null, 2)}\n`, "utf-8");
+  return next;
 }
 
 /**

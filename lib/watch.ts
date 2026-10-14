@@ -3,7 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { dataPath } from "./paths.ts";
 import { ensureSourcingSchema } from "./sourcingSchema.ts";
-import { readListings, listingsFileIssue, type Listing } from "./listings.ts";
+import { activeListings, listingsFileIssue, type Listing } from "./listings.ts";
 import { supplyDetail, type Market, type Result, type SupplyDetail } from "./domeggook.ts";
 import { purchaseCost } from "./margin.ts";
 
@@ -116,7 +116,7 @@ function toMarket(value: string): Market {
 export async function runListingWatch(options: WatchOptions = {}): Promise<WatchRunResult> {
   const fetchDetail = options.fetchDetail ?? supplyDetail;
   const throttleMs = options.throttleMs ?? 400;
-  const listings = (options.listings ?? readListings()) as WatchListing[];
+  const listings = (options.listings ?? activeListings()) as WatchListing[];
   if (listings.length === 0) {
     // 빈 배열이 "등록 없음"인지 "장부 파일 손상"인지 구분한다 — 손상을 정상으로 위장하지 않는다
     const issue = options.listings ? null : listingsFileIssue();

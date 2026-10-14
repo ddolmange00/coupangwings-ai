@@ -1,6 +1,6 @@
 import type { OperationsSummaryRes } from "@/ui/src/lib/api/contract/operations";
 import { watchAlerts } from "@/lib/db";
-import { readListings } from "@/lib/listings";
+import { activeListings } from "@/lib/listings";
 import { buildModeSummaries, buildStockRows, readLots, readProxyProgress, readStockSettings, recentOrderLines, type ProxyProgress } from "@/lib/operations";
 import { fail, message, openReadOnly } from "../../_lib/http";
 import { instructInvoiceRows } from "../../_lib/operations";
@@ -16,7 +16,7 @@ export const maxDuration = 60;
 export async function GET() {
   const now = new Date();
   try {
-    const listings = readListings();
+    const listings = activeListings();
     const inv = await instructInvoiceRows("home");
     const db = openReadOnly();
     let orders: ReturnType<typeof recentOrderLines>;
