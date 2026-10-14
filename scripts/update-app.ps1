@@ -27,7 +27,10 @@ if ($Install) {
   $action = New-ScheduledTaskAction -Execute (Join-Path $env:WINDIR 'System32\conhost.exe') `
     -Argument ('--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $script + '" -Auto') -WorkingDirectory $root
   $trigger = New-ScheduledTaskTrigger -Once -At $start -RepetitionInterval (New-TimeSpan -Minutes 5)
-  $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30) `
+  # 🔴 실행 시간 제한 6시간 — 아래 대기 상한($WAIT_MAX_MINUTES 240분) + 빌드(화면 11~23분·Rust·Next)보다 길어야 한다.
+  #    예전 30분 제한은 2026-10-14 화면 빌드가 길어지자 반영을 교체 단계에서 두 번 끊었다(conhost 가 죽어 Win32 0xE9 '멈춤', 표지만 남음).
+  #    서버를 멈춘 뒤 Next 빌드 중에 끊기면 운영 서버가 꺼진 채 남는다(CP-43).
+  $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 6) `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
   Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings `
     -Description 'origin/main 새 커밋을 받아 빌드하고 서버를 교체한다(scripts/update-app.ps1 -Auto)' -Force -ErrorAction Stop | Out-Null
