@@ -137,6 +137,10 @@ test("🔴 옵션 등록 — 품절·숨김·이 시장에서 안 파는·없는
   assert.match(reason, /00_01 를 두 번 골랐습니다/);
   const low = plan({ perSale: 10, picks: [pk("01_00", 15_000)] });
   assert.match(low.ok ? "" : low.reason, /재고 5개 < 한 건에 보내는 수량 10개/);
+  // 판매종료(hid "1")는 숨김(hid "2")과 같은 거절이되 까닭을 가른다
+  const ended = plan({ picks: [pk("00_00", 15_000)], options: { ...TEE_OPTIONS, items: TEE_OPTIONS.items.map((it) => (it.key === "00_00" ? { ...it, stock: 30, ended: true } : it)) } });
+  assert.match(ended.ok ? "" : ended.reason, /\(00_00\) — 공급사가 판매종료한 옵션/);
+  assert.doesNotMatch(ended.ok ? "" : ended.reason, /숨긴/);
 });
 
 test("🔴 옵션 등록 — 옵션 원본 오류·옵션 없음·200개 초과·이름 수 불일치·수량/중복 이름은 거절", () => {

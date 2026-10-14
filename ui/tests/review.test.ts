@@ -280,7 +280,14 @@ test("옵션 원본을 못 읽음 — 옵션 폼 없이 단일 등록 · 경고�
 });
 
 // ── 옵션 이름 연결 · 묶음 판매(대표님 2026-10-01 — "색상칸이 하나밖에 안 떠서 다 입력이 안 된다" · "(라) 무료배송 + 묶음") ──
-import { bundleLines, coupangOptionName, isBundle, optionCovered } from "../src/lib/review/register.ts";
+import { bundleLines, coupangOptionName, isBundle, optionBlockReason, optionCovered } from "../src/lib/review/register.ts";
+
+test("고를 수 없는 이유 — 판매종료(hid 1)와 숨김(hid 2)을 가른다, ended 가 없는 옛 응답은 숨김", () => {
+  assert.equal(optionBlockReason(shirt, opt("01_01", ["화이트", "100"], { hidden: true, ended: true })), "공급사 판매종료");
+  assert.equal(optionBlockReason(shirt, opt("01_01", ["화이트", "100"], { hidden: true, ended: false })), "공급사 숨김");
+  assert.equal(optionBlockReason(shirt, opt("01_01", ["화이트", "100"], { hidden: true })), "공급사 숨김");
+  assert.equal(optionBlockReason(shirt, opt("00_00", ["블랙", "95"])), null);
+});
 
 test("옵션 단계 이름 → 쿠팡 '색상' — 이름이 품고 있거나(색상선택·컬러 선택), 값이 색 이름이면('옵션': 블루·화이트…)", () => {
   const meta = ["색상", "사이즈"];

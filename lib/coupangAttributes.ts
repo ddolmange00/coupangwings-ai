@@ -242,7 +242,7 @@ export function buildOptionItems(input: {
       continue;
     }
     if (!opt.sellable) problems.push(`${who} — 이 시장에서 팔지 않는 옵션입니다`);
-    if (opt.hidden) problems.push(`${who} — 공급사가 숨긴 옵션입니다`);
+    if (opt.hidden) problems.push(`${who} — ${opt.ended ? "공급사가 판매종료한 옵션입니다" : "공급사가 숨긴 옵션입니다"}`);
     if (opt.stock < units) problems.push(`${who} — 재고 ${opt.stock}개 < 한 건에 보내는 수량 ${units}개`);
     if (!Number.isInteger(pick.sellPrice) || pick.sellPrice < 1 || pick.sellPrice > 100_000_000) {
       problems.push(`${who} — 판매가 ${pick.sellPrice} 는 1~100,000,000 원 정수여야 합니다`);

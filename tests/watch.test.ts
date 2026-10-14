@@ -255,6 +255,8 @@ test("🔴 옵션 등록 상품 — 옵션별 품절·숨김·판매 중지·사
     },
   });
   assert.deepEqual(r.soldout, ["블루 — 재고 0", "화이트 — 공급사가 숨김"]);
+  const ended = optionWatch([linked[1]], { optionsError: null, options: { sets: [{ name: "색상", values: [] }], items: [item("01", "화이트", { hidden: true, ended: true })] } });
+  assert.deepEqual(ended.soldout, ["화이트 — 공급사가 판매종료"], "판매종료(hid 1)는 숨김과 다른 까닭으로 알린다");
   assert.deepEqual(r.changed, ["핑크(02) → 지금 '퍼플'"]);
   assert.deepEqual(r.priceUp, ["네이비 추가금 0원 → 300원"], "등록 때 추가금을 모르는 옛 기록(그린)은 비교하지 않는다");
   assert.equal(optionWatch(linked, { optionsError: "JSON 형식 오류", options: null }).error, "JSON 형식 오류", "못 읽으면 판정하지 않는다");

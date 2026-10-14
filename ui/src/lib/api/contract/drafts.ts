@@ -594,8 +594,10 @@ export interface SupplyOptionItem {
   stock: number;
   /** 이 시장(위탁 sup · 사입 dom)에서 파는 옵션인가 */
   sellable: boolean;
-  /** 공급사가 숨긴 옵션(hid=1) */
+  /** 못 사는 옵션 — 공급사 옵션 상태 hid 가 판매중이 아님(1 판매종료 · 2 숨김). 도매꾹이 주문을 막는다 */
   hidden: boolean;
+  /** hidden 의 까닭이 판매종료(hid 1)인가 — 고를 수 없는 이유 문구를 숨김과 가른다. 옛 서버 응답엔 없다(없으면 숨김) */
+  ended?: boolean;
 }
 
 export interface SupplyOptions {

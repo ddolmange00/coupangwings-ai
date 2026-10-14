@@ -240,11 +240,11 @@ export function registrationComposition(p: RegisterPrepare, f: RegisterForm): Re
   return parseSaleComposition([{ label, units: perSale }]);
 }
 
-/** 이 조합을 고를 수 없는 이유(숨김·이 시장 불가·품절). 고를 수 있으면 null */
+/** 이 조합을 고를 수 없는 이유(판매종료·숨김·이 시장 불가·품절). 고를 수 있으면 null */
 /** @param perSale 한 건에 보내는 개수 — 옵션 재고가 이보다 적으면 한 건도 못 보낸다(서버 buildOptionItems 와 같다) */
 export function optionBlockReason(p: RegisterPrepare, it: SupplyOptionItem, perSale = 1): string | null {
   const why: string[] = [];
-  if (it.hidden) why.push("공급사 숨김");
+  if (it.hidden) why.push(it.ended ? "공급사 판매종료" : "공급사 숨김");
   if (!it.sellable) why.push(`${p.market === "supply" ? "도매매 위탁" : "도매꾹 사입"}에서 팔지 않음`);
   if (!(it.stock > 0)) why.push("품절(재고 0)");
   else if (it.stock < perSale) why.push(`재고 ${it.stock}개 < 한 건 수량 ${perSale}개`);

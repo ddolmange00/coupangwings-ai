@@ -161,7 +161,7 @@ test("🔴 매입처 옵션 — 단일 단계(클립보드 6색): 키·값·이�
   assert.equal(r.error, null);
   assert.deepEqual(r.options?.sets, [{ name: "색상", values: CLIP_COLORS }]);
   assert.equal(r.options?.items.length, 6);
-  assert.deepEqual(r.options?.items[0], { key: "00", values: ["블루"], label: "블루", addPrice: 0, stock: 9427, sellable: true, hidden: false });
+  assert.deepEqual(r.options?.items[0], { key: "00", values: ["블루"], label: "블루", addPrice: 0, stock: 9427, sellable: true, hidden: false, ended: false });
   assert.equal(r.options?.items[5].addPrice, 300, "위탁 = supPrice");
   assert.equal(parseSupplyOptions(CLIP, "dome").options?.items[5].addPrice, 0, "사입 = domPrice");
 });
@@ -170,7 +170,7 @@ test("🔴 매입처 옵션 — 두 단계(티셔츠 4색×4사이즈): 키 \"00
   const r = parseSupplyOptions(TEE, "supply");
   assert.equal(r.error, null);
   assert.equal(r.options?.items.length, 16);
-  assert.deepEqual(r.options?.items[0], { key: "00_00", values: ["네이비", "95(115)"], label: "네이비/95(115)", addPrice: 0, stock: 0, sellable: true, hidden: true });
+  assert.deepEqual(r.options?.items[0], { key: "00_00", values: ["네이비", "95(115)"], label: "네이비/95(115)", addPrice: 0, stock: 0, sellable: true, hidden: true, ended: true });
   const last = r.options?.items[15];
   assert.deepEqual([last?.key, last?.values, last?.sellable], ["03_03", ["블랙", "110(130)"], true]);
   const dome = parseSupplyOptions(TEE, "dome").options?.items[15];
@@ -200,6 +200,64 @@ test("🔴 매입처 옵션 — 조합 이름이 키 번호로 푼 값과 다르
   const swapped = parseSupplyOptions(JSON.stringify({ type: "combination", set: [{ name: "색상", opts: ["블루", "화이트"] }], data: { "00": { name: "화이트", sup: "1", supPrice: "0", qty: "1", hid: "0" }, "01": { name: "블루", sup: "1", supPrice: "0", qty: "1", hid: "0" } } }), "supply");
   assert.equal(swapped.options, null);
   assert.match(swapped.error ?? "", /이름 "화이트" 이 번호로 푼 값 "블루" 과 다릅니다/);
+});
+
+// 61398842 차량용 정전기 햇빛가리개 — 등록 준비가 `조합 "00" 의 hid="2" 가 0/1 이 아닙니다` 로 옵션 전체를 못 읽어 한 가지로만 올릴 수 있었다(2026-10-11 초안 반려).
+// 공급사 상세 글은 OPTION 01 운전석용 1P · OPTION 02 조수석용 1P. 실 selectOpt 원문은 아직 못 받았다 — 조합 "00" 의 실제 이름은 모르고 모양만 재현한다.
+const SHADE_OPTS = ["숨긴 옵션", "운전석용 1P", "조수석용 1P"];
+const shade = (hid00: unknown) =>
+  JSON.stringify({
+    type: "combination",
+    set: [{ name: "옵션", opts: SHADE_OPTS }],
+    data: Object.fromEntries(
+      SHADE_OPTS.map((o, i) => [`0${i}`, { name: o, dom: "1", domPrice: "0", sup: "1", supPrice: "0", qty: "100", hid: i === 0 ? hid00 : "0" }]),
+    ),
+  });
+
+test("🔴 매입처 옵션 — hid \"1\" 판매종료·\"2\" 숨김은 못 사는 옵션으로 읽되 까닭을 가르고, 모르는 hid 는 여전히 사유다(61398842)", () => {
+  const r = parseSupplyOptions(shade("2"), "supply");
+  assert.equal(r.error, null, "숨김 조합 하나 때문에 옵션 전체를 버리지 않는다");
+  assert.deepEqual(
+    r.options?.items.map((it) => [it.key, it.label, it.hidden, it.ended]),
+    [["00", "숨긴 옵션", true, false], ["01", "운전석용 1P", false, false], ["02", "조수석용 1P", false, false]],
+  );
+  const num = parseSupplyOptions(shade(2), "supply").options?.items[0];
+  assert.deepEqual([num?.hidden, num?.ended], [true, false], "숫자 2 도 같다");
+  const ended = parseSupplyOptions(shade("1"), "supply").options?.items[0];
+  assert.deepEqual([ended?.hidden, ended?.ended], [true, true], "판매종료도 못 사되, 까닭은 숨김과 가른다");
+  for (const hid of ["3", "-1", "Y", "", null, undefined]) {
+    const bad = parseSupplyOptions(shade(hid), "supply");
+    assert.equal(bad.options, null, `hid=${JSON.stringify(hid)}`);
+    assert.match(bad.error ?? "", /조합 "00" 의 hid=.* 가 0\(판매중\)\/1\(판매종료\)\/2\(숨김\) 이 아닙니다/, `hid=${JSON.stringify(hid)}`);
+  }
+});
+
+test("supplyDetail — 숨김 조합(hid 2)이 있어도 옵션을 싣고, 살 수 있는 옵션 수에서는 뺀다(61398842)", async () => {
+  const realFetch = globalThis.fetch;
+  const realKey = process.env.DOMEGGOOK_API_KEY;
+  process.env.DOMEGGOOK_API_KEY = "test-key";
+  const body = {
+    domeggook: {
+      basis: { title: "차량용 정전기 햇빛가리개" },
+      price: { dome: "3000", supply: "3200" },
+      qty: { domeMoq: "1", inventory: "200", supplyUnit: "1", domeUnit: "1" },
+      deli: { pay: "선결제", supply: { type: "고정배송비", fee: "3000" } },
+      selectOpt: shade("2"),
+    },
+  };
+  globalThis.fetch = (async () => new Response(JSON.stringify(body), { status: 200 })) as typeof fetch;
+  try {
+    const r = await supplyDetail("61398842", "supply");
+    assert.ok(r.ok);
+    if (!r.ok) return;
+    assert.equal(r.data.optionsError, null);
+    assert.equal(r.data.options?.items.length, 3);
+    assert.equal(r.data.optionCount, 2, "운전석용·조수석용만 — 숨긴 조합은 'N가지 옵션'에 세지 않는다");
+  } finally {
+    globalThis.fetch = realFetch;
+    if (realKey === undefined) delete process.env.DOMEGGOOK_API_KEY;
+    else process.env.DOMEGGOOK_API_KEY = realKey;
+  }
 });
 
 

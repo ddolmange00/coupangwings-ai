@@ -64,7 +64,7 @@ function currentCost(listing: WatchListing, data: SupplyDetail, market: Market):
 /**
  * 옵션 등록 상품(쿠팡 아이템 여러 개)의 옵션별 상태 — 등록 때 고른 옵션(listing.options)을 지금 도매꾹 옵션과 대조한다.
  * 🔴 상품 전체 재고가 남아도 한 옵션이 품절이면 그 쿠팡 아이템 주문은 발주할 수 없다(위탁 사망 1번 원인과 같은 경로).
- * - soldout: 재고 0 · 숨김 · 이 시장 판매 중지
+ * - soldout: 재고 0 · 판매종료·숨김 · 이 시장 판매 중지
  * - changed: 키가 사라졌거나 같은 키의 이름이 바뀜(공급사가 옵션을 고쳐 번호가 다른 옵션을 가리킨다 — 발주 연결이 깨졌다)
  * - priceUp: 옵션 추가금이 등록 때보다 오름(등록 때 추가금을 모르는 옛 기록은 비교하지 않는다)
  * 옵션 원본을 못 읽으면 error — 판정하지 않는다(열린 경보를 닫지도 않는다).
@@ -89,7 +89,7 @@ export function optionWatch(
       continue;
     }
     if (now.stock <= 0 || now.hidden || !now.sellable) {
-      soldout.push(`${o.label} — ${now.stock <= 0 ? "재고 0" : now.hidden ? "공급사가 숨김" : "이 시장 판매 중지"}`);
+      soldout.push(`${o.label} — ${now.stock <= 0 ? "재고 0" : now.hidden ? (now.ended ? "공급사가 판매종료" : "공급사가 숨김") : "이 시장 판매 중지"}`);
     }
     if (typeof o.addPrice === "number" && now.addPrice > o.addPrice) {
       priceUp.push(`${o.label} 추가금 ${o.addPrice.toLocaleString("ko-KR")}원 → ${now.addPrice.toLocaleString("ko-KR")}원`);

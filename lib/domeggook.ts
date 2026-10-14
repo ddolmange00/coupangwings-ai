@@ -623,8 +623,10 @@ export interface SupplyOptionItem {
   stock: number;
   /** 이 시장에서 파는 옵션인가(위탁 sup · 사입 dom = "1") */
   sellable: boolean;
-  /** 공급사가 숨긴 옵션(hid = "1") */
+  /** 못 사는 옵션 — 공급사 옵션 상태 hid 가 판매중이 아님("1" 판매종료 · "2" 숨김, optHid). 도매꾹이 주문을 막는다 */
   hidden: boolean;
+  /** hidden 의 까닭이 판매종료(hid "1")인가 — 거절·경보 문구를 숨김과 가른다. 이 칸이 없는 옛 기록은 숨김으로 말한다 */
+  ended?: boolean;
 }
 
 export interface SupplyOptions {
@@ -640,10 +642,25 @@ function optInt(v: unknown): number | null {
   return /^-?\d+$/.test(t) ? Number(t) : null;
 }
 
+/** 숫자·글자 칸 → 다듬은 글자. 그 밖은 "" */
+function optCode(v: unknown): string {
+  return typeof v === "number" ? String(v) : typeof v === "string" ? v.trim() : "";
+}
+
 /** "0"/"1"(또는 0/1) → 불리언. 그 밖은 null */
 function optFlag(v: unknown): boolean | null {
-  const t = typeof v === "number" ? String(v) : typeof v === "string" ? v.trim() : "";
+  const t = optCode(v);
   return t === "1" ? true : t === "0" ? false : null;
+}
+
+/**
+ * 옵션 상태 hid. 도매꾹 옵션 선택 스크립트(js_itemSelectOption2.php, 2026-10-14 확인) 기준:
+ *   "0" 판매중 · "1" 판매종료(목록에 "(판매종료)"로 보이나 고를 수 없음) · "2" 숨김(목록에 안 보임). 0 이 아니면 도매꾹이 주문을 막는다.
+ * 그 밖은 null — 모르는 상태를 판매중으로 읽으면 못 사는 옵션이 쿠팡에 올라간다.
+ */
+function optHid(v: unknown): "sale" | "ended" | "hidden" | null {
+  const t = optCode(v);
+  return t === "0" ? "sale" : t === "1" ? "ended" : t === "2" ? "hidden" : null;
 }
 
 /**
@@ -651,7 +668,8 @@ function optFlag(v: unknown): boolean | null {
  *
  * 실측(2026-09-26) 모양:
  *   단일 단계(49959915) `{"type":"combination","set":[{"name":"색상","opts":["블루",…]}],"data":{"00":{"name":"블루","dom":"1","domPrice":"0","sup":"1","supPrice":"0","qty":"9427","hid":"0"},…}}`
- *   두 단계(44642098)  set = [컬러 4, 사이즈 4], data 키 "00_00"…"03_03"(단계별 두 자리 인덱스를 "_" 로), qty "0" 품절·hid "1" 숨김이 섞여 있다.
+ *   두 단계(44642098)  set = [컬러 4, 사이즈 4], data 키 "00_00"…"03_03"(단계별 두 자리 인덱스를 "_" 로), qty "0" 품절·hid "1" 판매종료가 섞여 있다.
+ *   hid "2"(숨김) — 61398842 햇빛가리개 조합 "00"(2026-10-14). 0/1 만 받던 때는 옵션 전체를 못 읽어 한 가지로만 올릴 수 있었다.
  * 시장별 칸: 위탁(supply) = sup·supPrice · 사입(dome) = dom·domPrice.
  *
  * 🔴 모르는 type·깨진 JSON·키가 set 과 안 맞음·칸 형식 오류는 error 로 돌려준다 — 옵션 없음(1개)으로 삼키면
@@ -705,7 +723,7 @@ export function parseSupplyOptions(selectOpt: unknown, market: Market): { option
     const addPrice = optInt(cell[priceKey]);
     const stock = optInt(cell.qty);
     const sellable = optFlag(cell[flagKey]);
-    const hidden = optFlag(cell.hid);
+    const hid = optHid(cell.hid);
     if (!label) return fail(`조합 "${key}" 에 이름(name)이 없습니다`);
     // 🔴 키 번호 → set 값으로 푼 값과 도매꾹 조합 이름이 같아야 한다(1단계 "블루", 2단계 "네이비/95(115)").
     //    다르면 키 번호가 다른 순서(orgSet·정렬 변경) 기준일 수 있다 — 쿠팡 옵션 값과 발주 옵션이 어긋나 오배송이 나므로 옵션 등록을 막는다.
@@ -713,8 +731,8 @@ export function parseSupplyOptions(selectOpt: unknown, market: Market): { option
     if (addPrice === null) return fail(`조합 "${key}" 의 ${priceKey}=${JSON.stringify(cell[priceKey] ?? null)} 가 정수가 아닙니다`);
     if (stock === null || stock < 0) return fail(`조합 "${key}" 의 재고 qty=${JSON.stringify(cell.qty ?? null)} 가 0 이상 정수가 아닙니다`);
     if (sellable === null) return fail(`조합 "${key}" 의 ${flagKey}=${JSON.stringify(cell[flagKey] ?? null)} 가 0/1 이 아닙니다`);
-    if (hidden === null) return fail(`조합 "${key}" 의 hid=${JSON.stringify(cell.hid ?? null)} 가 0/1 이 아닙니다`);
-    items.push({ key, values, label, addPrice, stock, sellable, hidden });
+    if (hid === null) return fail(`조합 "${key}" 의 hid=${JSON.stringify(cell.hid ?? null)} 가 0(판매중)/1(판매종료)/2(숨김) 이 아닙니다`);
+    items.push({ key, values, label, addPrice, stock, sellable, hidden: hid !== "sale", ended: hid === "ended" });
   }
   return { options: items.length > 1 ? { sets, items } : null, error: null };
 }
