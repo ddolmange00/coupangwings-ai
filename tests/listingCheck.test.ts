@@ -17,8 +17,7 @@ import {
   rejectionOf,
   suggestPrice,
   summarizePrice,
-  type PriceInput,
-} from "../lib/listingCheck.ts";
+  type PriceInput, saleSummary, catalogSummary } from "../lib/listingCheck.ts";
 import { assembleCheck, checkOrder, checksDue, createRecords, evidenceReader, itemBasisOf, itemCostOf, mergeLive, readLive, refreshChecks, type CheckInputs, type StoredCheck } from "../lib/listingCheckStore.ts";
 import type { Listing } from "../lib/listings.ts";
 
@@ -110,7 +109,7 @@ test("가격 제안 ① 최소마진 미달 → 최소마진가(10원 올림)로
   assert.match(s.reasons[0] ?? "", /국내 위탁 최소 10%보다 낮습니다/);
 });
 
-test("가격 제안 ② 판매 흔적 있는 같은 상품이 10% 넘게 쌈 → 그 값으로(최소마진가 아래면 유지)", () => {
+test("가격 제안 ② 같은 상품 최저가보다 비싸면 → 그 값으로(최소마진가 아래면 이길 수 없음 · 대표님 2026-10-18)", () => {
   const m = suggestPrice({ ...base, market: sold(12_900) });
   assert.equal(m.action, "match");
   assert.equal(m.suggested, 12_900);
@@ -119,8 +118,12 @@ test("가격 제안 ② 판매 흔적 있는 같은 상품이 10% 넘게 쌈 →
   assert.equal(tooLow.action, "keep", "따라가면 최소마진 아래 — 가격으로 못 이기니 유지");
   assert.equal(tooLow.suggested, null);
   assert.match(tooLow.reasons.join(" "), /최소마진가 .* 아래/);
+  assert.match(tooLow.reasons.join(" "), /판매중지·상품 재검토/);
   const near = suggestPrice({ ...base, market: sold(14_000) });
-  assert.equal(near.action, "keep", "10% 안 차이는 흔들지 않는다");
+  assert.equal(near.action, "match", "같은 물건 최저가보다 비싸면 차이가 작아도 그 값 이하로");
+  assert.equal(near.suggested, 14_000);
+  const unsold = suggestPrice({ ...base, market: sold(12_900, { reviewCount: 0 }) });
+  assert.equal(unsold.action, "match", "리뷰 0 이어도 같은 물건이 그 값에 걸려 있으면 상한");
 });
 
 test("가격 제안 ③ 같은 상품이 10% 넘게 비쌈 → 그보다 10원 싸게 올림", () => {
@@ -129,22 +132,38 @@ test("가격 제안 ③ 같은 상품이 10% 넘게 비쌈 → 그보다 10원 �
   assert.equal(s.suggested, 13_890);
 });
 
-test("가격 제안 — 쓰지 않는 근거(판매 흔적 없음 · 30일 넘음 · 배송비 모름)는 참고로만", () => {
-  const unsold = sold(9_000, { reviewCount: 0 });
-  assert.equal(unsold.usable, false);
+test("가격 제안 — 30일 넘은 근거만 참고로, 리뷰 0·배송비 모름은 근거로 쓴다(2026-10-18) · 여러 근거면 최저가", () => {
+  assert.equal(sold(9_000, { reviewCount: 0 }).usable, true, "리뷰 0 도 같은 물건 값이다");
+  const noShip = sold(9_000, { shippingFee: null });
+  assert.equal(noShip.usable, true);
+  assert.equal(noShip.total, 9_000, "배송비 모름 → 상품가가 합계(상한을 낮게)");
   const old = sold(9_000, { at: daysAgo(PRICE_RULES.maxDays + 5) });
   assert.equal(old.usable, false);
   assert.match(old.why ?? "", /일 전 값/);
-  const noShip = sold(9_000, { shippingFee: null });
-  assert.equal(noShip.usable, false);
-  for (const market of [unsold, old, noShip]) {
-    const s = suggestPrice({ ...base, market });
-    assert.equal(s.action, "keep");
-    assert.match(s.reasons.join(" "), /참고/);
-  }
+  const s = suggestPrice({ ...base, market: old });
+  assert.equal(s.action, "keep");
+  assert.match(s.reasons.join(" "), /참고/);
   assert.equal(sold(12_000, { shippingFee: 3_000 }).total, 15_000, "고객이 내는 값 = 가격 + 배송비");
-  const picked = pickMarket([sold(9_000, { reviewCount: 0, at: daysAgo(1) }), sold(12_000, { at: daysAgo(10) })]);
-  assert.equal(picked?.price, 12_000, "쓸 수 있는 근거가 있으면 그것(더 새 참고 근거보다 먼저)");
+  const picked = pickMarket([sold(9_000, { reviewCount: 0, at: daysAgo(1) }), sold(12_000, { at: daysAgo(10) }), sold(8_000, { at: daysAgo(40) })]);
+  assert.equal(picked?.price, 9_000, "쓸 수 있는 근거 중 가장 싼 것(30일 넘은 8,000원은 제외)");
+});
+
+test("판매 상태 요약 · 같은 상품 페이지 판정", () => {
+  assert.equal(saleSummary([{ onSale: false }, { onSale: false }]).label, "판매중지");
+  assert.equal(saleSummary([{ onSale: true, stock: 5 }, { onSale: true, stock: 3 }]).label, "판매중");
+  assert.equal(saleSummary([{ onSale: true, stock: 5 }, { onSale: false }]).label, "판매중 1/2");
+  assert.equal(saleSummary([{ onSale: true, stock: 0 }]).label, "품절");
+  assert.equal(saleSummary([{ onSale: null }]).label, "판매 상태 모름");
+  const page = { url: "https://www.coupang.com/vp/products/9558794823", winnerPrice: 6_210, winnerSeller: "가지고도", otherSellers: 17, samePrice: null, notOnSale: false };
+  const lose = catalogSummary("9558794823", { page, error: null, at: "2026-10-18T00:00:00Z" }, [{ onSale: true, salePrice: 12_900 }]);
+  assert.equal(lose?.losing, true, "실측 모양: 위너 6,210원 < 우리 12,900원");
+  assert.match(lose?.note ?? "", /다른 판매자 17명/);
+  const win = catalogSummary("9558794823", { page, error: null, at: "2026-10-18T00:00:00Z" }, [{ onSale: true, salePrice: 6_200 }]);
+  assert.equal(win?.losing, false);
+  const solo = catalogSummary("9777022331", { page: { ...page, otherSellers: 0, winnerPrice: null, notOnSale: true }, error: null, at: "x" }, []);
+  assert.equal(solo?.losing, false);
+  assert.match(solo?.note ?? "", /단독 페이지/);
+  assert.equal(catalogSummary(null, null, []), null);
 });
 
 test("가격 제안 — 매입가 인상 경보가 열리면 내림·올림을 멈추고 원가부터 · 최소마진 올림은 유지", () => {

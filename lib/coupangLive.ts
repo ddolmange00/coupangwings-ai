@@ -222,6 +222,88 @@ async function runWithRecovery(query: string): Promise<CoupangLiveItem[]> {
   }
 }
 
+/**
+ * **노출상품 페이지(같은 상품 페이지) 읽기** — 쿠팡은 같은 상품을 한 페이지로 묶고 아이템위너 한 명의 가격을 보인다.
+ * 우리 상품이 다른 판매자 페이지에 붙으면(상품 조회 productId) 그 페이지의 위너 가격보다 비싸면 노출되지 않는다.
+ * 2026-10-18 마크업: 가격 칸 [class*="price-container"] 첫 "N원" = 위너 판매가 · "판매자: 이름" · "다른 판매자 보기(17)" ·
+ * 판매 중이 아니면 "현재 판매 중인 상품이 아닙니다" + "지금 구매할 수 있는 같은 상품이 있습니다! N원".
+ * 실측: 피크닉매트 9558794823 — 다른 판매자 17 · 위너 가지고도 6,210원(우리 12,900원).
+ */
+export interface CatalogPage {
+  productId: string;
+  url: string;
+  /** 페이지에 보이는 판매가(아이템위너). 판매 중인 판매자가 없으면 null */
+  winnerPrice: number | null;
+  winnerSeller: string | null;
+  /** "다른 판매자 보기(N)"의 N — 없으면 0(이 페이지 판매자 하나) */
+  otherSellers: number;
+  /** 품절 페이지가 안내하는 같은 상품 대체가 */
+  samePrice: number | null;
+  notOnSale: boolean;
+}
+
+const CATALOG_EXTRACT = String.raw`(() => {
+  const t = (document.body.innerText || "").replace(/\s+/g, " ");
+  const won = (s) => { const m = String(s || "").replace(/\s/g, "").match(/([\d,]+)원/); return m ? Number(m[1].replace(/,/g, "")) : null; };
+  const pc = document.querySelector('[class*="price-container"]');
+  const other = t.match(/다른 판매자 보기\s*\((\d+)\)/);
+  const seller = t.match(/판매자:\s*(\S+)/);
+  const same = t.match(/같은 상품이 있습니다!\s*([\d,]+)원/);
+  return JSON.stringify({ title: document.title, winnerPrice: pc ? won(pc.innerText) : null, winnerSeller: seller ? seller[1] : null,
+    otherSellers: other ? Number(other[1]) : 0, samePrice: same ? Number(same[1].replace(/,/g, "")) : null, notOnSale: /현재 판매 중인 상품이 아닙니다/.test(t) });
+})()`;
+
+async function runCatalog(productId: string): Promise<CatalogPage> {
+  const url = `https://www.coupang.com/vp/products/${productId}`;
+  await opencli(["browser", SESSION, "open", url, "--window", "background"]);
+  await opencli(["browser", SESSION, "wait", "selector", '[class*="price-container"], h1, [class*="prod-buy"]']).catch(() => undefined);
+  const text = await opencli(["browser", SESSION, "eval", CATALOG_EXTRACT]);
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start < 0 || end < start) throw new Error(`쿠팡 상품 페이지를 읽지 못했습니다 — ${text.slice(0, 200)}`);
+  let raw: unknown = JSON.parse(text.slice(start, end + 1));
+  if (typeof raw === "string") raw = JSON.parse(raw);
+  const r = raw as Record<string, unknown>;
+  if (/Access Denied/i.test(String(r.title ?? ""))) throw new Error("쿠팡이 접근을 막았습니다(Access Denied)");
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
+  return {
+    productId,
+    url,
+    winnerPrice: n(r.winnerPrice),
+    winnerSeller: typeof r.winnerSeller === "string" ? r.winnerSeller : null,
+    otherSellers: typeof r.otherSellers === "number" ? r.otherSellers : 0,
+    samePrice: n(r.samePrice),
+    notOnSale: r.notOnSale === true,
+  };
+}
+
+const catalogCache = new Map<string, { at: number; page: CatalogPage }>();
+
+/** 노출상품 페이지 읽기 — 같은 페이지는 1시간 재사용. 실패는 사유째 */
+export async function readCatalogPage(productId: string | number): Promise<{ ok: true; data: CatalogPage } | { ok: false; reason: string }> {
+  const id = String(productId);
+  if (!/^\d{1,20}$/.test(id)) return { ok: false, reason: `노출상품ID 는 숫자여야 합니다 — ${id}` };
+  const hit = catalogCache.get(id);
+  if (hit && Date.now() - hit.at < 60 * 60_000) return { ok: true, data: hit.page };
+  const job = queue.then(async () => {
+    try {
+      return await runCatalog(id);
+    } catch (first) {
+      const why = await ensureBrowser();
+      if (why) throw new Error(`${first instanceof Error ? first.message : String(first)} · 복구 실패: ${why}`);
+      return runCatalog(id);
+    }
+  });
+  queue = job.catch(() => undefined);
+  try {
+    const page = await job;
+    catalogCache.set(id, { at: Date.now(), page });
+    return { ok: true, data: page };
+  } catch (e) {
+    return { ok: false, reason: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 /** 쿠팡 실시간 검색. 같은 검색어는 6시간 재사용한다(Chrome 탭을 쓰는 비싼 호출) */
 export async function searchCoupangLive(title: string): Promise<CoupangLiveResult> {
   const query = coupangQuery(title);

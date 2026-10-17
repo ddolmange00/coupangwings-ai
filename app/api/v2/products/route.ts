@@ -37,6 +37,8 @@ function storedRowChecks(): { checks: Map<string, ProductRowCheck>; issues: stri
           priceHeadline: c.price.headline,
           rejectReason: c.reject?.reason ?? null,
           checkedAt: attemptedAt,
+          sale: c.sale && c.sale.label !== "판매 상태 모름" ? { label: c.sale.label, tone: c.sale.tone } : null,
+          catalogWarning: c.catalog?.losing ? c.catalog.note : null,
         });
       }
       return { checks, issues, due: checksDue(inputs.listings, inputs.stored, inputs.now) };

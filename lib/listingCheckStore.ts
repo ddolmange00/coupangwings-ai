@@ -17,8 +17,10 @@ import { resolveCategoryFee } from "./fees.ts";
 import { watchAlerts } from "./db.ts";
 import { listingsFileIssue, activeListings, type Listing } from "./listings.ts";
 import {
+  catalogSummary,
   compareBasis,
   listingChip,
+  saleSummary,
   packCountOf,
   marketRef,
   needsHistory,
@@ -54,6 +56,17 @@ export interface StoredItem {
   vendorItemId: string | null;
   itemName: string;
   salePrice: number | null;
+  /** 옵션 판매 상태·재고(옵션 재고 조회 inventories — 상품 조회에는 없다). 못 읽었거나 2026-10-18 이전 기록이면 null·생략 */
+  onSale?: boolean | null;
+  stock?: number | null;
+  inventoryError?: string | null;
+}
+
+/** 같은 상품 페이지(노출상품) 읽기 결과 — lib/coupangLive.ts readCatalogPage */
+export interface StoredCatalog {
+  page: import("./coupangLive.ts").CatalogPage | null;
+  error: string | null;
+  at: string;
 }
 
 export interface StoredCheck {
@@ -70,6 +83,9 @@ export interface StoredCheck {
   errorAt: string | null;
   approvalRequestedAt: string | null;
   approvalRequestedBy: string | null;
+  /** 노출상품ID(상품 조회 productId) */
+  productId?: string | null;
+  catalog?: StoredCatalog | null;
 }
 
 interface CheckRow {
@@ -86,6 +102,8 @@ interface CheckRow {
   error_at: string | null;
   approval_requested_at: string | null;
   approval_requested_by: string | null;
+  product_id?: string | null;
+  catalog_json?: string | null;
 }
 
 const hasTable = (db: DatabaseSync, name: string) =>
@@ -123,6 +141,16 @@ export function readStoredChecks(db: DatabaseSync | null): { rows: Map<string, S
       errorAt: r.error_at,
       approvalRequestedAt: r.approval_requested_at,
       approvalRequestedBy: r.approval_requested_by,
+      productId: r.product_id ?? null,
+      catalog: (() => {
+        if (!r.catalog_json) return null;
+        try {
+          return JSON.parse(r.catalog_json) as StoredCatalog;
+        } catch {
+          issues.push(`상품 ${r.seller_product_id} 같은 상품 페이지 기록을 읽지 못했습니다`);
+          return null;
+        }
+      })(),
     });
   }
   return { rows, issues };
@@ -138,6 +166,10 @@ export type CachedRead<T> = (id: string) => Promise<{ data: CoupangResult<T>; ca
 export interface LiveDeps {
   detail: CachedRead<SellerProductDetail>;
   histories: CachedRead<unknown>;
+  /** 옵션 재고·판매 상태(vendorItemId). 없으면 판매중/중지·재고를 모름으로 둔다 */
+  inventory?: CachedRead<import("./coupangOps.ts").ItemInventory>;
+  /** 같은 상품 페이지(노출상품) 읽기 — Chrome 세션(lib/coupangLive.ts). 없으면 안 읽는다 */
+  catalog?: (productId: string) => Promise<{ ok: true; data: import("./coupangLive.ts").CatalogPage } | { ok: false; reason: string }>;
   /** 실호출 뒤 쉬는 시간(시험은 0) */
   gapMs?: number;
 }
@@ -146,6 +178,8 @@ export interface LiveRead {
   statusName: string | null;
   categoryCode: string | null;
   items: StoredItem[];
+  productId?: string | null;
+  catalog?: StoredCatalog | null;
   /** 이력을 읽었으면 새것 먼저, 안 읽었으면(임시저장·승인완료) null */
   events: StatusEvent[] | null;
   /** 상품 조회 자체가 실패했으면 사유(그때 나머지 값은 비어 있다) */
@@ -172,14 +206,45 @@ export async function readLive(id: string, deps: LiveDeps): Promise<LiveRead> {
     salePrice: typeof it.salePrice === "number" ? it.salePrice : null,
   }));
   const categoryCode = body.displayCategoryCode != null ? String(body.displayCategoryCode) : null;
-  if (!needsHistory(listingChip(statusName))) return { statusName, categoryCode, items, events: null, error: null, historyError: null };
+  const productId = body.productId != null ? String(body.productId) : null;
+  // 옵션마다 판매중/중지·재고(inventories) — 실패하면 한 번 더(연타 시 사유 없는 실패 실측 2026-10-18), 그래도 실패면 사유를 옵션에 남긴다
+  if (deps.inventory) {
+    for (const it of items) {
+      if (!it.vendorItemId) continue;
+      let inv = await deps.inventory(it.vendorItemId);
+      if (!inv.cached && gap > 0) await sleep(gap);
+      if (!inv.data.ok) {
+        await sleep(Math.max(gap, 1_000));
+        inv = await deps.inventory(it.vendorItemId);
+        if (!inv.cached && gap > 0) await sleep(gap);
+      }
+      if (inv.data.ok) {
+        it.onSale = typeof inv.data.data.onSale === "boolean" ? inv.data.data.onSale : null;
+        it.stock = typeof inv.data.data.amountInStock === "number" ? inv.data.data.amountInStock : null;
+        if (typeof inv.data.data.salePrice === "number") it.salePrice = inv.data.data.salePrice;
+        it.inventoryError = null;
+      } else {
+        it.onSale = null;
+        it.stock = null;
+        it.inventoryError = `옵션 재고 조회 실패 — ${hint(inv.data.status, inv.data.reason)}`;
+      }
+    }
+  }
+  // 같은 상품 페이지 — 승인완료(노출 대상)만 의미가 있다
+  let catalog: StoredCatalog | null = null;
+  if (deps.catalog && productId && listingChip(statusName) === "approved") {
+    const c = await deps.catalog(productId);
+    catalog = c.ok ? { page: c.data, error: null, at: new Date().toISOString() } : { page: null, error: c.reason, at: new Date().toISOString() };
+  }
+  const head = { statusName, categoryCode, items, productId, catalog };
+  if (!needsHistory(listingChip(statusName))) return { ...head, events: null, error: null, historyError: null };
   const h = await deps.histories(id);
   if (!h.cached && gap > 0) await sleep(gap);
-  if (!h.data.ok) return { statusName, categoryCode, items, events: null, error: null, historyError: `상태 이력 조회 실패 — ${hint(h.data.status, h.data.reason)}` };
+  if (!h.data.ok) return { ...head, events: null, error: null, historyError: `상태 이력 조회 실패 — ${hint(h.data.status, h.data.reason)}` };
   const parsed = parseHistories(h.data.data);
   return parsed.ok
-    ? { statusName, categoryCode, items, events: parsed.events.slice(0, HISTORY_KEEP), error: null, historyError: null }
-    : { statusName, categoryCode, items, events: null, error: null, historyError: parsed.reason };
+    ? { ...head, events: parsed.events.slice(0, HISTORY_KEEP), error: null, historyError: null }
+    : { ...head, events: null, error: null, historyError: parsed.reason };
 }
 
 /** 읽은 값을 저장된 줄에 덧씌운다(순수). 조회 실패면 그 전 상태를 지우지 않고 사유만 남긴다 */
@@ -204,6 +269,9 @@ export function mergeLive(prev: StoredCheck | null, id: string, live: LiveRead, 
     history: events,
     items: live.items,
     categoryCode: live.categoryCode ?? base.categoryCode,
+    productId: live.productId ?? base.productId ?? null,
+    // 이번에 안 읽었으면(승인완료 아님·의존성 없음) 그 전 기록을 둔다
+    catalog: live.catalog ?? base.catalog ?? null,
     checkedAt: at,
     error: live.historyError,
     errorAt: live.historyError ? at : null,
@@ -225,19 +293,19 @@ export function writeStoredChecks(rows: readonly StoredCheck[]): string | null {
     db = openWritable();
     if (!db) return "저장소 파일(sourcing.db)이 없어 점검 결과를 저장하지 않았습니다 — 화면에는 이번 결과만 보입니다";
     const put = db.prepare(
-      `INSERT INTO listing_check (seller_product_id, status_name, status_at, reject_reason, reject_at, history_json, items_json, category_code, checked_at, error, error_at, approval_requested_at, approval_requested_by)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+      `INSERT INTO listing_check (seller_product_id, status_name, status_at, reject_reason, reject_at, history_json, items_json, category_code, checked_at, error, error_at, approval_requested_at, approval_requested_by, product_id, catalog_json)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(seller_product_id) DO UPDATE SET
          status_name=excluded.status_name, status_at=excluded.status_at, reject_reason=excluded.reject_reason, reject_at=excluded.reject_at,
          history_json=excluded.history_json, items_json=excluded.items_json, category_code=excluded.category_code, checked_at=excluded.checked_at,
-         error=excluded.error, error_at=excluded.error_at`,
+         error=excluded.error, error_at=excluded.error_at, product_id=excluded.product_id, catalog_json=excluded.catalog_json`,
     );
     db.exec("BEGIN");
     try {
       for (const r of rows) {
         put.run(
           r.sellerProductId, r.statusName, r.statusAt, r.rejectReason, r.rejectAt, JSON.stringify(r.history), JSON.stringify(r.items), r.categoryCode,
-          r.checkedAt, r.error, r.errorAt, r.approvalRequestedAt, r.approvalRequestedBy,
+          r.checkedAt, r.error, r.errorAt, r.approvalRequestedAt, r.approvalRequestedBy, r.productId ?? null, r.catalog ? JSON.stringify(r.catalog) : null,
         );
       }
       db.exec("COMMIT");
@@ -404,13 +472,18 @@ export function assembleCheck(listing: Listing, inputs: CheckInputs, live?: Stor
   const alerts = inputs.costAlerts.filter((a) => (a.kind === "price_up" || a.kind === "option_price_up") && (a.coupang_product_id === id || (listing.dome_no && a.dome_no === listing.dome_no)));
   const costAlert = alerts.length ? alerts.map((a) => a.detail ?? a.kind).join(" · ") : null;
   const ev = inputs.evidence(listing, draftId);
-  const market = pickMarket(ev.refs);
+  // 우리 상품이 붙은 쿠팡 같은 상품 페이지의 위너 — 같은 물건의 지금 쿠팡 가격이다(다른 판매자가 있을 때만)
+  const cat = s?.catalog?.page;
+  const catalogRef = cat && cat.otherSellers > 0 && (cat.winnerPrice ?? cat.samePrice) != null
+    ? marketRef({ source: "catalog", title: `쿠팡 같은 상품 페이지 위너${cat.winnerSeller ? ` ${cat.winnerSeller}` : ""}`, price: (cat.winnerPrice ?? cat.samePrice)!, shippingFee: null, reviewCount: null, at: s?.catalog?.at ?? null, url: cat.url }, inputs.now)
+    : null;
+  const market = pickMarket(catalogRef ? [...ev.refs, catalogRef] : ev.refs);
 
   const basisOf = itemBasisOf(listing, create);
   const items: PriceSuggestion[] = (s?.items ?? []).map((it) => {
     const c = costOf(it.itemName);
     const cmp = compareBasis(market, basisOf(it.itemName));
-    return suggestPrice({
+    const sp = suggestPrice({
       vendorItemId: it.vendorItemId,
       itemName: it.itemName,
       salePrice: it.salePrice,
@@ -424,9 +497,12 @@ export function assembleCheck(listing: Listing, inputs: CheckInputs, live?: Stor
       marketBlock: cmp.block,
       costAlert,
     });
+    return { ...sp, onSale: it.onSale ?? null, stock: it.stock ?? null };
   });
+  const sale = s?.checkedAt || live ? saleSummary(s?.items ?? []) : null;
+  const catalog = catalogSummary(s?.productId ?? null, s?.catalog ?? null, s?.items ?? []);
   const sum = s?.checkedAt || live ? summarizePrice(items) : { action: "unknown" as const, needs: false, headline: "점검 전 — [상태·가격 점검]을 누르면 쿠팡 판매가를 읽어 판정합니다" };
-  const warnings = [costAlert ? `공급사 매입가 인상 경보 — ${costAlert}` : null, ev.issue].filter((x): x is string => Boolean(x));
+  const warnings = [catalog?.losing ? catalog.note : null, costAlert ? `공급사 매입가 인상 경보 — ${costAlert}` : null, ev.issue].filter((x): x is string => Boolean(x));
 
   const reject = s ? (s.rejectReason !== null || chip === "rejected" ? rejectionOf(chip, s.history) ?? { reason: s.rejectReason, at: s.rejectAt } : null) : null;
   return {
@@ -460,6 +536,8 @@ export function assembleCheck(listing: Listing, inputs: CheckInputs, live?: Stor
       headline: sum.headline,
       warnings,
     },
+    sale,
+    catalog,
   };
 }
 

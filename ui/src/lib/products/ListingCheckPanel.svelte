@@ -101,7 +101,22 @@
       <p class="state">
         <span class="chip chip-{chip?.tone}">{chip?.long}</span>
         {#if c.statusAt}<span class="sub">{when(c.statusAt)}부터</span>{/if}
+        {#if c.sale}<span class="chip chip-{c.sale.tone}" title="옵션 재고 조회 기준 — 판매중 {c.sale.onSale} · 판매중지 {c.sale.stopped} · 품절 {c.sale.soldOut} · 모름 {c.sale.unknown} / 옵션 {c.sale.total}">{c.sale.label}</span>{/if}
       </p>
+      {#if c.sale && c.sale.label !== "판매중" && c.sale.label !== "판매 상태 모름"}
+        {@const off = c.price.items.filter((i) => i.onSale === false || (i.onSale === true && i.stock === 0))}
+        {#if off.length > 0 && off.length < c.price.items.length}
+          <p class="sub">{off.map((i) => `${i.itemName} ${i.onSale === false ? "판매중지" : "품절"}`).join(" · ")}</p>
+        {/if}
+      {/if}
+      {#if c.catalog}
+        <p class={c.catalog.losing ? "warn" : "sub"}>
+          {#if c.catalog.losing}<Icon name="alert" size={16} />{/if}
+          {c.catalog.note ?? "같은 상품 페이지"}
+          {#if c.catalog.url}· <a href={c.catalog.url} target="_blank" rel="noopener noreferrer">쿠팡 상품 페이지</a>{/if}
+          {#if c.catalog.at}<span class="sub"> ({when(c.catalog.at)} 읽음)</span>{/if}
+        </p>
+      {/if}
       {#if res.reason}<p class="warn"><Icon name="alert" size={16} />{res.reason}</p>{/if}
 
       {#if c.chip === "rejected"}
@@ -154,7 +169,7 @@
       {#if c.price.market}
         {@const m = c.price.market}
         <p class="mk">
-          같은 상품 <b class="num">{won(m.total)}</b>{m.shippingFee ? ` (배송 ${won(m.shippingFee)} 포함)` : ""}{m.perUnit ? ` · ${m.perUnit.fromCount}개 묶음 ${won(m.perUnit.fromTotal)}을 우리 ${m.perUnit.toCount}개로 환산` : ""} · 리뷰 {m.reviewCount ?? "모름"} · {m.at ? `${m.at.slice(0, 10)} 잰 값` : "잰 날 모름"} {m.source === "draft" ? "초안 근거" : "상품 대조"}
+          같은 상품 <b class="num">{won(m.total)}</b>{m.shippingFee ? ` (배송 ${won(m.shippingFee)} 포함)` : ""}{m.perUnit ? ` · ${m.perUnit.fromCount}개 묶음 ${won(m.perUnit.fromTotal)}을 우리 ${m.perUnit.toCount}개로 환산` : ""} · 리뷰 {m.reviewCount ?? "모름"} · {m.at ? `${m.at.slice(0, 10)} 잰 값` : "잰 날 모름"} {m.source === "draft" ? "초안 근거" : m.source === "catalog" ? "쿠팡 같은 상품 페이지" : "상품 대조"}
           {#if m.url}· <a href={m.url} target="_blank" rel="noopener noreferrer">원문</a>{/if}
           {#if !m.usable}<span class="sub"> — 참고만: {m.why}</span>{/if}
         </p>
@@ -203,7 +218,7 @@
           {/each}
         </ul>
       {/if}
-      <p class="fine">판정: 마진이 최소보다 낮으면 최소마진가로 올림 · 팔린 흔적 있는 같은 상품(30일 안)이 10% 넘게 싸면 그 값으로 내림(최소마진가 아래면 유지) · 10% 넘게 비싸면 그보다 10원 싸게 올림. 자동으로 바꾸지 않습니다.</p>
+      <p class="fine">판정: 마진이 최소보다 낮으면 최소마진가로 올림 · 같은 상품 최저가(30일 안 · 리뷰 수 무관 · 쿠팡 같은 상품 페이지 위너 포함)보다 비싸면 그 값으로 내림(최소마진가 아래면 이길 수 없음 — 판매중지·재검토) · 같은 상품이 10% 넘게 비싸면 그보다 10원 싸게 올림. 자동으로 바꾸지 않습니다.</p>
     </section>
   {/if}
 </div>

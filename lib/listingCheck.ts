@@ -119,7 +119,9 @@ export function packCountOf(title: string): number | null {
 }
 
 /**
- * 저장된 같은 상품 시세 한 건을 판정에 쓸 수 있나 — 판매 흔적(리뷰 1+) · 30일 안(잰 날을 알 때만) · 배송비 앎.
+ * 저장된 같은 상품 시세 한 건을 판정에 쓸 수 있나 — 30일 안(잰 날을 알 때만).
+ * 🔴 2026-10-18 대표님 가격 규칙: 리뷰 0이어도 같은 물건이 그 값에 걸려 있으면 판매가 상한이다(판매 흔적 조건 폐기 — lib/margin.ts judgeSale 과 같은 규칙).
+ *    배송비를 모르면 상품가를 고객 부담 합계로 본다(상한을 낮게 잡는 쪽).
  * 🔴 price 는 그 시장 상품 하나(그 묶음)의 값이다 — 개당 값이 아니다. 묶음 개수는 제목에서 읽어 packCount 에 둔다.
  */
 export function marketRef(
@@ -130,11 +132,8 @@ export function marketRef(
   const packCount = packCountOf(input.title);
   const days = ageDays(input.at, now);
   let why: string | null = null;
-  if (input.reviewCount === null) why = "리뷰 수를 몰라 판매 흔적을 확인하지 못했습니다";
-  else if (input.reviewCount < 1) why = "리뷰 0개 — 팔린 흔적이 없어 가격 근거로 쓰지 않습니다";
-  else if (days === null) why = "언제 잰 값인지 모릅니다";
+  if (days === null) why = "언제 잰 값인지 모릅니다";
   else if (days > PRICE_RULES.maxDays) why = `${days}일 전 값 — ${PRICE_RULES.maxDays}일이 넘어 가격 근거로 쓰지 않습니다`;
-  else if (input.shippingFee === null) why = "배송비를 몰라 고객이 내는 값을 확정하지 못했습니다";
   return { ...input, total, usable: why === null, why, packCount, perUnit: null };
 }
 
@@ -164,10 +163,11 @@ export function compareBasis(m: MarketRef | null, item: ItemBasis): { market: Ma
   return { market: { ...m, total, perUnit: { fromTotal: m.total, fromCount: m.packCount, toCount: item.packCount } }, block: null };
 }
 
-/** 여러 근거 중 하나 — 판정에 쓸 수 있는 것 중 최신, 없으면 참고용 최신 */
+/** 여러 근거 중 하나 — 판정에 쓸 수 있는 것 중 **가장 싼 고객 부담 합계**(같은 물건의 최저가가 상한 — 2026-10-18), 없으면 참고용 최신 */
 export function pickMarket(refs: readonly MarketRef[]): MarketRef | null {
-  const newest = (xs: readonly MarketRef[]) => [...xs].sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""))[0] ?? null;
-  return newest(refs.filter((r) => r.usable)) ?? newest(refs);
+  const usable = refs.filter((r) => r.usable);
+  if (usable.length) return [...usable].sort((a, b) => a.total - b.total || (b.at ?? "").localeCompare(a.at ?? ""))[0] ?? null;
+  return [...refs].sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""))[0] ?? null;
 }
 
 export interface PriceInput {
@@ -196,8 +196,9 @@ export interface PriceInput {
  *   ② 마진 < 최소마진 → raise(최소마진가, 10원 올림)
  *   ③ 매입가 인상 경보가 열려 있음 → keep(원가부터 갱신)
  *   ③-2 구성이 달라(묶음·추가금 옵션 · 수량 표기 모름) 비교할 수 없음 → keep(참고만)
- *   ④ 같은 상품(판매 흔적 · 30일 안)이 10% 넘게 쌈 → match(그 값 10원 내림) — 단 최소마진가 아래면 keep(가격으로 못 이김)
- *   ⑤ 같은 상품이 10% 넘게 비쌈 → up(그 값보다 10원 싸게) — 덜 받고 있는 돈
+ *   ④ 같은 상품 최저가(30일 안 · 리뷰 수 무관)보다 우리가 비쌈 → match(그 값 10원 내림 — 같은 물건 최저가 이하, 대표님 2026-10-18)
+ *      단 최소마진가 아래면 keep + "가격으로 못 이김 — 판매중지·재검토"
+ *   ⑤ 같은 상품이 10% 넘게 비쌈 → up(그 값보다 10원 싸게) — 덜 받고 있는 돈(10% 안은 흔들지 않는다)
  *   ⑥ 그 밖 → keep
  */
 export function suggestPrice(p: PriceInput): PriceSuggestion {
@@ -244,7 +245,7 @@ export function suggestPrice(p: PriceInput): PriceSuggestion {
   }
   const m = p.market;
   const marketLine = m
-    ? `같은 상품 ${won(m.total)}${m.perUnit ? `(${m.perUnit.fromCount}개 ${won(m.perUnit.fromTotal)} → 우리 ${m.perUnit.toCount}개로 환산)` : ""}${m.shippingFee ? `(배송비 ${won(m.shippingFee)} 포함)` : ""} · 리뷰 ${m.reviewCount ?? "모름"}${m.reviewCount !== null ? "개" : ""} · ${m.at ? m.at.slice(0, 10) : "날짜 모름"} ${m.source === "draft" ? "초안 근거" : "상품 대조"}`
+    ? `같은 상품 ${won(m.total)}${m.perUnit ? `(${m.perUnit.fromCount}개 ${won(m.perUnit.fromTotal)} → 우리 ${m.perUnit.toCount}개로 환산)` : ""}${m.shippingFee ? `(배송비 ${won(m.shippingFee)} 포함)` : ""} · 리뷰 ${m.reviewCount ?? "모름"}${m.reviewCount !== null ? "개" : ""} · ${m.at ? m.at.slice(0, 10) : "날짜 모름"} ${m.source === "draft" ? "초안 근거" : m.source === "catalog" ? "쿠팡 같은 상품 페이지" : "상품 대조"}`
     : null;
 
   if (now.marginRate < p.minMarginRate) {
@@ -272,11 +273,11 @@ export function suggestPrice(p: PriceInput): PriceSuggestion {
     return done("keep", null);
   }
   const gap = (price - m.total) / price;
-  if (gap > PRICE_RULES.gap) {
+  if (price > m.total) {
     const target = floor10(m.total);
     if (target < minPrice) {
       reasons.push(`${marketLine} — 우리보다 ${pct(gap)} 쌉니다`);
-      reasons.push(`따라가면 최소마진가 ${won(minPrice)} 아래라 가격으로는 이기기 어렵습니다 — 유지(또는 상품 재검토)`);
+      reasons.push(`따라가면 최소마진가 ${won(minPrice)} 아래라 가격으로 이길 수 없습니다 — 같은 물건이 더 싸게 걸려 있어 이 값으로는 팔리지 않습니다(판매중지·상품 재검토)`);
       return done("keep", null);
     }
     reasons.push(`${marketLine} — 우리보다 ${pct(gap)} 쌉니다`);
@@ -291,7 +292,7 @@ export function suggestPrice(p: PriceInput): PriceSuggestion {
       return done("up", target);
     }
   }
-  reasons.push(`${marketLine} — 우리 값과 ±${pct(PRICE_RULES.gap)} 안이라 유지`);
+  reasons.push(`${marketLine} — 우리 값이 같은 상품 최저가 이하이고 차이가 ${pct(PRICE_RULES.gap)} 안이라 유지`);
   return done("keep", null);
 }
 
@@ -315,4 +316,53 @@ export function summarizePrice(items: readonly PriceSuggestion[]): { action: Pri
   const needs = action === "raise" || action === "match" || action === "up";
   const headline = action === "unknown" ? `모름 — ${first.reasons[0] ?? "판정 재료 없음"}` : `${label[action]}${move}${many}`;
   return { action, needs, headline };
+}
+
+/** 옵션 판매 상태 요약(옵션 재고 조회 기준). 옵션이 없거나 하나도 못 읽었으면 "판매 상태 모름" */
+export function saleSummary(items: readonly { onSale?: boolean | null; stock?: number | null }[]): import("../ui/src/lib/api/contract/products.ts").ListingSale {
+  const total = items.length;
+  const onSale = items.filter((i) => i.onSale === true).length;
+  const stopped = items.filter((i) => i.onSale === false).length;
+  const soldOut = items.filter((i) => i.onSale === true && i.stock === 0).length;
+  const unknown = total - onSale - stopped;
+  const label =
+    total === 0 || unknown === total
+      ? "판매 상태 모름"
+      : stopped === total
+        ? "판매중지"
+        : soldOut > 0 && soldOut === onSale
+          ? "품절"
+          : soldOut > 0
+            ? `판매중 ${onSale - soldOut}/${total} · 품절 ${soldOut}`
+            : onSale === total
+              ? "판매중"
+              : `판매중 ${onSale}/${total}`;
+  const tone = label === "판매중" ? "ok" : label === "판매 상태 모름" ? "neutral" : onSale - soldOut > 0 ? "pend" : "neg";
+  return { total, onSale, stopped, soldOut, unknown, label, tone };
+}
+
+const wonText = (n: number) => `${n.toLocaleString("ko-KR")}원`;
+
+/** 같은 상품 페이지 판정 — 다른 판매자가 있는 페이지에서 위너가 우리 최저 판매중 가격보다 싸면 노출 안 됨 */
+export function catalogSummary(
+  productId: string | null,
+  stored: { page: { url: string; winnerPrice: number | null; winnerSeller: string | null; otherSellers: number; samePrice: number | null; notOnSale: boolean } | null; error: string | null; at: string } | null,
+  items: readonly { onSale?: boolean | null; salePrice: number | null }[],
+): import("../ui/src/lib/api/contract/products.ts").ListingCatalog | null {
+  if (!productId) return null;
+  const selling = items.filter((i) => i.onSale !== false && i.salePrice != null).map((i) => i.salePrice!);
+  const ourPrice = selling.length ? Math.min(...selling) : null;
+  const url = stored?.page?.url ?? `https://www.coupang.com/vp/products/${productId}`;
+  if (!stored) return { productId, url, otherSellers: null, winnerPrice: null, winnerSeller: null, ourPrice, losing: false, note: "같은 상품 페이지를 아직 읽지 않았습니다(승인완료 상품만 점검 때 읽습니다)", at: null };
+  if (!stored.page) return { productId, url, otherSellers: null, winnerPrice: null, winnerSeller: null, ourPrice, losing: false, note: `같은 상품 페이지를 읽지 못했습니다 — ${stored.error ?? "사유 모름"}`, at: stored.at };
+  const pg = stored.page;
+  const winner = pg.winnerPrice ?? pg.samePrice;
+  const losing = pg.otherSellers > 0 && winner != null && ourPrice != null && winner < ourPrice;
+  const note = pg.otherSellers > 0
+    ? `같은 상품 페이지에 다른 판매자 ${pg.otherSellers}명${winner != null ? ` · 위너${pg.winnerSeller ? ` ${pg.winnerSeller}` : ""} ${wonText(winner)}` : ""}` +
+      (losing ? ` < 우리 ${wonText(ourPrice!)} — 고객에게 우리 상품이 보이지 않습니다` : ourPrice != null && winner != null ? ` · 우리 ${wonText(ourPrice)}` : "")
+    : pg.notOnSale
+      ? "우리 단독 페이지 — 지금 판매 중이 아닙니다"
+      : "우리 단독 페이지(다른 판매자 없음)";
+  return { productId, url, otherSellers: pg.otherSellers, winnerPrice: winner, winnerSeller: pg.winnerSeller, ourPrice, losing, note, at: stored.at };
 }

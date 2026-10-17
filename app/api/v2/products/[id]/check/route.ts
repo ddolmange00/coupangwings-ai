@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import type { CheckRes } from "@/ui/src/lib/api/contract/products";
 import { cachedCall } from "@/lib/coupangCache";
-import { fetchProductDetail, fetchProductHistories } from "@/lib/coupangOps";
+import { fetchItemInventory, fetchProductDetail, fetchProductHistories } from "@/lib/coupangOps";
 import { env } from "@/lib/env";
 import { assembleCheck, mergeLive, readLive, withCheckInputs } from "@/lib/listingCheckStore";
 import { activeListings } from "@/lib/listings";
@@ -26,6 +26,8 @@ export async function GET(req: NextRequest) {
       ? await readLive(id, {
           detail: (x) => cachedCall(`products:detail:${x}`, () => fetchProductDetail(x)),
           histories: (x) => cachedCall(`products:histories:${x}`, () => fetchProductHistories(x)),
+          // 옵션 판매중/중지·재고 — 같은 상품 페이지(Chrome)는 상세 화면에서 읽지 않는다(느림 — 목록 점검이 저장한 값을 쓴다)
+          inventory: (v) => cachedCall(`products:inventory:${v}`, () => fetchItemInventory(v)),
         })
       : null;
     return withCheckInputs((inputs) => {

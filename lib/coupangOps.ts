@@ -528,6 +528,8 @@ export async function uploadInvoice(
 
 export interface SellerProductItem {
   vendorItemId?: number | null;
+  /** 쿠팡 아이템ID — 노출상품 페이지 주소(?itemId=)에 쓴다 */
+  itemId?: number | null;
   sellerProductItemId?: number;
   itemName?: string;
   salePrice?: number;
@@ -538,6 +540,8 @@ export interface SellerProductItem {
 
 export interface SellerProductDetail {
   sellerProductId?: number;
+  /** 노출상품ID — 쿠팡이 같은 상품을 한 페이지(coupang.com/vp/products/{productId})로 묶는 번호. 다른 판매자 페이지에 붙으면 아이템위너 경쟁 */
+  productId?: number | null;
   sellerProductName?: string;
   statusName?: string;
   displayCategoryCode?: number;
@@ -622,6 +626,27 @@ export async function changeItemPrice(vendorItemId: number | string, price: numb
     return { ok: false, status: null, reason: `가격은 10원 단위 양수여야 합니다 — ${price}` };
   }
   return coupangWrite<ItemChangeResponse>("PUT", `${ITEM_BASE}/${vendorItemId}/prices/${Math.round(price)}`, undefined, `forceSalePriceUpdate=${force ? "true" : "false"}`);
+}
+
+export interface ItemInventory {
+  sellerItemId?: number;
+  /** 쿠팡에 걸린 재고 수량 */
+  amountInStock?: number;
+  salePrice?: number;
+  /** false = 판매중지 */
+  onSale?: boolean;
+}
+
+/**
+ * 옵션 재고·판매가·판매 상태 조회 — 상품 조회 응답에는 판매중/중지·재고가 없다(이 API 만 준다).
+ * 명세(developers.coupang.com/ko/api/products/query-quantitypricestatus-by-product-items, 2026-10-18 확인):
+ *   GET {ITEM_BASE}/{vendorItemId}/inventories → data { sellerItemId, amountInStock, salePrice, onSale } (실응답 2026-10-18 41건 같은 모양)
+ */
+export async function fetchItemInventory(vendorItemId: number | string): Promise<CoupangResult<ItemInventory>> {
+  if (!/^\d{1,20}$/.test(String(vendorItemId))) return { ok: false, status: null, reason: `옵션ID 는 숫자여야 합니다 — ${vendorItemId}` };
+  const r = await coupangGet<{ data?: ItemInventory } & ItemInventory>(`${ITEM_BASE}/${vendorItemId}/inventories`);
+  if (!r.ok) return r;
+  return { ok: true, data: (r.data?.data ?? r.data) as ItemInventory };
 }
 
 /** 옵션 재고 변경. 명세(changing-quantity-of-each-product-item): PUT {ITEM_BASE}/{vendorItemId}/quantities/{quantity} */

@@ -87,6 +87,10 @@ export function ensureListingCheckTable(db: DatabaseSync): void {
       approval_requested_by TEXT
     );
   `);
+  // 2026-10-18 가산 — 노출상품ID · 같은 상품 페이지(아이템위너) 읽기
+  const cols = new Set((db.prepare("PRAGMA table_info(listing_check)").all() as { name: string }[]).map((c) => c.name));
+  if (!cols.has("product_id")) db.exec("ALTER TABLE listing_check ADD COLUMN product_id TEXT");
+  if (!cols.has("catalog_json")) db.exec("ALTER TABLE listing_check ADD COLUMN catalog_json TEXT");
 }
 
 /** 소싱 화면이 소비하는 T2~T5 영속 스키마. 기존 Python DB와 새 설치 DB를 모두 마이그레이션한다. */

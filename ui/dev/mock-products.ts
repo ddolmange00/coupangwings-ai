@@ -155,6 +155,13 @@ function checkOf(r: Omit<ProductRow, "chip" | "check">): ListingCheck | null {
       market, band: mk ? { median: mk.price + 1000, n: 6, at: mk.at } : null,
       items: suggestions, action: sum.action, needs: sum.needs, headline: sum.headline, warnings: [],
     },
+    // 흉내 — 승인완료는 판매중, 그 밖은 판매 상태 모름 · 같은 상품 페이지는 첫 상품만 다른 판매자 페이지에 붙은 모양
+    sale: chip === "approved" || chip === "limited"
+      ? { total: suggestions.length, onSale: suggestions.length, stopped: 0, soldOut: 0, unknown: 0, label: "판매중", tone: "ok" }
+      : null,
+    catalog: chip === "approved" && id.endsWith("1")
+      ? { productId: `9${id}`, url: `https://www.coupang.com/vp/products/9${id}`, otherSellers: 3, winnerPrice: 9900, winnerSeller: "다른가게", ourPrice: 11900, losing: true, note: "같은 상품 페이지에 다른 판매자 3명 · 위너 다른가게 9,900원 < 우리 11,900원 — 고객에게 우리 상품이 보이지 않습니다", at: ago(0.5) }
+      : null,
   };
 }
 
@@ -164,7 +171,7 @@ function rowsNow(): ProductRow[] {
     return {
       ...r,
       chip: listingChip(r.status, r.violations.some((v) => v.severity === "노출제한")),
-      check: c ? { needsPrice: c.price.needs, priceAction: c.price.action, priceHeadline: c.price.headline, rejectReason: c.reject?.reason ?? null, checkedAt: c.checkedAt } : null,
+      check: c ? { needsPrice: c.price.needs, priceAction: c.price.action, priceHeadline: c.price.headline, rejectReason: c.reject?.reason ?? null, checkedAt: c.checkedAt, sale: c.sale ? { label: c.sale.label, tone: c.sale.tone } : null, catalogWarning: c.catalog?.losing ? c.catalog.note : null } : null,
     };
   });
 }

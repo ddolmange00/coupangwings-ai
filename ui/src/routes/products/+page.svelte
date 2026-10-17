@@ -146,6 +146,8 @@
 {/snippet}
 {#snippet statusCell(r: ProductRow)}
   <span class="st st-{CHIP[r.chip].tone}" title={chipTitle(r)}>{CHIP[r.chip].label}</span>
+  {#if r.check?.sale}<span class="st st-{r.check.sale.tone}" title="쿠팡 옵션 판매 상태(옵션 재고 조회)">{r.check.sale.label}</span>{/if}
+  {#if r.check?.catalogWarning}<span class="rj" title={r.check.catalogWarning}>같은 상품 위너보다 비쌈</span>{/if}
 {/snippet}
 {#snippet priceCell(r: ProductRow)}
   {#if !r.check}

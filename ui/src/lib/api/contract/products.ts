@@ -70,6 +70,10 @@ export interface ProductRowCheck {
   rejectReason: string | null;
   /** 마지막으로 쿠팡 상태를 읽은 시각 */
   checkedAt: string | null;
+  /** 옵션 판매 상태 한 줄(판매중·판매중지·품절) — 모르면 null */
+  sale: { label: string; tone: "ok" | "neg" | "pend" | "neutral" } | null;
+  /** 같은 상품 페이지에서 위너보다 비싸 노출이 안 되는 상태면 그 한 줄 */
+  catalogWarning: string | null;
 }
 
 /**
@@ -264,7 +268,8 @@ export interface StatusEvent {
 
 /** 같은 상품 시세 한 건 — 저장된 근거만(초안 근거 evidence_json.matched · 상품 대조 product_match verdict=matched) */
 export interface MarketRef {
-  source: "draft" | "match";
+  /** draft 초안 근거 · match 상품 대조 · catalog 우리 상품이 붙은 쿠팡 같은 상품 페이지의 위너(lib/coupangLive.ts) */
+  source: "draft" | "match" | "catalog";
   title: string;
   price: number;
   /** 배송비(원). 0 = 무료 · null = 모름 */
@@ -279,7 +284,7 @@ export interface MarketRef {
    */
   at: string | null;
   url: string | null;
-  /** 가격 판정에 쓸 수 있나(판매 흔적 있음 · 30일 안 · 배송비 앎) — false 면 참고로만 */
+  /** 가격 판정에 쓸 수 있나(30일 안 — 2026-10-18부터 리뷰 수·배송비 미확인은 막지 않는다) — false 면 참고로만 */
   usable: boolean;
   /** usable 이 false 인 이유(쓸 수 있으면 null) */
   why: string | null;
@@ -320,6 +325,43 @@ export interface PriceSuggestion {
   reasons: string[];
   /** 한 번 눌러 바꿀 수 없는 이유(임시저장 · 50% 넘는 변경). 바꿀 수 있으면 null */
   applyBlock: string | null;
+  /** 쿠팡 옵션 판매 상태(옵션 재고 조회) — true 판매중 · false 판매중지 · null 모름(못 읽음·옛 기록) */
+  onSale?: boolean | null;
+  /** 쿠팡에 걸린 재고 수량. 모르면 null */
+  stock?: number | null;
+}
+
+/** 옵션 판매 상태 요약 — 옵션 재고 조회(inventories) 기준 */
+export interface ListingSale {
+  total: number;
+  onSale: number;
+  stopped: number;
+  /** 판매중인데 재고 0 */
+  soldOut: number;
+  unknown: number;
+  /** 화면 한 줄 — "판매중" · "판매중지" · "판매중 3/5" · "품절 2" · "판매 상태 모름" */
+  label: string;
+  tone: "ok" | "neg" | "pend" | "neutral";
+}
+
+/**
+ * 같은 상품 페이지(쿠팡 노출상품) — 쿠팡은 같은 상품을 한 페이지로 묶고 아이템위너 한 명의 가격만 보인다.
+ * 우리 상품이 다른 판매자 페이지에 붙었는데 위너 가격보다 비싸면 고객에게 우리 상품이 보이지 않는다.
+ */
+export interface ListingCatalog {
+  productId: string | null;
+  url: string | null;
+  /** 이 페이지의 다른 판매자 수(우리 제외 아님 — 쿠팡 "다른 판매자 보기(N)"). 못 읽었으면 null */
+  otherSellers: number | null;
+  winnerPrice: number | null;
+  winnerSeller: string | null;
+  /** 우리 판매중 옵션 중 가장 낮은 판매가 */
+  ourPrice: number | null;
+  /** 위너보다 비싸 노출이 안 되는 상태로 보인다 */
+  losing: boolean;
+  note: string | null;
+  /** 마지막으로 읽은 시각 */
+  at: string | null;
 }
 
 export interface ListingPrice {
@@ -367,6 +409,10 @@ export interface ListingCheck {
   /** 마지막 조회 실패 사유(그 전 상태는 그대로 둔다) */
   checkError: string | null;
   price: ListingPrice;
+  /** 옵션 판매 상태 요약. 점검 전이면 null */
+  sale: ListingSale | null;
+  /** 같은 상품 페이지 — 노출상품ID 를 모르면 null */
+  catalog: ListingCatalog | null;
 }
 
 /** #41a·#41b — rows 는 이 앱 등록 상품(listings.json)만 */

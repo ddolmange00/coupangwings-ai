@@ -94,7 +94,7 @@ test("등록 상태 칩 · 가격 점검 필터 · 반려 필터 · 승인요청
     costs: {},
     registrations: new Map(),
     floor: () => ({ status: "unknown", floor: null, price: null, reason: "" }),
-    checks: new Map([["3", { needsPrice: true, priceAction: "raise" as const, priceHeadline: "최소마진 미달 — 올림", rejectReason: null, checkedAt: "2026-10-11T00:00:00Z" }]]),
+    checks: new Map([["3", { needsPrice: true, priceAction: "raise" as const, priceHeadline: "최소마진 미달 — 올림", rejectReason: null, checkedAt: "2026-10-11T00:00:00Z", sale: null, catalogWarning: null }]]),
   });
   assert.deepEqual(rows.map((r) => r.chip), ["rejected", "limited", "draft"]);
   assert.equal(matchesFilter(rows[0]!, "rejected"), true);

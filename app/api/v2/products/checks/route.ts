@@ -2,7 +2,8 @@ import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { ChecksRes, ListingCheck } from "@/ui/src/lib/api/contract/products";
 import { cachedCall, invalidate } from "@/lib/coupangCache";
-import { fetchProductDetail, fetchProductHistories } from "@/lib/coupangOps";
+import { fetchItemInventory, fetchProductDetail, fetchProductHistories } from "@/lib/coupangOps";
+import { readCatalogPage } from "@/lib/coupangLive";
 import { DB_PATH } from "@/lib/db";
 import { env } from "@/lib/env";
 import { activeListings } from "@/lib/listings";
@@ -59,6 +60,7 @@ export async function POST(req: NextRequest) {
       if (req.nextUrl.searchParams.get("fresh") === "1") {
         invalidate("products:detail");
         invalidate("products:histories");
+        invalidate("products:inventory");
       }
       run = (async () => {
         let prev = new Map();
@@ -73,6 +75,8 @@ export async function POST(req: NextRequest) {
         const r = await refreshChecks(activeListings(), prev, {
           detail: (id) => cachedCall(`products:detail:${id}`, () => fetchProductDetail(id)),
           histories: (id) => cachedCall(`products:histories:${id}`, () => fetchProductHistories(id)),
+          inventory: (vid) => cachedCall(`products:inventory:${vid}`, () => fetchItemInventory(vid)),
+          catalog: (pid) => readCatalogPage(pid),
         });
         const saveIssue = r.rows.length ? writeStoredChecks(r.rows) : null;
         return { errors: r.errors, truncated: r.truncated, saveIssue };
