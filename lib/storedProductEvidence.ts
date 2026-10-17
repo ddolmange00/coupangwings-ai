@@ -105,7 +105,7 @@ export function revalidateStoredProductEvidence(input: StoredEvidenceInput): Rev
   });
   out.band = band;
   out.predicted = { price: band.median, sampleN: out.samples.length, soldN: band.soldSamples, samples: out.samples,
-    shipped: band.shipped, label: `같은 종류 상품 ${out.samples.length}건 중앙값(저장 전체 표본 재검증)` };
+    shipped: band.shipped, label: `같은 종류 상품 ${out.samples.length}건 시세(저장 전체 표본 재검증 · 판매가는 최소마진가)` };
   if (out.samples.length !== saved.samples.length) out.notes.push(`저장 표본 ${saved.samples.length}건 중 현재 기준을 통과한 ${out.samples.length}건으로 시세를 다시 계산했습니다`);
   return out;
 }

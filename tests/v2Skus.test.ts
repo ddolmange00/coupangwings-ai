@@ -12,14 +12,14 @@ const m = (no: string, patch: Record<string, unknown> = {}) => ({
   verdict: "matched", verdict_note: null, breakeven: null, margin: null, margin_rate: null,
   // 원가는 도매꾹 상세로 확정한 값(product_match.cost_source='detail')만 판정에 쓴다 — 아래 "원가 미확인" 시험이 반대쪽
   cost_source: "detail", predicted_price: null, predicted_n: null, predicted_samples: null,
-  // 동일상품가는 판매 흔적(리뷰 1건 이상)이 있어야 판매가 근거다(lib/margin.ts judgeSale) — 기본 행은 팔린 짝
+  // 동일상품은 리뷰 수와 무관하게 판매가 기준이다(대표님 2026-10-18 · lib/margin.ts judgeSale) — 기본 행은 리뷰 있는 짝
   market_review_count: 25, predicted_sold_n: null, ...patch,
 });
 
 const LEGAL_OK = { blocked: false, reason: null, summary: "규칙표 해당 없음" };
 const EMPTY = { seedOf: () => null, activeSeeds: new Set<string>(), legalBlocked: () => false, legalOf: () => LEGAL_OK, competition: {}, starred: new Set<string>(), drafts: new Map() };
 
-test("레인 — 최소마진 이상 / 미달 / 판매가 미확인, 판매 방식별 최소마진", () => {
+test("레인 — 최소마진 이상 / 미달 / 판매가 미확인, 판매 방식별 최소마진(위탁 10% · 사입 15%)", () => {
   const { rows, excluded } = buildSkuList({
     matches: [m("1"), m("2", { market_price: 6000 }), m("3", { market_price: null }), m("4", { dome_market: "dome", market_price: 6400 }), m("1"), m("5", { keyword: "밖" }), m("6", { keyword: "인증" })],
     seedOf: (k) => (k === "밖" ? "꺼진시드" : k === "인증" ? "켜진시드" : null),
@@ -41,7 +41,7 @@ test("레인 — 최소마진 이상 / 미달 / 판매가 미확인, 판매 방�
   assert.equal(rows[2]?.judge.judgement, "판단 보류");
   assert.equal(rows[0]?.judge.judgement, "추천");
   assert.equal(rows[1]?.judge.judgement, "비추천");
-  assert.match(rows[1]?.judge.reason ?? "", /동일상품가 6,000원 < 최소마진가 10,256원\(최소마진 10%\)/);
+  assert.match(rows[1]?.judge.reason ?? "", /동일상품 최저가 6,000원 < 최소마진가 [\d,]+원\(최소마진 10%\)/);
   // [등록 준비]는 판정과 무관하게 모든 행에 있다 — 판정·사유를 실어 초안 화면이 경고로 보인다
   for (const r of rows) assert.match(r.registerHref ?? "", /^\/review\/new\?origin=(supply|dome)&no=\d+&keyword=/);
   assert.match(rows[1]!.registerHref ?? "", /judgement=%EB%B9%84%EC%B6%94%EC%B2%9C/, "비추천도 주소가 있다");
@@ -90,7 +90,7 @@ test("SKU 경로 · 판정", () => {
     no: "1",
     keyword: "수저통",
     judgement: "비추천",
-    reason: "동일상품가 6,000원 < 최소마진가 6,410원(최소마진 10%)",
+    reason: "동일상품 최저가 6,000원 < 최소마진가 6,410원(최소마진 10%)",
   });
   assert.doesNotMatch(registerHrefOf("dome", "2", null, good), /keyword=/, "키워드가 없으면 싣지 않는다");
 });
@@ -150,7 +150,7 @@ test("동일상품은 같은 상품으로 확인된 대조(matched)만 — ambig
   assert.equal(rows[0]!.lane, "unpriced");
 });
 
-test("🔴 동일상품 짝이어도 리뷰 0(판매 흔적 없음)이면 판매가 근거가 아니다 — 판매 흔적 있는 예측이 있으면 예측, 없으면 판매가 미확인", () => {
+test("🔴 동일상품 짝은 리뷰 0·리뷰 수 모름이어도 판매가 기준이다 — 같은 종류 예측이 있어도 동일상품이 먼저(대표님 2026-10-18 — 판매 흔적 규칙 폐기)", () => {
   const { rows } = buildSkuList({
     ...EMPTY,
     matches: [
@@ -161,11 +161,13 @@ test("🔴 동일상품 짝이어도 리뷰 0(판매 흔적 없음)이면 판매
     ],
   });
   const [listed, withPredicted, unknown] = rows;
-  assert.equal(listed!.judge.basis, "unknown");
-  assert.equal(listed!.lane, "unpriced");
-  assert.match(listed!.judge.reason, /^판매 흔적 없음 — 동일상품가는 등록가일 뿐/);
-  assert.equal(withPredicted!.judge.basis, "predicted");
+  assert.equal(listed!.judge.basis, "same");
+  assert.equal(listed!.judge.price, 12_000);
+  assert.equal(listed!.lane, "pass");
+  assert.match(listed!.judge.reason, /^동일상품 최저가 12,000원 ≥ 최소마진가/);
+  assert.match(listed!.saleLabel ?? "", /리뷰 0건/);
+  assert.equal(withPredicted!.judge.basis, "same", "같은 종류 예측보다 동일상품이 먼저");
   assert.equal(withPredicted!.judge.price, 12_000);
-  assert.equal(unknown!.judge.basis, "unknown", "리뷰 수를 모르는 옛 행도 판매가 근거가 아니다");
-  assert.match(unknown!.judge.reason, /^판매 흔적 미확인/);
+  assert.equal(unknown!.judge.basis, "same", "리뷰 수를 모르는 옛 행도 동일상품 기준");
+  assert.match(unknown!.saleLabel ?? "", /리뷰 수 모름/);
 });

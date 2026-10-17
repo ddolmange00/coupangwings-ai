@@ -603,9 +603,9 @@ test("🔴 막힌 후보를 지나 다음 후보를 연다 — take 건의 초�
   }));
   assert.equal(r.drafted, 1, JSON.stringify(r.steps.map((s) => s.note)));
   assert.equal(r.opened, 3, "막힌 두 건을 지나 세 번째를 열어야 한다");
-  // 1·2 는 판정(lib/margin.ts judgeSale)에서 비추천으로 막힌다 — 동일상품가 12,000원 < 위탁 10% 최소마진가.
+  // 1·2 는 판정(lib/margin.ts judgeSale)에서 비추천으로 막힌다 — 동일상품 최저가 12,000원 < 위탁 10% 최소마진가.
   //    판정이 최소마진율 게이트보다 먼저다(2026-09-24). 비추천은 실패가 아니라 held 로 센다.
-  assert.equal(r.steps.filter((s) => /비추천: 동일상품가 12,000원 < 최소마진가 [\d,]+원\(최소마진 10%\)/.test(s.note)).length, 2, JSON.stringify(r.steps.map((s) => s.note)));
+  assert.equal(r.steps.filter((s) => /비추천: 동일상품 최저가 12,000원 < 최소마진가 [\d,]+원\(최소마진 10%\)/.test(s.note)).length, 2, JSON.stringify(r.steps.map((s) => s.note)));
   assert.equal(r.held.length, 2);
   assert.ok(!r.failures.some((f) => /비추천/.test(f)), "비추천을 실패로 세지 않는다");
   assert.equal(r.steps[2].draft?.supplyCost, 5_000);
@@ -843,7 +843,7 @@ test("🔴 상표 — 브랜드 + 모조품 표기 상품명은 초안을 만들
   database.close();
 });
 
-/** 동일상품이 없고 같은 종류 상품군(밴드)만 있는 상품 — 예측 중앙가 9,900원(tests/productResolve.test.ts 재판매가 시험과 같은 표본) */
+/** 동일상품이 없고 같은 종류 상품군(밴드)만 있는 상품 — 시세 평균 9,833원 · 중앙 9,900원(tests/productResolve.test.ts 재판매가 시험과 같은 표본) */
 const bandDeps = (resaleMinimum: number) =>
   deps({
     searchMarket: async () => ({
@@ -865,38 +865,42 @@ const bandDeps = (resaleMinimum: number) =>
     },
   });
 
-test("🔴 재판매가 차단은 판매가 예측에도 선다 — 재현: 위탁 원가 3,000 · 재판매가 12,000 · 예측 중앙 9,900 → 초안 안 만듦(draftOne·runSourcing)", async () => {
+test("🔴 재판매가 차단은 같은 종류 시세 기준에도 선다 — 재현: 위탁 원가 3,000 · 재판매가 12,000 · 시세 평균 9,833 → 초안 안 만듦(draftOne·runSourcing)", async () => {
   const input = { keyword: "칼꽂이", origin: "supply" as const, no: "1" };
   const low = await draftOne(db(), input, bandDeps(12_000), PASS);
   assert.equal(low.ok, false, low.note);
-  assert.equal(low.note, "초안 안 만듦 — 공급사 최소 재판매가 12,000원 > 예측가 9,900원");
+  // 시세 기준 = 같은 종류 평균(대표님 2026-10-18) — 8,400·9,900·11,200 평균 9,833원
+  assert.equal(low.note, "초안 안 만듦 — 공급사 최소 재판매가 12,000원 > 같은 종류 시세 평균 9,833원");
 
-  // 재판매가가 없으면 같은 예측가로 초안이 되고, 초안이 그 사실(재판매가 없음)을 기록한다
+  // 재판매가가 없으면 최소마진가(100원 올림)로 초안이 되고, 초안이 그 사실(재판매가 없음)을 기록한다
   const database = db();
   const free = await draftOne(database, input, bandDeps(0), PASS);
   assert.equal(free.ok, true, free.note);
   const { readDraft } = await import("../lib/productDraft.ts");
   const d = readDraft(database, free.draftId!)!;
   assert.equal(d.priceBasis, "band");
-  assert.equal(d.price.mid, 9_900);
+  assert.ok(d.price.mid < 9_833, `판매가 = 최소마진가(100원 올림) — 시세 평균 9,833원·중앙값 9,900원이 아니다(대표님 2026-10-18) · ${d.price.mid}`);
   assert.equal(d.evidence.resaleMinimum, null);
   // 추천가 근거(lib/pricing.ts)가 초안 JSON 에 그대로 남고, 초안 가격·마진율과 같은 값이다(CP-35 — 등록 화면이 읽는 자리)
-  const pricing = (d.evidence as { pricing?: { salePrice: number | null; expected: { marginRate: number } | null } }).pricing;
+  const pricing = (d.evidence as { pricing?: { rule?: string; salePrice: number | null; expected: { marginRate: number } | null } }).pricing;
+  assert.equal(pricing?.rule, "2026-10-18", "등록 관문이 받는 가격 규칙 판");
   assert.equal(pricing?.salePrice, d.price.mid);
+  const minViable = (d.evidence as { pricing?: { minViablePrice: number | null } }).pricing?.minViablePrice;
+  assert.equal(d.price.mid, Math.ceil(minViable! / 100) * 100, "최소 수익가를 100원 올린 값");
   assert.equal(d.marginRate, pricing?.expected?.marginRate);
   database.close();
 
   const run = await runSourcing(db(), { keyword: "칼꽂이", take: 1 }, bandDeps(12_000), PASS);
   assert.equal(run.drafted, 0);
-  assert.ok(run.held.length >= 1 && run.held.every((h) => /초안 안 만듦 — 공급사 최소 재판매가 12,000원 > 예측가 9,900원/.test(h)), JSON.stringify(run.held));
+  assert.ok(run.held.length >= 1 && run.held.every((h) => /초안 안 만듦 — 공급사 최소 재판매가 12,000원 > 같은 종류 시세 평균 9,833원/.test(h)), JSON.stringify(run.held));
   assert.ok(!run.failures.some((f) => /재판매가/.test(f)), "판정이지 실패가 아니다");
 });
 
 /**
- * 판매 흔적 없는 동일상품 짝(리뷰 0 등록가 10,200원) + 같은 종류 6건(1,580~4,180원 · 중앙 2,250) — 도매매 24218943 모양.
- * sold = 같은 종류 표본에 판매 흔적(리뷰)이 있나. 위탁 원가 1,000원 · 배송 착불.
+ * 리뷰 0 동일상품 짝(등록가 10,200원) + 같은 종류 6건(1,580~4,180원 · 중앙 2,250) — 도매매 24218943 모양.
+ * sold = 같은 종류 표본에 판매 흔적(리뷰)이 있나 · samePrice = 짝 가격. 위탁 원가 1,000원 · 배송 착불.
  */
-const unsoldPairDeps = (sold: boolean) => {
+const unsoldPairDeps = (sold: boolean, samePrice = 10_200) => {
   const title = "브랜드X 스텐 칼꽂이";
   return deps({
     searchSupply: async (_kw, market) => ({ ok: true, data: { totalCount: market === "supply" ? 1 : 0, items: market === "supply" ? [{ no: "24218943", title, price: 1_000, thumb: "https://cdn1.domeggook.com/t.jpg" } as never] : [] } }),
@@ -905,7 +909,7 @@ const unsoldPairDeps = (sold: boolean) => {
       data: {
         source: "brightdata_naver",
         items: [
-          { title, price: 10_200, link: null, reviewCount: 0 },
+          { title, price: samePrice, link: null, reviewCount: 0 },
           ...[1_580, 1_900, 2_100, 2_400, 3_300, 4_180].map((price, i) => ({ title: `스텐 칼꽂이 꽂이형 ${i + 1}호`, price, link: null, reviewCount: sold ? 10 + i : 0 })),
         ],
       },
@@ -917,40 +921,38 @@ const unsoldPairDeps = (sold: boolean) => {
   });
 };
 
-test("🔴 이익 하한은 판정이 고른 판매가로 잰다 — 짝의 리뷰 0 등록가(10,200원) 마진으로 통과시키지 않는다(예측 2,250원 → 개당 이익 1,000원 미만)", async () => {
+test("🔴 이익 하한은 실제로 걸 판매가(동일상품 최저 합계 바로 아래)로 잰다 — 리뷰 0 짝 2,300원 → 판매 2,200원 → 개당 이익 1,000원 미만(대표님 2026-10-18)", async () => {
   const database = db();
-  const r = await runSourcing(database, { keyword: "칼꽂이", take: 1 }, unsoldPairDeps(true), PASS);
+  // 같은 종류 시세(합계 중앙 4,380원)가 높아도 같은 물건이 2,300원에 걸려 있으면 그 아래로 판다 — 이익 하한은 그 값으로 잰다
+  const r = await runSourcing(database, { keyword: "칼꽂이", take: 1 }, unsoldPairDeps(true, 2_300), PASS);
   // 판매수수료 = 도매꾹 분류(생활용품 > 주방용품)로 맺은 쿠팡 생활용품 — 세부 행이 없어 그 대분류 최고 10.8%(CP-35)
-  const atPredicted = calcMargin({ sellPrice: 2_250, costPrice: 1_000, shippingFee: 0, shippingBearer: "C", categoryFeeRate: 0.108 }).margin;
-  assert.ok(atPredicted > 0 && atPredicted < 1_000, `재현 전제 — 예측가 마진 ${atPredicted}`);
-  assert.ok(calcMargin({ sellPrice: 10_200, costPrice: 1_000, shippingFee: 0, shippingBearer: "C" }).margin > 1_000, "등록가 마진이면 하한을 넘는다(옛 결함)");
+  const atSale = calcMargin({ sellPrice: 2_200, costPrice: 1_000, shippingFee: 0, shippingBearer: "C", categoryFeeRate: 0.108 }).margin;
+  assert.ok(atSale > 0 && atSale < 1_000, `재현 전제 — 판매가 2,200원 마진 ${atSale}`);
+  assert.ok(calcMargin({ sellPrice: 4_380, costPrice: 1_000, shippingFee: 0, shippingBearer: "C", categoryFeeRate: 0.108 }).margin > 1_000, "같은 종류 시세로 쟀다면 하한을 넘는다 — 그 값으로 통과시키지 않는다");
   assert.equal(r.drafted, 0, JSON.stringify(r.steps.map((s) => s.note)));
-  assert.match(r.steps[0]!.note, new RegExp(`개당 이익 ${atPredicted.toLocaleString("ko-KR")}원 < 하한 1,000원 \\(판매 2,250원`));
+  assert.match(r.steps[0]!.note, new RegExp(`개당 이익 ${atSale.toLocaleString("ko-KR")}원 < 하한 1,000원 \\(판매 2,200원`));
   assert.ok(r.failures.some((f) => /하한 1,000원/.test(f)));
   assert.equal((database.prepare("SELECT COUNT(*) AS n FROM product_draft").get() as { n: number }).n, 0);
   database.close();
 });
 
-test("🔴 판매 흔적 없는 짝 + 판매 흔적 있는 같은 종류도 없음 = 짝 없는 판매가 미상과 같은 경로 — 자동은 held(사유), 사람 [등록 준비]는 최소마진가 임시 초안", async () => {
-  const run = await runSourcing(db(), { keyword: "칼꽂이", take: 1 }, unsoldPairDeps(false), PASS);
-  assert.equal(run.drafted, 0);
-  assert.equal(run.held.length, 1, JSON.stringify({ held: run.held, failures: run.failures }));
-  assert.match(run.held[0]!, /초안 안 만듦 — 판단 보류: 판매 흔적 없음 — 동일상품가는 등록가일 뿐 — 판단 보류\(최소마진가 [\d,]+원\)/);
-  assert.ok(!run.steps.some((s) => /살 곳이나 팔 값이 없습니다/.test(s.note)), "틀린 사유(팔 값 없음)를 내지 않는다");
-  assert.ok(!run.failures.some((f) => /판단 보류/.test(f)), "판정이지 실패가 아니다");
-
+test("🔴 리뷰 0 짝 + 판매 흔적 없는 같은 종류 — 판단 보류가 아니라 동일상품 기준 초안(합계 바로 아래 100원 단위)이다(대표님 2026-10-18 — 판매 흔적 규칙 폐기)", async () => {
+  // 옛 규칙: 짝 없는 판매가 미상과 같은 경로(자동 held · 사람 [등록 준비]는 최소마진가 임시 초안). 폐기 — 같은 물건이 10,200원에 걸려 있다.
   const database = db();
-  const one = await draftOne(database, { keyword: "칼꽂이", origin: "supply", no: "24218943" }, unsoldPairDeps(false), PASS);
-  assert.equal(one.ok, true, one.note);
-  const { readDraft, judgeDraftSale } = await import("../lib/productDraft.ts");
-  const d = readDraft(database, one.draftId!)!;
-  assert.equal(d.priceBasis, "floor", "최소마진가 임시 기입");
-  assert.equal(d.evidence.matched?.priceEvidence, "listed", "짝은 근거로 남는다");
-  assert.match(d.evidence.judgement?.reason ?? "", /^판매 흔적 없음 — 동일상품가는 등록가일 뿐/);
-  // 검수 화면 판정도 같은 사유 — floor 초안이라 판매가는 미상, 짝은 등록가일 뿐
+  const run = await runSourcing(database, { keyword: "칼꽂이", take: 1 }, unsoldPairDeps(false), PASS);
+  assert.equal(run.drafted, 1, JSON.stringify({ held: run.held, failures: run.failures, steps: run.steps.map((s) => s.note) }));
+  assert.equal(run.held.length, 0);
+  assert.ok(!run.failures.some((f) => /판단 보류/.test(f)));
+  const d = run.steps[0]!.draft!;
+  assert.equal(d.priceBasis, "confirmed", "동일상품 기준");
+  assert.equal(d.price.mid, 10_100, "동일상품 합계 10,200원 바로 아래 100원 단위");
+  assert.equal(d.evidence.matched?.priceEvidence, "listed", "리뷰 0 은 근거로 남는다");
+  assert.equal(d.evidence.pricing?.rule, "2026-10-18");
+  assert.equal(d.evidence.pricing?.salePrice, 10_100);
+  const { judgeDraftSale } = await import("../lib/productDraft.ts");
   const again = judgeDraftSale(d, { cost: d.supplyCost, costNote: null, shippingFee: 0, shippingBearer: "C" });
-  assert.equal(again.basis, "unknown");
-  assert.match(again.reason, /^판매 흔적 없음 — 동일상품가는 등록가일 뿐/);
+  assert.equal(again.basis, "same");
+  assert.equal(again.judgement, "추천");
   database.close();
 });
 

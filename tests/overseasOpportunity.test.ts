@@ -134,10 +134,13 @@ test("🔴 운영자가 붙인 국내 동일상품(리뷰 ≥ 1)이면 판단 �
   assert.ok(s.warnings.some((w) => w.includes("국내 출고 택배비 미입력")));
 });
 
-test("동일상품 리뷰 0 이면 판단 보류 유지 · 주소가 없거나 이상하면 근거로 쓰지 않는다", () => {
+test("동일상품 리뷰 0 이어도 동일상품 기준(대표님 2026-10-18 — 판매 흔적 규칙 폐기) · 주소가 없거나 이상하면 근거로 쓰지 않는다", () => {
   const listed = assessOverseasOpportunity(item(), market, { same: { url: "https://x.example/p", price: 15_000, reviewCount: 0 }, usdKrw: 1_400 });
-  assert.equal(listed.judge.judgement, "판단 보류");
-  assert.equal(listed.modes.overseas_proxy.judge.judgement, "판단 보류");
+  assert.equal(listed.judge.basis, "same");
+  assert.notEqual(listed.judge.judgement, "판단 보류");
+  assert.match(listed.judge.basisLabel, /리뷰 0건/);
+  assert.equal(listed.modes.overseas_proxy.judge.basis, "same");
+  assert.equal(listed.modes.overseas_proxy.judge.judgement, "추천");
   const bad = assessOverseasOpportunity(item(), market, { same: { url: "javascript:alert(1)", price: 15_000, reviewCount: 9 } });
   assert.equal(bad.same, null);
   assert.equal(bad.judge.basis, "unknown");

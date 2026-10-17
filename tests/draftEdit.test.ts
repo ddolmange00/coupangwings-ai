@@ -300,12 +300,13 @@ test("#28·#29·#34 — 읽기 전용 핸들로 목록·상세·앞뒤·미리�
   }
 });
 
-test("🔴 검수 화면 근거 문구 — 초안 가격이 임시값(floor)·옛 표본가(pool)일 때만 그 문구, 옛 confirmed 초안의 리뷰 0 등록가는 judgeSale 사유 그대로", async () => {
+test("🔴 검수 화면 근거 문구 — 초안 가격이 임시값(floor)·옛 표본가(pool)일 때만 그 문구, 옛 confirmed 초안의 리뷰 0 동일상품가는 동일상품 기준 그대로(대표님 2026-10-18)", async () => {
   const { draftSaleOf } = await import("../app/api/v2/_lib/drafts.ts");
   const matched = { title: "모벵스턴 스텐 수저통 3구", price: 10_000, url: null, basis: "title" as const, priceEvidence: "listed" as const, reviewCount: 0 };
   const listed = draftSaleOf(draft("supply:9@x", { title: matched.title, priceBasis: "confirmed", evidence: { ...draft("supply:9@x").evidence, matched } }));
-  assert.equal(listed.basis, "unknown");
-  assert.match(listed.basisLabel, /^판매가 미상 — 동일상품 모벵스턴 스텐 수저통 3구 10,000원은 판매 흔적 없음\(리뷰 0건\) — 등록가일 뿐/);
+  // 판매 흔적 규칙 폐기 — 리뷰 0 이어도 같은 물건이 그 값에 걸려 있으니 동일상품이 기준이고, 리뷰 0 은 문구로만 남는다
+  assert.equal(listed.basis, "same");
+  assert.match(listed.basisLabel, /^동일상품 최저가 · .*모벵스턴 스텐 수저통 3구.* · 리뷰 0건\(그래도 같은 물건이 이 값에 걸려 있다\)$/);
   const floor = draftSaleOf(draft("supply:9@x", { priceBasis: "floor" }));
   assert.equal(floor.basisLabel, "판매가 미상 — 이 초안 가격은 최소마진가를 임시로 적은 값입니다(판매가 근거 아님)");
   const pool = draftSaleOf(draft("supply:9@x", { priceBasis: "pool" }));
@@ -323,7 +324,10 @@ test("옛 초안의 C배송비 0 기록은 검수 원가·목록 마진에 그�
   });
   const detail = detailOf(old), row = listRow(old, null);
   assert.deepEqual([detail.supplyCost, detail.sale.realCost, detail.sale.shipBorne, row.supplyCost], [8_000, 8_000, 3_000, 8_000]);
+  // 실원가 8,000원(상품 5,000 + 고객 무료배송 3,000) · 판매가 10,000원 → 마진 약 8% — 위탁 최소마진 10% 미달이라 비추천.
+  // 옛 기록(배송비 부담 0)을 그대로 썼다면 38%가 나와 추천이 된다 — 그 값이 아니라 현재 원가로 잰 값이어야 한다.
   assert.equal(detail.sale.judgement, "비추천");
+  assert.ok(detail.marginRate != null && detail.marginRate > 0 && detail.marginRate < 0.1, `배송비를 비용에 넣은 마진 ${detail.marginRate}`);
   assert.equal(row.marginRate, detail.marginRate);
   assert.notEqual(row.marginRate, .7, "저장된 과대마진 대신 현재 원가·판매가 기준으로 계산");
 });

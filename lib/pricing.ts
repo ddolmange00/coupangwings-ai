@@ -7,14 +7,13 @@ import { calcMargin, minMarginPrice, VAT_RATE, type FeeChoice, type SaleDecision
  * 대표님 목표: "키워드 발굴 → 상품 소싱 → 정확한 마진 → 추천 판매가 세팅". 원칙: 수익 지향 — 근거 없는 감액을 겹겹이 두지 않되,
  * 없는 이익은 보이지 않는다.
  *
- * 규칙(판정 lib/margin.ts judgeSale 이 고른 판매가 근거 = anchor 위에서만 돈다 — 판매가 근거를 여기서 다시 고르지 않는다):
- *   ① 동일상품(판매 흔적 있음) — 고객은 같은 물건의 '가격 + 배송비' 합계를 비교한다. 무료배송인 우리 판매가를 그 합계보다
- *      **100원 단위로 한 칸 아래**에 건다(가격 비교에서 이기는 가장 비싼 값). 더 깎지 않는다 — 이기는 데 필요한 만큼만.
- *      최소 수익가가 그 값보다 높으면 같은 값(무승부)까지만, 그것도 안 되면 추천가 없음(판정 비추천과 같은 말).
- *   ② 판매가 예측(같은 종류 상품군) — 대표님 규칙("비슷한 상품군이 2000원이면 1900~2100원")대로 **중앙값 자리**에 건다
- *      (쿠팡 입력 단위 10원으로 내림 — 중앙값보다 높게 잡아 없는 이익을 만들지 않고, 100원 반올림으로 깎지도 않는다 ·
- *      기존 suggestedPrice 도 중앙값을 그대로 판매가로 쓴다). 시장이 여유를 주면 깎지 않는다. 폭은 ±5%, 하단은 최소 수익가 아래로 내리지 않는다.
- *   ③ 판매가 미상 — 추천가를 만들지 않는다. 최소 수익가만 알린다(🔴 최소마진가로 판매가를 채우지 않는다 — judgeSale 과 같은 규칙).
+ * 규칙(대표님 2026-10-18 재확정 — 판정 lib/margin.ts judgeSale 이 고른 기준가 = anchor 위에서만 돈다):
+ *   ① 동일상품 — 고객은 같은 물건의 '가격 + 배송비' 합계를 비교한다. 무료배송인 우리 판매가를 동일상품 **최저** 합계보다
+ *      **100원 단위로 한 칸 아래**에 건다. 그 값이 최소 수익가(판매 방식별 최소마진 — 위탁 10% · 사입 15%) 아래면 최저 합계와 같은 값까지만, 그것도 안 되면
+ *      추천가 없음 = 등록하지 않는다. 리뷰 수와 무관하다(리뷰 0 이어도 같은 물건이 그 값에 걸려 있다).
+ *   ② 동일상품 없음(같은 종류 상품군만) — 🔴 시세 중앙값·평균에 걸지 않는다. **최소 수익가(최소마진가)에 건다.**
+ *      같은 종류 시세 평균은 확인만 한다 — 최소마진가가 평균보다 비싸면 이길 수 없으니 추천가 없음(등록하지 않는다).
+ *   ③ 판매가 미상 — 추천가 없음(등록하지 않는다).
  *   최소 수익가 = max(최소마진가(카테고리 수수료 · VAT 포함), 공급사 최소 재판매가). 등록가는 100원 단위로 올린다.
  *   정가(할인 전 가격) = 근거 있는 기준가가 있을 때만 판매가보다 높게 — 없으면 판매가와 같다(허위 할인 표시 방지).
  *   광고비 = 마진에서 빼지 않는다(대표님 2026-09-21: "광고하는 게 아니라 상품 등록을 하는 건데" — 입찰가는 수익성 증거).
@@ -26,8 +25,13 @@ import { calcMargin, minMarginPrice, VAT_RATE, type FeeChoice, type SaleDecision
 export const PRICE_UNIT = 100;
 /** 예측가 폭 — lib/productResolve.ts PRICE_SPREAD 와 같은 ±5%(대표님 "2000원이면 1900~2100") */
 export const PRICE_BAND_SPREAD = 0.05;
+/**
+ * 가격 규칙 판 — 등록 관문(app/api/products/create)이 이 판으로 만든 추천가만 받는다.
+ * 2026-10-18: 동일상품 최저가 아래 · 없으면 최소마진가 · 최소마진 위탁 10%·사입 15%(이전 판의 시세 중앙값 초안은 다시 만들어야 등록된다).
+ */
+export const PRICING_RULE = "2026-10-18";
 
-/** 쿠팡 판매가 입력 단위(10원) — 예측가는 중앙값을 이 단위로 내려 쓴다(중앙값보다 높게 잡지 않는다) */
+/** 쿠팡 판매가 입력 단위(10원) — 동일상품 최저 합계와 같은 값(무승부)을 걸 때 이 단위로 내린다 */
 export const SALE_PRICE_STEP = 10;
 const up = (n: number) => Math.ceil(n / PRICE_UNIT) * PRICE_UNIT;
 const down10 = (n: number) => Math.floor(n / SALE_PRICE_STEP) * SALE_PRICE_STEP;
@@ -72,6 +76,8 @@ export interface AdScenario {
 }
 
 export interface PriceRecommendation {
+  /** 이 추천가를 만든 가격 규칙 판(PRICING_RULE). 없으면 옛 규칙(시세 중앙값) 초안이다 */
+  rule?: string;
   /** 추천 판매가(무료배송 · 쿠팡 등록가). 근거가 없거나 최소 수익가를 못 맞추면 null */
   salePrice: number | null;
   /** 정가(할인 전 가격) — 근거 있는 기준가가 없으면 salePrice 와 같다 */
@@ -179,18 +185,18 @@ export function recommendPrice(input: PricingInput): PriceRecommendation {
       reasons.push(`동일상품 합계 ${krw(anchor)}가 최소 수익가 ${krw(minViable)}보다 낮아 이기면서 남길 값이 없습니다 — 추천가 없음`);
     }
   } else if (minViable != null && anchor != null && anchor > 0 && basis === "predicted") {
-    const high = up(anchor * (1 + PRICE_BAND_SPREAD));
-    const target = Math.max(down10(anchor), up10(minViable));
-    if (anchor >= minViable && target <= high) {
+    // 🔴 최소마진가에 건다 — 시세 평균은 넘지 않는지 확인만 한다(대표님 2026-10-18)
+    const target = up(minViable);
+    const b = input.band;
+    if (target <= anchor) {
       salePrice = target;
-      range = { low: Math.min(target, Math.max(up(anchor * (1 - PRICE_BAND_SPREAD)), up10(minViable))), high };
-      const b = input.band;
-      positionLabel = `같은 종류 합계 중앙값 ${krw(anchor)}${target <= anchor ? "에 맞춤" : `보다 ${krw(target - anchor)} 높음(최소 수익가 · 10원 단위)`}` +
+      range = { low: target, high: target };
+      positionLabel = `최소마진가 ${krw(target)} — 같은 종류 시세 평균 ${krw(anchor)}보다 ${krw(anchor - target)} 낮음` +
         (b?.low != null && b.high != null ? ` · 시장 ${krw(b.low)}~${krw(b.high)}(${b.sampleN}건)` : "");
-      reasons.push(`${input.decision.basisLabel} · 같은 종류가 팔리는 자리(중앙값)에 겁니다 — 시장이 받아주는 값을 굳이 깎지 않습니다(폭 ±${PRICE_BAND_SPREAD * 100}%)`);
+      reasons.push(`${input.decision.basisLabel} · 동일상품이 없어 ${floorBinding === "resale" ? "공급사 최소 재판매가" : "최소마진가"}(${krw(target)})에 겁니다 — 시세 평균 ${krw(anchor)}은 기준으로만 봅니다`);
     } else {
-      positionLabel = `같은 종류 합계 중앙값 ${krw(anchor)} < 최소 수익가 ${krw(minViable)}`;
-      reasons.push(`같은 종류 중앙값 ${krw(anchor)}가 최소 수익가 ${krw(minViable)}보다 낮습니다 — 추천가 없음`);
+      positionLabel = `최소마진가 ${krw(target)} > 같은 종류 시세 평균 ${krw(anchor)}`;
+      reasons.push(`최소마진가 ${krw(target)}가 같은 종류 시세 평균 ${krw(anchor)}보다 비쌉니다 — 이길 값이 없어 추천가 없음(등록하지 않음)`);
     }
   } else if (basis === "unknown" || anchor == null) {
     positionLabel = "판매가 근거 없음";
@@ -219,6 +225,7 @@ export function recommendPrice(input: PricingInput): PriceRecommendation {
   const ref = input.referencePrice;
   const refOk = salePrice != null && ref != null && Number.isFinite(ref.price) && ref.price > salePrice;
   return {
+    rule: PRICING_RULE,
     salePrice,
     originalPrice: salePrice == null ? null : refOk ? ref!.price : salePrice,
     originalPriceNote: refOk

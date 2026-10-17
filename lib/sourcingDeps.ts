@@ -100,6 +100,12 @@ export function realProductDeps(): ProductDetailDeps {
         },
       };
     },
+    // 🔴 쿠팡 실시간 검색(대표님 2026-10-18) — 같은 상품이 쿠팡에서 지금 얼마인가. 성공만 6시간 캐시(실패는 다음 호출이 다시 본다)
+    searchCoupangLive: async (title) => {
+      const { searchCoupangLive, coupangQuery } = await import("./coupangLive.ts");
+      const { value } = await withCache("coupang-live-v2", coupangQuery(title), TTL.marketSearch, () => searchCoupangLive(title));
+      return value;
+    },
     // 짝지은 상품을 누가 얼마에 파는지 — 쿠팡 실판매가와 경쟁 판매처 수가 여기서 나온다.
     fetchOffers: async (productId) => {
       const { value: r } = await withCache("offers", productId, TTL.offers, () => productOffers(productId));

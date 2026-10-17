@@ -150,7 +150,7 @@ test("🔴 초안은 만들 때의 공급사 최소 재판매가를 남기고, �
   const cost = { cost: 1_000, costNote: null, shippingFee: 0, shippingBearer: "C" };
   const recorded = judgeDraftSale(bound, cost);
   assert.equal(recorded.judgement, "비추천");
-  assert.equal(recorded.reason, "예측가 2,000원 < 공급사 최소 재판매가 3,000원 — 그 값으로는 공급사 규정 위반입니다");
+  assert.equal(recorded.reason, "같은 종류 시세 평균 2,000원 < 공급사 최소 재판매가 3,000원 — 그 값으로는 공급사 규정 위반입니다");
   // 호출자가 지금 도매꾹 값을 주면 그것이 앞선다(등록 준비) — null 은 "지금은 미설정"
   assert.equal(judgeDraftSale(bound, { ...cost, resaleMinimum: null }).judgement, "추천");
   assert.equal(judgeDraftSale(bound, { ...cost, resaleMinimum: 1_500 }).judgement, "추천");
@@ -340,19 +340,20 @@ test("🔴 키워드 표본에 걸친 값을 'band' 라 부르지 않는다 — 
   assert.equal(draftFrom(detail({ sale: null, band: null, suggested: null, saleDecision: UNKNOWN }), "수저통", AT), null);
 });
 
-test("🔴 판매 흔적 없는 동일상품가(리뷰 0 등록가)를 확정가로 쓰지 않는다 — 도매매 24218943 모양", () => {
-  // 실측(2026-09-26): 동일상품 10,200원 리뷰 0 · 판매 흔적 있는 같은 종류 6건 1,580~4,180원(중앙 2,250).
-  //    옛 규칙은 10,200원을 확정가(confirmed)로 초안에 적었다 — 아무도 안 산 값이다.
+test("🔴 리뷰 0 동일상품가도 동일상품 기준(confirmed)이다 — 판매 흔적 규칙 폐기(대표님 2026-10-18 · 도매매 24218943 모양)", () => {
+  // 옛 규칙(2026-09-26)은 리뷰 0 동일상품을 빼고 같은 종류 중앙값(2,250원)으로 초안을 만들었다.
+  // 폐기 사유(2026-10-18 실측): 같은 물건이 더 싸게 걸려 있는데 무시하고 시세 자리에 걸어 주문 0건 — 같은 물건이 걸린 값이 기준이다.
   const listed = { source: "brightdata_naver", title: "같은 물건", price: 10_200, url: "https://smartstore.naver.com/main/products/1", similarity: 0.9, basis: "title" as const, confidence: "same" as const, via: "live" as const, ratio: 3.4, imageMatch: null, rating: null, reviewCount: 0, mall: "어느몰", shippingFee: 3_000, linkKind: "product" as const, priceEvidence: "listed" as const };
   const prices = [1_580, 1_900, 2_100, 2_400, 3_300, 4_180];
   const samples = prices.map((price, i) => ({ title: `같은 종류 ${i}`, price, similarity: 0.6, link: `https://smartstore.naver.com/main/products/${i + 10}`, reviewCount: 5 + i, mall: `몰${i}`, shippingFee: i % 2 ? 0 : 3_000, linkKind: "product" as const }));
   const decision = judgeSale({
     cost: 1_000, shippingFee: 0, shippingBearer: "C", minMarginRate: 0.1,
     same: { price: 10_200, label: "brightdata_naver 같은 물건", reviewCount: 0, shippingFee: 3_000 },
-    predicted: { price: 2_250, sampleN: 6, soldN: 6, samples: samples.slice(0, 3), label: "같은 종류 상품 6건 중앙값 2,250원" },
+    predicted: { price: 2_250, sampleN: 6, soldN: 6, samples: samples.slice(0, 3), label: "같은 종류 상품 6건 평균 2,560원" },
   });
-  assert.equal(decision.basis, "predicted");
-  assert.ok(decision.basisLabel.includes("판매 흔적 없음(리뷰 0건) — 등록가일 뿐"), decision.basisLabel);
+  assert.equal(decision.basis, "same", "같은 종류가 있어도 동일상품이 먼저 — 리뷰 수와 무관");
+  assert.equal(decision.price, 13_200, "동일상품 고객 부담 합계 = 10,200 + 배송비 3,000");
+  assert.ok(decision.basisLabel.includes("리뷰 0건(그래도 같은 물건이 이 값에 걸려 있다)"), decision.basisLabel);
   const d = draftFrom(detail({
     quadrant: "confirmed",
     title: "같은 물건",
@@ -362,41 +363,26 @@ test("🔴 판매 흔적 없는 동일상품가(리뷰 0 등록가)를 확정가
     suggested: { price: 2_250, low: 2_200, high: 2_400, floor: 1_400, basis: "판매가 예측", withinMarket: true, saleBasis: "predicted", margin: 500, marginRate: 0.22 },
     saleDecision: decision,
   }), "수저통", AT)!;
-  assert.equal(d.priceBasis, "band", "판매 흔적 있는 같은 종류 예측으로 간다");
-  assert.equal(d.price.mid, 2_250);
-  assert.equal(d.marginRate, 0.22, "마진율도 예측가 기준 — 등록가 마진(0.8)을 싣지 않는다");
+  assert.equal(d.priceBasis, "confirmed", "판정이 고른 동일상품 기준을 그대로 따른다");
+  assert.equal(d.price.mid, 13_200, "같은 종류 예측가(2,250원)로 내려가지 않는다");
+  assert.equal(d.marginRate, 0.8, "마진율도 동일상품 기준");
   // 근거는 그대로 남긴다 — 판매처·배송비·링크·리뷰 수와 실제 표본 수
   assert.deepEqual(d.evidence.matched, { title: "같은 물건", price: 10_200, url: "https://smartstore.naver.com/main/products/1", basis: "title", priceEvidence: "listed", reviewCount: 0, mall: "어느몰", shippingFee: 3_000, linkKind: "product" });
   assert.equal(d.evidence.band?.sampleN, 6);
   assert.deepEqual(d.evidence.band?.samples[0], { title: "같은 종류 0", price: 1_580, mall: "몰0", shippingFee: 3_000, url: "https://smartstore.naver.com/main/products/10", linkKind: "product", reviewCount: 5 });
-  // 초안 판정을 다시 돌려도 같은 결론 — band 초안은 판매가 예측
-  assert.equal(judgeDraftSale(d, { cost: 1_000, costNote: null, shippingFee: 0, shippingBearer: "C" }).basis, "predicted");
+  // 초안 판정을 다시 돌려도 같은 결론 — confirmed 초안은 리뷰 0 이어도 동일상품
+  assert.equal(judgeDraftSale(d, { cost: 1_000, costNote: null, shippingFee: 0, shippingBearer: "C" }).basis, "same");
 
-  // 같은 종류 표본에도 판매 흔적이 없으면 판매가를 모른다 — 짝 없는 판매가 미상과 같이 최소마진가 임시 기입(floor) 초안
-  const held = judgeSale({
+  // 리뷰 0 동일상품이 최소마진가보다 싸면 시세가 높아도 비추천 — 같은 물건이 그 값에 걸려 있다
+  const cheap = judgeSale({
     cost: 1_000, shippingFee: 0, shippingBearer: "C", minMarginRate: 0.1,
-    same: { price: 10_200, label: "brightdata_naver 같은 물건", reviewCount: 0 },
-    predicted: { price: 2_250, sampleN: 6, soldN: 0, samples: [], label: "같은 종류 상품 6건 중앙값 2,250원" },
+    same: { price: 1_000, label: "brightdata_naver 같은 물건", reviewCount: 0, shippingFee: 0 },
+    predicted: { price: 9_000, sampleN: 6, soldN: 6, samples: [], label: "x" },
   });
-  assert.equal(held.judgement, "판단 보류");
-  assert.ok(held.reason.startsWith("판매 흔적 없음 — 동일상품가는 등록가일 뿐 — 판단 보류"), held.reason);
-  const floorDraft = draftFrom(detail({
-    quadrant: "confirmed",
-    title: "같은 물건",
-    sale: listed,
-    suggested: { price: 1_338, low: 1_338, high: 1_500, floor: 1_338, basis: "판매가 미상 — 동일상품 등록가는 판매 흔적 없음(리뷰 0건)이고 …", withinMarket: false, saleBasis: "unknown", margin: 135, marginRate: 0.1 },
-    saleDecision: held,
-  }), "수저통", AT)!;
-  assert.equal(floorDraft.priceBasis, "floor");
-  assert.equal(floorDraft.price.mid, 1_338);
-  assert.equal(floorDraft.evidence.matched?.priceEvidence, "listed");
-  // 검수 화면 판정(judgeDraftSale)도 짝이 등록가일 뿐이라는 사유를 낸다 — 판매가는 미상(짝 가격으로 바꾸지 않는다)
-  const again = judgeDraftSale(floorDraft, { cost: 1_000, costNote: null, shippingFee: 0, shippingBearer: "C" });
-  assert.deepEqual([again.basis, again.price], ["unknown", null]);
-  assert.ok(again.reason.startsWith("판매 흔적 없음 — 동일상품가는 등록가일 뿐"), again.reason);
+  assert.deepEqual([cheap.basis, cheap.judgement], ["same", "비추천"]);
 });
 
-test("🔴 옛 confirmed 초안의 리뷰 0 동일상품가는 초안 판정에서 판단 보류로 다시 판다", () => {
+test("🔴 옛 confirmed 초안의 리뷰 0 동일상품가도 초안 판정에서 동일상품으로 판다(대표님 2026-10-18 — 리뷰 수는 문구로만)", () => {
   const base = draftFrom(detail(), "수저통", AT)!;
   const old: ProductDraft = {
     ...base,
@@ -405,11 +391,13 @@ test("🔴 옛 confirmed 초안의 리뷰 0 동일상품가는 초안 판정에�
     evidence: { ...base.evidence, matched: { title: base.title, price: 10_200, url: null, basis: "title", priceEvidence: "listed", reviewCount: 0 } },
   };
   const again = judgeDraftSale(old, { cost: 1_000, costNote: null, shippingFee: 0, shippingBearer: "C" });
-  assert.equal(again.basis, "unknown");
-  assert.equal(again.judgement, "판단 보류");
+  assert.equal(again.basis, "same");
+  assert.equal(again.judgement, "추천");
+  assert.match(again.basisLabel, /리뷰 0건/);
   const sold = judgeDraftSale({ ...old, evidence: { ...old.evidence, matched: { ...old.evidence.matched!, priceEvidence: "sold", reviewCount: 12 } } }, { cost: 1_000, costNote: null, shippingFee: 0, shippingBearer: "C" });
   assert.equal(sold.basis, "same");
   assert.equal(sold.judgement, "추천");
+  assert.doesNotMatch(sold.basisLabel, /리뷰 0건/);
 });
 
 test("🔴 초안은 자기를 찾은 키워드를 기억한다 — 제목을 넣으면 표본을 되찾을 수 없다", () => {

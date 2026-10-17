@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { calcMargin, judgeSale, minMarginPrice, priceAtQty, priceEvidenceOf, purchaseCost, saleView, shippedTotalMedian, type SaleInput } from "../lib/margin.ts";
+import { calcMargin, judgeSale, lowestSame, minMarginPrice, priceAtQty, priceEvidenceOf, purchaseCost, saleView, shippedTotalMedian, type SaleInput } from "../lib/margin.ts";
 import { parseUnit } from "../lib/domeggook.ts";
 import { parseSamples } from "../app/api/v2/_lib/skuList.ts";
 
@@ -139,12 +139,12 @@ test("judgeSale — 판매가 = 최소마진가면 추천, 1원 아래면 비추
   assert.equal(hit.basis, "same");
   assert.equal(hit.price, 6_410);
   assert.equal(hit.minMarginPrice, 6_410);
-  assert.equal(hit.reason, "동일상품가 6,410원 ≥ 최소마진가 6,410원(최소마진 10%)");
-  assert.equal(hit.basisLabel, "동일상품 · 네이버 같은 수저통");
+  assert.equal(hit.reason, "동일상품 최저가 6,410원 ≥ 최소마진가 6,410원(최소마진 10%)");
+  assert.equal(hit.basisLabel, "동일상품 최저가 · 네이버 같은 수저통");
   assert.ok(hit.margin && hit.margin.marginRate >= 0.1);
   const miss = same(6_409);
   assert.equal(miss.judgement, "비추천");
-  assert.equal(miss.reason, "동일상품가 6,409원 < 최소마진가 6,410원(최소마진 10%)");
+  assert.equal(miss.reason, "동일상품 최저가 6,409원 < 최소마진가 6,410원(최소마진 10%)");
   assert.ok(miss.margin, "비추천이어도 마진은 보인다 — 등록은 사람이 할 수 있다");
 
   const predicted = (price: number) =>
@@ -154,7 +154,10 @@ test("judgeSale — 판매가 = 최소마진가면 추천, 1원 아래면 비추
   assert.equal(p1.basis, "predicted");
   assert.equal(p1.sampleN, 7);
   assert.equal(p1.samples.length, 3, "대표 표본은 3건까지");
-  assert.match(p1.reason, /^예측가 6,410원 ≥ 최소마진가/);
+  assert.match(p1.reason, /^같은 종류 시세 평균 6,410원 ≥ 최소마진가/);
+  // 🔴 같은 종류는 시세 기준일 뿐 — 마진은 실제로 걸 판매가 = 최소마진가(100원 올림 6,500원)로 낸다(대표님 2026-10-18)
+  assert.equal(p1.margin?.sellPrice, 6_500);
+  assert.match(p1.basisLabel, /시세 기준일 뿐 판매가는 최소마진가/);
   assert.equal(predicted(6_409).judgement, "비추천");
 });
 
@@ -177,7 +180,7 @@ test("🔴 judgeSale — 판매가 미상·원가 미확인은 판단 보류이�
   assert.equal(unknown.price, null, "최소마진가로 판매가를 채우지 않는다");
   assert.equal(unknown.minMarginPrice, 6_410, "문턱은 알려 준다");
   assert.equal(unknown.margin, null);
-  assert.equal(unknown.reason, "판매가 미상 — 판단 보류(최소마진가 6,410원)");
+  assert.equal(unknown.reason, "판매가 미상 — 판단 보류(최소마진가 6,410원) · 등록하지 않습니다");
 
   const noCost = judgeSale({ ...base, cost: null, costNote: "원가 미확인 — 위탁(도매매) 구매 단위가 2개입니다", same: { price: 20_000, label: "같은 것", reviewCount: 10 } });
   assert.equal(noCost.judgement, "판단 보류", "동일상품가가 있어도 원가를 모르면 판정하지 않는다");
@@ -194,13 +197,13 @@ test("🔴 judgeSale — 판매가(동일상품·예측) < 공급사 최소 재�
     judgeSale({ ...base, cost: 3_000, resaleMinimum, predicted: { price, sampleN: 5, soldN: null, samples: [], label: "같은 종류 상품 5건 중앙값" } });
   const low = predicted(9_900, 12_000);
   assert.equal(low.judgement, "비추천");
-  assert.equal(low.reason, "예측가 9,900원 < 공급사 최소 재판매가 12,000원 — 그 값으로는 공급사 규정 위반입니다");
+  assert.equal(low.reason, "같은 종류 시세 평균 9,900원 < 공급사 최소 재판매가 12,000원 — 그 값으로는 공급사 규정 위반입니다");
   assert.equal(low.resaleMinimum, 12_000);
   assert.ok(low.margin && low.minMarginPrice === minMarginPrice(3_000, 0, "C", 0.1), "마진·문턱은 그대로 보인다");
   assert.equal(predicted(12_000, 12_000).judgement, "추천", "재판매가와 같으면 최소마진 규칙으로");
   assert.equal(predicted(9_900, null).judgement, "추천", "재판매가가 없으면 같은 예측가가 추천");
   assert.equal(predicted(9_900, 0).resaleMinimum, null, "0 = 미설정");
-  assert.match(judgeSale({ ...base, resaleMinimum: 20_000, same: { price: 19_999, label: "같은 것", reviewCount: 10 } }).reason, /^동일상품가 19,999원 < 공급사 최소 재판매가 20,000원/);
+  assert.match(judgeSale({ ...base, resaleMinimum: 20_000, same: { price: 19_999, label: "같은 것", reviewCount: 10 } }).reason, /^동일상품 최저가 19,999원 < 공급사 최소 재판매가 20,000원/);
   // 원가를 몰라도 규정 위반은 확정이다 — 판단 보류가 아니라 비추천
   const noCost = judgeSale({ ...base, cost: null, costNote: "원가 미확인", resaleMinimum: 12_000, same: { price: 9_000, label: "같은 것", reviewCount: 10 } });
   assert.equal(noCost.judgement, "비추천");
@@ -239,34 +242,59 @@ test("parseSamples — product_match.predicted_samples 형식이 틀리면 버�
   assert.throws(() => parseSamples("not json"), SyntaxError);
 });
 
-test("🔴 judgeSale 판매 흔적 규칙 — 동일상품가는 리뷰 1건 이상일 때만 판매가 근거다", () => {
+test("🔴 judgeSale — 동일상품은 리뷰 수와 무관하게 기준가다(대표님 2026-10-18 · 2026-09-26 '판매 흔적' 규칙 폐기)", () => {
   assert.equal(priceEvidenceOf(3), "sold");
   assert.equal(priceEvidenceOf(0), "listed");
   assert.equal(priceEvidenceOf(null), "unknown");
+  // 폐기 사유(2026-10-18 실측): 같은 물건이 더 싸게 걸려 있는데 리뷰 0 이라고 무시하고 시세 가운데에 걸어 주문 0건
   const listedSame = { price: 10_200, label: "네이버 같은 물건", reviewCount: 0 };
-  // ① 판매 흔적 없는 동일상품 + 판매 흔적 있는 같은 종류 → 예측(표본 중앙값)
-  const predicted = judgeSale({ ...base, cost: 1_000, same: listedSame, predicted: { price: 2_250, sampleN: 6, soldN: 6, samples: [], label: "같은 종류 상품 6건 중앙값 2,250원" } });
-  assert.equal(predicted.basis, "predicted");
-  assert.equal(predicted.price, 2_250);
-  assert.equal(predicted.sampleN, 6);
-  assert.equal(predicted.basisLabel, "판매가 예측 · 같은 종류 상품 6건 중앙값 2,250원 · 동일상품 네이버 같은 물건 10,200원은 판매 흔적 없음(리뷰 0건) — 등록가일 뿐이라 판매가 근거가 아닙니다");
-  // ② 같은 종류 표본에도 판매 흔적이 없으면 판단 보류 — 등록가를 판매가로 쓰지 않는다
-  const held = judgeSale({ ...base, cost: 1_000, same: listedSame, predicted: { price: 2_250, sampleN: 6, soldN: 0, samples: [], label: "x" } });
-  assert.equal(held.basis, "unknown");
-  assert.equal(held.price, null);
-  assert.equal(held.judgement, "판단 보류");
-  assert.equal(held.reason, "판매 흔적 없음 — 동일상품가는 등록가일 뿐 — 판단 보류(최소마진가 1,283원)");
-  assert.match(held.basisLabel, /^판매가 미상 — 동일상품 네이버 같은 물건 10,200원은 판매 흔적 없음\(리뷰 0건\) — 등록가일 뿐이라 판매가 근거가 아닙니다 · 같은 종류 상품 6건도 판매 흔적이 없습니다$/);
-  // ③ 예측도 없으면 판단 보류
-  assert.equal(judgeSale({ ...base, cost: 1_000, same: listedSame }).judgement, "판단 보류");
-  // ④ 리뷰 수를 모르면(다나와·옛 행) 판매 흔적 미확인 — 역시 판매가 근거가 아니다
+  // ① 리뷰 0 동일상품 + 판매 흔적 있는 같은 종류 → 그래도 동일상품이 기준(같은 종류로 내려가지 않는다)
+  const same = judgeSale({ ...base, cost: 1_000, same: listedSame, predicted: { price: 2_250, sampleN: 6, soldN: 6, samples: [], label: "같은 종류 상품 6건 평균 2,250원" } });
+  assert.equal(same.basis, "same");
+  assert.equal(same.price, 10_200);
+  assert.equal(same.sampleN, null, "표본 정보는 예측일 때만 싣는다");
+  assert.equal(same.judgement, "추천");
+  assert.equal(same.basisLabel, "동일상품 최저가 · 네이버 같은 물건 · 리뷰 0건(그래도 같은 물건이 이 값에 걸려 있다)");
+  assert.equal(same.margin?.sellPrice, 10_200, "동일상품은 그 최저 합계로 마진을 낸다");
+  // ② 같은 종류 표본에 판매 흔적이 없어도, 예측이 없어도 동일상품이 기준이다
+  assert.equal(judgeSale({ ...base, cost: 1_000, same: listedSame, predicted: { price: 2_250, sampleN: 6, soldN: 0, samples: [], label: "x" } }).basis, "same");
+  assert.equal(judgeSale({ ...base, cost: 1_000, same: listedSame }).judgement, "추천");
+  // ③ 리뷰 수를 모르면(다나와·옛 행) 근거 문구에 그렇게 적을 뿐 기준가는 그대로
   const unknown = judgeSale({ ...base, same: { price: 20_000, label: "다나와 같은 것", reviewCount: null } });
-  assert.equal(unknown.basis, "unknown");
-  assert.equal(unknown.reason, "판매 흔적 미확인 — 동일상품의 리뷰 수를 모름 — 판단 보류(최소마진가 6,410원)");
-  // ⑤ 동일상품이 없으면 예측 규칙은 그대로 — 판매 흔적 수를 모르거나 0이어도 예측가로 판정(2026-09-24 규칙)
+  assert.equal(unknown.basis, "same");
+  assert.equal(unknown.price, 20_000);
+  assert.equal(unknown.basisLabel, "동일상품 최저가 · 다나와 같은 것 · 리뷰 수 모름");
+  // ④ 리뷰 0 동일상품이 최소마진가보다 싸면 비추천 — 시세가 높아도 같은 물건이 그 값에 걸려 있다
+  const cheapSame = judgeSale({ ...base, cost: 1_000, same: { ...listedSame, price: 1_000 }, predicted: { price: 9_000, sampleN: 6, soldN: 6, samples: [], label: "x" } });
+  assert.equal(cheapSame.basis, "same");
+  assert.equal(cheapSame.judgement, "비추천");
+  // ⑤ 동일상품이 없으면 같은 종류 — 판매 흔적 수를 모르거나 0이어도 시세 기준으로 판정
   assert.equal(judgeSale({ ...base, predicted: { price: 9_000, sampleN: 5, soldN: 0, samples: [], label: "x" } }).basis, "predicted");
-  // ⑥ 판매 흔적 있는 동일상품이면 예측보다 먼저
-  assert.equal(judgeSale({ ...base, same: { ...listedSame, reviewCount: 1 }, predicted: { price: 2_250, sampleN: 6, soldN: 6, samples: [], label: "x" } }).basis, "same");
+});
+
+test("🔴 judgeSale — 같은 종류 기준가는 시세 평균, 판매가(마진)는 최소마진가 · 걸 판매가를 주면 그 값으로 잰다(대표님 2026-10-18)", () => {
+  // mean 이 있으면 대표값(price)보다 평균이 기준
+  const d = judgeSale({ ...base, predicted: { price: 9_000, mean: 9_500, sampleN: 5, soldN: 5, samples: [], label: "x" } });
+  assert.equal(d.basis, "predicted");
+  assert.equal(d.price, 9_500);
+  assert.equal(d.judgement, "추천");
+  assert.equal(d.margin?.sellPrice, 6_500, "마진은 최소마진가 6,410원을 100원 올린 6,500원 기준");
+  assert.ok(d.margin && d.margin.marginRate >= 0.1);
+  // 최소마진가가 시세 평균보다 비싸면 이길 수 없다 — 비추천
+  assert.equal(judgeSale({ ...base, predicted: { price: 9_000, mean: 6_000, sampleN: 5, soldN: 5, samples: [], label: "x" } }).judgement, "비추천");
+  // 이미 정한 판매가(초안·등록 준비)가 있으면 그 값으로 마진을 낸다
+  assert.equal(judgeSale({ ...base, sellPrice: 8_000, predicted: { price: 9_000, sampleN: 5, soldN: 5, samples: [], label: "x" } }).margin?.sellPrice, 8_000);
+  assert.equal(judgeSale({ ...base, sellPrice: 7_000, same: { price: 9_000, label: "같은 것", reviewCount: 3 } }).margin?.sellPrice, 7_000);
+});
+
+test("lowestSame — 동일상품 여러 판매처 중 고객 부담 합계(가격+배송비)가 가장 낮은 것(대표님 2026-10-18)", () => {
+  const a = { price: 4_010, shippingFee: 3_000, label: "네이버" };
+  const b = { price: 6_500, shippingFee: 0, label: "쿠팡" };
+  const c = { price: 3_500, shippingFee: null, label: "G마켓" };
+  assert.equal(lowestSame([a, b])?.label, "쿠팡", "합계 6,500 < 7,010");
+  assert.equal(lowestSame([a, b, c])?.label, "G마켓", "배송비 모름은 상품가 그대로(상한을 낮게 잡는 쪽)");
+  assert.equal(lowestSame([null, undefined, { price: 0, label: "0원" }, { price: NaN, label: "NaN" }]), null, "가격이 없으면 고르지 않는다");
+  assert.equal(lowestSame([]), null);
 });
 
 test("🔴 judgeSale — 우리는 무료배송(판매가에 배송비 포함)이라 시장 판매가는 '가격 + 배송비' 합계다(대표님 2026-10-01 \"(라)\")", () => {
@@ -274,19 +302,23 @@ test("🔴 judgeSale — 우리는 무료배송(판매가에 배송비 포함)�
   const same = judgeSale({ ...base, same: { price: 6_410, label: "같은 것", reviewCount: 3, shippingFee: 3_000 } });
   assert.equal(same.price, 9_410);
   assert.equal(same.judgement, "추천");
-  assert.equal(same.reason, "동일상품가 9,410원 ≥ 최소마진가 6,410원(최소마진 10%) · 시장 6,410원 + 배송비 3,000원 = 고객 부담 합계(무료배송인 우리 판매가와 비교)");
+  assert.equal(same.reason, "동일상품 최저가 9,410원 ≥ 최소마진가 6,410원(최소마진 10%) · 시장 6,410원 + 배송비 3,000원 = 고객 부담 합계(무료배송인 우리 판매가와 비교)");
   // 배송비를 모르면 상품가 그대로(배송비 0 으로 본다 — 판매가를 높게 잡지 않는 쪽)
   assert.equal(judgeSale({ ...base, same: { price: 6_410, label: "같은 것", reviewCount: 3, shippingFee: null } }).price, 6_410);
   const shipped = shippedTotalMedian([{ price: 1_000, shippingFee: 3_000 }, { price: 2_000, shippingFee: 0 }, { price: 9_000, shippingFee: null }, { price: 3_000 }]);
-  assert.deepEqual(shipped, { n: 2, median: 3_000 }, "배송비를 모르는 표본은 합계에서 뺀다");
+  assert.deepEqual(shipped, { n: 2, median: 3_000, mean: 3_000 }, "배송비를 모르는 표본은 합계에서 뺀다");
+  assert.deepEqual(shippedTotalMedian([{ price: 1_000, shippingFee: 0 }, { price: 2_000, shippingFee: 0 }, { price: 9_000, shippingFee: 0 }]), { n: 3, median: 2_000, mean: 4_000 });
   assert.equal(shippedTotalMedian([{ price: 1_000, shippingFee: null }]), null);
-  // 예측은 배송비를 아는 표본이 절반(최소 3건) 이상일 때만 합계 중앙값 — 2/5건이면 상품가 중앙값 그대로
+  // 같은 종류는 배송비를 아는 표본이 절반(최소 3건) 이상일 때만 합계 평균(대표님 2026-10-18) — 2/5건이면 상품가 평균(없으면 대표값) 그대로
   const few = judgeSale({ ...base, predicted: { price: 9_000, sampleN: 5, soldN: 5, samples: [], label: "x", shipped } });
   assert.equal(few.price, 9_000);
-  assert.equal(few.reason, "예측가 9,000원 ≥ 최소마진가 6,410원(최소마진 10%)");
-  const enough = judgeSale({ ...base, predicted: { price: 9_000, sampleN: 5, soldN: 5, samples: [], label: "x", shipped: { n: 3, median: 11_500 } } });
-  assert.equal(enough.price, 11_500);
-  assert.match(enough.reason, /배송비 포함 합계 중앙값\(배송비를 아는 표본 3\/5건/);
+  assert.equal(few.reason, "같은 종류 시세 평균 9,000원 ≥ 최소마진가 6,410원(최소마진 10%)");
+  assert.equal(judgeSale({ ...base, predicted: { price: 9_000, mean: 9_200, sampleN: 5, soldN: 5, samples: [], label: "x", shipped } }).price, 9_200);
+  const enough = judgeSale({ ...base, predicted: { price: 9_000, sampleN: 5, soldN: 5, samples: [], label: "x", shipped: { n: 3, median: 11_500, mean: 12_000 } } });
+  assert.equal(enough.price, 12_000, "합계 중앙값이 아니라 합계 평균");
+  assert.match(enough.reason, /배송비 포함 합계 평균\(배송비를 아는 표본 3\/5건/);
+  // 옛 저장분처럼 합계 평균이 없으면 합계 중앙값으로 대신한다
+  assert.equal(judgeSale({ ...base, predicted: { price: 9_000, sampleN: 5, soldN: 5, samples: [], label: "x", shipped: { n: 3, median: 11_500 } } }).price, 11_500);
 });
 
 

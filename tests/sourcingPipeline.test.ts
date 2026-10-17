@@ -229,7 +229,7 @@ test("🔴 상품 대조의 원가 — 상세로 확정한 것만 detail, 상세
   assert.equal(one.cost_source, "detail");
   assert.equal(one.dome_price, 9_000, "원가는 상세 공급가");
   assert.ok(one.margin != null && one.margin_rate != null, "원가가 확정된 동일상품은 마진이 있다");
-  assert.match(one.verdict_note, /비추천 — 동일상품가 10,000원 < 최소마진가/, "판정은 화면과 같은 judgeSale");
+  assert.match(one.verdict_note, /비추천 — 동일상품 최저가 10,000원 < 최소마진가 [\d,]+원\(최소마진 10%\)/, "판정은 화면과 같은 judgeSale");
   // 바로 다음 실패 경계 — 상세 조회 실패면 목록가를 원가로 쓰지 않는다(판단 보류 · 마진 없음 · 사유)
   const failed = confirmed.find((r) => r.dome_no === "good-2")!;
   assert.equal(failed.verdict, "matched", "같은 동일상품 짝이어도");
@@ -247,8 +247,9 @@ test("🔴 상품 대조의 원가 — 상세로 확정한 것만 detail, 상세
   }
 });
 
-test("🔴 배치 대조 — 판매 흔적 없는 동일상품(리뷰 0)은 판매가 근거가 아니고 판매 흔적 있는 같은 종류 예측으로 판정한다(도매매 24218943 모양)", async () => {
-  // 실측(2026-09-26): 동일상품 10,200원 리뷰 0 · 판매 흔적 있는 같은 종류 6건 1,580~4,180원(중앙 2,250)
+test("🔴 배치 대조 — 리뷰 0 동일상품도 판매가 기준이다(대표님 2026-10-18 — 판매 흔적 규칙 폐기) · 같은 종류 표본은 근거로 함께 남긴다(도매매 24218943 모양)", async () => {
+  // 실측(2026-09-26): 동일상품 10,200원 리뷰 0 · 판매 흔적 있는 같은 종류 6건 1,580~4,180원(중앙 2,250).
+  // 옛 규칙은 같은 종류 예측(합계 중앙값 4,380원)으로 판정했다 — 같은 물건이 걸린 값을 무시하는 규칙이라 폐기됐다.
   const db = database();
   seedKeyword(db, "good");
   refreshWatchlist(db, DATE);
@@ -297,12 +298,10 @@ test("🔴 배치 대조 — 판매 흔적 없는 동일상품(리뷰 0)은 판�
   db.close();
   assert.equal(row.verdict, "matched", "같은 상품이라는 대조 결과는 그대로 남는다");
   assert.equal(row.market_price, 10_200);
-  assert.equal(row.margin, null, "판매 흔적 없는 동일상품가로 낸 마진은 싣지 않는다");
-  assert.ok(row.verdict_note.includes("판매가 예측 · 같은 종류 상품 6건 중앙값"), row.verdict_note);
-  assert.ok(row.verdict_note.includes("판매 흔적 없음(리뷰 0건) — 등록가일 뿐이라 판매가 근거가 아닙니다"), row.verdict_note);
-  // 무료배송 비교(2026-10-01) — 판정은 배송비 포함 합계 중앙값 4,380원으로(아래 predicted_price 는 상품가 중앙값 원값 그대로 남는다)
-  assert.ok(row.verdict_note.includes("추천 — 예측가 4,380원 ≥ 최소마진가"), row.verdict_note);
-  assert.ok(row.verdict_note.includes("배송비를 아는 표본"), "배송비 합계는 근거 문구에 함께 적는다");
+  assert.ok(row.margin != null && row.margin > 0, `리뷰 0 이어도 동일상품 합계로 마진을 싣는다 — ${row.margin}`);
+  // 무료배송 비교(2026-10-01) — 판정은 동일상품 10,200원 + 배송비 3,000원 = 13,200원(같은 종류 합계 4,380원이 아니다)
+  assert.ok(row.verdict_note.includes("추천 — 동일상품 최저가 13,200원 ≥ 최소마진가"), row.verdict_note);
+  assert.ok(row.verdict_note.includes("시장 10,200원 + 배송비 3,000원 = 고객 부담 합계"), "배송비 합계는 근거 문구에 함께 적는다");
   assert.equal(row.market_review_count, 0);
   assert.equal(row.market_mall, "등록만몰");
   assert.equal(row.market_shipping_fee, 3_000);

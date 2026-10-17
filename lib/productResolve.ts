@@ -4,6 +4,7 @@ import {
   calcMargin,
   DEFAULT_CATEGORY_FEE,
   judgeSale,
+  lowestSame,
   minMarginPrice,
   priceEvidenceOf,
   purchaseCost,
@@ -498,6 +499,8 @@ export interface MarketRow {
   mallName?: string | null;
   /** 배송비. 0 = 무료 · null = 모름(0 과 구별) */
   shippingFee?: number | null;
+  /** 대표이미지 주소(쿠팡 실시간 검색만 준다 — 사진 대조용) */
+  image?: string | null;
 }
 
 /** 이 키워드로 수집해 둔 **실제 시장 상품**들. 마진의 판매가는 여기서만 나온다. */
@@ -713,18 +716,12 @@ function median(values: number[]): number {
 export const PRICE_SPREAD = 0.05;
 
 /**
- * 아무도 안 파는(=짝이 없는) 상품에 매길 **권장 판매가와 그 폭**.
+ * 동일상품이 없는 상품에 매길 **판매가** — 🔴 최소마진가(대표님 2026-10-18 재확정).
  *
- * 🔴 규칙(대표님 2026-09-03): "이 상품이 1000원인데 시장에서 비슷한 상품군이 2000원에
- *    팔린다? 그러면 1900~2100원 사이로 잡고 파는거지."
- *    → **비슷한 상품들이 팔리는 자리(중앙값)에 맞춰 걸고, ±5% 폭을 준다.**
- *
- * 🔴 이전에는 하위 25% 지점에 걸었는데 그건 **최저가 경쟁으로 들어가는 값**이다.
- *    노브랜드 상품은 "그 상품"이 아니라 "그 자리"에서 팔리므로, 남들이 파는 값에
- *    맞춰 거는 것이 맞고 굳이 깎을 이유가 없다. 깎을지는 사람이 폭 안에서 정한다.
- *
- * 최소마진가(floor)는 판매가를 끌어올리지 않는다(2026-09-24) — 예측가가 그보다 낮으면 판정이 비추천이다(lib/margin.ts judgeSale).
- * 폭의 하단(low)만 floor 까지 올린다(중앙값을 넘지 않게).
+ * "동일상품 진짜 없으면 비슷한 상품의 시세 가운데로 정하는 게 아니라, 비슷한 시세 평균을 보긴 하는데
+ *  그보다 최소마진가로만 세팅" — 같은 종류 상품군 평균은 **확인용**이다. 최소마진가가 평균보다 비싸면
+ *  이길 수 없으니 판정이 비추천(등록하지 않음)이 된다(lib/margin.ts judgeSale · lib/pricing.ts recommendPrice).
+ * 폐기한 규칙: 2026-09-03 "비슷한 상품군 중앙값 ±5%에 건다" — 같은 물건이 더 싸게 걸려 있어도 시세 가운데에 걸려 주문 0건(2026-10-18).
  */
 export function suggestedPrice(
   cost: number,
@@ -771,21 +768,19 @@ export function suggestedPrice(
     };
   }
 
-  // 🔴 판매가 예측 = 같은 종류·용도 상품군의 **중앙값**(대표님 2026-09-24). 최소마진가로 끌어올리지 않는다 —
-  //    예측가가 최소마진가보다 낮으면 판매가는 그대로 두고 판정이 "비추천"이 된다(lib/margin.ts judgeSale).
+  // 🔴 판매가 = 최소마진가(100원 올림). 같은 종류 시세 평균은 넘지 않는지만 본다(대표님 2026-10-18).
   const sorted = [...market].map((m) => m.price).sort((a, b) => a - b);
-  const center = median(sorted);
-  const high = round(center * (1 + spread));
-  const low = Math.min(center, Math.max(round(center * (1 - spread)), floor));
+  const mean = Math.round(sorted.reduce((a, b) => a + b, 0) / sorted.length);
+  const sell = round(floor);
   return {
-    price: center,
-    low,
-    high,
+    price: sell,
+    low: sell,
+    high: sell,
     floor,
     basis:
-      `판매가 예측 — 같은 종류 상품 ${market.length}건(${sorted[0].toLocaleString()}~${sorted[sorted.length - 1].toLocaleString()}원) 중앙값 ${center.toLocaleString()}원` +
-      (floor > center ? ` · ${floorWord}보다 낮아 비추천` : ""),
-    withinMarket: floor <= high,
+      `최소마진가 ${sell.toLocaleString()}원 — 동일상품 없음 · 같은 종류 상품 ${market.length}건(${sorted[0].toLocaleString()}~${sorted[sorted.length - 1].toLocaleString()}원) 평균 ${mean.toLocaleString()}원` +
+      (sell > mean ? ` · 평균보다 비싸 비추천(등록 안 함)` : " 아래"),
+    withinMarket: sell <= mean,
     saleBasis: "predicted",
   };
 }
@@ -910,13 +905,11 @@ export function applyProductGrades(
   rows: Omit<ProductCandidate, "grade" | "action">[],
 ): ProductCandidate[] {
   // 마진이든 추천가든 **돈 계산이 되는 행**만 등급을 만든다.
-  // 단, 동일상품이 있어도 리뷰 0이면 그 가격은 '등록가'일 뿐 판매 증거가 아니다.
-  // 팔린 동종 밴드도 없으면 마진 숫자는 보여줄 수 있어도 등급 근거로 쓰지 않는다.
+  // 🔴 동일상품은 리뷰 0이어도 판매가 상한이다(대표님 2026-10-18) — 그 마진으로 채점한다.
   const gradable = (row: Omit<ProductCandidate, "grade" | "action">) => {
-    const trustworthyExact = row.sale?.priceEvidence !== "listed" || (row.band?.soldSamples ?? 0) > 0;
-    // 짝이 있는 행의 최소마진가 임시 기입(판매가 미상)은 채점 근거가 아니다 — 등급은 모름(null) 그대로(buildCandidate unsoldFloorHint)
+    // 짝이 있는 행의 최소마진가 임시 기입(판매가 미상)은 채점 근거가 아니다 — 등급은 모름(null) 그대로
     const pricedSuggestion = row.suggested != null && !(row.sale != null && row.suggested.saleBasis === "unknown");
-    return (row.margin != null && trustworthyExact) || pricedSuggestion;
+    return row.margin != null || pricedSuggestion;
   };
   const byPercentile = gradeByPercentile(
     rows.filter((row) => gradable(row) && !row.scored.blocked).map((row) => row.score),
@@ -941,6 +934,10 @@ interface BuildContext {
   searchFailure: string | null;
   competition: ProductCandidate["competition"];
   imageMatch: NonNullable<ProductCandidate["sale"]>["imageMatch"];
+  /** 쿠팡 실시간 검색에서 같은 상품으로 확정한 판매처들(lib/coupangLive.ts). 판매가 상한 후보 — 최저 합계가 이긴다 */
+  coupangSame?: MarketRow[];
+  /** 쿠팡 실시간 검색을 못 했으면 그 사유(null = 했음 · undefined = 안 부름) */
+  coupangFailure?: string | null;
   overseas: {
     title: string;
     site: string;
@@ -1067,23 +1064,29 @@ function buildCandidate(
     shippingFee: shipFee,
     shippingBearer: shipBearer,
     minMarginRate,
-    same: paired
-      ? {
-          price: sellPrice,
-          label: `${paired.row.source} ${paired.row.name}`,
-          reviewCount: paired.row.reviewCount ?? null,
-          // 판매처 목록(쿠팡 실판매가 등)으로 바꾼 판매가에는 검색 표본의 배송비를 붙이지 않는다 — 다른 판매처의 값이다
-          shippingFee: ctx.competition ? (ctx.competition.priceShippingFee ?? null) : (paired.row.shippingFee ?? null),
-        }
-      : null,
+    // 🔴 동일상품 최저가(대표님 2026-10-18) — 검색 짝·판매처 목록·쿠팡 실시간 검색의 같은 상품 중 고객 부담 합계가 가장 낮은 것
+    same: lowestSame([
+      paired
+        ? {
+            price: sellPrice,
+            label: `${paired.row.source} ${paired.row.name}`,
+            reviewCount: paired.row.reviewCount ?? null,
+            // 판매처 목록(쿠팡 실판매가 등)으로 바꾼 판매가에는 검색 표본의 배송비를 붙이지 않는다 — 다른 판매처의 값이다
+            shippingFee: ctx.competition ? (ctx.competition.priceShippingFee ?? null) : (paired.row.shippingFee ?? null),
+          }
+        : null,
+      ...(ctx.coupangSame ?? []).map((r) => ({ price: r.price, label: `쿠팡 실시간 ${r.name}`, reviewCount: r.reviewCount ?? null, shippingFee: r.shippingFee ?? null })),
+    ]),
     predicted:
       candidateHint?.saleBasis === "predicted"
         ? {
             price: candidateHint.price,
+            // 시세 기준 = 평균(대표님 2026-10-18) — 판매가가 아니라 최소마진가가 넘으면 안 되는 선
+            mean: pricingRows.length ? Math.round(pricingRows.reduce((a, r) => a + r.price, 0) / pricingRows.length) : null,
             sampleN: pricingEvidence.sampleN,
             soldN: pricingSoldSamples,
             samples: (ctx.band?.samples ?? []).slice(0, 3).map((x) => ({ title: x.title, price: x.price })),
-            label: `같은 종류 상품 ${pricingEvidence.sampleN}건 중앙값 ${candidateHint.price.toLocaleString("ko-KR")}원`,
+            label: `같은 종류 상품 ${pricingEvidence.sampleN}건 평균 ${(pricingRows.length ? Math.round(pricingRows.reduce((a, r) => a + r.price, 0) / pricingRows.length) : candidateHint.price).toLocaleString("ko-KR")}원`,
             shipped: ctx.band?.shipped !== undefined ? ctx.band.shipped : shippedTotalMedian(ctx.band?.samples ?? []),
           }
         : null,
@@ -1106,13 +1109,14 @@ function buildCandidate(
    * 🔴 무료배송 비교(2026-10-01) — 판정(judgeSale)은 시장 표본의 '가격 + 배송비' 합계 중앙값을 판매가로 쓰는데, 추천가는 밴드 상품가로 낸다.
    *    둘이 다르면 초안 판매가와 판정이 서로를 부정한다 — 판정이 고른 판매가로 추천가 띠를 옮긴다(하한 floor 는 그대로).
    */
-  const shift = rawHint && saleDecision.basis === "predicted" && saleDecision.price != null ? saleDecision.price - rawHint.price : 0;
-  const hint = rawHint && shift !== 0 && saleDecision.price != null ? {
+  // 🔴 동일상품이 없으면 판매가 = 최소마진가(대표님 2026-10-18) — 시세(평균)는 넘지 않는지만 본다. 시세 중앙값 자리에 걸지 않는다.
+  const hint = rawHint && saleDecision.basis === "predicted" ? {
     ...rawHint,
-    price: saleDecision.price,
-    low: Math.min(saleDecision.price, Math.max(Math.ceil(saleDecision.price * (1 - PRICE_SPREAD) / 100) * 100, rawHint.floor)),
-    high: Math.ceil(saleDecision.price * (1 + PRICE_SPREAD) / 100) * 100,
-    basis: `${saleDecision.basisLabel} · ${saleDecision.reason}`,
+    price: Math.ceil(rawHint.floor / 100) * 100,
+    low: Math.ceil(rawHint.floor / 100) * 100,
+    high: Math.ceil(rawHint.floor / 100) * 100,
+    withinMarket: saleDecision.price != null && Math.ceil(rawHint.floor / 100) * 100 <= saleDecision.price,
+    basis: `최소마진가 ${(Math.ceil(rawHint.floor / 100) * 100).toLocaleString("ko-KR")}원 — ${saleDecision.basisLabel} · ${saleDecision.reason}`,
   } : rawHint;
   /**
    * 🔴 판매 흔적 없는(또는 미확인) 짝 + 판매 흔적 있는 같은 종류도 없음 = 판매가 미상 — **짝 없는 판매가 미상과 같은 경로**로 간다:
@@ -1317,6 +1321,12 @@ function buildCandidate(
 /** 상세 조회에서 추가로 얻는 것. 목록에는 없다. */
 export interface ProductDetail extends ProductCandidate {
   /**
+   * 쿠팡 실시간 검색 결과(lib/coupangLive.ts) — ok=false 면 쿠팡의 같은 상품 가격을 못 봤다는 뜻이다.
+   * 🔴 못 봤으면 자동 초안·등록을 하지 않는다(대표님 2026-10-18: 쿠팡 동일상품 가격을 못 찾는 건 말이 안 된다).
+   * 생략 = 쿠팡 검색 의존성이 없는 경로(시험 대역·옛 경로).
+   */
+  coupangCheck?: { ok: boolean; query: string | null; fetchedAt: string | null; reason: string | null; sameCount: number; lowestTotal: number | null; lowestUrl: string | null };
+  /**
    * 매입처 비교 — 국내 도매와 해외를 한 줄에 놓고 **가장 좋은 하나**를 강조한다.
    * 대표님 지침: "도매매도 논외로 치지 말고 후보로 두되 가장 좋은 걸 강조."
    * 🔴 비교는 표시가가 아니라 **실질 원가**(관세·배송비 반영)로 한다.
@@ -1362,6 +1372,11 @@ export interface ProductDetail extends ProductCandidate {
 
 export interface ProductDetailDeps extends ResolveProductsDeps {
   outboundShippingFee?: number;
+  /**
+   * 쿠팡 실시간 검색(lib/coupangLive.ts — 사람 Chrome 세션). 우리가 파는 곳의 지금 가격이다 — 같은 상품이 있으면 그 최저가가 판매가 상한.
+   * 없으면(시험 대역·목록 단계) 쿠팡을 안 본 것으로 남는다. 실패는 사유째 판정 근거에 싣는다.
+   */
+  searchCoupangLive?: (title: string) => Promise<import("./coupangLive.ts").CoupangLiveResult>;
   /**
    * 두 상품의 대표이미지를 대조한다. 없으면 대조를 건너뛴다(그 사실은 sale.imageMatch=null 로 남는다).
    * 못 읽은 것을 "다르다"로 적지 않는다 — 멀쩡한 짝이 떨어진다.
@@ -1467,11 +1482,12 @@ export async function resolveProductDetail(
     maxInitialCapital: null,
     allow: { consign: true, purchase: true, overseas: true },
   };
-  const [found, byKeyword, overseasForCompare] = await Promise.all([
+  const [found, byKeyword, overseasForCompare, coupangLive] = await Promise.all([
     deps.searchMarket(d.title, keyword),
     // 🔴 시세는 **키워드 검색**에서 온다. 제목 검색은 "같은 물건인가"에만 쓴다.
     deps.searchMarketByKeyword ? deps.searchMarketByKeyword(keyword) : Promise.resolve(null),
     preference.allow.overseas ? deps.searchOverseas(keyword) : Promise.resolve(null),
+    deps.searchCoupangLive ? deps.searchCoupangLive(d.title) : Promise.resolve(null),
   ]);
 
   let pair: { row: MarketRow; similarity: number } | null = null;
@@ -1506,8 +1522,10 @@ export async function resolveProductDetail(
           (!o.title || (offerComparisonIssue(d.title, o.title) == null && quantityVerdict(d.title, o.title) === "same" && specConflict(d.title, o.title) == null)));
         const total = (o: typeof compatible[number]) => o.price + (o.shippingFee != null && Number.isFinite(o.shippingFee) && o.shippingFee >= 0 ? o.shippingFee : 0);
         const coupang = compatible.filter((o) => /쿠팡/.test(o.mall));
-        const best = [...(coupang.length ? coupang : compatible)].sort((a, b) => total(a) - total(b))[0];
-        const coupangLowest = coupang.length && best ? best.price : null;
+        // 🔴 판매가 상한은 **전 판매처 최저 합계**다(대표님 2026-10-18 — 쿠팡 판매처만 보던 것을 바꿈). 쿠팡 최저는 따로 적는다
+        const best = [...compatible].sort((a, b) => total(a) - total(b))[0];
+        const coupangBest = [...coupang].sort((a, b) => total(a) - total(b))[0];
+        const coupangLowest = coupangBest ? coupangBest.price : null;
         competition = {
           sellerCount: offers.data.sellerCount,
           lowestTotal: offers.data.lowestTotal,
@@ -1518,7 +1536,7 @@ export async function resolveProductDetail(
           priceUsed: best?.price ?? pair.row.price,
           priceShippingFee: best?.shippingFee ?? (best ? null : (pair.row.shippingFee ?? null)),
           priceSource:
-            coupangLowest != null
+            best != null && coupangBest === best
               ? "쿠팡 게시가"
               : best != null
                 ? "전 판매처 최저가"
@@ -1568,6 +1586,55 @@ export async function resolveProductDetail(
      */
     if (fromKeyword && fromKeyword.soldSamples > 0 && (!band || band.soldSamples === 0)) {
       band = fromKeyword;
+    }
+  }
+
+  /**
+   * 🔴 쿠팡 실시간 검색(대표님 2026-10-18) — 우리가 파는 곳에서 같은 물건이 지금 얼마에 걸려 있나.
+   *    같은 상품 판정은 다른 시장과 같은 규칙(matchSignal 확정 + 구성 수량·규격·비교 불가 문구 거름)이다.
+   *    짝이 없던 상품도 쿠팡에서 같은 상품이 나오면 그것이 짝이 된다 — 판매가 상한은 그 최저 합계다.
+   */
+  let coupangSame: MarketRow[] = [];
+  let coupangFailure: string | null | undefined = undefined;
+  if (coupangLive) {
+    if (coupangLive.ok) {
+      coupangFailure = null;
+      const rows: MarketRow[] = coupangLive.data.items.map((i) => ({
+        name: i.title,
+        price: i.price,
+        source: "coupang_live",
+        link: i.url || null,
+        productId: null,
+        rating: null,
+        reviewCount: i.reviewCount,
+        mallName: "쿠팡",
+        shippingFee: i.shippingFee,
+        image: i.image,
+      }));
+      const corpus = rows.map((r) => r.name);
+      coupangSame = rows
+        .map((row) => ({ row, m: matchSignal(d.title, row.name, keyword, corpus) }))
+        .filter((x) => x.m.confidence === "same" && offerComparisonIssue(d.title, x.row.name) == null &&
+          quantityVerdict(d.title, x.row.name) === "same" && specConflict(d.title, x.row.name) == null)
+        .sort((a, b) => a.row.price + (a.row.shippingFee ?? 0) - (b.row.price + (b.row.shippingFee ?? 0)))
+        .map((x) => x.row);
+      // 🔴 사진 대조 — 제목이 닮아도 다른 물건일 수 있다. 가장 싼 쪽부터 사진이 '다름'인 것을 걷어 내고,
+      //    같음·판정 불가가 나오면 멈춘다(그 값이 상한이다). 못 읽은 사진은 '다름'으로 치지 않는다(멀쩡한 짝이 떨어진다).
+      if (deps.compareImages && d.thumbOriginal) {
+        for (let i = 0; i < 5 && coupangSame.length; i++) {
+          const img = coupangSame[0].image ?? null;
+          if (!img) break;
+          const cmp = await deps.compareImages(d.thumbOriginal, img);
+          if (cmp?.verdict !== "different") break;
+          coupangSame = coupangSame.slice(1);
+        }
+      }
+      if (!pair && coupangSame.length) {
+        const best = coupangSame[0];
+        pair = { row: best, similarity: matchSignal(d.title, best.name, keyword, corpus).similarity };
+      }
+    } else {
+      coupangFailure = coupangLive.reason;
     }
   }
 
@@ -1626,6 +1693,8 @@ export async function resolveProductDetail(
       searchFailure,
       imageMatch,
       competition,
+      coupangSame,
+      coupangFailure,
       overseas: [],
       overseasReason: null,
       supplyFacts: { inventory: d.inventory, returnShippingFee: d.returnShippingFee, resaleMinimum },
@@ -1638,6 +1707,28 @@ export async function resolveProductDetail(
     },
   );
   if (base.saleDecision) base.saleDecision.assumptions = [...(base.saleDecision.assumptions ?? []), shipping.note];
+  const coupangLowest = coupangSame[0] ?? null;
+  const coupangCheck: ProductDetail["coupangCheck"] = coupangLive
+    ? {
+        ok: coupangLive.ok,
+        query: coupangLive.ok ? coupangLive.data.query : null,
+        fetchedAt: coupangLive.ok ? coupangLive.data.fetchedAt : null,
+        reason: coupangLive.ok ? null : coupangLive.reason,
+        sameCount: coupangSame.length,
+        lowestTotal: coupangLowest ? coupangLowest.price + (coupangLowest.shippingFee ?? 0) : null,
+        lowestUrl: coupangLowest?.link ?? null,
+      }
+    : undefined;
+  if (base.saleDecision && coupangCheck) {
+    base.saleDecision.assumptions = [
+      ...(base.saleDecision.assumptions ?? []),
+      coupangCheck.ok
+        ? coupangCheck.sameCount
+          ? `쿠팡 실시간 검색 «${coupangCheck.query}» — 같은 상품 ${coupangCheck.sameCount}건 · 최저 고객 부담 ${coupangCheck.lowestTotal!.toLocaleString("ko-KR")}원`
+          : `쿠팡 실시간 검색 «${coupangCheck.query}» — 같은 상품 없음`
+        : `쿠팡 실시간 검색 실패 — ${coupangCheck.reason} (쿠팡 가격 미확인이라 자동 초안·등록 안 함)`,
+    ];
+  }
   const [graded] = applyProductGrades([base]);
 
   // 🔴 매입처를 한 줄에 놓고 가장 좋은 것을 고른다. "가장 싼 것"이 아니라
@@ -1672,6 +1763,7 @@ export async function resolveProductDetail(
     ok: true,
     data: {
       ...graded,
+      ...(coupangCheck ? { coupangCheck } : {}),
       supplyComparison,
       listing: {
         image: d.thumbOriginal || null,

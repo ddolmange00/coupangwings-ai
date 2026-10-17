@@ -241,10 +241,10 @@ export interface SaleSample {
   price: number;
 }
 
-/** 배송비를 아는 표본만의 합계(가격+배송비) 중앙값 — 판정 근거 문구용. 배송비를 아는 표본이 없으면 null */
+/** 배송비를 아는 표본만의 합계(가격+배송비) 중앙값·평균 — 판정 근거 문구·시세 기준용. 배송비를 아는 표본이 없으면 null */
 export function shippedTotalMedian(
   samples: readonly { price: number; shippingFee?: number | null }[],
-): { n: number; median: number } | null {
+): { n: number; median: number; mean: number } | null {
   const totals = samples
     .filter((s) => Number.isFinite(s.price) && s.price > 0 && s.shippingFee != null && Number.isFinite(s.shippingFee) && s.shippingFee >= 0)
     .map((s) => s.price + (s.shippingFee ?? 0))
@@ -252,7 +252,21 @@ export function shippedTotalMedian(
   if (!totals.length) return null;
   const half = totals.length / 2;
   const mid = totals.length % 2 ? totals[(totals.length - 1) / 2] : (totals[half - 1] + totals[half]) / 2;
-  return { n: totals.length, median: Math.round(mid) };
+  return { n: totals.length, median: Math.round(mid), mean: Math.round(totals.reduce((a, b) => a + b, 0) / totals.length) };
+}
+
+/**
+ * 동일상품 여러 판매처 중 **고객 부담 합계(가격+배송비)가 가장 낮은 것** — 판매가 상한(대표님 2026-10-18).
+ * 배송비를 모르는 판매처는 상품가 그대로(배송비 0)로 본다 — 상한을 낮게 잡는 쪽이다.
+ */
+export function lowestSame<T extends { price: number; shippingFee?: number | null }>(offers: readonly (T | null | undefined)[]): T | null {
+  const total = (o: T) => o.price + (o.shippingFee != null && Number.isFinite(o.shippingFee) && o.shippingFee >= 0 ? o.shippingFee : 0);
+  let best: T | null = null;
+  for (const o of offers) {
+    if (!o || !Number.isFinite(o.price) || o.price <= 0) continue;
+    if (!best || total(o) < total(best)) best = o;
+  }
+  return best;
 }
 
 export interface SaleInput {
@@ -264,29 +278,36 @@ export interface SaleInput {
   shippingBearer: string;
   minMarginRate: number;
   /**
-   * 국내 시장의 **정확히 같은 상품** 가격(확정 짝).
-   * reviewCount = 그 시장 상품의 리뷰 수(null = 모름). 🔴 판매 흔적(리뷰 1건 이상)이 있을 때만 판매가 근거가 된다.
+   * 국내 시장의 **정확히 같은 상품** 중 고객 부담 합계가 가장 낮은 판매처(lowestSame — 쿠팡 실시간 검색 포함).
+   * reviewCount = 그 시장 상품의 리뷰 수(null = 모름) — 근거 문구에만 쓴다. 🔴 리뷰 0이어도 판매가 상한이다(대표님 2026-10-18:
+   *   같은 물건이 더 싸게 걸려 있으면 고객은 그쪽을 산다 — 리뷰 0 이라고 무시하면 우리만 비싸게 걸린다).
    * shippingFee = 그 시장 상품의 배송비(0 = 무료 · null·생략 = 모름) — 무료배송 판매가와 고객 부담 합계로 비교한다.
    */
   same: { price: number; label: string; reviewCount: number | null; shippingFee?: number | null } | null;
   /**
-   * 같은 종류·용도 상품군(시세 밴드)의 대표값(중앙값)과 표본.
-   * soldN = 표본 중 판매 흔적(리뷰 1건 이상)이 있는 수(null = 모름). 판매 흔적 없는 동일상품을 대신하려면 1 이상이어야 한다.
-   * shipped = 배송비를 아는 표본의 합계 중앙값(shippedTotalMedian · null·생략 = 배송비를 아는 표본 없음) — 확인 표본이 절반(최소 3건) 이상일 때 예측 판매가로 사용한다.
+   * 같은 종류·용도 상품군(시세 밴드) — 🔴 판매가가 아니라 **시세 기준(평균)**이다. 판매가는 최소마진가로 건다(lib/pricing.ts).
+   * price = 상품가 대표값(호출부 호환) · mean = 상품가 평균(있으면 기준으로 쓴다).
+   * soldN = 표본 중 판매 흔적(리뷰 1건 이상)이 있는 수(null = 모름) — 근거 문구용.
+   * shipped = 배송비를 아는 표본의 합계 중앙값·평균(shippedTotalMedian) — 확인 표본이 절반(최소 3건) 이상이면 합계 평균을 기준으로 쓴다.
    */
   predicted: {
     price: number;
+    mean?: number | null;
     sampleN: number;
     soldN: number | null;
     samples: SaleSample[];
     label: string;
-    shipped?: { n: number; median: number } | null;
+    shipped?: { n: number; median: number; mean?: number } | null;
   } | null;
   /**
    * 공급사 최소 재판매가(도매꾹 상세 price.resale.minimum). null·0·생략 = 공급사가 정하지 않았거나 이 단계에서 모른다
    * (목록·상품단위 대조 행은 상세를 안 봐서 모른다 — SKU 상세·초안·등록 준비가 다시 판다).
    */
   resaleMinimum?: number | null;
+  /**
+   * 실제로 걸 판매가(초안·등록 준비처럼 이미 정해진 값). 생략하면 동일상품은 기준가, 같은 종류는 최소마진가(100원 올림)로 마진을 낸다.
+   */
+  sellPrice?: number | null;
   /**
    * 카테고리 판매수수료(lib/fees.ts resolveCategoryFee 가 고른 값). null·생략 = 카테고리 미확인 → 상한 10.9%(MAX_FEE_CHOICE).
    * 최소마진가·마진이 같은 요율로 계산된다.
@@ -296,7 +317,10 @@ export interface SaleInput {
 
 export interface SaleDecision {
   basis: SaleBasisKind;
-  /** 판매가 — 동일상품가 또는 예측가. 미상이면 null. 🔴 최소마진가로 대체하지 않는다 */
+  /**
+   * 시장 기준가(고객 부담 합계) — same = 동일상품 최저 합계(우리 판매가 상한) · predicted = 같은 종류 시세 평균(최소마진가가 넘으면 안 되는 선).
+   * 미상이면 null. 실제 등록 판매가는 lib/pricing.ts recommendPrice 가 이 값과 최소마진가로 정한다.
+   */
   price: number | null;
   basisLabel: string;
   sampleN: number | null;
@@ -319,62 +343,49 @@ export interface SaleDecision {
 const krw = (n: number) => `${Math.round(n).toLocaleString("ko-KR")}원`;
 
 /**
- * **판매가·판정 단일 규칙**(국내·해외 공통, 대표님 2026-09-24 · 판매 흔적 규칙 2026-09-26).
- *   판매가 ① 판매 흔적(리뷰 1건 이상) 있는 동일상품가
- *          ② 없으면 같은 종류·용도 상품군 대표값(판매가 예측) — 판매 흔적 없는 동일상품이 있을 때는 표본에 판매 흔적이 있어야 한다
- *          ③ 둘 다 없으면 미상 — 판매 흔적 없는 동일상품가는 "등록가일 뿐" 사유와 함께 판단 보류
- *   판정  판매가 < 공급사 최소 재판매가 → 비추천(규정 위반 — 원가를 몰라도) ·
- *         판매가 ≥ 최소마진가 → 추천 · 판매가 < 최소마진가 → 비추천 · 판매가 미상·원가 미확인 → 판단 보류.
- * 🔴 판매 흔적 규칙의 근거(실측 2026-09-26): 동일상품 근거 초안 196건 중 170건이 리뷰 0 등록가였고 62건은 판매 흔적 표본
- *    중앙값의 1.5배를 넘었다(도매매 24218943: 동일상품 10,200원 리뷰 0 · 판매 흔적 있는 같은 종류 6건 1,580~4,180원).
- *    아무도 안 산 값을 판매가로 쓰면 없는 이익이 만들어진다.
+ * **판매가·판정 단일 규칙**(국내·해외 공통 — 대표님 2026-10-18 재확정, 이전 '판매 흔적'·'시세 중앙값' 규칙 폐기).
+ *   기준가 ① 동일상품이 있으면 그 **최저 고객 부담 합계**(리뷰 수와 무관 — 쿠팡 실시간 검색 포함) = 우리 판매가 상한
+ *          ② 동일상품이 없으면 같은 종류 상품군 **시세 평균** = 최소마진가가 넘으면 안 되는 선(판매가 아님)
+ *          ③ 둘 다 없으면 미상 — 판단 보류(등록하지 않는다)
+ *   판정  기준가 < 공급사 최소 재판매가 → 비추천(규정 위반 — 원가를 몰라도) ·
+ *         기준가 ≥ 최소마진가(위탁 10% · 사입 15%) → 추천 · 기준가 < 최소마진가 → 비추천 · 기준가 미상·원가 미확인 → 판단 보류.
+ *   등록 판매가(lib/pricing.ts recommendPrice) — ① 동일상품 최저 합계 바로 아래(최소마진 이상일 때만) ② 최소마진가.
+ * 🔴 폐기한 규칙(2026-09-26 '판매 흔적'): 리뷰 0 동일상품을 근거에서 빼고 시세 중앙값으로 판매가를 잡았다 — 그 결과
+ *    같은 물건이 4,010원(네이버)·3,500원(G마켓)에 걸려 있는데 우리는 8,900·7,900원에 올려 주문 0건이었다(2026-10-18 실측).
  * 무료배송 판매이므로 확인된 경쟁 오퍼의 상품가+배송비 합계와 비교한다.
  * 배송비를 모르면 상품가를 보수적인 하한으로 사용하고 가정에 미확인을 표시한다.
- * 🔴 최소마진가로 판매가를 채우지 않는다. 판정과 근거는 따로 보인다 — 비추천이어도 등록은 사람이 할 수 있다
- *    (단 재판매가 미만 판매가는 쿠팡 등록(app/api/products/create)이 거절한다 — 공급사 규정이라 사람이 풀 수 없다).
  */
 export function judgeSale(input: SaleInput): SaleDecision {
   const same = input.same;
   const predicted = input.predicted;
   const sameEvidence = same ? priceEvidenceOf(same.reviewCount) : null;
-  // 판매 흔적 없는 동일상품이 있으면 예측도 판매 흔적 있는 표본이어야 대신 선다. 동일상품이 없으면 예측 규칙 그대로(2026-09-24).
-  const predictedUsable = predicted != null && (same == null || (predicted.soldN ?? 0) > 0);
-  const basis: SaleBasisKind = same && sameEvidence === "sold" ? "same" : predictedUsable ? "predicted" : "unknown";
+  const basis: SaleBasisKind = same ? "same" : predicted ? "predicted" : "unknown";
   /**
    * 🔴 2026-10-01 무료배송 등록(대표님 "(라)") — 우리 쿠팡 판매가는 공급사 배송비를 품는다(배송비를 따로 받지 않는다).
    *    고객이 비교하는 값은 시장 상품의 **가격 + 배송비 합계**다. 배송비를 아는 시장 상품은 합계로, 모르면 상품가 그대로
    *    (배송비 0 으로 본다 — 판매가를 높게 잡지 않는 쪽). 예측은 배송비를 아는 표본이 절반(최소 3건) 이상일 때만 합계 중앙값.
    */
   const sameShipKnown = same?.shippingFee != null && same.shippingFee >= 0 ? same.shippingFee : null;
-  const predictedTotal =
-    predicted?.shipped && predicted.shipped.n >= Math.max(3, Math.ceil(predicted.sampleN / 2)) ? predicted.shipped.median : null;
+  // 같은 종류 시세 기준 = 평균(대표님 "비슷한 시세 평균을 보긴 하는데") — 배송비 확인 표본이 절반(최소 3건) 이상이면 합계 평균
+  const shippedOk = predicted?.shipped && predicted.shipped.n >= Math.max(3, Math.ceil(predicted.sampleN / 2)) ? predicted.shipped : null;
+  const predictedTotal = shippedOk ? (shippedOk.mean ?? shippedOk.median) : null;
   const price =
-    basis === "same" ? same!.price + (sameShipKnown ?? 0) : basis === "predicted" ? (predictedTotal ?? predicted!.price) : null;
-  // 판매가 근거에서 뺀 동일상품 — 왜 뺐는지를 근거 문구에 남긴다(조용히 버리지 않는다)
-  const unsoldSame =
-    same && basis !== "same"
-      ? `동일상품 ${same.label} ${krw(same.price)}은 ${
-          sameEvidence === "listed" ? "판매 흔적 없음(리뷰 0건) — 등록가일 뿐" : "판매 흔적 미확인(리뷰 수를 받지 못함)"
-        }이라 판매가 근거가 아닙니다`
-      : null;
-  const unsoldPredicted =
-    unsoldSame && predicted && !predictedUsable
-      ? ` · 같은 종류 상품 ${predicted.sampleN}건도 판매 흔적이 ${predicted.soldN == null ? "확인되지 않았습니다" : "없습니다"}`
-      : "";
+    basis === "same" ? same!.price + (sameShipKnown ?? 0) : basis === "predicted" ? (predictedTotal ?? predicted!.mean ?? predicted!.price) : null;
+  const sameReviewNote = same
+    ? sameEvidence === "listed" ? " · 리뷰 0건(그래도 같은 물건이 이 값에 걸려 있다)" : sameEvidence === "unknown" ? " · 리뷰 수 모름" : ""
+    : "";
   const basisLabel =
     basis === "same"
-      ? `${SALE_BASIS_WORD.same} · ${same!.label}`
+      ? `${SALE_BASIS_WORD.same} 최저가 · ${same!.label}${sameReviewNote}`
       : basis === "predicted"
-        ? `${SALE_BASIS_WORD.predicted} · ${predicted!.label}${unsoldSame ? ` · ${unsoldSame}` : ""}`
-        : unsoldSame
-          ? `${SALE_BASIS_WORD.unknown} — ${unsoldSame}${unsoldPredicted}`
-          : `${SALE_BASIS_WORD.unknown} — 국내에 같은 상품도 같은 종류 상품군도 확인하지 못했습니다`;
-  // 판매가가 시장 배송비를 더한 합계면 그 내역을 적는다(무료배송인 우리 판매가와 비교하는 값). 배송비를 모르면 상품가 그대로라 덧붙이지 않는다
+        ? `${SALE_BASIS_WORD.predicted} · ${predicted!.label} — 시세 기준일 뿐 판매가는 최소마진가`
+        : `${SALE_BASIS_WORD.unknown} — 국내에 같은 상품도 같은 종류 상품군도 확인하지 못했습니다`;
+  // 기준가가 시장 배송비를 더한 합계면 그 내역을 적는다(무료배송인 우리 판매가와 비교하는 값). 배송비를 모르면 상품가 그대로라 덧붙이지 않는다
   const shipNote =
     basis === "same" && sameShipKnown != null
       ? ` · 시장 ${krw(same!.price)} + 배송비 ${krw(sameShipKnown)} = 고객 부담 합계(무료배송인 우리 판매가와 비교)`
       : basis === "predicted" && predictedTotal != null
-        ? ` · 배송비 포함 합계 중앙값(배송비를 아는 표본 ${predicted!.shipped!.n}/${predicted!.sampleN}건 — 무료배송인 우리 판매가와 비교)`
+        ? ` · 배송비 포함 합계 평균(배송비를 아는 표본 ${shippedOk!.n}/${predicted!.sampleN}건 — 무료배송인 우리 판매가와 비교)`
         : "";
   const resaleMinimum = input.resaleMinimum != null && input.resaleMinimum > 0 ? input.resaleMinimum : null;
   // 카테고리 판매수수료 — 호출부가 고른 값(lib/fees.ts), 없으면 상한. 최소마진가와 마진이 같은 요율을 쓴다.
@@ -393,16 +404,20 @@ export function judgeSale(input: SaleInput): SaleDecision {
       ...(input.shippingBearer === "C" && input.shippingFee > 0 ? ["무료배송 판매 기준으로 공급처 배송비를 셀러 비용에 포함했습니다. 발주 시 선불 결제를 선택하거나 배송비를 셀러가 별도 정산해야 합니다."] : []),
       ...(basis === "same" && sameShipKnown == null ? ["비교 판매처 배송비는 미확인입니다. 게시 상품가를 보수적인 비교 하한으로 사용했습니다."] : []),
       ...(basis === "predicted" ? [predictedTotal != null
-        ? `배송비 확인 표본 ${predicted!.shipped!.n}/${predicted!.sampleN}건의 고객 부담 합계 중앙값입니다.`
-        : "유사상품의 게시 상품가 중앙값입니다. 배송비 확인 표본이 부족해 배송비를 더한 시장가로 확정하지 않았습니다."] : []),
+        ? `시세 기준 = 배송비 확인 표본 ${shippedOk!.n}/${predicted!.sampleN}건의 고객 부담 합계 평균입니다. 판매가는 최소마진가입니다.`
+        : "시세 기준 = 유사상품 게시 상품가 평균입니다(배송비 확인 표본 부족). 판매가는 최소마진가입니다."] : []),
       `판매수수료 ${(fee.rate * 100).toFixed(1)}%(${fee.label}) + 수수료 부가세 ${(VAT_RATE * 100).toFixed(0)}%로 계산합니다. 윙 계약 요율은 미확인이며 별도 결제수수료 가산은 없습니다.`,
       "광고비·반품충당·포장/작업비·월 서비스 이용료 배부·매출 부가세 정산·소득세는 포함하지 않은 공헌이익입니다.",
     ],
   };
   const cost = input.cost != null && input.cost > 0 ? input.cost : null;
   const floor = cost != null ? minMarginPrice(cost, input.shippingFee, input.shippingBearer, input.minMarginRate, fee.rate) : null;
-  const margin = cost != null && price != null ? calcMargin({ sellPrice: price, costPrice: cost, shippingFee: input.shippingFee, shippingBearer: input.shippingBearer, categoryFeeRate: fee.rate }) : null;
-  const word = basis === "same" ? "동일상품가" : "예측가";
+  // 마진 = 우리가 실제로 걸 값 기준 — 동일상품은 그 최저 합계(상한) · 같은 종류는 최소마진가(판매가)
+  const sellAt = input.sellPrice != null && input.sellPrice > 0
+    ? input.sellPrice
+    : basis === "predicted" ? (floor != null ? Math.ceil(Math.max(floor, resaleMinimum ?? 0) / 100) * 100 : null) : price;
+  const margin = cost != null && price != null && sellAt != null ? calcMargin({ sellPrice: sellAt, costPrice: cost, shippingFee: input.shippingFee, shippingBearer: input.shippingBearer, categoryFeeRate: fee.rate }) : null;
+  const word = basis === "same" ? "동일상품 최저가" : "같은 종류 시세 평균";
   // 공급사 최소 재판매가 — 최소마진 문턱과 같은 자리의 판매가 하한. 그 아래 판매가는 규정 위반이라 원가와 무관하게 비추천이다.
   if (price != null && resaleMinimum != null && price < resaleMinimum) {
     return { ...base, minMarginPrice: floor, margin, judgement: "비추천", reason: `${word} ${krw(price)} < 공급사 최소 재판매가 ${krw(resaleMinimum)} — 그 값으로는 공급사 규정 위반입니다` };
@@ -410,17 +425,12 @@ export function judgeSale(input: SaleInput): SaleDecision {
   if (cost == null) {
     return { ...base, minMarginPrice: null, margin: null, judgement: "판단 보류", reason: input.costNote || "원가 미확인 — 도매꾹 상세로 확인한 원가가 없습니다" };
   }
-  if (price == null || margin == null) {
-    const why = unsoldSame
-      ? sameEvidence === "listed"
-        ? "판매 흔적 없음 — 동일상품가는 등록가일 뿐"
-        : "판매 흔적 미확인 — 동일상품의 리뷰 수를 모름"
-      : SALE_BASIS_WORD.unknown;
-    return { ...base, minMarginPrice: floor, margin: null, judgement: "판단 보류", reason: `${why} — 판단 보류${floor != null ? `(최소마진가 ${krw(floor)})` : ""}` };
-  }
   const rate = `${Math.round(input.minMarginRate * 100)}%`;
   if (floor == null) {
     return { ...base, minMarginPrice: null, margin, judgement: "비추천", reason: `수수료와 최소마진 ${rate}를 합치면 100%를 넘어 어떤 판매가로도 맞출 수 없습니다` };
+  }
+  if (price == null || margin == null) {
+    return { ...base, minMarginPrice: floor, margin: null, judgement: "판단 보류", reason: `${SALE_BASIS_WORD.unknown} — 판단 보류(최소마진가 ${krw(floor)}) · 등록하지 않습니다` };
   }
   return price >= floor
     ? { ...base, minMarginPrice: floor, margin, judgement: "추천", reason: `${word} ${krw(price)} ≥ 최소마진가 ${krw(floor)}(최소마진 ${rate})${shipNote}` }

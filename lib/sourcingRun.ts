@@ -390,7 +390,7 @@ function resaleViolation(detail: ProductDetail): string | null {
   const resale = detail.operations?.resaleMinimum ?? null;
   const price = detail.saleDecision.price;
   if (resale == null || price == null || price >= resale) return null;
-  const word = detail.saleDecision.basis === "same" ? "동일상품가" : "예측가";
+  const word = detail.saleDecision.basis === "same" ? "동일상품가" : "같은 종류 시세 평균";
   return `초안 안 만듦 — 공급사 최소 재판매가 ${resale.toLocaleString("ko-KR")}원 > ${word} ${price.toLocaleString("ko-KR")}원`;
 }
 
@@ -511,6 +511,12 @@ export async function runSourcing(
     // 🔴 자동은 "추천"만 초안으로 올린다(대표님 2026-09-24). 비추천(판매가 < 최소마진가)·판단 보류(판매가 미상·원가 미확인)는
     //    사람이 SKU 화면의 [등록 준비]로 직접 만든다 — 판정은 lib/margin.ts judgeSale 한 곳(productResolve saleDecision).
     //    실패가 아니라 판정이다 — failures 가 아니라 held 로 센다(매일 소싱 보고의 실패 수를 부풀리지 않는다).
+    // 🔴 쿠팡 실시간 검색을 못 했으면 쿠팡 같은 상품 가격을 모르는 것이다 — 초안을 만들지 않는다(대표님 2026-10-18)
+    if (detail.data.coupangCheck && !detail.data.coupangCheck.ok) {
+      step.note = `초안 안 만듦 — 쿠팡 실시간 검색 실패: ${detail.data.coupangCheck.reason}`;
+      held.push(`${row.title.slice(0, 20)} — ${step.note}`);
+      continue;
+    }
     if (detail.data.saleDecision.judgement !== "추천") {
       step.note = `초안 안 만듦 — ${detail.data.saleDecision.judgement}: ${detail.data.saleDecision.reason}`;
       held.push(`${row.title.slice(0, 20)} — ${step.note}`);

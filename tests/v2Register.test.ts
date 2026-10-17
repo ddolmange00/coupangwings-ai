@@ -68,7 +68,7 @@ test("등록 재료 — 원가는 옛 prepare 가 purchaseCost 로 낸 값 그�
   assert.equal(p.source.costPrice, 4200);
   assert.match(p.source.costNote ?? "", /최소 주문 1개/);
   assert.equal(p.sellPrice, 12000);
-  // 판정 — 지금 원가(4,200 + 선불 배송 3,000)·사입 최소마진 15%로 초안 판매가(예측 12,000원)를 다시 판다
+  // 판정 — 지금 원가(4,200 + 선불 배송 3,000)·사입 최소마진 15%로 초안 판매가(12,000원)를 다시 판다
   assert.equal(p.sale.basis, "predicted");
   assert.equal(p.sale.judgement, "추천");
   assert.equal(p.sale.minMarginPrice, 9_863, "⌈(4,200 + 3,000) ÷ (1 − 0.12 − 0.15)⌉");
@@ -92,7 +92,7 @@ test("등록 재료 — 원가는 옛 prepare 가 purchaseCost 로 낸 값 그�
   assert.deepEqual(p.marketEvidence.sellers[0]?.unrecorded, ["shippingFee"], "저장되지 않은 배송비는 기록 없음");
 });
 
-test("등록 재료 — 원가 미확인이면 판단 보류, 옛 키워드 표본가(pool) 초안은 판매가 미상으로 말한다", () => {
+test("등록 재료 — 원가 미확인이면 판단 보류, 옛 키워드 표본가(pool) 초안은 판매가 미상, 리뷰 0 동일상품 초안은 동일상품 기준으로 말한다", () => {
   const legacy = {
     no: "3", market: "dome" as const, title: "수저통", categoryCode: "7890", predictedCategory: null, categoryPredictionError: null,
     draft: { id: "dome:3@x", price: { mid: 12000 } },
@@ -109,14 +109,16 @@ test("등록 재료 — 원가 미확인이면 판단 보류, 옛 키워드 표�
   assert.equal(pool.sale.basis, "unknown");
   assert.equal(pool.sale.judgement, "판단 보류");
   assert.match(pool.sale.basisLabel, /판매가 미상 — 초안 가격은 판매가 근거가 아닙니다\(옛 키워드 표본가\)/);
-  // 🔴 옛 confirmed 초안의 리뷰 0 등록가 — 초안 가격이 임시값·표본가가 아니므로 judgeSale 의 정확한 사유를 그대로(덮지 않는다)
+  // 🔴 옛 confirmed 초안의 리뷰 0 동일상품가 — 판매 흔적 규칙 폐기(대표님 2026-10-18): 동일상품이 기준이고 리뷰 0 은 문구로만 남는다.
+  //    초안 가격이 임시값·표본가가 아니므로 judgeSale 의 근거 문구를 그대로(덮지 않는다)
   const listed = reshapePrepare("dome:3@x", { ...legacy, source: { ...legacy.source, costPrice: 4200, costNote: null } }, {
     ...DRAFT,
     priceBasis: "confirmed",
     evidence: { ...DRAFT.evidence, band: null, matched: { title: "모벵스턴 스텐 수저통 원형", price: 12_000, url: null, basis: "title", priceEvidence: "listed", reviewCount: 0 } },
   }, MARKET);
-  assert.equal(listed.sale.basis, "unknown");
-  assert.match(listed.sale.basisLabel, /^판매가 미상 — 동일상품 모벵스턴 스텐 수저통 원형 12,000원은 판매 흔적 없음\(리뷰 0건\) — 등록가일 뿐이라 판매가 근거가 아닙니다/);
+  assert.equal(listed.sale.basis, "same");
+  assert.equal(listed.sale.judgement, "추천");
+  assert.match(listed.sale.basisLabel, /^동일상품 최저가 · .*모벵스턴 스텐 수저통 원형.* · 리뷰 0건\(그래도 같은 물건이 이 값에 걸려 있다\)$/);
   assert.equal(listed.marketEvidence.sale.basisLabel, listed.sale.basisLabel, "시장 근거 패널도 같은 문구");
 });
 
@@ -130,8 +132,8 @@ test("🔴 등록 재료 — 초안 판매가(예측 12,000원)가 지금 공급
   };
   const p = reshapePrepare("dome:3@x", legacy, DRAFT, MARKET);
   assert.equal(p.sale.resaleMinimum, 15_000);
-  assert.equal(p.sale.judgement, "비추천", "최소마진가(10,313원)는 넘지만 공급사 규정 아래");
-  assert.equal(p.sale.reason, "예측가 12,000원 < 공급사 최소 재판매가 15,000원 — 그 값으로는 공급사 규정 위반입니다");
+  assert.equal(p.sale.judgement, "비추천", "최소마진가(9,863원)는 넘지만 공급사 규정 아래");
+  assert.equal(p.sale.reason, "같은 종류 시세 평균 12,000원 < 공급사 최소 재판매가 15,000원 — 그 값으로는 공급사 규정 위반입니다");
   assert.equal(p.sale.minMarginPrice, 9_863, "문턱은 그대로 보인다");
   // 지금 도매꾹 값이 초안 기록보다 앞선다 — 초안에 재판매가가 없어도(옛 초안) 등록 준비는 지금 값으로 판다
   assert.equal(reshapePrepare("dome:3@x", { ...legacy, source: { ...legacy.source, resaleMinimum: 12_000 } }, DRAFT, MARKET).sale.judgement, "추천");

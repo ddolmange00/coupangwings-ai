@@ -748,6 +748,66 @@ export async function POST(req: Request) {
   }
   const shippingFee = Math.max(...shippingPlans.map((plan) => plan.fee));
   notes.push(...shippingPlans.map((plan) => plan.note));
+
+  /**
+   * 🔴 가격 관문(대표님 2026-10-18) — 화면을 우회해도 여기서 막는다.
+   *   ① 초안은 지금 가격 규칙(lib/pricing.ts PRICING_RULE: 동일상품 최저가 아래 · 없으면 최소마진가)으로 만든 추천가가 있어야 한다 —
+   *      시세 중앙값으로 매긴 옛 초안·추천가 없는 초안(최소마진 미달·근거 없음)은 다시 만들어야 등록된다.
+   *   ② 동일상품 최저 합계가 있으면 그보다 비싸게 올리지 않는다.
+   *   ③ 판매가마다(옵션·묶음 포함) 판매 방식별 최소마진(위탁 10% · 사입 15%) 이상 — 못 남기면 등록하지 않는다.
+   */
+  {
+    const { PRICING_RULE } = await import("@/lib/pricing");
+    const { calcMargin, MAX_FEE_CHOICE } = await import("@/lib/margin");
+    const { minMarginRateFor } = await import("@/lib/sourcingPolicy");
+    // 판매 방식별 최소마진(위탁 10% · 사입·해외 15% — lib/criteria.ts 근거)
+    const floorRate = minMarginRateFor(mode !== "domestic" ? "overseas" : market);
+    const pricing = fromDraft?.evidence.pricing ?? null;
+    if (fromDraft) {
+      // 국내 초안은 쿠팡 실시간 검색으로 같은 상품 가격을 본 것만 — 못 봤으면 쿠팡 최저가보다 비싸게 올라갈 수 있다
+      const cc = fromDraft.evidence.coupangCheck;
+      if (mode === "domestic" && !cc?.ok) {
+        return Response.json(
+          { error: cc ? `초안을 만들 때 쿠팡 실시간 검색이 실패했습니다(${cc.reason}) — 쿠팡 같은 상품 가격을 확인한 초안으로 다시 만드십시오` : "쿠팡 실시간 검색 없이 만든 초안입니다 — 쿠팡 같은 상품 가격을 확인한 초안으로 다시 만드십시오", field: "sellPrice" },
+          { status: 400 },
+        );
+      }
+      if (pricing?.rule !== PRICING_RULE || pricing.salePrice == null) {
+        return Response.json(
+          {
+            error: pricing?.rule !== PRICING_RULE
+              ? "옛 가격 규칙(시세 중앙값)으로 만든 초안입니다 — 동일상품 최저가·최소마진가 규칙으로 초안을 다시 만든 뒤 등록하십시오"
+              : `추천가가 없는 초안입니다 — ${pricing.reasons.at(-1) ?? "최소마진을 남길 판매가가 없습니다"}. 등록하지 않습니다`,
+            field: "sellPrice",
+          },
+          { status: 400 },
+        );
+      }
+    }
+    const sameCap = pricing?.position.anchor != null && fromDraft?.evidence.judgement?.basis === "same" ? pricing.position.anchor : null;
+    const feeRate = pricing?.fee?.rate ?? MAX_FEE_CHOICE.rate;
+    const planFee = (units: number) => shippingPlans.find((p) => p.units === units)?.fee ?? shippingFee;
+    const checks = optionPlan
+      ? optionPlan.items.map((o) => ({ label: o.label || `${o.units}개`, price: o.salePrice, units: o.units, add: o.addPrice }))
+      : [{ label: "기본", price: b.sellPrice, units: perSale, add: 0 }];
+    for (const c of checks) {
+      if (sameCap != null && c.units === perSale && c.price > sameCap) {
+        return Response.json(
+          { error: `${c.label} 판매가 ${c.price.toLocaleString("ko-KR")}원이 동일상품 최저가(고객 부담 합계) ${sameCap.toLocaleString("ko-KR")}원보다 비쌉니다 — 그 값 이하로만 등록합니다`, field: "sellPrice" },
+          { status: 400 },
+        );
+      }
+      if (costPrice != null) {
+        const m = calcMargin({ sellPrice: c.price, costPrice: (costPrice + c.add) * c.units, shippingFee: planFee(c.units), shippingBearer: src.shippingBearer, categoryFeeRate: feeRate });
+        if (m.marginRate < floorRate) {
+          return Response.json(
+            { error: `${c.label} 판매가 ${c.price.toLocaleString("ko-KR")}원은 마진 ${(m.marginRate * 100).toFixed(1)}%(개당 ${m.margin.toLocaleString("ko-KR")}원) — 최소마진 ${Math.round(floorRate * 100)}% 미달이라 등록하지 않습니다`, field: "sellPrice" },
+            { status: 400 },
+          );
+        }
+      }
+    }
+  }
   if (src.shippingBearer === "C") notes.push("고객 무료배송 — 공급처 발주 시 선불 선택 또는 판매자 배송비 정산이 필요합니다");
 
   // ── 🔴 등록 법무 검증 (SOURCING-REPORT §7 P2-6) ──────────────────────────
