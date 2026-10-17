@@ -5,8 +5,11 @@ import type { OrdersTab } from "../api/contract/orders";
 export const TABS: readonly { id: OrdersTab; label: string; empty: string }[] = [
   { id: "approve", label: "결제완료 승인", empty: "최근 7일 결제완료 주문 없음" },
   { id: "invoice", label: "송장 입력", empty: "송장을 기다리는 상품준비중 주문 없음" },
+  { id: "cancel", label: "취소 요청", empty: "최근 7일 고객 취소 요청 없음" },
   { id: "inquiry", label: "미답변 문의", empty: "최근 7일 미답변 문의 없음" },
-  { id: "return", label: "반품·취소", empty: "최근 7일 처리할 반품 없음" },
+  { id: "callcenter", label: "고객센터 문의", empty: "최근 7일 쿠팡 고객센터가 넘긴 문의 없음" },
+  { id: "return", label: "반품", empty: "최근 7일 처리할 반품 없음" },
+  { id: "exchange", label: "교환", empty: "최근 7일 처리할 교환 없음" },
 ];
 
 export function tabFrom(raw: string | null): OrdersTab {

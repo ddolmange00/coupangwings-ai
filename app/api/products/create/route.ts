@@ -595,6 +595,29 @@ export async function POST(req: Request) {
   }
   const addr = ret.placeAddresses?.[0] ?? {};
 
+  /**
+   * 🔴 등록 관문(2026-10-18 API 연결 확대) — 쿠팡에 보내기 전에 쿠팡이 거절할 것을 먼저 거른다.
+   *   ① 등록 현황(inflow-status) restricted = 지금 상품을 더 만들 수 없다 → 거절(한도 숫자째)
+   *   ② 카테고리 유효성(/status) false = 개편으로 못 쓰는 카테고리 → 거절
+   *   조회 자체가 실패하면 막지 않고 사유를 남긴다(쿠팡 생성이 같은 이유로 다시 거절한다).
+   */
+  {
+    const { fetchCategoryValid, fetchInflowStatus } = await import("@/lib/coupangOps");
+    const inflow = await fetchInflowStatus();
+    if (inflow.ok && inflow.data.restricted === true) {
+      return Response.json(
+        { error: `쿠팡이 지금 상품 등록을 막고 있습니다 — 등록 ${inflow.data.registeredCount ?? "?"}개 / 한도 ${inflow.data.permittedCount ?? "제한 없음"}. 쓰지 않는 상품을 삭제하거나 쿠팡에 한도를 문의하십시오`, field: "inflow" },
+        { status: 400 },
+      );
+    }
+    if (!inflow.ok) notes.push(`등록 현황(한도)을 확인하지 못했습니다 — ${inflow.reason}`);
+    const valid = await fetchCategoryValid(b.categoryCode);
+    if (valid.ok && valid.data === false) {
+      return Response.json({ error: `카테고리 ${b.categoryCode} 는 지금 쿠팡에서 쓸 수 없습니다(카테고리 개편) — 카테고리를 다시 고르십시오`, field: "categoryCode" }, { status: 400 });
+    }
+    if (!valid.ok) notes.push(`카테고리 유효성을 확인하지 못했습니다 — ${valid.reason}`);
+  }
+
   // 상품정보고시 — 🔴 메타 API 문자열을 그대로 써야 한다 (RESEARCH §2.0.4)
   const meta = await coupangGet<MetaBody & { data?: MetaBody }>(
     "/v2/providers/seller_api/apis/api/v1/marketplace/meta/" +
@@ -1036,6 +1059,25 @@ export async function POST(req: Request) {
   const basePlan = mode === "domestic" ? ({ ok: true, sku: `DOMEGGOOK-${b.no}` } as const) : overseasVendorSku(mode, overseas!.platform, overseas!.itemId);
   if (!basePlan.ok) return Response.json({ error: basePlan.reason, field: "overseas" }, { status: 400 });
   const baseSku = basePlan.sku;
+
+  // 🔴 같은 도매 상품이 이미 쿠팡에 있나 — 판매자 상품코드로 쿠팡에서 찾는다(이 앱 장부 밖에서 올린 것·장부가 놓친 것까지).
+  //    삭제된 것은 빼고, 있으면 다시 올리지 않는다(같은 상품 두 번 = 쿠팡 중복 등록 위반). 조회 실패는 막지 않고 사유만(장부 중복 검사는 위에서 한다).
+  {
+    const { fetchProductsBySku } = await import("@/lib/coupangOps");
+    const probe = optionPlan?.items[0] ? (vendorSkuOf(optionPlan.items[0].key || null, optionPlan.bundle ? optionPlan.items[0].units : null) ?? baseSku) : baseSku;
+    const found = await fetchProductsBySku(probe);
+    if (found.ok) {
+      const live = found.data.filter((x) => !x.statusName || !/삭제|DELETED/i.test(x.statusName));
+      if (live.length) {
+        return Response.json(
+          { error: `같은 도매 상품이 이미 쿠팡에 있습니다(판매자 상품코드 ${probe}) — ${live.map((x) => `${x.sellerProductId} ${x.statusName ?? "상태 모름"}`).join(", ")}. 다시 올리지 않습니다 — 그 상품의 가격·판매 상태를 고치십시오`, field: "duplicate" },
+          { status: 409 },
+        );
+      }
+    } else {
+      notes.push(`쿠팡 중복 등록 확인(판매자 상품코드 ${probe})을 하지 못했습니다 — ${found.reason}`);
+    }
+  }
 
   // 아이템 공통 필드 — 옵션 등록이어도 아이템마다 같다(대표이미지는 쿠팡 문서상 아이템마다 필수)
   const sharedItem = {

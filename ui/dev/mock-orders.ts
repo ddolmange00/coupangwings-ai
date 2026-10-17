@@ -5,9 +5,9 @@ const now = () => new Date().toISOString();
 const ago = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
 const state = {
   approve: [
-    { shipmentBoxId: 1001, orderId: 5001, orderedAt: ago(2), ordererName: "김**", productName: "스텐 수저통 3구, 화이트", vendorSku: "DOMEGGOOK-49959915-02", qty: 2, salesPrice: 11500, productStatus: "승인완료", productId: "15000500", cost: 5200, margin: 6240, marginRate: 0.27, snapshot: {} },
-    { shipmentBoxId: 1003, orderId: 5003, orderedAt: ago(1), ordererName: "정**", productName: "차량용 무선 충전 거치대 15W", vendorSku: "OVS-P-taobao-712345678901", qty: 1, salesPrice: 32900, productStatus: "승인완료", productId: "15010009", cost: null, margin: null, marginRate: null, snapshot: {} },
-    { shipmentBoxId: 1002, orderId: 5002, orderedAt: ago(5), ordererName: "이**", productName: "외부 등록 캠핑 랜턴", vendorSku: null, qty: 1, salesPrice: 19900, productStatus: null, productId: null, cost: null, margin: null, marginRate: null, snapshot: {} },
+    { shipmentBoxId: 1001, orderId: 5001, orderedAt: ago(2), ordererName: "김**", productName: "스텐 수저통 3구, 화이트", vendorSku: "DOMEGGOOK-49959915-02", qty: 2, salesPrice: 11500, productStatus: "승인완료", productId: "15000500", cost: 5200, margin: 6240, marginRate: 0.27, snapshot: {}, cancelItems: [{ vendorItemId: 88001, count: 2 }] },
+    { shipmentBoxId: 1003, orderId: 5003, orderedAt: ago(1), ordererName: "정**", productName: "차량용 무선 충전 거치대 15W", vendorSku: "OVS-P-taobao-712345678901", qty: 1, salesPrice: 32900, productStatus: "승인완료", productId: "15010009", cost: null, margin: null, marginRate: null, snapshot: {}, cancelItems: [{ vendorItemId: 88003, count: 1 }] },
+    { shipmentBoxId: 1002, orderId: 5002, orderedAt: ago(5), ordererName: "이**", productName: "외부 등록 캠핑 랜턴", vendorSku: null, qty: 1, salesPrice: 19900, productStatus: null, productId: null, cost: null, margin: null, marginRate: null, snapshot: {}, cancelItems: [] },
   ],
   invoice: [{ shipmentBoxId: 2001, orderId: 6001, vendorItemId: 8800001, productName: "스텐 수저통 3구, 블랙", vendorSku: "DOMEGGOOK-49959915-01", qty: 1, orderedAt: ago(30), purchase: { domeNo: "49959915", market: "supply" as const, url: "https://domeme.domeggook.com/s/49959915", optionKey: "01", optionLabel: "블랙", qty: 1, qtyNote: "쿠팡 주문 1개" }, receiver: { name: "홍길동(흉내)", phone: "050-0000-0000", postCode: "07328", address: "서울특별시 영등포구 국제금융로6길 30 5층", message: "문 앞" } },
     { shipmentBoxId: 3001, orderId: 9100011, vendorItemId: 88001, productName: "접이식 실리콘 수납 바구니 3종, 그레이 L", vendorSku: "OVS-P-1688-678123456@2", qty: 1, orderedAt: ago(24 * 11), purchase: null, receiver: null,
@@ -32,8 +32,9 @@ export function handleOrders(method: string, url: URL, body: string): { status: 
   if (method === "GET" && p === "/api/v2/orders") {
     const res: OrdersRes = {
       ok: true, asOf: now(),
-      counts: { approve: state.approve.length, invoice: state.invoice.length, inquiry: state.inquiry.length, return: state.return.length },
-      approve: { rows: state.approve, reason: null }, invoice: { rows: state.invoice, reason: null }, inquiry: { rows: state.inquiry, reason: null }, return: { rows: state.return, reason: null },
+      counts: { approve: state.approve.length, invoice: state.invoice.length, cancel: 0, inquiry: state.inquiry.length, callcenter: 0, return: state.return.length, exchange: 0 },
+      approve: { rows: state.approve, reason: null }, invoice: { rows: state.invoice, reason: null }, cancel: { rows: [], reason: null }, inquiry: { rows: state.inquiry, reason: null },
+      callcenter: { rows: [], reason: null }, return: { rows: state.return, reason: null }, exchange: { rows: [], reason: null },
       couriers: [{ code: "CJGLS", name: "CJ대한통운", digits: "10 또는 12자리" }, { code: "HANJIN", name: "한진택배", digits: "10 또는 12자리" }],
       vendorMissing: null, coupangFetchedAt: ago(0.1),
     };

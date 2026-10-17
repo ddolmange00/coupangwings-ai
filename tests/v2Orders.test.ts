@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { approveRows, idAfter, inquiryRows, invoiceRows, returnRows } from "../app/api/v2/_lib/orders.ts";
+import { approveRows, callCenterRows, cancelItemsOf, cancelRows, exchangeRows, idAfter, inquiryRows, invoiceRows, returnRows, withdrawnIds } from "../app/api/v2/_lib/orders.ts";
+import { callCenterParent } from "../lib/coupangOps.ts";
 
 /** S11 #42 모양 — 원가 없으면 수익 계산 안 함 · 반품 다음 행동 · 송장 키 */
 
@@ -127,4 +128,47 @@ test("사입 주문(OVS-S-) — 국내 재고 출고 안내 · 테무는 장부 
   assert.equal(withUrl.url, "https://www.temu.com/x-g-601099.html");
   assert.equal(overseasTaskOf({ orderItems: [{ externalVendorSkuCode: "DOMEGGOOK-123" }] }, []), null);
   assert.deepEqual([bundleUnitsOf("OVS-P-1688-1@4"), bundleUnitsOf("OVS-P-1688-1-02"), bundleUnitsOf("DOMEGGOOK-1@3")], [4, null, 3]);
+});
+
+test("판매자 주문 취소 — 묶음배송의 모든 옵션·수량(부분 취소 불가), 옵션ID 없는 줄은 뺀다", () => {
+  const o = { shipmentBoxId: 1, orderId: 11, orderItems: [{ vendorItemId: 501, shippingCount: 2 }, { vendorItemId: 502, shippingCount: 1 }, { shippingCount: 1 }] };
+  assert.deepEqual(cancelItemsOf(o), [{ vendorItemId: 501, count: 2 }, { vendorItemId: 502, count: 1 }]);
+  assert.deepEqual(approveRows([o], [], {})[0]?.cancelItems, cancelItemsOf(o));
+  assert.deepEqual(invoiceRows([o])[0]?.cancelItems, cancelItemsOf(o));
+});
+
+test("고객 취소 요청 — 출고중지 요청·미출고 접수만 판매자 결정, 처리됨·완료·철회는 뺀다", () => {
+  const rows = cancelRows(
+    [
+      { receiptId: 1, orderId: 11, receiptStatus: "RELEASE_STOP_UNCHECKED", releaseStopStatus: "미처리", cancelCountSum: 2, returnItems: [{ vendorItemName: "A", cancelCount: 2, releaseStatus: "N" }] },
+      { receiptId: 2, receiptStatus: "RETURNS_UNCHECKED", returnItems: [{ vendorItemName: "B", purchaseCount: 1, releaseStatus: "N" }] },
+      { receiptId: 3, receiptStatus: "RETURNS_UNCHECKED", returnItems: [{ vendorItemName: "C", purchaseCount: 1, releaseStatus: "Y" }] },
+      { receiptId: 4, receiptStatus: "RELEASE_STOP_UNCHECKED", releaseStopStatus: "처리(출고중지)" },
+      { receiptId: 5, receiptStatus: "RETURNS_COMPLETED" },
+      { receiptId: 6, receiptStatus: "RELEASE_STOP_UNCHECKED" },
+    ],
+    withdrawnIds([{ cancelId: 6 }]),
+  );
+  assert.deepEqual(rows.map((r) => [r.receiptId, r.next]), [[1, "decide"], [2, "decide"], [3, null], [4, null]]);
+  assert.equal(rows[0]?.count, 2, "출고중지 수량 = 접수 수량 합");
+  assert.equal(rows[0]?.statusLabel, "출고중지 요청");
+});
+
+test("교환 — 끝난 것은 빼고, 할 수 있는 일은 쿠팡이 준 successable·rejectable 그대로", () => {
+  const rows = exchangeRows([
+    { exchangeId: 1, exchangeStatus: "RECEIPT", successable: false, rejectable: true, exchangeItemDtoV1s: [{ vendorItemName: "블랙", targetItemName: "화이트", quantity: 1 }] },
+    { exchangeId: 2, exchangeStatus: "PROGRESS", successable: true, rejectable: false },
+    { exchangeId: 3, exchangeStatus: "SUCCESS" },
+    { exchangeStatus: "RECEIPT" },
+  ]);
+  assert.deepEqual(rows.map((r) => [r.exchangeId, r.canConfirm, r.canReject]), [[1, false, true], [2, true, false]]);
+  assert.equal(rows[0]?.items, "블랙 → 화이트 ×1");
+});
+
+test("쿠팡 고객센터 문의 — 답할 줄(parentAnswerId)이 있으면 답변, 없으면 확인만 · 같은 문의는 한 번", () => {
+  const ask = { inquiryId: 7, itemName: "수저통", content: "언제 와요?", replies: [{ answerId: 70, answerType: "csAgent", partnerTransferStatus: "requestAnswer", content: "배송일 안내 부탁드립니다" }] };
+  assert.equal(callCenterParent(ask), 70);
+  const rows = callCenterRows([ask, { inquiryId: 8, replies: [] }], [{ inquiryId: 7 }, { inquiryId: 9 }]);
+  assert.deepEqual(rows.map((r) => [r.inquiryId, r.kind, r.parentAnswerId]), [[7, "answer", 70], [8, "confirm", null], [9, "confirm", null]]);
+  assert.equal(rows[0]?.ask, "배송일 안내 부탁드립니다");
 });

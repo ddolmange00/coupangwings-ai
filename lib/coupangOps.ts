@@ -146,13 +146,20 @@ export async function fetchOrders(
 export interface ReturnRequest {
   receiptId?: number;
   orderId?: number;
+  /** RELEASE_STOP_UNCHECKED(출고중지 요청) · RETURNS_UNCHECKED · VENDOR_WAREHOUSE_CONFIRM · REQUEST_COUPANG_CHECK · RETURNS_COMPLETED */
   receiptStatus?: string;
   receiptType?: string;
   requesterName?: string;
   createdAt?: string;
   reasonCode?: string;
+  reasonCodeText?: string;
   cancelReasonCategory1?: string;
-  returnItems?: { vendorItemName?: string; purchaseCount?: number }[];
+  cancelReason?: string;
+  /** 접수 수량 합 — 출고중지 완료의 cancelCount 와 같아야 한다 */
+  cancelCountSum?: number;
+  /** 미처리 · 처리(이미출고) · 처리(출고중지) · 자동처리(이미출고) · 비대상 */
+  releaseStopStatus?: string;
+  returnItems?: { vendorItemId?: number; vendorItemName?: string; purchaseCount?: number; cancelCount?: number; shipmentBoxId?: number; releaseStatus?: string }[];
 }
 
 /**
@@ -713,4 +720,486 @@ export function unwrap<T>(r: CoupangResult<{ data?: T[] }>): Loaded<T> {
 
 export function won(n?: number): string {
   return typeof n === "number" ? n.toLocaleString() : "—";
+}
+
+// =====================================================================================
+// 2026-10-18 API 연결 확대(CP-45) — 명세는 developers.coupang.com/ko/api/{slug}?market=KR, 2026-10-18 확인
+// =====================================================================================
+
+type Envelope<T> = { code?: string | number; message?: string; data?: T };
+
+/** HTTP 200 이어도 code 가 실패면 실패(사유 원문) */
+function envelopeOk<T>(r: CoupangResult<Envelope<T>>, what: string): CoupangResult<Envelope<T>> {
+  if (!r.ok) return r;
+  const code = r.data?.code;
+  if (code != null && !["SUCCESS", "200", "OK"].includes(String(code).toUpperCase())) {
+    return { ok: false, status: 200, reason: r.data?.message ? `${what} — ${r.data.message}` : `${what} 응답 code ${code}` };
+  }
+  const inner = r.data?.data as { resultCode?: string; resultMessage?: string } | undefined;
+  if (inner && typeof inner === "object" && inner.resultCode && String(inner.resultCode).toUpperCase() === "FAIL") {
+    return { ok: false, status: 200, reason: `${what} — ${inner.resultMessage ?? "쿠팡이 FAIL 을 돌려줬습니다"}` };
+  }
+  return r;
+}
+
+const needVendor = (): CoupangResult<never> | null =>
+  vendorId() ? null : { ok: false, status: null, reason: "COUPANG_VENDOR_ID 가 .env 에 없습니다" };
+const needUser = (): string | null => env().COUPANG_VENDOR_USER_ID || null;
+const numId = (v: number | string, what: string): CoupangResult<never> | null =>
+  /^\d{1,20}$/.test(String(v)) ? null : { ok: false, status: null, reason: `${what} 는 숫자여야 합니다 — ${v}` };
+
+// --- 상품: 목록 페이징 · 등록 현황 · 판매자 상품코드 조회 · 카테고리 유효성 -----------------
+
+/**
+ * 내 상품 전체 — 다음 페이지 토큰(nextToken, 빈 문자열 = 마지막 쪽)을 끝까지 따라간다(products/product-list-paging-query).
+ * maxPerPage 최대 100. 예전 fetchProducts(50)는 첫 쪽만 봤다.
+ */
+export async function fetchAllProducts(): Promise<CoupangResult<Paged<SellerProduct & { productId?: number }>>> {
+  const path = "/v2/providers/seller_api/apis/api/v1/marketplace/seller-products";
+  const base = `vendorId=${vendorId()}&maxPerPage=100`;
+  return followPages<SellerProduct & { productId?: number }>(
+    (token) => coupangGet(path, token ? `${base}&nextToken=${encodeURIComponent(token)}` : base),
+    (body) => ({ token: tokenOf(body.nextToken) }),
+  );
+}
+
+export interface InflowStatus {
+  vendorId?: string;
+  /** true = 지금 상품을 더 만들 수 없다 */
+  restricted?: boolean;
+  /** 등록 상품 수(삭제 제외) */
+  registeredCount?: number;
+  /** 등록 한도 — null = 제한 없음 */
+  permittedCount?: number | null;
+}
+
+/** 상품 등록 현황 — 등록 한도·제한 여부(products/query-a-status-of-product-registration) */
+export async function fetchInflowStatus(): Promise<CoupangResult<InflowStatus>> {
+  const r = envelopeOk(await coupangGet<Envelope<InflowStatus>>("/v2/providers/seller_api/apis/api/v1/marketplace/seller-products/inflow-status"), "등록 현황 조회");
+  if (!r.ok) return r;
+  return { ok: true, data: r.data?.data ?? {} };
+}
+
+/**
+ * 판매자 상품코드로 내 상품 찾기(products/query-a-summary-of-product-info) — 같은 도매 상품을 두 번 올리지 않게.
+ * 등록이 끝난 뒤 1분 이상 지나야 잡힌다(명세).
+ */
+export async function fetchProductsBySku(externalVendorSkuCode: string): Promise<CoupangResult<{ sellerProductId?: number; sellerProductName?: string; statusName?: string; productId?: number }[]>> {
+  const code = externalVendorSkuCode.trim();
+  if (!code) return { ok: false, status: null, reason: "판매자 상품코드가 비었습니다" };
+  const r = envelopeOk(
+    await coupangGet<Envelope<{ sellerProductId?: number; sellerProductName?: string; statusName?: string; productId?: number }[]>>(
+      `/v2/providers/seller_api/apis/api/v1/marketplace/seller-products/external-vendor-sku-codes/${encodeURIComponent(code)}`,
+    ),
+    "판매자 상품코드 조회",
+  );
+  if (!r.ok) return r;
+  return { ok: true, data: Array.isArray(r.data?.data) ? r.data!.data! : [] };
+}
+
+/** 카테고리 지금 쓸 수 있나(categories/how-to-check-validity-of-a-category) — 쿠팡 카테고리는 1년에 두 번 개편된다 */
+export async function fetchCategoryValid(displayCategoryCode: number | string): Promise<CoupangResult<boolean>> {
+  const bad = numId(displayCategoryCode, "카테고리 코드");
+  if (bad) return bad;
+  const r = envelopeOk(await coupangGet<Envelope<boolean>>(`/v2/providers/seller_api/apis/api/v1/marketplace/meta/display-categories/${displayCategoryCode}/status`), "카테고리 유효성 조회");
+  if (!r.ok) return r;
+  return { ok: true, data: r.data?.data === true };
+}
+
+// --- 주문: 단건 · 배송 이력 · 주문 취소 · 송장 수정 · 장기 미배송 완료 -----------------------------
+
+/** 발주서 단건(shipmentBoxId) — shipments/single-po-query-using-shipmentboxid */
+export async function fetchOrderSheet(shipmentBoxId: number | string): Promise<CoupangResult<OrderSheet>> {
+  const bad = needVendor() ?? numId(shipmentBoxId, "shipmentBoxId");
+  if (bad) return bad;
+  const r = envelopeOk(await coupangGet<Envelope<OrderSheet>>(`/v2/providers/openapi/apis/api/v5/vendors/${vendorId()}/ordersheets/${shipmentBoxId}`), "발주서 조회");
+  if (!r.ok) return r;
+  return r.data?.data ? { ok: true, data: r.data.data } : { ok: false, status: 200, reason: "발주서 응답에 data 가 없습니다" };
+}
+
+/** 발주서 단건(orderId — 한 주문의 묶음배송 여러 개) — shipments/single-po-query-using-orderid */
+export async function fetchOrderSheetsByOrder(orderId: number | string): Promise<CoupangResult<OrderSheet[]>> {
+  const bad = needVendor() ?? numId(orderId, "orderId");
+  if (bad) return bad;
+  const r = envelopeOk(await coupangGet<Envelope<OrderSheet[]>>(`/v2/providers/openapi/apis/api/v5/vendors/${vendorId()}/${orderId}/ordersheets`), "주문 조회");
+  if (!r.ok) return r;
+  return { ok: true, data: Array.isArray(r.data?.data) ? r.data!.data! : [] };
+}
+
+export interface DeliveryEvent {
+  deliveryStatus?: string;
+  deliveryStatusDesc?: string;
+  updatedAt?: string;
+}
+
+/** 배송상태 변경 이력 — shipments/searching-delivery-status-change-history (명세는 data[].details[], 예시는 평평 — 둘 다 받는다) */
+export async function fetchDeliveryHistory(shipmentBoxId: number | string): Promise<CoupangResult<DeliveryEvent[]>> {
+  const bad = needVendor() ?? numId(shipmentBoxId, "shipmentBoxId");
+  if (bad) return bad;
+  const r = envelopeOk(await coupangGet<Envelope<unknown[]>>(`/v2/providers/openapi/apis/api/v5/vendors/${vendorId()}/ordersheets/${shipmentBoxId}/history`), "배송 이력 조회");
+  if (!r.ok) return r;
+  const out: DeliveryEvent[] = [];
+  for (const row of Array.isArray(r.data?.data) ? r.data!.data! : []) {
+    const x = row as { details?: DeliveryEvent[] } & DeliveryEvent;
+    if (Array.isArray(x.details)) out.push(...x.details);
+    else if (x.deliveryStatus) out.push(x);
+  }
+  return { ok: true, data: out };
+}
+
+/** 주문 취소 사유(중분류) — 명세 middleCancelCode: CCTTER(재고문제) · CCPNER(가격 오류) · CCPRER(상품 오류) */
+export const CANCEL_REASONS = [
+  { code: "CCTTER", label: "재고 문제(품절)" },
+  { code: "CCPNER", label: "가격 오류" },
+  { code: "CCPRER", label: "상품 정보 오류" },
+] as const;
+export type CancelReason = (typeof CANCEL_REASONS)[number]["code"];
+
+export interface CancelOrderResult {
+  receiptMap?: Record<string, unknown> | { receiptId?: number; receiptType?: string; vendorItemIds?: number[]; totalCount?: number }[];
+  orderId?: number;
+  failedItemIds?: number[];
+  failedVendorItemIds?: number[];
+}
+
+/**
+ * 판매자 주문 취소 — 🔴 쿠팡 쓰기 · 출고 점수(판매자 평가)가 깎인다. shipments/cancel-an-order
+ *   POST /v5/vendors/{vendorId}/orders/{orderId}/cancel · body { orderId, vendorItemIds[], receiptCounts[], bigCancelCode "CANERR", middleCancelCode, vendorId, userId(Wing ID) }
+ *   결제완료(ACCEPT)는 즉시 취소 · 상품준비중(INSTRUCT)은 출고중지로 바뀐다 · 부분 취소 불가 · 묶음배송이 여럿이면 따로 보낸다.
+ */
+export async function cancelOrder(input: { orderId: number; items: { vendorItemId: number; count: number }[]; reason: CancelReason }): Promise<CoupangResult<CancelOrderResult>> {
+  const bad = needVendor();
+  if (bad) return bad;
+  const user = needUser();
+  if (!user) return { ok: false, status: null, reason: "COUPANG_VENDOR_USER_ID(Wing 로그인 ID)가 .env 에 없습니다 — 주문 취소에 필요합니다" };
+  if (!input.items.length || input.items.some((i) => !Number.isInteger(i.count) || i.count <= 0)) return { ok: false, status: null, reason: "취소할 옵션·수량이 없습니다" };
+  if (!CANCEL_REASONS.some((c) => c.code === input.reason)) return { ok: false, status: null, reason: `취소 사유 코드가 아닙니다 — ${input.reason}` };
+  const r = envelopeOk(
+    await coupangWrite<Envelope<CancelOrderResult>>("POST", `/v2/providers/openapi/apis/api/v5/vendors/${vendorId()}/orders/${input.orderId}/cancel`, {
+      orderId: input.orderId,
+      vendorItemIds: input.items.map((i) => i.vendorItemId),
+      receiptCounts: input.items.map((i) => i.count),
+      bigCancelCode: "CANERR",
+      middleCancelCode: input.reason,
+      vendorId: vendorId(),
+      userId: user,
+    }),
+    "주문 취소",
+  );
+  if (!r.ok) return r;
+  const data = r.data?.data ?? {};
+  const failed = data.failedItemIds ?? data.failedVendorItemIds ?? [];
+  if (failed.length) return { ok: false, status: 200, reason: `옵션 ${failed.join(", ")} 은(는) 취소되지 않았습니다` };
+  return { ok: true, data };
+}
+
+/**
+ * 송장 수정 — 배송지시·배송중·배송완료·업체직송 상태에서만(shipments/updating-waybills).
+ *   POST /v4/vendors/{vendorId}/orders/updateInvoices · body { vendorId, orderSheetInvoiceApplyDtos[{ shipmentBoxId, orderId, deliveryCompanyCode, invoiceNumber, vendorItemId, splitShipping "false", preSplitShipped "false", estimatedShippingDate "" }] }
+ */
+export async function updateInvoice(input: { shipmentBoxId: number; orderId: number; vendorItemId: number; deliveryCompanyCode: string; invoiceNumber: string }): Promise<CoupangResult<{ resultCode: string | null; resultMessage: string | null }>> {
+  const bad = needVendor();
+  if (bad) return bad;
+  const r = envelopeOk(
+    await coupangWrite<Envelope<{ responseCode?: number; responseMessage?: string; responseList?: { succeed?: boolean; resultCode?: string; resultMessage?: string; retryRequired?: boolean }[] }>>(
+      "POST",
+      `/v2/providers/openapi/apis/api/v4/vendors/${vendorId()}/orders/updateInvoices`,
+      {
+        vendorId: vendorId(),
+        orderSheetInvoiceApplyDtos: [{
+          shipmentBoxId: input.shipmentBoxId,
+          orderId: input.orderId,
+          deliveryCompanyCode: input.deliveryCompanyCode,
+          invoiceNumber: input.invoiceNumber,
+          vendorItemId: input.vendorItemId,
+          splitShipping: "false",
+          preSplitShipped: "false",
+          estimatedShippingDate: "",
+        }],
+      },
+    ),
+    "송장 수정",
+  );
+  if (!r.ok) return r;
+  const box = r.data?.data?.responseList?.[0];
+  if (!box?.succeed) return { ok: false, status: 200, reason: `송장 수정 실패 — ${box?.resultCode ?? "-"} ${box?.resultMessage ?? r.data?.data?.responseMessage ?? ""}${box?.retryRequired ? " (다시 시도 가능)" : ""}` };
+  return { ok: true, data: { resultCode: box.resultCode ?? null, resultMessage: box.resultMessage ?? null } };
+}
+
+/** 장기 미배송 배송완료 처리 — 배송지시 뒤 30일 넘은 배송지시·배송중 주문만(shipments/process-orders-long-past-...). 🔴 쿠팡 쓰기 */
+export async function completeLongTermUndelivery(shipmentBoxId: number, invoiceNumber: string): Promise<CoupangResult<boolean>> {
+  const bad = needVendor();
+  if (bad) return bad;
+  const r = envelopeOk(
+    await coupangWrite<Envelope<boolean>>("POST", `/v2/providers/openapi/apis/api/v4/vendors/${vendorId()}/completeLongTermUndelivery`, { shipmentBoxId, invoiceNumber }),
+    "장기 미배송 완료 처리",
+  );
+  if (!r.ok) return r;
+  return r.data?.data === true ? { ok: true, data: true } : { ok: false, status: 200, reason: `장기 미배송 완료 처리 실패 — ${r.data?.message ?? "data=false"}` };
+}
+
+// --- 취소 요청 처리: 출고중지완료 · 이미출고 ------------------------------------------------
+
+/**
+ * 출고중지 완료 — 고객이 상품준비중에 취소했고 아직 안 보냈다(shipments/processing-release-stop). 🔴 쿠팡 쓰기
+ *   PATCH /v4/vendors/{vendorId}/returnRequests/{receiptId}/stoppedShipment · body { vendorId, receiptId, cancelCount(접수 수량과 같게) }
+ *   대상: 취소 요청 목록의 RELEASE_STOP_UNCHECKED 또는 RETURNS_UNCHECKED + releaseStatus N
+ *   ⚠️ 출고중지 요청 상품이 배송되면 왕복 반품 배송비는 판매자 귀책(명세) — 도매처 발주를 먼저 막고 누른다.
+ */
+export async function stopShipment(receiptId: number, cancelCount: number): Promise<CoupangResult<{ resultCode?: string; resultMessage?: string }>> {
+  const bad = needVendor();
+  if (bad) return bad;
+  if (!Number.isInteger(cancelCount) || cancelCount <= 0) return { ok: false, status: null, reason: `수량은 1 이상 정수여야 합니다 — ${cancelCount}` };
+  const r = envelopeOk(
+    await coupangWrite<Envelope<{ resultCode?: string; resultMessage?: string }>>("PATCH", `/v2/providers/openapi/apis/api/v4/vendors/${vendorId()}/returnRequests/${receiptId}/stoppedShipment`, {
+      vendorId: vendorId(),
+      receiptId,
+      cancelCount,
+    }),
+    "출고중지 완료",
+  );
+  if (!r.ok) return r;
+  return { ok: true, data: r.data?.data ?? {} };
+}
+
+/**
+ * 이미출고 — 취소 요청이 왔지만 이미 보냈다(shipments/processing-already-released). 🔴 쿠팡 쓰기 · 반품으로 이어진다
+ *   PATCH /v4/vendors/{vendorId}/returnRequests/{receiptId}/completedShipment · body { vendorId, receiptId, deliveryCompanyCode, invoiceNumber }
+ */
+export async function alreadyShipped(receiptId: number, deliveryCompanyCode: string, invoiceNumber: string): Promise<CoupangResult<{ resultCode?: string; resultMessage?: string }>> {
+  const bad = needVendor();
+  if (bad) return bad;
+  const r = envelopeOk(
+    await coupangWrite<Envelope<{ resultCode?: string; resultMessage?: string }>>("PATCH", `/v2/providers/openapi/apis/api/v4/vendors/${vendorId()}/returnRequests/${receiptId}/completedShipment`, {
+      vendorId: vendorId(),
+      receiptId,
+      deliveryCompanyCode,
+      invoiceNumber,
+    }),
+    "이미출고 처리",
+  );
+  if (!r.ok) return r;
+  return { ok: true, data: r.data?.data ?? {} };
+}
+
+// --- 반품: 단건 · 회수 송장 · 철회 이력 --------------------------------------------------------
+
+/** 반품요청 단건(returns/query-one-return-request) — 취소 접수번호는 안 된다. 응답 data 는 배열 */
+export async function fetchReturnRequest(receiptId: number | string): Promise<CoupangResult<ReturnRequest | null>> {
+  const bad = needVendor() ?? numId(receiptId, "receiptId");
+  if (bad) return bad;
+  const r = envelopeOk(await coupangGet<Envelope<ReturnRequest[] | ReturnRequest>>(`/v2/providers/openapi/apis/api/v6/vendors/${vendorId()}/returnRequests/${receiptId}`), "반품 단건 조회");
+  if (!r.ok) return r;
+  const d = r.data?.data;
+  return { ok: true, data: Array.isArray(d) ? (d[0] ?? null) : (d ?? null) };
+}
+
+/** 회수 송장 등록(수기 회수) — returns/upload-a-pickup-waybill. 🔴 쿠팡 쓰기 · 반품접수(RETURNS_UNCHECKED)·교환 회수 전에만 */
+export async function uploadPickupInvoice(input: { type: "RETURN" | "EXCHANGE"; receiptId: number; deliveryCompanyCode: string; invoiceNumber: string }): Promise<CoupangResult<unknown>> {
+  const bad = needVendor();
+  if (bad) return bad;
+  return envelopeOk(
+    await coupangWrite<Envelope<unknown>>("POST", `/v2/providers/openapi/apis/api/v4/vendors/${vendorId()}/return-exchange-invoices/manual`, {
+      returnExchangeDeliveryType: input.type,
+      receiptId: input.receiptId,
+      deliveryCompanyCode: input.deliveryCompanyCode,
+      invoiceNumber: input.invoiceNumber,
+    }),
+    "회수 송장 등록",
+  );
+}
+
+export interface ReturnWithdrawal {
+  cancelId?: number;
+  orderId?: number;
+  refundDeliveryDuty?: string;
+  createdAt?: string;
+  vendorItemIds?: number[];
+}
+
+/** 반품 철회 이력(최근 7일) — 고객이 반품을 거둔 접수는 처리 목록에서 뺀다(returns/query-return-return-withdrawal-history-by-date-range) */
+export async function fetchReturnWithdrawals(days = 6): Promise<CoupangResult<ReturnWithdrawal[]>> {
+  const bad = needVendor();
+  if (bad) return bad;
+  const out: ReturnWithdrawal[] = [];
+  let page = 1;
+  for (let i = 0; i < MAX_PAGES; i++) {
+    const r = envelopeOk(
+      await coupangGet<Envelope<ReturnWithdrawal[]> & { nextPageIndex?: string }>(
+        `/v2/providers/openapi/apis/api/v4/vendors/${vendorId()}/returnWithdrawRequests`,
+        `dateFrom=${ymd(daysAgo(Math.min(days, 6)))}&dateTo=${ymd(new Date())}&pageIndex=${page}&sizePerPage=100`,
+      ),
+      "반품 철회 이력 조회",
+    );
+    if (!r.ok) return i === 0 ? r : { ok: true, data: out };
+    out.push(...(Array.isArray(r.data?.data) ? r.data!.data! : []));
+    const next = Number((r.data as { nextPageIndex?: string }).nextPageIndex);
+    if (!Number.isInteger(next) || next <= page) break;
+    page = next;
+    await new Promise((res) => setTimeout(res, PAGE_GAP_MS));
+  }
+  return { ok: true, data: out };
+}
+
+// --- 교환 --------------------------------------------------------------------------------------
+
+export interface ExchangeRequest {
+  exchangeId?: number;
+  orderId?: number;
+  exchangeStatus?: string;
+  collectStatus?: string;
+  deliveryStatus?: string;
+  reasonCode?: string;
+  reasonCodeText?: string;
+  reasonEtcDetail?: string;
+  createdAt?: string;
+  successable?: boolean;
+  rejectable?: boolean;
+  deliveryInvoiceModifiable?: boolean;
+  exchangeItemDtoV1s?: { vendorItemId?: number; vendorItemName?: string; quantity?: number; targetItemName?: string }[];
+  exchangeStatusLabel?: string;
+  collectStatusLabel?: string;
+}
+
+const exchangeTime = (d: Date) => new Date(d.getTime() + 9 * 3600_000).toISOString().slice(0, 19);
+
+/** 교환요청 목록(최근 7일 이내) — exchanges/query-a-list-of-exchange-requests · nextToken 페이징 */
+export async function fetchExchanges(days = 6): Promise<CoupangResult<Paged<ExchangeRequest>>> {
+  const bad = needVendor();
+  if (bad) return bad;
+  const path = `/v2/providers/openapi/apis/api/v4/vendors/${vendorId()}/exchangeRequests`;
+  const base = `createdAtFrom=${exchangeTime(daysAgo(Math.min(days, 6)))}&createdAtTo=${exchangeTime(new Date())}&maxPerPage=50`;
+  return followPages<ExchangeRequest>(
+    (token) => coupangGet(path, token ? `${base}&nextToken=${encodeURIComponent(token)}` : base),
+    (body) => ({ token: tokenOf(body.nextToken) }),
+  );
+}
+
+/** 교환 거부 — SOLDOUT(품절) · WITHDRAW(고객 철회) 두 사유만(exchanges/reject-an-exchange-request). 🔴 쿠팡 쓰기 */
+export async function rejectExchange(exchangeId: number, code: "SOLDOUT" | "WITHDRAW"): Promise<CoupangResult<unknown>> {
+  const bad = needVendor();
+  if (bad) return bad;
+  return envelopeOk(
+    await coupangWrite<Envelope<unknown>>("PATCH", `/v2/providers/openapi/apis/api/v4/vendors/${vendorId()}/exchangeRequests/${exchangeId}/rejection`, {
+      exchangeId: String(exchangeId),
+      vendorId: vendorId(),
+      exchangeRejectCode: code,
+    }),
+    "교환 거부",
+  );
+}
+
+/** 교환 회수상품 입고 확인(exchanges/check-the-receipt-of-exchange-requested-product). 🔴 쿠팡 쓰기 */
+export async function confirmExchangeReceipt(exchangeId: number): Promise<CoupangResult<unknown>> {
+  const bad = needVendor();
+  if (bad) return bad;
+  return envelopeOk(
+    await coupangWrite<Envelope<unknown>>("PATCH", `/v2/providers/openapi/apis/api/v4/vendors/${vendorId()}/exchangeRequests/${exchangeId}/receiveConfirmation`, {
+      exchangeId,
+      vendorId: vendorId(),
+    }),
+    "교환 입고 확인",
+  );
+}
+
+// --- 쿠팡 고객센터 문의(이관 문의) ----------------------------------------------------------------
+
+export interface CallCenterReply {
+  answerId?: number;
+  parentAnswerId?: number;
+  partnerTransferStatus?: string;
+  answerType?: string;
+  needAnswer?: boolean;
+  receptionistName?: string;
+  replyAt?: string;
+  content?: string;
+}
+
+export interface CallCenterInquiry {
+  inquiryId?: number;
+  inquiryStatus?: string;
+  csPartnerCounselingStatus?: string;
+  vendorItemId?: number;
+  itemName?: string;
+  content?: string;
+  inquiryAt?: string;
+  orderId?: number;
+  receiptCategory?: string;
+  replies?: CallCenterReply[];
+}
+
+/**
+ * 쿠팡 고객센터 문의(상담원이 판매자에게 넘긴 문의) — cs/query-of-coupang-contact-center-inquiries
+ *   status NO_ANSWER = 답변 필요 · TRANSFER = 미확인(확인만) · 기간 7일 · pageSize 최대 30 · pageNum 페이징
+ *   🔴 24시간 안에 답하지 않으면 쿠팡이 자동 답변하고 API 로는 더 못 답한다(명세).
+ */
+export async function fetchCallCenterInquiries(status: "NO_ANSWER" | "TRANSFER" | "ANSWER" | "NONE" = "NO_ANSWER"): Promise<CoupangResult<CallCenterInquiry[]>> {
+  const bad = needVendor();
+  if (bad) return bad;
+  const out: CallCenterInquiry[] = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    if (page > 1) await new Promise((res) => setTimeout(res, PAGE_GAP_MS));
+    const r = envelopeOk(
+      await coupangGet<Envelope<{ content?: CallCenterInquiry[]; pagination?: { currentPage?: number; totalPages?: number } }>>(
+        `/v2/providers/openapi/apis/api/v5/vendors/${vendorId()}/callCenterInquiries`,
+        `partnerCounselingStatus=${status}&inquiryStartAt=${ymd(daysAgo(6))}&inquiryEndAt=${ymd(new Date())}&pageNum=${page}&pageSize=30`,
+      ),
+      "고객센터 문의 조회",
+    );
+    if (!r.ok) return page === 1 ? r : { ok: true, data: out };
+    out.push(...(r.data?.data?.content ?? []));
+    const total = r.data?.data?.pagination?.totalPages ?? 1;
+    if (page >= total) break;
+  }
+  return { ok: true, data: out };
+}
+
+/** 고객센터 문의 단건 — 답할 때 parentAnswerId 를 다시 확인한다(cs/query-of-coupang-contact-center-single-inquiry) */
+export async function fetchCallCenterInquiry(inquiryId: number | string): Promise<CoupangResult<CallCenterInquiry>> {
+  const bad = numId(inquiryId, "inquiryId");
+  if (bad) return bad;
+  const r = envelopeOk(await coupangGet<Envelope<CallCenterInquiry>>(`/v2/providers/openapi/apis/api/v5/vendors/callCenterInquiries/${inquiryId}`), "고객센터 문의 조회");
+  if (!r.ok) return r;
+  return r.data?.data ? { ok: true, data: r.data.data } : { ok: false, status: 200, reason: "문의 응답에 data 가 없습니다" };
+}
+
+/** 답할 상담원 줄 — partnerTransferStatus requestAnswer 인 마지막 상담원 답변. 없으면 null */
+export function callCenterParent(q: CallCenterInquiry): number | null {
+  const asks = (q.replies ?? []).filter((r) => r.partnerTransferStatus === "requestAnswer" && r.answerId != null);
+  return asks.length ? (asks[asks.length - 1]!.answerId ?? null) : null;
+}
+
+/**
+ * 고객센터 문의 답변 — 🔴 쿠팡 쓰기(고객에게 간다). cs/answer-to-inquiries-via-coupang-contact-center
+ *   body { vendorId, inquiryId, content(2~1000자), replyBy(Wing ID), parentAnswerId } · inquiryStatus progress + requestAnswer 일 때만
+ */
+export async function replyCallCenter(inquiryId: number, parentAnswerId: number, content: string): Promise<CoupangResult<unknown>> {
+  const bad = needVendor();
+  if (bad) return bad;
+  const user = needUser();
+  if (!user) return { ok: false, status: null, reason: "COUPANG_VENDOR_USER_ID(Wing 로그인 ID)가 .env 에 없습니다 — 답변자 ID 가 필요합니다" };
+  const text = content.trim();
+  if (text.length < 2 || text.length > 1000) return { ok: false, status: null, reason: `답변은 2~1,000자여야 합니다 — 지금 ${text.length}자` };
+  return envelopeOk(
+    await coupangWrite<Envelope<unknown>>("POST", `/v2/providers/openapi/apis/api/v4/vendors/${vendorId()}/callCenterInquiries/${inquiryId}/replies`, {
+      vendorId: vendorId(),
+      inquiryId,
+      content: text,
+      replyBy: user,
+      parentAnswerId,
+    }),
+    "고객센터 문의 답변",
+  );
+}
+
+/** 고객센터 문의 확인(미확인 TRANSFER 문의) — cs/coupang-contact-center-inquiry-check. 🔴 쿠팡 쓰기 */
+export async function confirmCallCenter(inquiryId: number): Promise<CoupangResult<unknown>> {
+  const bad = needVendor();
+  if (bad) return bad;
+  const user = needUser();
+  if (!user) return { ok: false, status: null, reason: "COUPANG_VENDOR_USER_ID(Wing 로그인 ID)가 .env 에 없습니다" };
+  return envelopeOk(
+    await coupangWrite<Envelope<unknown>>("POST", `/v2/providers/openapi/apis/api/v4/vendors/${vendorId()}/callCenterInquiries/${inquiryId}/confirms`, { confirmBy: user }),
+    "고객센터 문의 확인",
+  );
 }

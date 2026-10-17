@@ -34,7 +34,8 @@ export function modeFrom(raw: string | null): ModeFilter {
 export type OrdersView = OrdersTab | "proxy";
 
 export function viewsFor(mode: ModeFilter): readonly OrdersView[] {
-  return mode === "overseas_proxy" ? ["proxy", "approve", "invoice", "inquiry", "return"] : ["approve", "invoice", "inquiry", "return"];
+  const queues: OrdersView[] = ["approve", "invoice", "cancel", "inquiry", "callcenter", "return", "exchange"];
+  return mode === "overseas_proxy" ? ["proxy", ...queues] : queues;
 }
 
 /** 주소의 tab — 없거나 이 방식에 없는 탭이면 방식의 첫 탭(구매대행 = 보드, 사입 = 송장 입력) */

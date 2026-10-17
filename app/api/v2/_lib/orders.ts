@@ -1,6 +1,6 @@
-import type { ApproveRow, InquiryRow, InvoiceRow, OverseasTask, ReturnRow } from "@/ui/src/lib/api/contract/orders";
+import type { ApproveRow, CallCenterRow, CancelRow, ExchangeRow, InquiryRow, InvoiceRow, OverseasTask, ReturnRow } from "@/ui/src/lib/api/contract/orders";
 import type { CostBook } from "../../../../lib/costs.ts";
-import type { Inquiry, OrderSheet, ReturnRequest, SellerProduct } from "../../../../lib/coupangOps.ts";
+import { callCenterParent, type CallCenterInquiry, type ExchangeRequest, type Inquiry, type OrderSheet, type ReturnRequest, type ReturnWithdrawal, type SellerProduct } from "../../../../lib/coupangOps.ts";
 import { calcMargin } from "../../../../lib/margin.ts";
 import type { Listing } from "../../../../lib/listings.ts";
 import { supplyPageUrl } from "../../../../lib/sourcingLinks.ts";
@@ -47,8 +47,16 @@ export function approveRows(orders: readonly OrderSheet[], products: readonly Se
       margin,
       marginRate,
       snapshot: { status: o.status ?? "ACCEPT", orderedAt: o.orderedAt, items: o.orderItems },
+      cancelItems: cancelItemsOf(o),
     };
   });
+}
+
+/** 판매자 주문 취소에 보낼 옵션·수량 — 이 묶음배송의 모든 옵션(쿠팡: 부분 취소 불가) */
+export function cancelItemsOf(o: OrderSheet): { vendorItemId: number; count: number }[] {
+  return (o.orderItems ?? [])
+    .filter((it) => typeof it.vendorItemId === "number" && (it.shippingCount ?? 0) > 0)
+    .map((it) => ({ vendorItemId: it.vendorItemId!, count: it.shippingCount! }));
 }
 
 /**
@@ -233,6 +241,7 @@ export function invoiceRows(orders: readonly OrderSheet[], listings: readonly Li
       purchase: purchaseOf(it, listings),
       receiver: receiverOf(o),
       overseasTask: overseasTaskOf(o, listings),
+      cancelItems: cancelItemsOf(o),
     };
   });
 }
@@ -273,4 +282,91 @@ export function idAfter(pathname: string, segment: string): number | null {
   const at = parts.indexOf(segment);
   const raw = at >= 0 ? parts[at + 1] : undefined;
   return raw && /^\d{1,20}$/.test(raw) ? Number(raw) : null;
+}
+
+const CANCEL_STATUS: Readonly<Record<string, string>> = {
+  RELEASE_STOP_UNCHECKED: "출고중지 요청",
+  RETURNS_UNCHECKED: "취소 접수",
+  VENDOR_WAREHOUSE_CONFIRM: "입고완료",
+  REQUEST_COUPANG_CHECK: "쿠팡 확인 요청",
+  RETURNS_COMPLETED: "취소 완료",
+};
+
+/**
+ * 고객 취소 요청 — 판매자가 답할 것만(명세 shipments/processing-release-stop 조건):
+ *   RELEASE_STOP_UNCHECKED 또는 RETURNS_UNCHECKED + 옵션 releaseStatus "N"(아직 출고 안 함). 이미 처리된 것·완료는 뺀다.
+ *   고객이 철회한 접수(반품 철회 이력)도 뺀다.
+ */
+export function cancelRows(rows: readonly ReturnRequest[], withdrawn: ReadonlySet<number> = new Set()): CancelRow[] {
+  return rows
+    .filter((r) => r.receiptStatus !== "RETURNS_COMPLETED" && !(r.receiptId != null && withdrawn.has(r.receiptId)))
+    .map((r) => {
+      const notShipped = (r.returnItems ?? []).some((it) => it.releaseStatus === "N");
+      const pending = !r.releaseStopStatus || r.releaseStopStatus === "미처리";
+      const decide = pending && (r.receiptStatus === "RELEASE_STOP_UNCHECKED" || (r.receiptStatus === "RETURNS_UNCHECKED" && notShipped));
+      const count = r.cancelCountSum ?? ((r.returnItems ?? []).reduce((n, it) => n + (it.cancelCount ?? it.purchaseCount ?? 0), 0) || 1);
+      return {
+        receiptId: r.receiptId ?? null,
+        orderId: r.orderId ?? null,
+        status: r.receiptStatus ?? null,
+        statusLabel: r.receiptStatus ? (CANCEL_STATUS[r.receiptStatus] ?? r.receiptStatus) : "상태 모름",
+        releaseStopStatus: r.releaseStopStatus ?? null,
+        reason: r.cancelReason ?? r.reasonCodeText ?? r.cancelReasonCategory1 ?? r.reasonCode ?? null,
+        requester: r.requesterName ?? null,
+        createdAt: r.createdAt ?? null,
+        count,
+        items: (r.returnItems ?? []).map((it) => `${it.vendorItemName ?? "상품"} ×${it.cancelCount ?? it.purchaseCount ?? 1}`).join(", "),
+        next: decide ? ("decide" as const) : null,
+      };
+    });
+}
+
+/** 반품 철회 이력의 접수번호 */
+export function withdrawnIds(rows: readonly ReturnWithdrawal[]): Set<number> {
+  return new Set(rows.map((w) => w.cancelId).filter((x): x is number => typeof x === "number"));
+}
+
+const EXCHANGE_STATUS: Readonly<Record<string, string>> = { RECEIPT: "접수", PROGRESS: "진행", SUCCESS: "완료", REJECT: "거부", CANCEL: "철회" };
+
+/** 교환 요청 — 끝난 것(완료·거부·철회)은 뺀다. 할 수 있는 일은 쿠팡이 준 rejectable·successable 그대로 */
+export function exchangeRows(rows: readonly ExchangeRequest[]): ExchangeRow[] {
+  return rows
+    .filter((x) => x.exchangeId != null && !["SUCCESS", "REJECT", "CANCEL"].includes(String(x.exchangeStatus ?? "")))
+    .map((x) => ({
+      exchangeId: x.exchangeId!,
+      orderId: x.orderId ?? null,
+      status: x.exchangeStatus ?? null,
+      statusLabel: x.exchangeStatusLabel ?? (x.exchangeStatus ? (EXCHANGE_STATUS[x.exchangeStatus] ?? x.exchangeStatus) : "상태 모름"),
+      collectLabel: x.collectStatusLabel ?? x.collectStatus ?? null,
+      reason: x.reasonCodeText ?? x.reasonEtcDetail ?? x.reasonCode ?? null,
+      createdAt: x.createdAt ?? null,
+      items: (x.exchangeItemDtoV1s ?? []).map((it) => `${it.vendorItemName ?? "상품"}${it.targetItemName ? ` → ${it.targetItemName}` : ""} ×${it.quantity ?? 1}`).join(", "),
+      canConfirm: x.successable === true,
+      canReject: x.rejectable === true,
+    }));
+}
+
+/** 쿠팡 고객센터 문의 — 답변 필요(NO_ANSWER) 먼저, 미확인(TRANSFER)은 확인만. 같은 문의가 둘에 다 있으면 답변으로 */
+export function callCenterRows(noAnswer: readonly CallCenterInquiry[], transfer: readonly CallCenterInquiry[]): CallCenterRow[] {
+  const seen = new Set<number>();
+  const out: CallCenterRow[] = [];
+  const push = (q: CallCenterInquiry, kind: "answer" | "confirm") => {
+    if (q.inquiryId == null || seen.has(q.inquiryId)) return;
+    seen.add(q.inquiryId);
+    const parent = callCenterParent(q);
+    const askLine = [...(q.replies ?? [])].reverse().find((r) => r.answerType === "csAgent" && r.content)?.content ?? null;
+    out.push({
+      inquiryId: q.inquiryId,
+      orderId: q.orderId ?? null,
+      itemName: q.itemName ?? "",
+      content: q.content ?? "",
+      ask: askLine,
+      inquiryAt: q.inquiryAt ?? null,
+      kind: kind === "answer" && parent != null ? "answer" : "confirm",
+      parentAnswerId: parent,
+    });
+  };
+  noAnswer.forEach((q) => push(q, "answer"));
+  transfer.forEach((q) => push(q, "confirm"));
+  return out;
 }

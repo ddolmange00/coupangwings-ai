@@ -9,6 +9,8 @@
   import InquiryItem from "$lib/orders/InquiryItem.svelte";
   import InvoiceItem from "$lib/orders/InvoiceItem.svelte";
   import { TABS } from "$lib/orders/labels";
+  import CsQueueItem from "$lib/orders/CsQueueItem.svelte";
+  import OrderCancel from "$lib/orders/OrderCancel.svelte";
   import { MODE_HINT, MODE_TABS, inMode, modeCounts, ordersHref, viewsFor, type ModeFilter, type OrdersView } from "$lib/orders/modes";
   import ProxyBoard from "$lib/orders/ProxyBoard.svelte";
   import { setPage } from "$lib/shell/pageMeta.svelte";
@@ -153,7 +155,7 @@
     {@const tab = data.view}
     {@const q = ok[tab]}
     {@const rows = tab === "approve" ? approveRows : tab === "invoice" ? invoiceRows : q.rows}
-    {#if data.mode !== "all" && (tab === "inquiry" || tab === "return")}
+    {#if data.mode !== "all" && tab !== "approve" && tab !== "invoice"}
       <p class="note">문의·반품은 쿠팡이 판매자 상품코드를 주지 않아 방식으로 나누지 못합니다 — 모든 방식의 {VIEW_LABEL[tab]}을 보여 줍니다.</p>
     {/if}
     {#if q.reason}
@@ -198,11 +200,18 @@
                 return null;
               }}
             />
+            <OrderCancel box={r.shipmentBoxId} orderId={r.orderId} items={r.cancelItems} {ondone} />
           </li>
         {/each}
       </ul>
     {:else if tab === "invoice"}
-      <ul class="list">{#each invoiceRows as r (r.shipmentBoxId)}<InvoiceItem row={r} couriers={ok.couriers} {ondone} stock={stockOf(r.vendorSku)} />{/each}</ul>
+      <ul class="list">{#each invoiceRows as r (r.shipmentBoxId)}<InvoiceItem row={r} couriers={ok.couriers} {ondone} stock={stockOf(r.vendorSku)} /><li class="cxrow"><OrderCancel box={r.shipmentBoxId} orderId={r.orderId} items={r.cancelItems ?? []} {ondone} /></li>{/each}</ul>
+    {:else if tab === "cancel"}
+      <ul class="list">{#each ok.cancel.rows as r, i (r.receiptId ?? i)}<CsQueueItem kind="cancel" row={r} couriers={ok.couriers} {ondone} />{/each}</ul>
+    {:else if tab === "exchange"}
+      <ul class="list">{#each ok.exchange.rows as r (r.exchangeId)}<CsQueueItem kind="exchange" row={r} {ondone} />{/each}</ul>
+    {:else if tab === "callcenter"}
+      <ul class="list">{#each ok.callcenter.rows as r (r.inquiryId)}<CsQueueItem kind="callcenter" row={r} {ondone} />{/each}</ul>
     {:else if tab === "inquiry"}
       <ul class="list">{#each ok.inquiry.rows as r, i (r.inquiryId ?? i)}<InquiryItem row={r} {ondone} />{/each}</ul>
     {:else}
@@ -239,6 +248,10 @@
 </div>
 
 <style>
+  .cxrow {
+    list-style: none;
+    padding: 0 0 8px;
+  }
   .orders {
     display: flex;
     flex-direction: column;

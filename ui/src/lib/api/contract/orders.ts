@@ -40,6 +40,8 @@ export interface ApproveRow {
   marginRate: number | null;
   /** 승인 전 상태 스냅샷(approvals.log before) */
   snapshot: unknown;
+  /** 판매자 주문 취소(품절 등)에 보낼 옵션·수량 — 이 묶음배송의 모든 옵션(부분 취소 불가). 옵션ID 가 없으면 빈 배열 */
+  cancelItems: { vendorItemId: number; count: number }[];
 }
 
 export interface InvoiceRow {
@@ -67,6 +69,8 @@ export interface InvoiceRow {
    *   overseas_stock(사입) = 국내 재고에서 출고(해외 발주 없음).
    */
   overseasTask?: OverseasTask | null;
+  /** 판매자 주문 취소에 보낼 옵션·수량(이 묶음배송 전부). 옵션ID 가 없으면 빈 배열 */
+  cancelItems?: { vendorItemId: number; count: number }[];
 }
 
 export interface OverseasTask {
@@ -120,14 +124,64 @@ export interface ReturnRow {
   next: "confirm" | "approve" | null;
 }
 
-export type OrdersTab = "approve" | "invoice" | "inquiry" | "return";
+/**
+ * 고객 취소 요청(상품준비중 이후) — 쿠팡 반품·취소 목록의 cancelType=CANCEL. 판매자가 둘 중 하나로 답해야 한다:
+ *   stop 출고중지 완료(아직 안 보냄) · shipped 이미출고(이미 보냄 — 송장 필요). 자동 처리된 건은 next null.
+ */
+export interface CancelRow {
+  receiptId: number | null;
+  orderId: number | null;
+  status: string | null;
+  statusLabel: string;
+  /** 쿠팡의 출고중지 처리 상태(미처리 · 처리(이미출고) …) */
+  releaseStopStatus: string | null;
+  reason: string | null;
+  requester: string | null;
+  createdAt: string | null;
+  count: number;
+  items: string;
+  next: "decide" | null;
+}
+
+/** 교환 요청 — 입고 확인(회수 상품 받음) · 거부(품절 · 고객 철회). 교환 상품 송장은 쿠팡 Wing 에서(명세에 요청 본문이 없음) */
+export interface ExchangeRow {
+  exchangeId: number;
+  orderId: number | null;
+  status: string | null;
+  statusLabel: string;
+  collectLabel: string | null;
+  reason: string | null;
+  createdAt: string | null;
+  items: string;
+  canConfirm: boolean;
+  canReject: boolean;
+}
+
+/** 쿠팡 고객센터 문의(상담원이 판매자에게 넘긴 문의) — 24시간 안에 답하지 않으면 쿠팡이 자동 답변한다 */
+export interface CallCenterRow {
+  inquiryId: number;
+  orderId: number | null;
+  itemName: string;
+  content: string;
+  /** 상담원이 판매자에게 넘긴 말(마지막 요청 줄) */
+  ask: string | null;
+  inquiryAt: string | null;
+  /** answer = 답변 필요(parentAnswerId 있음) · confirm = 미확인(확인만) */
+  kind: "answer" | "confirm";
+  parentAnswerId: number | null;
+}
+
+export type OrdersTab = "approve" | "invoice" | "cancel" | "inquiry" | "callcenter" | "return" | "exchange";
 
 export type OrdersRes = Res<{
   counts: Record<OrdersTab, number | null>;
   approve: Queue<ApproveRow>;
   invoice: Queue<InvoiceRow>;
+  cancel: Queue<CancelRow>;
   inquiry: Queue<InquiryRow>;
+  callcenter: Queue<CallCenterRow>;
   return: Queue<ReturnRow>;
+  exchange: Queue<ExchangeRow>;
   couriers: { code: string; name: string; digits: string }[];
   vendorMissing: string | null;
   coupangFetchedAt: string | null;
@@ -162,4 +216,30 @@ export interface ReplyReq {
 export interface ReturnActReq {
   action: "confirm" | "approve";
   cancelCount?: number;
+}
+
+/** 판매자 주문 취소 — 🔴 쿠팡 쓰기 · 판매자 출고 점수가 깎인다 */
+export interface OrderCancelReq {
+  orderId: number;
+  items: { vendorItemId: number; count: number }[];
+  reason: "CCTTER" | "CCPNER" | "CCPRER";
+}
+
+/** 고객 취소 요청 처리 — stop 출고중지 완료(cancelCount) · shipped 이미출고(택배사·송장) */
+export interface CancelActReq {
+  action: "stop" | "shipped";
+  cancelCount?: number;
+  deliveryCompanyCode?: string;
+  invoiceNumber?: string;
+}
+
+export interface ExchangeActReq {
+  action: "confirm" | "reject";
+  code?: "SOLDOUT" | "WITHDRAW";
+}
+
+export interface CallCenterActReq {
+  action: "reply" | "confirm";
+  content?: string;
+  parentAnswerId?: number | null;
 }
