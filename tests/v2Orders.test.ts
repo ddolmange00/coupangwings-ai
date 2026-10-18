@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { approveRows, callCenterRows, cancelItemsOf, cancelRows, exchangeRows, idAfter, inquiryRows, invoiceRows, returnRows, withdrawnIds } from "../app/api/v2/_lib/orders.ts";
+import { approveRows, callCenterRows, cancelItemsOf, cancelRows, courierCodeOf, deliveryEventRows, exchangeRows, idAfter, inquiryRows, invoiceRows, returnRowOf, returnRows, sheetStatusOf, shippingRows, withdrawnIds } from "../app/api/v2/_lib/orders.ts";
 import { callCenterParent } from "../lib/coupangOps.ts";
 
 /** S11 #42 모양 — 원가 없으면 수익 계산 안 함 · 반품 다음 행동 · 송장 키 */
@@ -172,3 +172,40 @@ test("쿠팡 고객센터 문의 — 답할 줄(parentAnswerId)이 있으면 답
   assert.deepEqual(rows.map((r) => [r.inquiryId, r.kind, r.parentAnswerId]), [[7, "answer", 70], [8, "confirm", null], [9, "confirm", null]]);
   assert.equal(rows[0]?.ask, "배송일 안내 부탁드립니다");
 });
+
+test("배송중 — 택배사 이름을 송장 코드로 되짚고, 배송지시 뒤 30일 넘으면 장기 미배송", () => {
+  const now = new Date("2026-10-19T00:00:00+09:00");
+  const rows = shippingRows(
+    [
+      { shipmentBoxId: 1, orderId: 11, status: "DELIVERING", deliveryCompanyName: "CJ 대한통운", invoiceNumber: "123456789012", inTrasitDateTime: "2026-09-10T10:00:00", orderItems: [{ vendorItemId: 501, vendorItemName: "A", shippingCount: 2 }] },
+      { shipmentBoxId: 2, orderId: 12, status: "DEPARTURE", deliveryCompanyName: "알 수 없는 택배", invoiceNumber: " 999 ", orderedAt: "2026-10-15T10:00:00+09:00" },
+    ],
+    now,
+  );
+  assert.deepEqual(rows.map((r) => [r.shipmentBoxId, r.statusLabel, r.courierCode, r.invoiceNumber, r.longTerm]), [[1, "배송중", "CJGLS", "123456789012", true], [2, "배송지시", null, "999", false]]);
+  assert.equal(rows[0]?.vendorItemId, 501);
+  assert.equal(rows[0]?.qty, 2);
+  assert.equal(rows[1]?.daysSinceShip, 3, "배송지시 시각이 없으면 주문 시각으로 센다");
+  assert.equal(courierCodeOf("롯데택배"), "HYUNDAI");
+  assert.equal(courierCodeOf("현대택배"), "HYUNDAI");
+  assert.equal(courierCodeOf(""), null);
+});
+
+test("발주서 단건 · 배송 이력 — 지금 상태 한 줄, 이력은 시각 순", () => {
+  assert.deepEqual(sheetStatusOf({ shipmentBoxId: 1, status: "FINAL_DELIVERY", deliveryCompanyName: "한진택배", invoiceNumber: "1", deliveredDate: "2026-10-18" }), {
+    shipmentBoxId: 1, status: "FINAL_DELIVERY", statusLabel: "배송완료", courierName: "한진택배", invoiceNumber: "1", inTransitAt: null, deliveredAt: "2026-10-18",
+  });
+  const ev = deliveryEventRows([{ deliveryStatus: "DELIVERING", updatedAt: "2026-10-02" }, { deliveryStatus: "DEPARTURE", deliveryStatusDesc: "출고", updatedAt: "2026-10-01" }]);
+  assert.deepEqual(ev.map((e) => e.label), ["출고", "배송중"]);
+});
+
+test("회수 송장 — 반품은 반품접수일 때만, 교환은 회수 전(접수·진행)일 때만", () => {
+  assert.equal(returnRowOf({ receiptId: 1, receiptStatus: "RETURNS_UNCHECKED" }).canPickup, true);
+  assert.equal(returnRowOf({ receiptId: 2, receiptStatus: "VENDOR_WAREHOUSE_CONFIRM" }).canPickup, false);
+  const ex = exchangeRows([
+    { exchangeId: 1, exchangeStatus: "RECEIPT" },
+    { exchangeId: 2, exchangeStatus: "PROGRESS", collectStatusLabel: "회수완료" },
+  ]);
+  assert.deepEqual(ex.map((r) => [r.exchangeId, r.canPickup]), [[1, true], [2, false]]);
+});
+

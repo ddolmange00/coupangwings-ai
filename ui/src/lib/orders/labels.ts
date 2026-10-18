@@ -5,6 +5,7 @@ import type { OrdersTab } from "../api/contract/orders";
 export const TABS: readonly { id: OrdersTab; label: string; empty: string }[] = [
   { id: "approve", label: "결제완료 승인", empty: "최근 7일 결제완료 주문 없음" },
   { id: "invoice", label: "송장 입력", empty: "송장을 기다리는 상품준비중 주문 없음" },
+  { id: "shipping", label: "배송중", empty: "최근 60일 배송지시·배송중 주문 없음" },
   { id: "cancel", label: "취소 요청", empty: "최근 7일 고객 취소 요청 없음" },
   { id: "inquiry", label: "미답변 문의", empty: "최근 7일 미답변 문의 없음" },
   { id: "callcenter", label: "고객센터 문의", empty: "최근 7일 쿠팡 고객센터가 넘긴 문의 없음" },
@@ -21,7 +22,7 @@ export function checkInvoice(raw: string): { ok: true; value: string } | { ok: f
   const v = raw.replace(/[\s-]/g, "");
   if (!v) return { ok: false, reason: "송장번호를 넣으십시오" };
   if (!/^\d+$/.test(v)) return { ok: false, reason: "송장번호는 숫자만 됩니다" };
-  if (v.length < 9 || v.length > 14) return { ok: false, reason: `송장번호 자릿수가 이상합니다 — ${v.length}자리` };
+  if (v.length < 8 || v.length > 16) return { ok: false, reason: `송장번호 자릿수가 이상합니다 — ${v.length}자리(택배사 표 8~16자리)` };
   return { ok: true, value: v };
 }
 

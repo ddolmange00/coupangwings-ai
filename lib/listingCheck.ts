@@ -1,5 +1,6 @@
 import { calcMargin, minMarginPrice } from "./margin.ts";
 import { packSpec } from "./productMatch.ts";
+import { PRODUCT_MARGIN_POLICY } from "./sourcingPolicy.ts";
 import type {
   ListingChip,
   MarketRef,
@@ -18,6 +19,7 @@ import type {
  *
  * 🔴 가격 제안은 **저장된 값만** 쓴다(원가 장부 · 등록 기록 · 초안 근거 · 상품 대조). 새 시세 조회(유료)를 하지 않는다.
  * 🔴 제안은 제안이다 — 바꾸는 것은 사람이 [이 가격으로 바꾸기]를 눌렀을 때만(옛 PATCH 라우트, approvals.log).
+ *    예외 하나: 쿠팡 자동생성 옵션(우리가 등록하지 않은 묶음)이 최소마진가 아래면 lib/coupangMadeFloor.ts 가 스스로 올린다(대표님 2026-10-19).
  */
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -188,6 +190,10 @@ export interface PriceInput {
   marketBlock?: string | null;
   /** 열린 매입가 인상 경보(있으면 내림·올림 제안을 멈춘다) */
   costAlert: string | null;
+  /** 판매 한 건에 보내는 매입 단위 수 — 개당 순이익 하한(1,000원)에 곱한다. 모르면 1 */
+  units?: number | null;
+  /** 쿠팡이 만든 옵션(자동생성 묶음)이면 그 설명 — 최소마진 관문이 자동으로 지킨다 */
+  coupangMade?: string | null;
 }
 
 /**
@@ -226,9 +232,13 @@ export function suggestPrice(p: PriceInput): PriceSuggestion {
   const at = (sell: number) => calcMargin({ sellPrice: sell, costPrice: p.cost!, shippingFee: p.shipping!, shippingBearer, categoryFeeRate: p.feeRate });
   const now = at(price);
   const rawMin = minMarginPrice(p.cost, p.shipping, shippingBearer, p.minMarginRate, p.feeRate);
-  const minPrice = rawMin === null ? null : ceil10(rawMin);
-  const head = { ...base, margin: now.margin, marginRate: now.marginRate, minPrice };
+  // 개당 순이익 하한(대표님 2026-10-18 "순이익 1000원 하한") — 마진율을 맞춰도 한 건 이익이 개수 × 1,000원보다 적으면 그 값까지 올린다
+  const profitFloor = PRODUCT_MARGIN_POLICY.minimumUnitProfitKrw * Math.max(1, p.units ?? 1);
+  const minPrice = rawMin === null ? null : ceil10(atLeastProfit(Math.max(rawMin, 10), profitFloor, (sell) => at(sell).margin));
+  const head = { ...base, margin: now.margin, marginRate: now.marginRate, minPrice, coupangMade: p.coupangMade ?? null };
   const reasons: string[] = [];
+  if (p.coupangMade) reasons.push(p.coupangMade);
+  const floorLine = minPrice !== null && rawMin !== null && minPrice > ceil10(rawMin) ? ` — 개당 순이익 하한 ${won(profitFloor)} 때문에 마진율 기준보다 높습니다` : "";
   const done = (action: PriceAction, suggested: number | null): PriceSuggestion => {
     const after = suggested === null ? null : at(suggested);
     let applyBlock: string | null = null;
@@ -248,9 +258,13 @@ export function suggestPrice(p: PriceInput): PriceSuggestion {
     ? `같은 상품 ${won(m.total)}${m.perUnit ? `(${m.perUnit.fromCount}개 ${won(m.perUnit.fromTotal)} → 우리 ${m.perUnit.toCount}개로 환산)` : ""}${m.shippingFee ? `(배송비 ${won(m.shippingFee)} 포함)` : ""} · 리뷰 ${m.reviewCount ?? "모름"}${m.reviewCount !== null ? "개" : ""} · ${m.at ? m.at.slice(0, 10) : "날짜 모름"} ${m.source === "draft" ? "초안 근거" : m.source === "catalog" ? "쿠팡 같은 상품 페이지" : "상품 대조"}`
     : null;
 
-  if (now.marginRate < p.minMarginRate) {
-    reasons.push(`지금 마진 ${pct(now.marginRate)}(${won(now.margin)}) — ${p.minLabel}보다 낮습니다`);
-    reasons.push(`최소마진가 ${won(minPrice)}으로 올리면 마진 ${pct(at(minPrice).marginRate)}`);
+  if (now.marginRate < p.minMarginRate || price < minPrice) {
+    reasons.push(
+      now.marginRate < p.minMarginRate
+        ? `지금 마진 ${pct(now.marginRate)}(${won(now.margin)}) — ${p.minLabel}보다 낮습니다`
+        : `지금 이익 ${won(now.margin)} — 개당 순이익 하한 ${won(profitFloor)}보다 적습니다`,
+    );
+    reasons.push(`최소마진가 ${won(minPrice)}으로 올리면 마진 ${pct(at(minPrice).marginRate)}(${won(at(minPrice).margin)})${floorLine}`);
     if (p.costAlert) reasons.push(`매입가 인상 경보가 열려 있습니다(${p.costAlert}) — 실제 마진은 더 낮을 수 있습니다`);
     if (m?.usable && m.total < minPrice) reasons.push(`${marketLine} — 올리면 같은 상품보다 비싸집니다(그래도 최소마진 아래로는 팔지 않습니다)`);
     return done("raise", minPrice);
@@ -294,6 +308,20 @@ export function suggestPrice(p: PriceInput): PriceSuggestion {
   }
   reasons.push(`${marketLine} — 우리 값이 같은 상품 최저가 이하이고 차이가 ${pct(PRICE_RULES.gap)} 안이라 유지`);
   return done("keep", null);
+}
+
+/** 이익이 floor 이상이 되는 가장 낮은 판매가(start 이상) — 이익은 판매가에 대해 늘어난다(수수료 < 100%) */
+export function atLeastProfit(start: number, floor: number, profitAt: (sell: number) => number): number {
+  if (profitAt(start) >= floor) return start;
+  let lo = start;
+  let hi = start * 2;
+  for (let i = 0; i < 40 && profitAt(hi) < floor; i += 1) hi *= 2;
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (profitAt(mid) >= floor) hi = mid;
+    else lo = mid;
+  }
+  return hi;
 }
 
 const ACTION_ORDER: readonly PriceAction[] = ["raise", "match", "up", "keep", "unknown"];

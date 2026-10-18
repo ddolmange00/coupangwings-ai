@@ -118,7 +118,7 @@ export function groupSuggestions(items: readonly PriceSuggestion[]): PriceGroup[
   const order: PriceAction[] = ["raise", "match", "up", "keep", "unknown"];
   const groups = new Map<string, PriceSuggestion[]>();
   for (const it of items) {
-    const key = `${it.action}|${it.salePrice ?? "-"}|${it.suggested ?? "-"}|${it.cost ?? "-"}|${it.applyBlock ?? ""}`;
+    const key = `${it.action}|${it.salePrice ?? "-"}|${it.suggested ?? "-"}|${it.cost ?? "-"}|${it.applyBlock ?? ""}|${it.coupangMade ? "coupang" : ""}`;
     groups.set(key, [...(groups.get(key) ?? []), it]);
   }
   return [...groups.values()]

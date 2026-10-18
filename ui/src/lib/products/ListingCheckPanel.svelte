@@ -188,6 +188,7 @@
             <li class="grp">
               <div class="g-head">
                 <span class="g-name" title={g.items.map((i) => i.itemName).join(", ")}>{groupTitle(g)}</span>
+                {#if h.coupangMade}<span class="act act-quiet" title={h.coupangMade}>쿠팡 자동생성</span>{/if}
                 <span class="act act-{a.tone}">{a.label}</span>
               </div>
               <dl class="nums">

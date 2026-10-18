@@ -56,6 +56,8 @@ export interface StoredItem {
   vendorItemId: string | null;
   itemName: string;
   salePrice: number | null;
+  /** 판매 한 건 개수(상품 조회 items[].unitCount). 2026-10-19 이전 기록이면 생략 */
+  unitCount?: number | null;
   /** 옵션 판매 상태·재고(옵션 재고 조회 inventories — 상품 조회에는 없다). 못 읽었거나 2026-10-18 이전 기록이면 null·생략 */
   onSale?: boolean | null;
   stock?: number | null;
@@ -204,6 +206,7 @@ export async function readLive(id: string, deps: LiveDeps): Promise<LiveRead> {
     vendorItemId: it.vendorItemId != null ? String(it.vendorItemId) : null,
     itemName: it.itemName ?? "",
     salePrice: typeof it.salePrice === "number" ? it.salePrice : null,
+    unitCount: typeof it.unitCount === "number" && it.unitCount > 0 ? it.unitCount : null,
   }));
   const categoryCode = body.displayCategoryCode != null ? String(body.displayCategoryCode) : null;
   const productId = body.productId != null ? String(body.productId) : null;
@@ -400,20 +403,32 @@ function originOf(listing: Listing): SupplyOrigin {
   return listing.market === "dome" ? "dome" : "supply";
 }
 
-/** 옵션별 판매 한 건 원가 — 등록 원가(공급가+추가금)×묶음 수가 원가 장부와 맞으면 옵션별, 아니면 원가 장부 한 값(사람이 고친 값 우선) */
-export function itemCostOf(listing: Listing, create: CreateBefore | undefined, ledger: CostBook[string] | undefined): (itemName: string) => { cost: number | null; shipping: number | null; note: string } {
+/**
+ * 옵션별 판매 한 건 원가 — 등록 원가(공급가+추가금)×묶음 수가 원가 장부와 맞으면 옵션별, 아니면 원가 장부 한 값(사람이 고친 값 우선).
+ * bundle(쿠팡 자동생성 묶음의 개수)을 주면 개당 원가(가장 비싼 옵션 기준 — 더 엄격한 쪽) × 개수 · 배송은 한 번.
+ */
+export function itemCostOf(listing: Listing, create: CreateBefore | undefined, ledger: CostBook[string] | undefined): (itemName: string, bundle?: number | null) => { cost: number | null; shipping: number | null; note: string } {
   if (!ledger) {
     const note = "원가 모름 — 원가 장부에 이 상품이 없습니다. 상품 상세의 원가 칸을 채우면 점검합니다";
     return () => ({ cost: null, shipping: null, note });
   }
   const day = ledger.updatedAt.slice(0, 10);
   const options = listing.options ?? [];
+  const perSale = create?.unitsPerSale ?? listing.unitsPerSale ?? 1;
+  let perUnit = ledger.cost / perSale;
+  const bundled = (bundle: number) => ({
+    cost: Math.ceil(perUnit * bundle),
+    shipping: ledger.shipping,
+    note: `쿠팡 자동생성 ${bundle}개 묶음 — 개당 원가 ${Math.ceil(perUnit).toLocaleString("ko-KR")}원(가장 비싼 옵션 기준) × ${bundle}개 · 배송 ${ledger.shipping.toLocaleString("ko-KR")}원 한 번`,
+  });
   if (options.length && typeof listing.supplyPrice === "number" && modeOfListing(listing) === "domestic") {
     const unitsOf = (key: string) => create?.optionItems?.find((o) => o.key === key)?.units ?? listing.unitsPerSale ?? 1;
     const per = new Map(options.map((o) => [o.itemName, { cost: (listing.supplyPrice! + (o.addPrice ?? 0)) * unitsOf(o.key), add: o.addPrice ?? 0, units: unitsOf(o.key) }]));
     const max = Math.max(...[...per.values()].map((v) => v.cost));
     if (max === ledger.cost) {
-      return (itemName) => {
+      perUnit = Math.max(...[...per.values()].map((v) => v.cost / v.units));
+      return (itemName, bundle) => {
+        if (bundle) return bundled(bundle);
         const hit = per.get(itemName);
         if (!hit) return { cost: ledger.cost, shipping: ledger.shipping, note: `원가 장부 ${ledger.cost.toLocaleString("ko-KR")}원(옵션 연결 없음 — 가장 비싼 옵션 기준) · ${day}` };
         return {
@@ -425,7 +440,31 @@ export function itemCostOf(listing: Listing, create: CreateBefore | undefined, l
     }
   }
   const many = options.length > 1 ? " — 옵션 공통(가장 비싼 옵션 기준)" : "";
-  return () => ({ cost: ledger.cost, shipping: ledger.shipping, note: `원가 장부 ${ledger.cost.toLocaleString("ko-KR")}원 · 배송 ${ledger.shipping.toLocaleString("ko-KR")}원${many} · ${day} 저장` });
+  return (_itemName, bundle) =>
+    bundle ? bundled(bundle) : { cost: ledger.cost, shipping: ledger.shipping, note: `원가 장부 ${ledger.cost.toLocaleString("ko-KR")}원 · 배송 ${ledger.shipping.toLocaleString("ko-KR")}원${many} · ${day} 저장` };
+}
+
+/**
+ * 쿠팡이 만든 옵션(자동생성 묶음)인가 — 쿠팡 응답에 표시 칸이 없어(2026-10-19 상품 조회 실측) **우리 등록 기록과 대조**한다.
+ *   우리가 보낸 개수(옵션별 units · 구매옵션 수량)를 알 때만 판정한다. 모르면(이 앱 밖 등록) null.
+ *   이름이 우리 옵션과 같으면 그 옵션의 개수와, 다르면 우리가 보낸 개수 전체와 비교해 **개수가 다를 때만** 쿠팡 묶음으로 본다
+ *   (이름만 다른 옵션은 사람이 Wing 에서 고쳤을 수 있다 — 자동으로 손대지 않는다).
+ * 돌려주는 값 = 묶음 개수(쿠팡 묶음이면) · null(우리 옵션 또는 모름).
+ */
+export function coupangBundleOf(listing: Listing, create: CreateBefore | undefined): (itemName: string, unitCount: number | null | undefined) => number | null {
+  const perSale = create?.unitsPerSale ?? listing.unitsPerSale ?? null;
+  const options = listing.options ?? [];
+  const unitsOf = (key: string) => create?.optionItems?.find((o) => o.key === key)?.units ?? perSale;
+  const ours = new Map<string, number | null>(options.map((o) => [o.itemName, unitsOf(o.key)]));
+  const known = options.length ? [...ours.values()].every((u) => u !== null) : perSale !== null;
+  if (!create && listing.unitsPerSale == null) return () => null;
+  if (!known) return () => null;
+  const all = new Set<number>(options.length ? ([...ours.values()] as number[]) : [perSale!]);
+  return (itemName, unitCount) => {
+    if (unitCount == null) return null;
+    if (ours.has(itemName)) return ours.get(itemName) === unitCount ? null : unitCount;
+    return all.has(unitCount) ? null : unitCount;
+  };
 }
 
 /**
@@ -480,9 +519,12 @@ export function assembleCheck(listing: Listing, inputs: CheckInputs, live?: Stor
   const market = pickMarket(catalogRef ? [...ev.refs, catalogRef] : ev.refs);
 
   const basisOf = itemBasisOf(listing, create);
+  const bundleOf = coupangBundleOf(listing, create);
   const items: PriceSuggestion[] = (s?.items ?? []).map((it) => {
-    const c = costOf(it.itemName);
-    const cmp = compareBasis(market, basisOf(it.itemName));
+    const bundle = bundleOf(it.itemName, it.unitCount);
+    const c = costOf(it.itemName, bundle);
+    const basis = bundle ? { units: bundle, addPrice: 0, packCount: basisOf(it.itemName).packCount } : basisOf(it.itemName);
+    const cmp = compareBasis(market, basis);
     const sp = suggestPrice({
       vendorItemId: it.vendorItemId,
       itemName: it.itemName,
@@ -496,13 +538,20 @@ export function assembleCheck(listing: Listing, inputs: CheckInputs, live?: Stor
       market: cmp.market,
       marketBlock: cmp.block,
       costAlert,
+      units: basis.units,
+      coupangMade: bundle ? `쿠팡 자동생성 옵션(${bundle}개 묶음 · 우리가 등록하지 않음) — 최소마진가 아래면 자동으로 올리고, 못 올리면 판매중지합니다` : null,
     });
     return { ...sp, onSale: it.onSale ?? null, stock: it.stock ?? null };
   });
   const sale = s?.checkedAt || live ? saleSummary(s?.items ?? []) : null;
   const catalog = catalogSummary(s?.productId ?? null, s?.catalog ?? null, s?.items ?? []);
   const sum = s?.checkedAt || live ? summarizePrice(items) : { action: "unknown" as const, needs: false, headline: "점검 전 — [상태·가격 점검]을 누르면 쿠팡 판매가를 읽어 판정합니다" };
-  const warnings = [catalog?.losing ? catalog.note : null, costAlert ? `공급사 매입가 인상 경보 — ${costAlert}` : null, ev.issue].filter((x): x is string => Boolean(x));
+  const made = items.filter((x) => x.coupangMade);
+  const madeLow = made.filter((x) => x.action === "raise" || (x.minPrice === null && x.cost !== null));
+  const madeLine = made.length
+    ? `쿠팡 자동생성 옵션 ${made.length}개${madeLow.length ? ` — ${madeLow.length}개가 최소마진가 아래(다음 자동 점검에서 올리거나 판매중지)` : " — 모두 최소마진가 이상"}${made.some((x) => x.cost === null) ? " · 원가를 몰라 마진을 못 본 옵션이 있습니다" : ""}`
+    : null;
+  const warnings = [madeLine, catalog?.losing ? catalog.note : null, costAlert ? `공급사 매입가 인상 경보 — ${costAlert}` : null, ev.issue].filter((x): x is string => Boolean(x));
 
   const reject = s ? (s.rejectReason !== null || chip === "rejected" ? rejectionOf(chip, s.history) ?? { reason: s.rejectReason, at: s.rejectAt } : null) : null;
   return {
@@ -809,7 +858,7 @@ export function priceGuard(input: {
     const hit = items.find((it) => it.vendorItemId != null && String(it.vendorItemId) === vendorItemId);
     const live: StoredCheck = {
       sellerProductId: id, statusName: input.detail.ok ? (input.detail.data.statusName ?? null) : null, statusAt: null, rejectReason: null, rejectAt: null, history: [],
-      items: [{ vendorItemId, itemName: hit?.itemName ?? "", salePrice: price }],
+      items: [{ vendorItemId, itemName: hit?.itemName ?? "", salePrice: price, unitCount: typeof hit?.unitCount === "number" ? hit.unitCount : null }],
       categoryCode: input.detail.ok && input.detail.data.displayCategoryCode != null ? String(input.detail.data.displayCategoryCode) : null,
       checkedAt: now.toISOString(), error: null, errorAt: null, approvalRequestedAt: null, approvalRequestedBy: null,
     };

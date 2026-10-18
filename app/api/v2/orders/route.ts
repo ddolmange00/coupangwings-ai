@@ -12,6 +12,7 @@ import {
   fetchReturns,
   unwrap,
   type Inquiry,
+  type Loaded,
   type OrderSheet,
   type ReturnRequest,
   type SellerProduct,
@@ -19,7 +20,7 @@ import {
 import { env } from "@/lib/env";
 import { readListings } from "@/lib/listings";
 import { fail, message } from "../_lib/http";
-import { approveRows, callCenterRows, cancelRows, exchangeRows, inquiryRows, invoiceRows, returnRows, withdrawnIds } from "../_lib/orders";
+import { approveRows, callCenterRows, cancelRows, exchangeRows, inquiryRows, invoiceRows, returnRows, shippingRows, withdrawnIds } from "../_lib/orders";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -27,7 +28,7 @@ export const maxDuration = 120;
 const hint = (r: string) => (r.includes("429") ? `${r} — 쿠팡 요청 한도. 잠시 뒤 새로고침하십시오` : r);
 
 /**
- * #42 주문·문의 7개 큐 — 결제완료(최근 7일) · 상품준비중(송장 대기) · 고객 취소 요청 · 미답변 상품 문의 · 쿠팡 고객센터 문의 · 반품(완료 전) · 교환(2026-10-18 가산).
+ * #42 주문·문의 8개 큐 — 결제완료(최근 7일) · 상품준비중(송장 대기) · 배송중(배송지시·배송중, 60일) · 고객 취소 요청 · 미답변 상품 문의 · 쿠팡 고객센터 문의 · 반품(완료 전) · 교환(2026-10-18 가산).
  * 쿠팡은 캐시(scope orders · cs) 경유 · 순차(실호출일 때만 간격). 큐마다 실패 사유를 따로 싣는다.
  */
 export async function GET() {
@@ -36,8 +37,8 @@ export async function GET() {
   if (!env().COUPANG_VENDOR_ID) {
     const empty = { rows: [], reason: null };
     return Response.json({
-      ok: true, asOf: now, counts: { approve: null, invoice: null, cancel: null, inquiry: null, callcenter: null, return: null, exchange: null },
-      approve: empty, invoice: empty, cancel: empty, inquiry: empty, callcenter: empty, return: empty, exchange: empty, couriers,
+      ok: true, asOf: now, counts: { approve: null, invoice: null, shipping: null, cancel: null, inquiry: null, callcenter: null, return: null, exchange: null },
+      approve: empty, invoice: empty, shipping: empty, cancel: empty, inquiry: empty, callcenter: empty, return: empty, exchange: empty, couriers,
       vendorMissing: "쿠팡 업체코드가 설정되지 않아 주문·문의·반품을 부르지 못했습니다", coupangFetchedAt: null,
     } satisfies OrdersRes);
   }
@@ -49,6 +50,13 @@ export async function GET() {
     };
     const accept = unwrap<OrderSheet>(await call("orders:ordersheets:ACCEPT:d7", () => fetchOrders("ACCEPT")));
     const instruct = unwrap<OrderSheet>(await call("orders:ordersheets:INSTRUCT:d7", () => fetchOrders("INSTRUCT")));
+    // 배송중 — 송장을 올린 뒤(배송지시 · 배송중) 최근 60일. 장기 미배송(배송지시 뒤 30일 넘음)은 30일보다 오래된 주문이라
+    // 조회 상한(31일)에 맞춰 0~30일 · 30~60일 두 창으로 부른다
+    const shipWindows: Loaded<OrderSheet>[] = [];
+    for (const st of ["DEPARTURE", "DELIVERING"] as const) {
+      shipWindows.push(unwrap<OrderSheet>(await call(`orders:ordersheets:${st}:d30`, () => fetchOrders(st, 30))));
+      shipWindows.push(unwrap<OrderSheet>(await call(`orders:ordersheets:${st}:d30-60`, () => fetchOrders(st, 30, 30))));
+    }
     // 내 상품 전체(다음 페이지 끝까지 — 예전에는 첫 50개만 봐 주문과 상품을 못 잇는 일이 있었다)
     const products = unwrap<SellerProduct>(await call("orders:products:all", () => fetchAllProducts()));
     const inq = await call("cs:inquiries:NOANSWER", () => fetchInquiries("NOANSWER"));
@@ -61,6 +69,8 @@ export async function GET() {
     const ccTr = await call("cs:callcenter:TRANSFER", () => fetchCallCenterInquiries("TRANSFER"));
     const approve = accept.error ? { rows: [], reason: hint(accept.error) } : { rows: approveRows(accept.rows, products.rows, readCosts()), reason: null };
     const invoice = instruct.error ? { rows: [], reason: hint(instruct.error) } : { rows: invoiceRows(instruct.rows, readListings()), reason: null };
+    const shipErr = shipWindows.find((w) => w.error)?.error ?? null;
+    const shipping = shipErr ? { rows: [], reason: hint(shipErr) } : { rows: shippingRows(shipWindows.flatMap((w) => w.rows)), reason: null };
     const inquiry = inq.ok
       ? { rows: inquiryRows((inq.data.data?.content ?? []) as Inquiry[]), reason: null }
       : { rows: [], reason: hint(`${inq.status ?? "-"} ${inq.reason}`) };
@@ -79,6 +89,7 @@ export async function GET() {
       counts: {
         approve: count(approve),
         invoice: count(invoice),
+        shipping: count(shipping),
         cancel: cancel.reason ? null : cancel.rows.filter((x) => x.next !== null).length,
         inquiry: count(inquiry),
         callcenter: count(callcenter),
@@ -87,6 +98,7 @@ export async function GET() {
       },
       approve,
       invoice,
+      shipping,
       cancel,
       inquiry,
       callcenter,

@@ -90,6 +90,12 @@ export interface OrderSheet {
   ordererName?: string;
   status?: string;
   shippingPrice?: number;
+  /** 송장 — 배송지시(DEPARTURE) 이후에만 온다. 택배사는 이름만 준다(코드 없음 — COURIER_CODES 이름으로 되짚는다) */
+  deliveryCompanyName?: string;
+  invoiceNumber?: string;
+  /** 출고(배송지시) 시각 — 쿠팡 필드 이름 철자 그대로(inTrasit) */
+  inTrasitDateTime?: string;
+  deliveredDate?: string;
   /**
    * 수취인 — 공식 발주서 응답(360033919573, 2026-10-01 확인): name · safeNumber(안심번호) · receiverNumber(실번호) · addr1 · addr2 · postCode.
    * 위탁 발주(도매매에 고객 주소로 주문)의 재료다. 🔴 공급사에는 안심번호를 준다(실번호를 넘기지 않는다 — 처리 위탁 최소화).
@@ -132,9 +138,11 @@ export interface OrderSheet {
 export async function fetchOrders(
   status: string,
   days = 7,
+  /** 조회 창 끝을 며칠 전으로(기본 오늘) — 31일 상한을 넘는 옛 주문은 창을 밀어 따로 부른다 */
+  untilDaysAgo = 0,
 ): Promise<CoupangResult<Paged<OrderSheet>>> {
   const path = `/v2/providers/openapi/apis/api/v5/vendors/${vendorId()}/ordersheets`;
-  const query = `createdAtFrom=${orderDate(daysAgo(days))}&createdAtTo=${orderDate(new Date())}&status=${status}`;
+  const query = `createdAtFrom=${orderDate(daysAgo(untilDaysAgo + days))}&createdAtTo=${orderDate(untilDaysAgo ? daysAgo(untilDaysAgo) : new Date())}&status=${status}`;
   return followPages<OrderSheet>(
     (token) => coupangGet(path, token ? `${query}&nextToken=${encodeURIComponent(token)}` : query),
     (body) => ({ token: tokenOf(body.nextToken) }),
@@ -543,6 +551,8 @@ export interface SellerProductItem {
   originalPrice?: number;
   maximumBuyCount?: number;
   modelNo?: string;
+  /** 판매 한 건에 보내는 개수(등록 때 우리가 보낸 구매옵션 수량). 쿠팡 자동생성 묶음 옵션은 2·3… 으로 온다 */
+  unitCount?: number;
 }
 
 export interface SellerProductDetail {

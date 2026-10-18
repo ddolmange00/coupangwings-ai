@@ -16,4 +16,28 @@ export async function register() {
     // 정리 실패로 서버 기동을 막지 않는다 — 사유는 로그에 남고, 옛 GET /api/refresh 가 다음 폴링에서 다시 시도한다.
     console.error(`[startup] 미종료 수집 기록 정리 실패 — ${error instanceof Error ? error.message : String(error)}`);
   }
+  scheduleListingChecks();
+}
+
+/**
+ * 서버 정기 점검 — 화면을 아무도 안 열어도 등록 상품을 읽고 최소마진 관문(쿠팡 자동생성 옵션)을 돌린다(대표님 2026-10-19).
+ * 운영 서버(production)에서만 — 개발 서버가 같은 쿠팡 계정에 또 쓰지 않게. 기동 10분 뒤 첫 점검, 그 뒤 3시간마다.
+ * 같은 상품 페이지(Chrome)는 정기 점검에서 읽지 않는다(사람 브라우저에 탭을 띄우지 않는다 — 화면 [점검]에서만).
+ */
+function scheduleListingChecks() {
+  if (process.env.NODE_ENV !== "production") return;
+  const tick = async () => {
+    try {
+      const { env } = await import("@/lib/env");
+      if (!env().COUPANG_VENDOR_ID) return;
+      const { runListingChecks } = await import("@/lib/listingCheckRun");
+      const r = await runListingChecks({ fresh: true, catalog: false });
+      for (const line of r.floor) console.log(`[listing-check] ${line}`);
+      if (r.errors.length) console.warn(`[listing-check] 점검 오류 ${r.errors.length}건 — ${r.errors.slice(0, 3).join(" | ")}`);
+    } catch (error) {
+      console.error(`[listing-check] 정기 점검 실패 — ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  setTimeout(() => void tick(), 10 * 60_000).unref?.();
+  setInterval(() => void tick(), 3 * 3600_000).unref?.();
 }

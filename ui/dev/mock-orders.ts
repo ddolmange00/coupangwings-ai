@@ -19,10 +19,14 @@ const state = {
     { shipmentBoxId: 4106, orderId: 9200002, vendorItemId: 99003, productName: "방수 스마트폰 파우치", vendorSku: "OVS-S-1688-803003", qty: 1, orderedAt: ago(5), purchase: null, receiver: null,
       overseasTask: { mode: "overseas_stock" as const, platform: "1688", itemId: "803003", url: null, urlNote: null, optionKey: null, optionLabel: null, qty: 1, qtyNote: "쿠팡 주문 1개", customs: null, warnings: [], note: "사입 상품 — 국내 재고에서 출고합니다(해외 발주 없음). 포장해 보낸 뒤 송장을 등록하십시오." } },
   ],
+  shipping: [
+    { shipmentBoxId: 5001, orderId: 9300001, vendorItemId: 88002, productName: "스텐 수저통 3구, 화이트", vendorSku: "DOMEGGOOK-49959915-02", qty: 1, status: "DELIVERING", statusLabel: "배송중", orderedAt: ago(24 * 3), inTransitAt: ago(24 * 2), courierName: "CJ 대한통운", courierCode: "CJGLS", invoiceNumber: "123412341234", daysSinceShip: 2, longTerm: false },
+    { shipmentBoxId: 5002, orderId: 9300002, vendorItemId: 88003, productName: "TPE 요가매트 8mm", vendorSku: "DOMEGGOOK-50001111", qty: 1, status: "DEPARTURE", statusLabel: "배송지시", orderedAt: ago(24 * 40), inTransitAt: ago(24 * 38), courierName: "한진택배", courierCode: "HANJIN", invoiceNumber: "567856785678", daysSinceShip: 38, longTerm: true },
+  ],
   inquiry: [{ inquiryId: 3001, productName: "TPE 요가매트 8mm", content: "두께가 8mm 맞나요? 내일까지 받을 수 있을까요?", inquiryAt: ago(3) }],
   return: [
-    { receiptId: 4001, orderId: 7001, status: "RETURNS_UNCHECKED", statusLabel: "반품접수", type: "RETURN", reason: "단순변심", requester: "박**", createdAt: ago(20), count: 1, items: "경추베개 ×1", next: "confirm" as const },
-    { receiptId: 4002, orderId: 7002, status: "VENDOR_WAREHOUSE_CONFIRM", statusLabel: "입고완료", type: "RETURN", reason: "상품 불량", requester: "최**", createdAt: ago(50), count: 2, items: "요가매트 ×2", next: "approve" as const },
+    { receiptId: 4001, orderId: 7001, status: "RETURNS_UNCHECKED", statusLabel: "반품접수", type: "RETURN", reason: "단순변심", requester: "박**", createdAt: ago(20), count: 1, items: "경추베개 ×1", next: "confirm" as const, canPickup: true },
+    { receiptId: 4002, orderId: 7002, status: "VENDOR_WAREHOUSE_CONFIRM", statusLabel: "입고완료", type: "RETURN", reason: "상품 불량", requester: "최**", createdAt: ago(50), count: 2, items: "요가매트 ×2", next: "approve" as const, canPickup: false },
   ],
 };
 
@@ -32,8 +36,8 @@ export function handleOrders(method: string, url: URL, body: string): { status: 
   if (method === "GET" && p === "/api/v2/orders") {
     const res: OrdersRes = {
       ok: true, asOf: now(),
-      counts: { approve: state.approve.length, invoice: state.invoice.length, cancel: 0, inquiry: state.inquiry.length, callcenter: 0, return: state.return.length, exchange: 0 },
-      approve: { rows: state.approve, reason: null }, invoice: { rows: state.invoice, reason: null }, cancel: { rows: [], reason: null }, inquiry: { rows: state.inquiry, reason: null },
+      counts: { approve: state.approve.length, invoice: state.invoice.length, shipping: state.shipping.length, cancel: 0, inquiry: state.inquiry.length, callcenter: 0, return: state.return.length, exchange: 0 },
+      approve: { rows: state.approve, reason: null }, invoice: { rows: state.invoice, reason: null }, shipping: { rows: state.shipping, reason: null }, cancel: { rows: [], reason: null }, inquiry: { rows: state.inquiry, reason: null },
       callcenter: { rows: [], reason: null }, return: { rows: state.return, reason: null }, exchange: { rows: [], reason: null },
       couriers: [{ code: "CJGLS", name: "CJ대한통운", digits: "10 또는 12자리" }, { code: "HANJIN", name: "한진택배", digits: "10 또는 12자리" }],
       vendorMissing: null, coupangFetchedAt: ago(0.1),
@@ -52,6 +56,32 @@ export function handleOrders(method: string, url: URL, body: string): { status: 
     state.invoice = state.invoice.filter((r) => r.shipmentBoxId !== box);
     return ok("송장을 등록했습니다 — 배송지시 상태로 넘어갑니다");
   }
+  m = /^\/api\/v2\/orders\/(\d+)(?:\/(history|invoice-update|long-term))?$/.exec(p);
+  if (m) {
+    const r = state.shipping.find((x) => x.shipmentBoxId === Number(m?.[1]));
+    if (method === "GET" && !m[2]) {
+      return { status: 200, body: { ok: true, asOf: now(), sheet: { shipmentBoxId: Number(m[1]), status: r?.status ?? "INSTRUCT", statusLabel: r?.statusLabel ?? "상품준비중", courierName: r?.courierName ?? null, invoiceNumber: r?.invoiceNumber ?? null, inTransitAt: r?.inTransitAt ?? null, deliveredAt: null } } };
+    }
+    if (method === "GET" && m[2] === "history") {
+      return { status: 200, body: { ok: true, asOf: now(), events: [{ status: "DEPARTURE", label: "배송지시", at: ago(48) }, { status: "DELIVERING", label: "배송중", at: ago(30) }] } };
+    }
+    if (method === "POST" && m[2] === "invoice-update") {
+      const b = JSON.parse(body || "{}") as { invoiceNumber?: string };
+      if (r && b.invoiceNumber) r.invoiceNumber = b.invoiceNumber;
+      return ok("송장을 고쳤습니다(흉내)");
+    }
+    if (method === "POST" && m[2] === "long-term") {
+      state.shipping = state.shipping.filter((x) => x.shipmentBoxId !== Number(m?.[1]));
+      return ok("배송완료로 처리했습니다(흉내)");
+    }
+  }
+  m = /^\/api\/v2\/cs\/returns\/(\d+)$/.exec(p);
+  if (method === "GET" && m) {
+    const r = state.return.find((x) => x.receiptId === Number(m?.[1]));
+    return { status: 200, body: { ok: true, asOf: now(), row: r ?? null } };
+  }
+  m = /^\/api\/v2\/cs\/pickups\/(\d+)$/.exec(p);
+  if (method === "POST" && m) return ok("회수 송장을 올렸습니다(흉내)");
   m = /^\/api\/v2\/cs\/inquiries\/(\d+)\/(draft|reply)$/.exec(p);
   if (method === "POST" && m) {
     if (m[2] === "draft") return { status: 200, body: { ok: true, asOf: now(), draft: "안녕하세요, 문의 주셔서 감사합니다. 두께는 8mm 가 맞습니다. 오늘 오후 3시 전 주문은 내일 도착 예정입니다.", needsReview: true, warnings: ["배송 예정일은 실제 출고 일정과 대조하십시오"], provider: "ollama", model: "mock" } };

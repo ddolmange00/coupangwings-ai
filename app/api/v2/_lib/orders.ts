@@ -1,6 +1,6 @@
-import type { ApproveRow, CallCenterRow, CancelRow, ExchangeRow, InquiryRow, InvoiceRow, OverseasTask, ReturnRow } from "@/ui/src/lib/api/contract/orders";
+import type { ApproveRow, CallCenterRow, CancelRow, DeliveryEventRow, ExchangeRow, InquiryRow, InvoiceRow, OverseasTask, ReturnRow, SheetStatus, ShippingRow } from "@/ui/src/lib/api/contract/orders";
 import type { CostBook } from "../../../../lib/costs.ts";
-import { callCenterParent, type CallCenterInquiry, type ExchangeRequest, type Inquiry, type OrderSheet, type ReturnRequest, type ReturnWithdrawal, type SellerProduct } from "../../../../lib/coupangOps.ts";
+import { COURIER_CODES, ORDER_STATUS, callCenterParent, type CallCenterInquiry, type DeliveryEvent, type ExchangeRequest, type Inquiry, type OrderSheet, type ReturnRequest, type ReturnWithdrawal, type SellerProduct } from "../../../../lib/coupangOps.ts";
 import { calcMargin } from "../../../../lib/margin.ts";
 import type { Listing } from "../../../../lib/listings.ts";
 import { supplyPageUrl } from "../../../../lib/sourcingLinks.ts";
@@ -258,22 +258,27 @@ const RETURN_STATUS: Readonly<Record<string, string>> = {
 };
 
 /** 완료 전만 — 다음 행동: 반품접수 → 입고 확인 · 입고완료 → 승인(환불) */
+/** 반품 한 건의 화면 줄 — 목록(returnRows)과 단건 다시 읽기(GET /api/v2/cs/returns/{id})가 같은 모양을 쓴다 */
+export function returnRowOf(r: ReturnRequest): ReturnRow {
+  return {
+    receiptId: r.receiptId ?? null,
+    orderId: r.orderId ?? null,
+    status: r.receiptStatus ?? null,
+    statusLabel: r.receiptStatus ? (RETURN_STATUS[r.receiptStatus] ?? r.receiptStatus) : "상태 모름",
+    type: r.receiptType ?? null,
+    reason: r.cancelReasonCategory1 ?? r.reasonCode ?? null,
+    requester: r.requesterName ?? null,
+    createdAt: r.createdAt ?? null,
+    count: (r.returnItems ?? []).reduce((n, it) => n + (it.purchaseCount ?? 0), 0) || 1,
+    items: (r.returnItems ?? []).map((it) => `${it.vendorItemName ?? "상품"} ×${it.purchaseCount ?? 1}`).join(", "),
+    next: r.receiptStatus === "RETURNS_UNCHECKED" ? "confirm" : r.receiptStatus === "VENDOR_WAREHOUSE_CONFIRM" ? "approve" : null,
+    // 회수 송장(수기 회수)은 반품접수 상태에서만 받는다(명세 returns/upload-a-pickup-waybill)
+    canPickup: r.receiptStatus === "RETURNS_UNCHECKED",
+  };
+}
+
 export function returnRows(rows: readonly ReturnRequest[]): ReturnRow[] {
-  return rows
-    .filter((r) => r.receiptStatus !== "RETURNS_COMPLETED")
-    .map((r) => ({
-      receiptId: r.receiptId ?? null,
-      orderId: r.orderId ?? null,
-      status: r.receiptStatus ?? null,
-      statusLabel: r.receiptStatus ? (RETURN_STATUS[r.receiptStatus] ?? r.receiptStatus) : "상태 모름",
-      type: r.receiptType ?? null,
-      reason: r.cancelReasonCategory1 ?? r.reasonCode ?? null,
-      requester: r.requesterName ?? null,
-      createdAt: r.createdAt ?? null,
-      count: (r.returnItems ?? []).reduce((n, it) => n + (it.purchaseCount ?? 0), 0) || 1,
-      items: (r.returnItems ?? []).map((it) => `${it.vendorItemName ?? "상품"} ×${it.purchaseCount ?? 1}`).join(", "),
-      next: r.receiptStatus === "RETURNS_UNCHECKED" ? "confirm" : r.receiptStatus === "VENDOR_WAREHOUSE_CONFIRM" ? "approve" : null,
-    }));
+  return rows.filter((r) => r.receiptStatus !== "RETURNS_COMPLETED").map(returnRowOf);
 }
 
 /** 경로의 숫자 id(`…/{segment}/{id}/…`) */
@@ -343,6 +348,8 @@ export function exchangeRows(rows: readonly ExchangeRequest[]): ExchangeRow[] {
       items: (x.exchangeItemDtoV1s ?? []).map((it) => `${it.vendorItemName ?? "상품"}${it.targetItemName ? ` → ${it.targetItemName}` : ""} ×${it.quantity ?? 1}`).join(", "),
       canConfirm: x.successable === true,
       canReject: x.rejectable === true,
+      // 회수 송장은 회수 전(접수·진행)에만 — 회수 완료 표시가 있으면 뺀다
+      canPickup: ["RECEIPT", "PROGRESS"].includes(String(x.exchangeStatus ?? "")) && !/완료|COMPLETE|COLLECTED/i.test(`${x.collectStatus ?? ""} ${x.collectStatusLabel ?? ""}`),
     }));
 }
 
@@ -369,4 +376,65 @@ export function callCenterRows(noAnswer: readonly CallCenterInquiry[], transfer:
   noAnswer.forEach((q) => push(q, "answer"));
   transfer.forEach((q) => push(q, "confirm"));
   return out;
+}
+
+// --- 배송중(배송지시 · 배송중) — 송장 수정 · 배송 이력 · 장기 미배송 완료 ---------------------------------
+
+const STATUS_LABEL: Readonly<Record<string, string>> = Object.fromEntries(ORDER_STATUS.map((x) => [x.code, x.label]));
+const norm = (s: string) => s.replace(/\s/g, "");
+
+/** 발주서의 택배사 이름 → 송장 코드(쿠팡은 이름만 준다). "CJ 대한통운"·"롯데택배(구 현대)" 같은 표기 차이를 공백 무시·포함으로 맞춘다 */
+export function courierCodeOf(name: string | null | undefined): string | null {
+  const n = name ? norm(name) : "";
+  if (!n) return null;
+  return COURIER_CODES.find((c) => norm(c.name) === n || n.includes(norm(c.name)) || norm(c.name).includes(n))?.code ?? (/현대/.test(n) ? "HYUNDAI" : null);
+}
+
+/** 장기 미배송 — 배송지시 뒤 30일이 넘은 배송지시·배송중 주문만 쿠팡이 배송완료 처리를 받는다(명세) */
+export const LONG_TERM_DAYS = 30;
+
+export function shippingRows(orders: readonly OrderSheet[], now = new Date()): ShippingRow[] {
+  return orders.map((o) => {
+    const it = o.orderItems?.[0];
+    const since = o.inTrasitDateTime ?? o.orderedAt ?? null;
+    const t = since ? Date.parse(since) : NaN;
+    const days = Number.isNaN(t) ? null : Math.floor((now.getTime() - t) / 86_400_000);
+    return {
+      shipmentBoxId: o.shipmentBoxId ?? 0,
+      orderId: o.orderId ?? null,
+      vendorItemId: it?.vendorItemId ?? null,
+      productName: it?.vendorItemName ?? it?.sellerProductName ?? "—",
+      vendorSku: it?.externalVendorSkuCode?.trim() || null,
+      qty: it?.shippingCount ?? 1,
+      status: o.status ?? null,
+      statusLabel: o.status ? (STATUS_LABEL[o.status] ?? o.status) : "상태 모름",
+      orderedAt: o.orderedAt ?? null,
+      inTransitAt: o.inTrasitDateTime ?? null,
+      courierName: o.deliveryCompanyName?.trim() || null,
+      courierCode: courierCodeOf(o.deliveryCompanyName),
+      invoiceNumber: o.invoiceNumber?.trim() || null,
+      daysSinceShip: days,
+      longTerm: days !== null && days > LONG_TERM_DAYS,
+    };
+  });
+}
+
+/** 발주서 단건 다시 읽기 — 지금 상태 한 줄 */
+export function sheetStatusOf(o: OrderSheet): SheetStatus {
+  return {
+    shipmentBoxId: o.shipmentBoxId ?? null,
+    status: o.status ?? null,
+    statusLabel: o.status ? (STATUS_LABEL[o.status] ?? o.status) : "상태 모름",
+    courierName: o.deliveryCompanyName?.trim() || null,
+    invoiceNumber: o.invoiceNumber?.trim() || null,
+    inTransitAt: o.inTrasitDateTime ?? null,
+    deliveredAt: o.deliveredDate ?? null,
+  };
+}
+
+/** 배송 이력 — 시각 순(오래된 것 먼저) */
+export function deliveryEventRows(events: readonly DeliveryEvent[]): DeliveryEventRow[] {
+  return events
+    .map((e) => ({ status: e.deliveryStatus ?? null, label: e.deliveryStatusDesc ?? (e.deliveryStatus ? (STATUS_LABEL[e.deliveryStatus] ?? e.deliveryStatus) : "상태 모름"), at: e.updatedAt ?? null }))
+    .sort((a, b) => (a.at ?? "").localeCompare(b.at ?? ""));
 }

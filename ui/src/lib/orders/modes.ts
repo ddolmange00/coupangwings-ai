@@ -34,7 +34,7 @@ export function modeFrom(raw: string | null): ModeFilter {
 export type OrdersView = OrdersTab | "proxy";
 
 export function viewsFor(mode: ModeFilter): readonly OrdersView[] {
-  const queues: OrdersView[] = ["approve", "invoice", "cancel", "inquiry", "callcenter", "return", "exchange"];
+  const queues: OrdersView[] = ["approve", "invoice", "shipping", "cancel", "inquiry", "callcenter", "return", "exchange"];
   return mode === "overseas_proxy" ? ["proxy", ...queues] : queues;
 }
 

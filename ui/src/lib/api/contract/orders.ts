@@ -122,6 +122,8 @@ export interface ReturnRow {
   items: string;
   /** 다음 행동 — confirm 입고 확인 · approve 승인(환불) · null 없음 */
   next: "confirm" | "approve" | null;
+  /** 회수 송장(판매자가 직접 회수 택배를 보냄)을 올릴 수 있나 — 반품접수 상태에서만 */
+  canPickup: boolean;
 }
 
 /**
@@ -155,7 +157,55 @@ export interface ExchangeRow {
   items: string;
   canConfirm: boolean;
   canReject: boolean;
+  /** 회수 송장(판매자 수기 회수)을 올릴 수 있나 — 회수 전(접수·진행)에만 */
+  canPickup: boolean;
 }
+
+/**
+ * 배송중 — 송장을 올린 뒤(배송지시 DEPARTURE · 배송중 DELIVERING). 송장 수정 · 배송 이력 · 장기 미배송 완료를 여기서 한다.
+ *   courierCode = 발주서의 택배사 이름을 송장 코드로 되짚은 값(못 맞추면 null — 송장 수정에서 고른다).
+ */
+export interface ShippingRow {
+  shipmentBoxId: number;
+  orderId: number | null;
+  vendorItemId: number | null;
+  productName: string;
+  vendorSku: string | null;
+  qty: number;
+  status: string | null;
+  statusLabel: string;
+  orderedAt: string | null;
+  inTransitAt: string | null;
+  courierName: string | null;
+  courierCode: string | null;
+  invoiceNumber: string | null;
+  /** 배송지시(없으면 주문) 뒤 지난 날 */
+  daysSinceShip: number | null;
+  /** 30일 넘음 — 장기 미배송 완료 처리 대상 */
+  longTerm: boolean;
+}
+
+/** 발주서 단건 다시 읽기(GET /api/v2/orders/{shipmentBoxId}) */
+export interface SheetStatus {
+  shipmentBoxId: number | null;
+  status: string | null;
+  statusLabel: string;
+  courierName: string | null;
+  invoiceNumber: string | null;
+  inTransitAt: string | null;
+  deliveredAt: string | null;
+}
+export type SheetRes = Res<{ sheet: SheetStatus }>;
+
+export interface DeliveryEventRow {
+  status: string | null;
+  label: string;
+  at: string | null;
+}
+export type DeliveryHistoryRes = Res<{ events: DeliveryEventRow[] }>;
+
+/** 반품 단건 다시 읽기(GET /api/v2/cs/returns/{receiptId}) — 쿠팡이 못 찾으면 row null */
+export type ReturnOneRes = Res<{ row: ReturnRow | null }>;
 
 /** 쿠팡 고객센터 문의(상담원이 판매자에게 넘긴 문의) — 24시간 안에 답하지 않으면 쿠팡이 자동 답변한다 */
 export interface CallCenterRow {
@@ -171,12 +221,13 @@ export interface CallCenterRow {
   parentAnswerId: number | null;
 }
 
-export type OrdersTab = "approve" | "invoice" | "cancel" | "inquiry" | "callcenter" | "return" | "exchange";
+export type OrdersTab = "approve" | "invoice" | "shipping" | "cancel" | "inquiry" | "callcenter" | "return" | "exchange";
 
 export type OrdersRes = Res<{
   counts: Record<OrdersTab, number | null>;
   approve: Queue<ApproveRow>;
   invoice: Queue<InvoiceRow>;
+  shipping: Queue<ShippingRow>;
   cancel: Queue<CancelRow>;
   inquiry: Queue<InquiryRow>;
   callcenter: Queue<CallCenterRow>;
@@ -243,3 +294,22 @@ export interface CallCenterActReq {
   content?: string;
   parentAnswerId?: number | null;
 }
+
+/** 송장 수정 — 🔴 쿠팡 쓰기(배송지시·배송중·배송완료 상태에서만) */
+export interface InvoiceUpdateReq {
+  orderId: number;
+  vendorItemId: number;
+  deliveryCompanyCode: string;
+  invoiceNumber: string;
+}
+/** 장기 미배송 배송완료 처리 — 🔴 쿠팡 쓰기(배송지시 뒤 30일 넘은 주문만) */
+export interface LongTermReq {
+  invoiceNumber: string;
+}
+/** 회수 송장 등록(판매자 수기 회수) — 🔴 쿠팡 쓰기. RETURN = 반품 접수번호 · EXCHANGE = 교환 ID */
+export interface PickupReq {
+  type: "RETURN" | "EXCHANGE";
+  deliveryCompanyCode: string;
+  invoiceNumber: string;
+}
+

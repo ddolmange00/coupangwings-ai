@@ -1,5 +1,5 @@
 import { getJson, sendJson, type CallFail, type Fetcher } from "./client";
-import type { ActRes, ApproveReq, CallCenterActReq, CancelActReq, CsDraftReq, CsDraftRes, ExchangeActReq, InvoiceReq, OrderCancelReq, OrdersRes, ReturnActReq } from "./contract/orders";
+import type { ActRes, ApproveReq, CallCenterActReq, CancelActReq, CsDraftReq, CsDraftRes, DeliveryHistoryRes, ExchangeActReq, InvoiceReq, InvoiceUpdateReq, LongTermReq, OrderCancelReq, OrdersRes, PickupReq, ReturnActReq, ReturnOneRes, SheetRes } from "./contract/orders";
 
 /** S11 호출 — #42~#48. 쓰기는 전부 🔴 쿠팡 쓰기 */
 
@@ -32,4 +32,24 @@ export function actOnExchange(exchangeId: number, req: ExchangeActReq): Promise<
 }
 export function actOnCallCenter(inquiryId: number, req: CallCenterActReq): Promise<ActRes | CallFail> {
   return sendJson<ActRes>("POST", `/api/v2/cs/callcenter/${inquiryId}/action`, req);
+}
+/** 발주서 단건 다시 읽기(쿠팡 쓰기 없음) */
+export function fetchSheet(box: number): Promise<SheetRes | CallFail> {
+  return getJson<SheetRes>(`/api/v2/orders/${box}`);
+}
+export function fetchDeliveryHistory(box: number): Promise<DeliveryHistoryRes | CallFail> {
+  return getJson<DeliveryHistoryRes>(`/api/v2/orders/${box}/history`);
+}
+export function updateInvoice(box: number, req: InvoiceUpdateReq): Promise<ActRes | CallFail> {
+  return sendJson<ActRes>("POST", `/api/v2/orders/${box}/invoice-update`, req);
+}
+export function completeLongTerm(box: number, req: LongTermReq): Promise<ActRes | CallFail> {
+  return sendJson<ActRes>("POST", `/api/v2/orders/${box}/long-term`, req);
+}
+/** 반품 단건 다시 읽기(쿠팡 쓰기 없음) */
+export function fetchReturnOne(receiptId: number): Promise<ReturnOneRes | CallFail> {
+  return getJson<ReturnOneRes>(`/api/v2/cs/returns/${receiptId}`);
+}
+export function uploadPickup(id: number, req: PickupReq): Promise<ActRes | CallFail> {
+  return sendJson<ActRes>("POST", `/api/v2/cs/pickups/${id}`, req);
 }

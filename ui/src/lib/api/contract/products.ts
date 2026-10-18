@@ -329,6 +329,8 @@ export interface PriceSuggestion {
   onSale?: boolean | null;
   /** 쿠팡에 걸린 재고 수량. 모르면 null */
   stock?: number | null;
+  /** 쿠팡 자동생성 옵션(우리가 등록하지 않은 묶음)이면 설명 — 최소마진가 아래면 자동으로 올리고, 못 올리면 판매중지한다 */
+  coupangMade?: string | null;
 }
 
 /** 옵션 판매 상태 요약 — 옵션 재고 조회(inventories) 기준 */

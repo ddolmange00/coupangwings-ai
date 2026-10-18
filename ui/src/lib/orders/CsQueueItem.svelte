@@ -4,6 +4,7 @@
   import { formatAsOf } from "../shell/time";
   import InlineConfirm from "../ui/InlineConfirm.svelte";
   import { checkInvoice } from "./labels";
+  import PickupInvoice from "./PickupInvoice.svelte";
 
   /**
    * 2026-10-18 가산 큐 한 줄 — 고객 취소 요청 · 교환 · 쿠팡 고객센터 문의.
@@ -11,7 +12,7 @@
    */
   type Props =
     | { kind: "cancel"; row: CancelRow; couriers: { code: string; name: string; digits: string }[]; ondone: (text: string) => Promise<void> }
-    | { kind: "exchange"; row: ExchangeRow; ondone: (text: string) => Promise<void> }
+    | { kind: "exchange"; row: ExchangeRow; couriers: { code: string; name: string; digits: string }[]; ondone: (text: string) => Promise<void> }
     | { kind: "callcenter"; row: CallCenterRow; ondone: (text: string) => Promise<void> };
   let props: Props = $props();
 
@@ -127,8 +128,9 @@
           }}
         />
       {/if}
-      {#if !r.canConfirm && !r.canReject}<span class="sub">지금 여기서 할 일이 없습니다 — 회수 진행 중이거나 쿠팡 Wing 에서 처리할 단계입니다</span>{/if}
+      {#if !r.canConfirm && !r.canReject && !r.canPickup}<span class="sub">지금 여기서 할 일이 없습니다 — 회수 진행 중이거나 쿠팡 Wing 에서 처리할 단계입니다</span>{/if}
     </div>
+    {#if r.canPickup}<PickupInvoice type="EXCHANGE" id={r.exchangeId} couriers={props.couriers} ondone={props.ondone} />{/if}
   </li>
 {:else}
   {@const r = props.row}

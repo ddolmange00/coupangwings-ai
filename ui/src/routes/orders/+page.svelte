@@ -4,13 +4,16 @@
   import { slide } from "svelte/transition";
   import { stockKeyOf, type StockRow } from "$lib/api/contract/operations";
   import type { OrdersTab } from "$lib/api/contract/orders";
-  import { actOnReturn, approveOrder } from "$lib/api/orders";
+  import { actOnReturn, approveOrder, fetchReturnOne } from "$lib/api/orders";
   import { invalidateCache } from "$lib/api/today";
   import InquiryItem from "$lib/orders/InquiryItem.svelte";
   import InvoiceItem from "$lib/orders/InvoiceItem.svelte";
   import { TABS } from "$lib/orders/labels";
   import CsQueueItem from "$lib/orders/CsQueueItem.svelte";
   import OrderCancel from "$lib/orders/OrderCancel.svelte";
+  import PickupInvoice from "$lib/orders/PickupInvoice.svelte";
+  import Reread from "$lib/orders/Reread.svelte";
+  import ShippingItem from "$lib/orders/ShippingItem.svelte";
   import { MODE_HINT, MODE_TABS, inMode, modeCounts, ordersHref, viewsFor, type ModeFilter, type OrdersView } from "$lib/orders/modes";
   import ProxyBoard from "$lib/orders/ProxyBoard.svelte";
   import { setPage } from "$lib/shell/pageMeta.svelte";
@@ -57,6 +60,7 @@
   // 방식으로 거른 큐 — 문의·반품은 상품코드가 없어 거르지 않는다
   const approveRows = $derived(ok ? ok.approve.rows.filter((r) => inMode(r, data.mode)) : []);
   const invoiceRows = $derived(ok ? ok.invoice.rows.filter((r) => inMode(r, data.mode)) : []);
+  const shippingRows = $derived(ok ? ok.shipping.rows.filter((r) => inMode(r, data.mode)) : []);
   const modeCount = $derived(ok ? modeCounts(ok.approve.reason ? null : ok.approve.rows, ok.invoice.reason ? null : ok.invoice.rows) : null);
   const proxyOk = $derived(data.proxy?.ok ? data.proxy : null);
 
@@ -65,6 +69,7 @@
     if (v === "proxy") return data.proxy ? (proxyOk ? proxyOk.counts.todo + proxyOk.counts.bought + proxyOk.counts.warehouse : "!") : null;
     if (v === "approve") return ok.approve.reason ? "!" : approveRows.length;
     if (v === "invoice") return ok.invoice.reason ? "!" : invoiceRows.length;
+    if (v === "shipping") return ok.shipping.reason ? "!" : shippingRows.length;
     return ok.counts[v] === null ? "!" : ok.counts[v];
   }
 
@@ -154,8 +159,8 @@
   {:else if ok && data.view !== "proxy"}
     {@const tab = data.view}
     {@const q = ok[tab]}
-    {@const rows = tab === "approve" ? approveRows : tab === "invoice" ? invoiceRows : q.rows}
-    {#if data.mode !== "all" && tab !== "approve" && tab !== "invoice"}
+    {@const rows = tab === "approve" ? approveRows : tab === "invoice" ? invoiceRows : tab === "shipping" ? shippingRows : q.rows}
+    {#if data.mode !== "all" && tab !== "approve" && tab !== "invoice" && tab !== "shipping"}
       <p class="note">문의·반품은 쿠팡이 판매자 상품코드를 주지 않아 방식으로 나누지 못합니다 — 모든 방식의 {VIEW_LABEL[tab]}을 보여 줍니다.</p>
     {/if}
     {#if q.reason}
@@ -206,10 +211,12 @@
       </ul>
     {:else if tab === "invoice"}
       <ul class="list">{#each invoiceRows as r (r.shipmentBoxId)}<InvoiceItem row={r} couriers={ok.couriers} {ondone} stock={stockOf(r.vendorSku)} /><li class="cxrow"><OrderCancel box={r.shipmentBoxId} orderId={r.orderId} items={r.cancelItems ?? []} {ondone} /></li>{/each}</ul>
+    {:else if tab === "shipping"}
+      <ul class="list">{#each shippingRows as r (r.shipmentBoxId)}<ShippingItem row={r} couriers={ok.couriers} {ondone} />{/each}</ul>
     {:else if tab === "cancel"}
       <ul class="list">{#each ok.cancel.rows as r, i (r.receiptId ?? i)}<CsQueueItem kind="cancel" row={r} couriers={ok.couriers} {ondone} />{/each}</ul>
     {:else if tab === "exchange"}
-      <ul class="list">{#each ok.exchange.rows as r (r.exchangeId)}<CsQueueItem kind="exchange" row={r} {ondone} />{/each}</ul>
+      <ul class="list">{#each ok.exchange.rows as r (r.exchangeId)}<CsQueueItem kind="exchange" row={r} couriers={ok.couriers} {ondone} />{/each}</ul>
     {:else if tab === "callcenter"}
       <ul class="list">{#each ok.callcenter.rows as r (r.inquiryId)}<CsQueueItem kind="callcenter" row={r} {ondone} />{/each}</ul>
     {:else if tab === "inquiry"}
@@ -239,6 +246,18 @@
               }} />
             {:else}
               <p class="sub">이 상태에서 여기서 할 일이 없습니다 — 쿠팡 처리 대기</p>
+            {/if}
+            {#if r.receiptId !== null}
+              {@const id = r.receiptId}
+              {#if r.canPickup}<PickupInvoice type="RETURN" {id} couriers={ok.couriers} {ondone} />{/if}
+              <Reread
+                load={async () => {
+                  const res = await fetchReturnOne(id);
+                  if (!res.ok) return { ok: false, reason: res.reason };
+                  if (!res.row) return { ok: true, text: "쿠팡에서 이 반품을 찾지 못했습니다(철회됐거나 취소 접수일 수 있습니다)" };
+                  return { ok: true, text: `${res.row.statusLabel} · ${res.row.items || "상품 —"}${res.row.next === null ? " · 여기서 할 일 없음" : ""}` };
+                }}
+              />
             {/if}
           </li>
         {/each}
