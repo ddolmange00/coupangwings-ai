@@ -47,7 +47,7 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   if (!env().COUPANG_VENDOR_ID) return fail("쿠팡 업체코드가 설정되지 않아 상태를 읽지 못했습니다", 400);
   try {
-    const done = await runListingChecks({ fresh: req.nextUrl.searchParams.get("fresh") === "1", catalog: true });
+    const done = await runListingChecks({ fresh: req.nextUrl.searchParams.get("fresh") === "1" });
     return respond(true, done.errors, done.truncated, [...done.floor, ...(done.saveIssue ? [done.saveIssue] : [])]);
   } catch (error) {
     return fail(`상태 점검을 하지 못했습니다 — ${message(error)}`, 500);

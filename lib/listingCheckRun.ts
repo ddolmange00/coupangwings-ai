@@ -2,7 +2,6 @@ import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { cachedCall, invalidate } from "./coupangCache.ts";
 import { changeItemPrice, fetchItemInventory, fetchProductDetail, fetchProductHistories, stopItemSale } from "./coupangOps.ts";
-import { readCatalogPage } from "./coupangLive.ts";
 import { DB_PATH } from "./db.ts";
 import { activeListings } from "./listings.ts";
 import { assembleCheck, readStoredChecks, refreshChecks, withCheckInputs, writeStoredChecks } from "./listingCheckStore.ts";
@@ -24,7 +23,7 @@ export interface CheckRunResult {
 const RUN = Symbol.for("coupangwings.listingCheck.run");
 const g = globalThis as unknown as Record<symbol, Promise<CheckRunResult> | undefined>;
 
-export function runListingChecks(options: { fresh: boolean; catalog: boolean }): Promise<CheckRunResult> {
+export function runListingChecks(options: { fresh: boolean }): Promise<CheckRunResult> {
   const running = g[RUN];
   if (running) return running;
   if (options.fresh) {
@@ -46,7 +45,6 @@ export function runListingChecks(options: { fresh: boolean; catalog: boolean }):
       detail: (id) => cachedCall(`products:detail:${id}`, () => fetchProductDetail(id)),
       histories: (id) => cachedCall(`products:histories:${id}`, () => fetchProductHistories(id)),
       inventory: (vid) => cachedCall(`products:inventory:${vid}`, () => fetchItemInventory(vid)),
-      catalog: options.catalog ? (pid) => readCatalogPage(pid) : undefined,
     });
     const saveIssue = r.rows.length ? writeStoredChecks(r.rows) : null;
     // 방금 저장한 점검으로 판정 → 쿠팡 자동생성 옵션이 최소마진가 아래면 올리거나 멈춘다

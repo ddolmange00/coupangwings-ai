@@ -268,7 +268,7 @@ export interface StatusEvent {
 
 /** 같은 상품 시세 한 건 — 저장된 근거만(초안 근거 evidence_json.matched · 상품 대조 product_match verdict=matched) */
 export interface MarketRef {
-  /** draft 초안 근거 · match 상품 대조 · catalog 우리 상품이 붙은 쿠팡 같은 상품 페이지의 위너(lib/coupangLive.ts) */
+  /** draft 초안 근거 · match 상품 대조 · catalog 우리 상품이 붙은 쿠팡 같은 상품 페이지의 위너(예전에 읽어 저장한 값 — 2026-10-20 부터 안 읽음) */
   source: "draft" | "match" | "catalog";
   title: string;
   price: number;

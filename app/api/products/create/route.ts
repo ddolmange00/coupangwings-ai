@@ -787,14 +787,7 @@ export async function POST(req: Request) {
     const floorRate = minMarginRateFor(mode !== "domestic" ? "overseas" : market);
     const pricing = fromDraft?.evidence.pricing ?? null;
     if (fromDraft) {
-      // 국내 초안은 쿠팡 실시간 검색으로 같은 상품 가격을 본 것만 — 못 봤으면 쿠팡 최저가보다 비싸게 올라갈 수 있다
-      const cc = fromDraft.evidence.coupangCheck;
-      if (mode === "domestic" && !cc?.ok) {
-        return Response.json(
-          { error: cc ? `초안을 만들 때 쿠팡 실시간 검색이 실패했습니다(${cc.reason}) — 쿠팡 같은 상품 가격을 확인한 초안으로 다시 만드십시오` : "쿠팡 실시간 검색 없이 만든 초안입니다 — 쿠팡 같은 상품 가격을 확인한 초안으로 다시 만드십시오", field: "sellPrice" },
-          { status: 400 },
-        );
-      }
+      // 쿠팡 사이트 실시간 검색 관문은 뺐다(대표님 2026-10-20 — 쿠팡이 자동 조종을 막는다). 같은 상품 최저가는 네이버 쇼핑·다나와로 본 것이다(②)
       if (pricing?.rule !== PRICING_RULE || pricing.salePrice == null) {
         return Response.json(
           {

@@ -178,8 +178,6 @@ export interface DraftEvidence {
    * 🔴 판정(judgeDraftSale)은 여기 fee(카테고리 수수료)로 다시 본다 — 고정 10.9% 로 다시 보면 저수수료 카테고리가 추천→비추천으로 뒤집힌다.
    */
   pricing?: PriceRecommendation;
-  /** 초안을 만들 때 본 쿠팡 실시간 검색(lib/productResolve.ts ProductDetail.coupangCheck). 등록 관문이 ok 를 요구한다 */
-  coupangCheck?: NonNullable<import("./productResolve.ts").ProductDetail["coupangCheck"]>;
 }
 
 export interface ProductDraft {
@@ -408,7 +406,6 @@ export function draftFrom(
         minMarginPrice: detail.saleDecision.minMarginPrice,
       },
       resaleMinimum: detail.operations?.resaleMinimum ?? null,
-      ...(detail.coupangCheck ? { coupangCheck: detail.coupangCheck } : {}),
       ...(keywordReasons ? { keywordReasons } : {}),
       ...(detail.listing?.supplier ? { supplier: detail.listing.supplier } : {}),
     },

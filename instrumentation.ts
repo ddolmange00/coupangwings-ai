@@ -31,7 +31,7 @@ function scheduleListingChecks() {
       const { env } = await import("@/lib/env");
       if (!env().COUPANG_VENDOR_ID) return;
       const { runListingChecks } = await import("@/lib/listingCheckRun");
-      const r = await runListingChecks({ fresh: true, catalog: false });
+      const r = await runListingChecks({ fresh: true });
       for (const line of r.floor) console.log(`[listing-check] ${line}`);
       if (r.errors.length) console.warn(`[listing-check] 점검 오류 ${r.errors.length}건 — ${r.errors.slice(0, 3).join(" | ")}`);
     } catch (error) {

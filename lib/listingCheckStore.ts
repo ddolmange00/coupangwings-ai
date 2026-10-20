@@ -64,9 +64,23 @@ export interface StoredItem {
   inventoryError?: string | null;
 }
 
-/** 같은 상품 페이지(노출상품) 읽기 결과 — lib/coupangLive.ts readCatalogPage */
+/**
+ * 쿠팡 같은 상품 페이지(노출상품) 한 장 — 아이템위너 가격·다른 판매자 수.
+ * 🔴 지금은 읽지 않는다(쿠팡 사이트 자동 조회 폐기, 대표님 2026-10-20 — 쿠팡이 자동 조종을 막는다). 그 전에 읽어 저장한 값만 읽은 날짜와 함께 보인다.
+ */
+export interface CatalogPage {
+  productId: string;
+  url: string;
+  winnerPrice: number | null;
+  winnerSeller: string | null;
+  otherSellers: number;
+  samePrice: number | null;
+  notOnSale: boolean;
+}
+
+/** 같은 상품 페이지 읽기 결과(저장된 옛 값) */
 export interface StoredCatalog {
-  page: import("./coupangLive.ts").CatalogPage | null;
+  page: CatalogPage | null;
   error: string | null;
   at: string;
 }
@@ -170,8 +184,6 @@ export interface LiveDeps {
   histories: CachedRead<unknown>;
   /** 옵션 재고·판매 상태(vendorItemId). 없으면 판매중/중지·재고를 모름으로 둔다 */
   inventory?: CachedRead<import("./coupangOps.ts").ItemInventory>;
-  /** 같은 상품 페이지(노출상품) 읽기 — Chrome 세션(lib/coupangLive.ts). 없으면 안 읽는다 */
-  catalog?: (productId: string) => Promise<{ ok: true; data: import("./coupangLive.ts").CatalogPage } | { ok: false; reason: string }>;
   /** 실호출 뒤 쉬는 시간(시험은 0) */
   gapMs?: number;
 }
@@ -233,13 +245,8 @@ export async function readLive(id: string, deps: LiveDeps): Promise<LiveRead> {
       }
     }
   }
-  // 같은 상품 페이지 — 승인완료(노출 대상)만 의미가 있다
-  let catalog: StoredCatalog | null = null;
-  if (deps.catalog && productId && listingChip(statusName) === "approved") {
-    const c = await deps.catalog(productId);
-    catalog = c.ok ? { page: c.data, error: null, at: new Date().toISOString() } : { page: null, error: c.reason, at: new Date().toISOString() };
-  }
-  const head = { statusName, categoryCode, items, productId, catalog };
+  // 같은 상품 페이지는 더 읽지 않는다(위 CatalogPage) — catalog 를 비워 두면 저장된 옛 값이 유지된다
+  const head = { statusName, categoryCode, items, productId, catalog: null };
   if (!needsHistory(listingChip(statusName))) return { ...head, events: null, error: null, historyError: null };
   const h = await deps.histories(id);
   if (!h.cached && gap > 0) await sleep(gap);
