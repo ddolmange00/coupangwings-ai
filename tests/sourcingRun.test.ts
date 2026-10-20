@@ -175,6 +175,34 @@ test("🔴 키워드 하나로 등록 직전까지 한 번에 흐른다", async 
   database.close();
 });
 
+test("🔴 쿠팡은 끝까지 남은 후보만 본다 — 동일상품 기준 비추천은 쿠팡을 열지 않고, 추천 후보만 연다(쿠팡 차단 2026-10-20)", async () => {
+  const coupangCalls: string[] = [];
+  const searchCoupangLive: RunDeps["searchCoupangLive"] = async (title) => {
+    coupangCalls.push(title);
+    return { ok: true, data: { query: title, items: [], fetchedAt: "2026-09-03T00:00:00.000Z", cached: false } };
+  };
+
+  // 매입 11,900 · 같은 상품 12,000(리뷰 300) → 동일상품 기준 비추천 — 쿠팡이 최저가를 더 낮춰도 비추천이라 열 필요가 없다
+  const losing = db();
+  const lost = await runSourcing(losing, { keyword: "수저통", take: 1 }, deps({
+    searchCoupangLive,
+    supplyDetail: async () => {
+      const base = await deps().supplyDetail("1", "supply");
+      return base.ok ? { ok: true, data: { ...base.data, priceSupply: 11_900, priceDome: 11_900 } } : base;
+    },
+  }));
+  assert.equal(coupangCalls.length, 0, "판정이 바뀔 수 없는 후보에 쿠팡을 열었다");
+  assert.match(lost.steps[0].note, /비추천/);
+  losing.close();
+
+  // 매입 5,000 · 같은 상품 12,000 → 추천 — 쿠팡에 더 싼 같은 상품이 있으면 판정이 바뀌므로 연다
+  const winning = db();
+  const won = await runSourcing(winning, { keyword: "수저통", take: 1 }, deps({ searchCoupangLive }));
+  assert.equal(coupangCalls.length, 1);
+  assert.equal(won.drafted, 1, won.steps[0].note);
+  winning.close();
+});
+
 test("🔴 이미지 사용권이 없으면 사진을 싣지 않는다 — 저작권 문제다", async () => {
   const database = db();
   const r = await runSourcing(database, { keyword: "수저통", take: 1 }, deps({

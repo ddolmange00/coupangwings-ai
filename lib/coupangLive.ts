@@ -162,20 +162,59 @@ function opencli(args: string[]): Promise<string> {
   });
 }
 
+/**
+ * 🔴 쿠팡 여는 속도 — 연달아 열면 사람이 아닌 것으로 찍혀 Chrome 프로필째 막힌다(2026-10-20 실사고: 자동 소싱이 상품마다 열어 쿠키가 차단됨).
+ *    열기 사이 8~15초 무작위 간격 + 1시간 100회 상한. 사람이 화면에서 하나 누를 때는 직전 열기가 15초 넘게 지났으면 기다리지 않는다.
+ */
+const MIN_GAP_MS = 8_000;
+const GAP_JITTER_MS = 7_000;
+const HOURLY_CAP = 100;
+let lastOpenAt = 0;
+const recentOpens: number[] = [];
+
+async function pace(): Promise<void> {
+  const now = Date.now();
+  while (recentOpens.length && now - recentOpens[0] > 60 * 60_000) recentOpens.shift();
+  if (recentOpens.length >= HOURLY_CAP) {
+    const until = new Date(recentOpens[0] + 60 * 60_000).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false });
+    throw new CoupangBlockedError(`쿠팡 조회 1시간 상한 ${HOURLY_CAP}회에 닿았습니다 — ${until} 이후 다시 엽니다(차단 예방)`);
+  }
+  const wait = lastOpenAt + MIN_GAP_MS + Math.random() * GAP_JITTER_MS - now;
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  lastOpenAt = Date.now();
+  recentOpens.push(lastOpenAt);
+}
+
+/** 열린 페이지가 정말 그 쿠팡 페이지인가 — 아니면(홈으로 튕김 등) 거기 상품 카드는 엉뚱한 상품이다 */
+export function landedOn(pageUrl: unknown, path: "/np/search" | "/vp/products/"): boolean {
+  try {
+    return new URL(String(pageUrl)).pathname.startsWith(path);
+  } catch {
+    return false;
+  }
+}
+
 async function run(query: string): Promise<CoupangLiveItem[]> {
   const url = `https://www.coupang.com/np/search?q=${encodeURIComponent(query)}&listSize=36`;
-  await opencli(["browser", SESSION, "open", url, "--window", "background"]);
-  await opencli(["browser", SESSION, "wait", "selector", 'a[href*="/vp/products/"]']).catch(() => undefined);
-  const text = await opencli(["browser", SESSION, "eval", PAGE_EXTRACT]);
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end < start) throw new Error(`쿠팡 검색 페이지를 읽지 못했습니다 — ${text.slice(0, 200)}`);
-  let raw: unknown = JSON.parse(text.slice(start, end + 1));
-  // eval 이 문자열을 JSON 문자열로 한 번 더 감쌀 수 있다
-  if (typeof raw === "string") raw = JSON.parse(raw);
-  const page = parseCoupangPage(raw);
-  if (/Access Denied/i.test(page.title)) throw new Error("쿠팡이 접근을 막았습니다(Access Denied) — Chrome 세션을 확인하십시오");
-  return page.items;
+  // 🔴 쿠키가 비어 있으면(쿠키 정리 직후 등) 쿠팡이 첫 방문을 홈으로 튕긴다 — 홈의 추천 상품(김치·대추…)을 검색 결과로 읽으면
+  //    같은 상품 최저가가 엉터리가 된다(실측 2026-10-20). 검색 페이지에 닿았는지 보고, 아니면 한 번 다시 연다.
+  for (let attempt = 0; ; attempt++) {
+    await pace();
+    await opencli(["browser", SESSION, "open", url, "--window", "background"]);
+    await opencli(["browser", SESSION, "wait", "selector", 'a[href*="/vp/products/"]']).catch(() => undefined);
+    const text = await opencli(["browser", SESSION, "eval", PAGE_EXTRACT]);
+    const start = text.indexOf("{");
+    const end = text.lastIndexOf("}");
+    if (start < 0 || end < start) throw new Error(`쿠팡 검색 페이지를 읽지 못했습니다 — ${text.slice(0, 200)}`);
+    let raw: unknown = JSON.parse(text.slice(start, end + 1));
+    // eval 이 문자열을 JSON 문자열로 한 번 더 감쌀 수 있다
+    if (typeof raw === "string") raw = JSON.parse(raw);
+    const page = parseCoupangPage(raw);
+    if (/Access Denied/i.test(page.title)) markBlocked();
+    const landed = (raw as { url?: unknown } | null)?.url;
+    if (landedOn(landed, "/np/search")) return page.items;
+    if (attempt >= 1) throw new Error(`쿠팡 검색 페이지 대신 ${String(landed)} 로 이동했습니다 — 검색 결과를 읽지 않았습니다`);
+  }
 }
 
 const CHROME_EXE = [
@@ -184,38 +223,75 @@ const CHROME_EXE = [
   process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "Google", "Chrome", "Application", "chrome.exe"),
 ].filter((p): p is string => Boolean(p));
 
-/** opencli 확장이 Chrome 에 붙어 있나 — `opencli doctor` 의 "Extension: connected" 줄로 본다 */
-async function extensionConnected(): Promise<boolean> {
+type BrowserState = "ready" | "no-window" | "down";
+
+/**
+ * opencli 가 쓸 수 있나 — `opencli doctor` 두 줄로 본다(v1.8.6 실측 2026-10-20):
+ *   "[OK] Extension: connected" + "[OK] Connectivity: connected" = 준비됨
+ *   확장은 붙었는데 "[FAIL] Connectivity: failed (No current window)" = Chrome 이 창 없이 떠 있다
+ */
+async function browserState(): Promise<BrowserState> {
   try {
-    return /\[OK\]\s*Extension:\s*connected/i.test(await opencli(["doctor"]));
+    const out = await opencli(["doctor"]);
+    if (!/\[OK\]\s*Extension:\s*connected/i.test(out)) return "down";
+    return /No current window/i.test(out) ? "no-window" : "ready";
   } catch {
-    return false;
+    return "down";
   }
 }
 
 /**
- * 🔴 무인 자동화(매일 소싱)용 복구 — Chrome 이 꺼져 있거나 확장이 끊겼으면 Chrome 을 창 없이(--no-startup-window) 띄우고
- *    확장이 붙을 때까지(최대 45초) 기다린다. 사람이 Chrome 을 켜 둘 필요가 없다. 사용자 프로필 그대로라 로그인·확장이 같다.
+ * 🔴 무인 자동화(매일 소싱)용 복구 — Chrome 이 꺼져 있거나 확장이 끊겼으면 Chrome 을 띄우고 확장이 붙을 때까지(최대 45초) 기다린다.
+ *    사용자 프로필 그대로라 로그인·확장이 같다.
+ * 🔴 창 하나는 있어야 한다 — 창 없이(--no-startup-window) 뜬 Chrome 에서는 확장이 쿠팡 창을 만들지 못하고
+ *    "No current window" 로 매번 실패했다(실사고 2026-10-20: 확장은 connected 라 복구가 아무것도 안 하고 쿠팡 조회가 전부 멈춤).
+ *    그래서 최소화한 빈 창 하나를 연다(실행 중인 Chrome 에 붙는다).
  */
 async function ensureBrowser(): Promise<string | null> {
-  if (await extensionConnected()) return null;
+  let state = await browserState();
+  if (state === "ready") return null;
   const exe = CHROME_EXE.find((p) => fs.existsSync(p));
   if (!exe) return "Chrome 이 설치돼 있지 않습니다";
-  const child = spawn(/*turbopackIgnore: true*/ exe, ["--no-startup-window"], { detached: true, stdio: "ignore", windowsHide: true });
+  const child = spawn(/*turbopackIgnore: true*/ exe, ["--new-window", "--start-minimized", "about:blank"], { detached: true, stdio: "ignore" });
   child.on("error", () => undefined);
   child.unref();
   for (let i = 0; i < 9; i++) {
     await new Promise((r) => setTimeout(r, 5_000));
-    if (await extensionConnected()) return null;
+    state = await browserState();
+    if (state === "ready") return null;
   }
-  return "Chrome 을 띄웠지만 opencli 확장이 45초 안에 연결되지 않았습니다";
+  return state === "no-window"
+    ? "Chrome 창을 열었지만 opencli 가 여전히 창을 찾지 못합니다(No current window)"
+    : "Chrome 을 띄웠지만 opencli 확장이 45초 안에 연결되지 않았습니다";
 }
 
-/** 한 번 실패하면 브라우저를 되살리고 한 번 더 — 그래도 실패면 사유를 돌려준다 */
+/**
+ * 🔴 쿠팡 차단 차단기 — Access Denied 가 한 번 나오면 일정 시간 쿠팡을 다시 열지 않는다.
+ *    차단 중에 상품마다 검색 + 복구 재시도로 계속 두드리면 차단이 길어지고, 사용자 눈에는 빈(Access Denied) 창만 쌓인다(2026-10-20).
+ *    실측: 같은 PC 새 프로필은 정상 → 차단은 Chrome 프로필(쿠팡 쿠키) 단위였다. 쿠키 정리 후에는 서버 재시작 없이 시간이 지나면 다시 연다.
+ */
+const BLOCK_COOLDOWN_MS = 3 * 60 * 60_000;
+let blockedUntil = 0;
+
+class CoupangBlockedError extends Error {}
+
+function blockedReason(): string | null {
+  if (Date.now() >= blockedUntil) return null;
+  const until = new Date(blockedUntil).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false });
+  return `쿠팡이 접근을 막았습니다(Access Denied) — ${until}까지 쿠팡 조회를 쉽니다. 오래가면 Chrome 에서 coupang.com 쿠키를 지우십시오`;
+}
+
+function markBlocked(): never {
+  blockedUntil = Date.now() + BLOCK_COOLDOWN_MS;
+  throw new CoupangBlockedError(blockedReason() ?? "쿠팡이 접근을 막았습니다(Access Denied)");
+}
+
+/** 한 번 실패하면 브라우저를 되살리고 한 번 더 — 그래도 실패면 사유를 돌려준다. 차단(Access Denied)은 재시도하지 않는다 */
 async function runWithRecovery(query: string): Promise<CoupangLiveItem[]> {
   try {
     return await run(query);
   } catch (first) {
+    if (first instanceof CoupangBlockedError) throw first;
     const why = await ensureBrowser();
     if (why) throw new Error(`${first instanceof Error ? first.message : String(first)} · 복구 실패: ${why}`);
     return run(query);
@@ -249,12 +325,13 @@ const CATALOG_EXTRACT = String.raw`(() => {
   const other = t.match(/다른 판매자 보기\s*\((\d+)\)/);
   const seller = t.match(/판매자:\s*(\S+)/);
   const same = t.match(/같은 상품이 있습니다!\s*([\d,]+)원/);
-  return JSON.stringify({ title: document.title, winnerPrice: pc ? won(pc.innerText) : null, winnerSeller: seller ? seller[1] : null,
+  return JSON.stringify({ title: document.title, url: location.href, winnerPrice: pc ? won(pc.innerText) : null, winnerSeller: seller ? seller[1] : null,
     otherSellers: other ? Number(other[1]) : 0, samePrice: same ? Number(same[1].replace(/,/g, "")) : null, notOnSale: /현재 판매 중인 상품이 아닙니다/.test(t) });
 })()`;
 
 async function runCatalog(productId: string): Promise<CatalogPage> {
   const url = `https://www.coupang.com/vp/products/${productId}`;
+  await pace();
   await opencli(["browser", SESSION, "open", url, "--window", "background"]);
   await opencli(["browser", SESSION, "wait", "selector", '[class*="price-container"], h1, [class*="prod-buy"]']).catch(() => undefined);
   const text = await opencli(["browser", SESSION, "eval", CATALOG_EXTRACT]);
@@ -264,8 +341,10 @@ async function runCatalog(productId: string): Promise<CatalogPage> {
   let raw: unknown = JSON.parse(text.slice(start, end + 1));
   if (typeof raw === "string") raw = JSON.parse(raw);
   const r = raw as Record<string, unknown>;
-  if (/Access Denied/i.test(String(r.title ?? ""))) throw new Error("쿠팡이 접근을 막았습니다(Access Denied)");
-  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
+  if (/Access Denied/i.test(String(r.title ?? ""))) markBlocked();
+  // 홈으로 튕겼으면 가격 칸이 없어 '위너 없음'으로 잘못 읽힌다 — 실패로 돌려 복구 경로(readCatalogPage)가 한 번 더 연다
+  if (!landedOn(r.url, "/vp/products/")) throw new Error(`쿠팡 상품 페이지 대신 ${String(r.url)} 로 이동했습니다`);
+  const n =(v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
   return {
     productId,
     url,
@@ -285,10 +364,15 @@ export async function readCatalogPage(productId: string | number): Promise<{ ok:
   if (!/^\d{1,20}$/.test(id)) return { ok: false, reason: `노출상품ID 는 숫자여야 합니다 — ${id}` };
   const hit = catalogCache.get(id);
   if (hit && Date.now() - hit.at < 60 * 60_000) return { ok: true, data: hit.page };
+  const blocked = blockedReason();
+  if (blocked) return { ok: false, reason: blocked };
   const job = queue.then(async () => {
+    const queued = blockedReason();
+    if (queued) throw new CoupangBlockedError(queued);
     try {
       return await runCatalog(id);
     } catch (first) {
+      if (first instanceof CoupangBlockedError) throw first;
       const why = await ensureBrowser();
       if (why) throw new Error(`${first instanceof Error ? first.message : String(first)} · 복구 실패: ${why}`);
       return runCatalog(id);
@@ -310,7 +394,14 @@ export async function searchCoupangLive(title: string): Promise<CoupangLiveResul
   if (!query) return { ok: false, reason: "쿠팡 검색어를 만들 수 없는 제목입니다" };
   const hit = cache.get(query);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return { ok: true, data: { query, items: hit.items, fetchedAt: hit.fetchedAt, cached: true } };
-  const job = queue.then(() => runWithRecovery(query));
+  const blocked = blockedReason();
+  if (blocked) return { ok: false, reason: blocked };
+  // 줄 서 있는 동안 앞 호출이 차단을 만났으면 쿠팡을 다시 열지 않는다
+  const job = queue.then(() => {
+    const queued = blockedReason();
+    if (queued) throw new CoupangBlockedError(queued);
+    return runWithRecovery(query);
+  });
   queue = job.catch(() => undefined);
   try {
     const items = await job;
