@@ -395,21 +395,6 @@ function resaleViolation(detail: ProductDetail): string | null {
 }
 
 /**
- * 쿠팡 실시간 검색을 봐도 판정이 바뀌지 않는 후보인가 — 그러면 쿠팡을 열지 않는다(쿠팡 차단 2026-10-20).
- * 쿠팡 결과가 하는 일은 둘뿐이다(lib/productResolve.ts resolveProductDetail · lib/margin.ts lowestSame):
- *   동일상품 최저가 후보를 하나 더 얹는다(최저가는 내려가기만 한다) · 짝이 없던 상품에 짝을 만든다.
- * 그래서 바뀌지 않는 경우 =
- *   - 최소마진가가 없음(원가 미확인 판단 보류 · 수수료+마진이 100% 초과 비추천) — 쿠팡 가격과 무관
- *   - 이미 동일상품 기준 비추천 — 쿠팡이 최저가를 더 낮춰도 비추천
- * 같은 종류 시세(predicted)·판매가 미상(unknown)은 쿠팡 짝이 생기면 판정이 바뀔 수 있어 쿠팡을 본다.
- */
-export function coupangCannotChange(detail: ProductDetail): boolean {
-  const s = detail.saleDecision;
-  if (s.minMarginPrice == null && (s.judgement === "판단 보류" || s.judgement === "비추천")) return true;
-  return s.basis === "same" && s.judgement === "비추천";
-}
-
-/**
  * @param judgeFn 법무 판정 — 시험에서 규칙표 파일(사용자 데이터 경로) 없이 주입한다(draftOne 과 같다)
  */
 export async function runSourcing(
@@ -463,18 +448,18 @@ export async function runSourcing(
     const step: RunStep = { title: row.title, no, ok: false, note: "", draft: null, missing: [], review: null };
     steps.push(step);
 
-    const detailInput = {
-      keyword,
-      origin: origin as "supply" | "dome",
-      no,
-      minMarginRate: input.minMarginRate ?? PRODUCT_MARGIN_POLICY.minimum,
-      minMarginRateDome: input.minMarginRateDome ?? PRODUCT_MARGIN_POLICY.minimumDome,
-      adCvr,
-    };
-    // 🔴 쿠팡은 끝까지 남은 후보만 본다(대표님 2026-10-20) — 먼저 쿠팡 없이 판정하고(법무·상표·판정), 쿠팡 결과로 판정이 바뀔 수 있을 때만
-    //    아래에서 쿠팡을 붙여 다시 판정한다. 상품마다 쿠팡을 열던 때(하루 ~96건 + 재시도) 쿠팡이 이 Chrome 을 막아 10-18 부터 초안이 0~1건이 됐다.
-    //    나머지 조회(도매 상세·시세·판매처)는 캐시라 두 번째 판정에 다시 나가지 않는다.
-    let detail = await resolveProductDetail(db, detailInput, { ...deps, searchCoupangLive: undefined });
+    const detail = await resolveProductDetail(
+      db,
+      {
+        keyword,
+        origin: origin as "supply" | "dome",
+        no,
+        minMarginRate: input.minMarginRate ?? PRODUCT_MARGIN_POLICY.minimum,
+        minMarginRateDome: input.minMarginRateDome ?? PRODUCT_MARGIN_POLICY.minimumDome,
+        adCvr,
+      },
+      deps,
+    );
     if (!detail.ok) {
       step.note = `상세 조회 실패 — ${detail.reason}`;
       continue;
@@ -502,16 +487,6 @@ export async function runSourcing(
       step.note = tm.block;
       held.push(`${row.title.slice(0, 20)} — ${step.note}`);
       continue;
-    }
-
-    // 쿠팡을 봐야 판정이 바뀔 수 있는 후보만 쿠팡을 붙여 다시 판정한다(위 첫 판정 주석)
-    if (deps.searchCoupangLive && !coupangCannotChange(detail.data)) {
-      const withCoupang = await resolveProductDetail(db, detailInput, deps);
-      if (!withCoupang.ok) {
-        step.note = `상세 조회 실패 — ${withCoupang.reason}`;
-        continue;
-      }
-      detail = withCoupang;
     }
 
     // 🔴 공급사 최소 재판매가 — 판매가 근거(동일상품가·예측가)가 그보다 낮으면 그 값으로는 공급사 규정 위반이다.
