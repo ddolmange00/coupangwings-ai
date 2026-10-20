@@ -17,24 +17,6 @@ export async function register() {
     console.error(`[startup] 미종료 수집 기록 정리 실패 — ${error instanceof Error ? error.message : String(error)}`);
   }
   scheduleListingChecks();
-  registerDraftPrep();
-}
-
-/**
- * 매일 소싱이 끝나면 그날 초안의 검수 준비(사진 문구 검사 · 연락처 사진 빼기 · 공급사 상세 사진 읽기 · 빈 칸 채우기)를 이어 돌린다.
- * 소싱(lib/dailySourcing.ts)은 lib 라 app 쪽 함수를 직접 부르지 않는다 — 여기서 함수를 걸어 두고 소싱이 끝날 때 부른다.
- */
-function registerDraftPrep() {
-  const key = Symbol.for("kaibra.prepareNewDrafts");
-  (globalThis as unknown as Record<symbol, unknown>)[key] = async (ids: string[]) => {
-    const { prepareDraftsForReview } = await import("@/app/api/v2/_lib/autofill");
-    const origin = `http://127.0.0.1:${process.env.PORT ?? "3001"}`;
-    const results = await prepareDraftsForReview(ids, origin, "자동(매일 소싱)");
-    const filled = results.reduce((n, r) => n + r.filled.length, 0);
-    const left = results.reduce((n, r) => n + r.left.length, 0);
-    console.log(`[draft-prep] 새 초안 ${results.length}건 검수 준비 — 채움 ${filled}칸 · 못 채움 ${left}칸`);
-    return results;
-  };
 }
 
 /**

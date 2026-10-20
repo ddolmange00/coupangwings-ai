@@ -338,10 +338,14 @@ export function runDetails(r: DailySourcingResult): string[] {
   return lines;
 }
 
-/** 이번 실행이 만든 초안(검수 대기)의 검수 준비를 Next 쪽 함수에 넘긴다 — 함수가 없으면 아무것도 안 한다 */
+/**
+ * 이번 실행이 만든 초안(검수 대기)의 검수 준비 — 이 서버의 일괄 자동 채우기 API(POST /api/v2/drafts/autofill { prepare })를 부른다.
+ * lib 가 app 쪽 함수를 직접 불러오지 않으려고 HTTP 로 부른다(instrumentation 에서 라우트 모듈을 불러오면 Edge 빌드가 깨졌다 2026-10-20).
+ * Next 서버 안(PORT 가 있을 때)에서만 — 스크립트 실행(scripts/run-sourcing.mjs)에서는 아무것도 안 한다.
+ */
 export async function prepareTodaysDrafts(since: string): Promise<void> {
-  const prep = (globalThis as unknown as Record<symbol, ((ids: string[]) => Promise<unknown>) | undefined>)[Symbol.for("kaibra.prepareNewDrafts")];
-  if (!prep) return;
+  const port = process.env.PORT;
+  if (!port) return;
   const { DB_PATH } = await import("./db.ts");
   const ro = new DatabaseSync(DB_PATH, { readOnly: true });
   let ids: string[];
@@ -350,7 +354,16 @@ export async function prepareTodaysDrafts(since: string): Promise<void> {
   } finally {
     ro.close();
   }
-  if (ids.length) await prep(ids);
+  if (!ids.length) return;
+  const res = await fetch(`http://127.0.0.1:${port}/api/v2/drafts/autofill`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prepare: ids }),
+    // 비전(사진 읽기)이 초안마다 수 분 — 넉넉히
+    signal: AbortSignal.timeout(4 * 3600_000),
+  });
+  const j = (await res.json().catch(() => null)) as { ok?: boolean; prepared?: number; filled?: number; left?: number; reason?: string } | null;
+  console.log(j?.ok ? `[draft-prep] 새 초안 ${j.prepared}건 검수 준비 — 채움 ${j.filled}칸 · 못 채움 ${j.left}칸` : `[draft-prep] 실패 — ${j?.reason ?? `HTTP ${res.status}`}`);
 }
 
 export interface StartOptions {
@@ -450,7 +463,7 @@ export async function startDailySourcing(options: StartOptions): Promise<{ ok: b
       }
     }
     // 🔴 그날 만든 초안의 검수 준비 — 사진 문구 검사 · 공급사 상세 사진 읽기 · 빈 칸 채우기(대표님 2026-10-20 "빈칸만 한가득").
-    //    Next 쪽이 건 함수(instrumentation.ts registerDraftPrep)가 있을 때만 — 스크립트 실행(scripts/run-sourcing.mjs)에는 없다.
+    //    이 서버의 일괄 자동 채우기 API 를 부른다(prepareTodaysDrafts) — 스크립트 실행(scripts/run-sourcing.mjs)에는 없다.
     await prepareTodaysDrafts(state.startedAt!).catch((error) => console.error(`[draft-prep] 실패 — ${error instanceof Error ? error.message : String(error)}`));
   })();
 
