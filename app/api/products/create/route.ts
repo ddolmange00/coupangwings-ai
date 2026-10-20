@@ -1198,11 +1198,20 @@ export async function POST(req: Request) {
   } as const;
   appendApprovalLog({ ...logBase, at: new Date().toISOString(), result: "attempt" });
 
-  const res = await coupangWrite<{ data?: number | string }>(
+  let res = await coupangWrite<{ data?: number | string }>(
     "POST",
     "/v2/providers/seller_api/apis/api/v1/marketplace/seller-products",
     payload,
   );
+  // 🔴 쿠팡 브랜드 목록에 없는 브랜드명(공급사 자체 브랜드 등)이면 쿠팡이 "브랜드 ID가 필요합니다"로 거절한다(실측 2026-10-20 RIYE).
+  //    브랜드는 선택 항목이라 빼고 한 번만 다시 보낸다 — 제조자(manufacture)는 그대로 남는다. 상품은 첫 요청에서 생기지 않았다(거절 응답).
+  if (!res.ok && "brand" in payload && /브랜드\s*ID/.test(res.reason)) {
+    const dropped = (payload as { brand?: string }).brand;
+    delete (payload as { brand?: string }).brand;
+    appendApprovalLog({ ...logBase, at: new Date().toISOString(), result: "fail", reason: `${res.reason} → 브랜드 '${dropped}' 빼고 다시 보냄` });
+    res = await coupangWrite<{ data?: number | string }>("POST", "/v2/providers/seller_api/apis/api/v1/marketplace/seller-products", payload);
+    if (res.ok) notes.push(`브랜드 '${dropped}'는 쿠팡 브랜드 목록에 없어 브랜드 칸을 비우고 등록했습니다(제조자는 그대로)`);
+  }
   if (!res.ok) {
     appendApprovalLog({ ...logBase, at: new Date().toISOString(), result: "fail", reason: res.reason });
     return Response.json({ error: res.reason, status: res.status, payload }, { status: 502 });

@@ -17,12 +17,30 @@ export async function register() {
     console.error(`[startup] 미종료 수집 기록 정리 실패 — ${error instanceof Error ? error.message : String(error)}`);
   }
   scheduleListingChecks();
+  registerDraftPrep();
+}
+
+/**
+ * 매일 소싱이 끝나면 그날 초안의 검수 준비(사진 문구 검사 · 연락처 사진 빼기 · 공급사 상세 사진 읽기 · 빈 칸 채우기)를 이어 돌린다.
+ * 소싱(lib/dailySourcing.ts)은 lib 라 app 쪽 함수를 직접 부르지 않는다 — 여기서 함수를 걸어 두고 소싱이 끝날 때 부른다.
+ */
+function registerDraftPrep() {
+  const key = Symbol.for("kaibra.prepareNewDrafts");
+  (globalThis as unknown as Record<symbol, unknown>)[key] = async (ids: string[]) => {
+    const { prepareDraftsForReview } = await import("@/app/api/v2/_lib/autofill");
+    const origin = `http://127.0.0.1:${process.env.PORT ?? "3001"}`;
+    const results = await prepareDraftsForReview(ids, origin, "자동(매일 소싱)");
+    const filled = results.reduce((n, r) => n + r.filled.length, 0);
+    const left = results.reduce((n, r) => n + r.left.length, 0);
+    console.log(`[draft-prep] 새 초안 ${results.length}건 검수 준비 — 채움 ${filled}칸 · 못 채움 ${left}칸`);
+    return results;
+  };
 }
 
 /**
  * 서버 정기 점검 — 화면을 아무도 안 열어도 등록 상품을 읽고 최소마진 관문(쿠팡 자동생성 옵션)을 돌린다(대표님 2026-10-19).
  * 운영 서버(production)에서만 — 개발 서버가 같은 쿠팡 계정에 또 쓰지 않게. 기동 10분 뒤 첫 점검, 그 뒤 3시간마다.
- * 같은 상품 페이지(Chrome)는 정기 점검에서 읽지 않는다(사람 브라우저에 탭을 띄우지 않는다 — 화면 [점검]에서만).
+ * 쿠팡 같은 상품 페이지는 더 읽지 않는다(쿠팡 사이트 자동 조회 폐기 2026-10-20).
  */
 function scheduleListingChecks() {
   if (process.env.NODE_ENV !== "production") return;

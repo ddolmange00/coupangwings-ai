@@ -333,10 +333,18 @@ test("H3 '기타 재화' — 다른 후보가 어린이제품뿐이고 아동 �
   assert.equal(kidsOrOther("유아 식판 수납함").registration.notice, null);
   assert.equal(kidsOrOther("수납함", ["출산/유아동", "수유용품"]).registration.notice, null);
   assert.equal(kidsOrOther("어린이 블록 장난감").registration.notice?.group, "어린이제품");
-  // 카드홀더 — 자동차용품·어린이제품·기타 재화 중 맞는 그룹이 없다 → 자동차용품이 아닌지 사람이(판정 가능한 그룹이 아니다)
+  // 카드홀더 — 자동차용품·어린이제품·기타 재화 중 맞는 그룹이 없고 차량·아동 표지도 없다 → '기타 재화'(2026-10-20 — 판정 그룹 확대)
   const card = run(prep({ groups: [GROUP.car, GROUP.kids, GROUP.other], attrs: [], source: { categoryPath: ["디지털/가전", "휴대폰액세서리"] }, predictedCategory: { id: "62681", name: "기타 휴대폰 액세서리" }, categoryCode: "62681", ...titled("맥세이프 카드홀더") }));
-  assert.equal(card.registration.notice, null);
-  assert.match(leftOf(card, "notice.group")?.reason ?? "", /자동차용품/);
+  assert.equal(card.registration.notice?.group, "기타 재화");
+  assert.match(card.registration.auto?.["notice.group"]?.source ?? "", /자동차용품.*아님/);
+  // 차량 표지가 있으면 자동차용품일 수 있다 → 사람이
+  const holder = run(prep({ groups: [GROUP.car, GROUP.kids, GROUP.other], attrs: [], source: { categoryPath: ["디지털/가전", "휴대폰액세서리"] }, predictedCategory: { id: "62681", name: "기타 휴대폰 액세서리" }, categoryCode: "62681", ...titled("차량용 휴대폰 거치대") }));
+  assert.equal(holder.registration.notice, null);
+  assert.match(leftOf(holder, "notice.group")?.reason ?? "", /자동차용품/);
+  // 가구·기타 재화 — 가구 표지가 없으면 '기타 재화'(서랍 칸막이 실측), 있으면 사람이
+  const furniture = (title: string) => run(prep({ groups: [{ name: "가구(침대 / 소파 / 싱크대 / DIY제품 등)", fields: ["품명", "KC 인증정보", "색상", "구성품", "주요 소재", "제조자(수입자)", "제조국", "크기", "배송·설치비용", "품질보증기준", "A/S 책임자와 전화번호"].map(F) }, GROUP.other], attrs: [], source: { categoryPath: ["생활용품", "수납/정리"] }, predictedCategory: { id: "64550", name: "서랍칸막이/속옷정리" }, ...titled(title) }));
+  assert.equal(furniture("서랍 칸막이 수납 칸막이").registration.notice?.group, "기타 재화");
+  assert.equal(furniture("조립식 철제 선반").registration.notice, null);
   const overseas = run(prep({ groups: [GROUP.kids, GROUP.other], attrs: [], source: { categoryPath: [] }, ...titled("수납함") }), null, { mode: "overseas_proxy" });
   assert.equal(overseas.registration.notice, null);
   assert.match(leftOf(overseas, "notice.group")?.reason ?? "", /해외 초안/);

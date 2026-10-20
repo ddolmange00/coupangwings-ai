@@ -338,6 +338,21 @@ export function runDetails(r: DailySourcingResult): string[] {
   return lines;
 }
 
+/** 이번 실행이 만든 초안(검수 대기)의 검수 준비를 Next 쪽 함수에 넘긴다 — 함수가 없으면 아무것도 안 한다 */
+export async function prepareTodaysDrafts(since: string): Promise<void> {
+  const prep = (globalThis as unknown as Record<symbol, ((ids: string[]) => Promise<unknown>) | undefined>)[Symbol.for("kaibra.prepareNewDrafts")];
+  if (!prep) return;
+  const { DB_PATH } = await import("./db.ts");
+  const ro = new DatabaseSync(DB_PATH, { readOnly: true });
+  let ids: string[];
+  try {
+    ids = (ro.prepare("SELECT id FROM product_draft WHERE status IN ('draft','ai_reviewed') AND created_at >= ? ORDER BY created_at").all(since) as { id: string }[]).map((r) => r.id);
+  } finally {
+    ro.close();
+  }
+  if (ids.length) await prep(ids);
+}
+
 export interface StartOptions {
   trigger: string;
   /** 오늘 이미 돌았어도 다시 돈다 */
@@ -434,6 +449,9 @@ export async function startDailySourcing(options: StartOptions): Promise<{ ok: b
         db.close();
       }
     }
+    // 🔴 그날 만든 초안의 검수 준비 — 사진 문구 검사 · 공급사 상세 사진 읽기 · 빈 칸 채우기(대표님 2026-10-20 "빈칸만 한가득").
+    //    Next 쪽이 건 함수(instrumentation.ts registerDraftPrep)가 있을 때만 — 스크립트 실행(scripts/run-sourcing.mjs)에는 없다.
+    await prepareTodaysDrafts(state.startedAt!).catch((error) => console.error(`[draft-prep] 실패 — ${error instanceof Error ? error.message : String(error)}`));
   })();
 
   return { ok: true, started: true, reason: `오늘(${date}) 소싱을 시작했습니다 (${options.trigger})` };

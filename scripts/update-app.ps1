@@ -171,7 +171,8 @@ try {
   $uiTouched = $true
   Rename-Item -LiteralPath $uiNext -NewName 'build' -ErrorAction Stop
   if (Test-Path $nextPrev) { Remove-Item -LiteralPath $nextPrev -Recurse -Force -ErrorAction Stop }
-  # 🔴 멈춘 Next 가 .next 손잡이를 바로 놓지 않는다 — 멈춘 직후 이름 바꾸기가 '액세스 거부'로 세 번 연속 실패했다(2026-10-20).
+  # 🔴 .next 이름 바꾸기 '액세스 거부' — 2026-10-20 세 번 연속 실패의 원인은 서버가 띄운 opencli 데몬이 작업 폴더(.next\standalone)를 물려받아 남아 있던 것.
+  #    잠깐 잡힌 경우(멈춘 직후)를 위해 기다리며 다시 시도한다.
   #    최대 90초 기다리며 다시 시도하고, 끝내 안 되면 .next 를 쓰는 프로세스를 로그에 남긴다(누가 잡았는지 다음에 바로 보이게).
   $renamed = $false
   for ($i = 1; $i -le 18 -and -not $renamed; $i++) {
@@ -179,7 +180,7 @@ try {
     catch {
       if ($i -eq 18) {
         $holders = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match [regex]::Escape($next) } | ForEach-Object { "$($_.Name)#$($_.ProcessId)" })
-        throw "$($_.Exception.Message) (90초 재시도 실패 · .next 를 쓰는 프로세스: $(if ($holders.Count) { $holders -join ', ' } else { '명령줄로는 없음 — 파일 감시·백신 등' }))"
+        throw "$($_.Exception.Message) (90초 재시도 실패 · .next 를 쓰는 프로세스: $(if ($holders.Count) { $holders -join ', ' } else { '명령줄로는 없음' }) — 서버가 띄운 도우미가 작업 폴더를 .next\standalone 에 둔 채 남아 있을 수 있다(2026-10-20 opencli 데몬이 그랬다))"
       }
       Start-Sleep -Seconds 5
     }

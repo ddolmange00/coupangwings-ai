@@ -453,6 +453,16 @@ export function isNoLogoName(name: string): boolean {
   return /(로고|브랜드|상표|캐릭터)\s*(가\s*)?(없|미상|불명|확인\s*(불가|안\s*됨|할\s*수\s*없))|알\s*수\s*없|판별\s*(불가|할\s*수\s*없)|식별\s*(불가|할\s*수\s*없)|unknown|unidentified|unbranded|generic|no\s*(visible\s*)?(logo|brand)/.test(n);
 }
 
+/**
+ * 로고 판독이 돌려준 이름 중 상표가 아닌 일반 표기 — 기능·소재·인증·판촉 낱말(사전에 없는 이름이라고 '상표 로고'로 사람 확인을 요구하지 않는다).
+ * 🔴 실측 2026-10-20: 도시락 대표이미지의 "UV"(자외선 살균 표기)가 사전에 없는 로고로 잡혀 등록이 막혔다.
+ *    낱말 전체가 일반 표기일 때만 거른다 — "UV 클린" 같은 섞인 이름은 그대로 사람이 본다.
+ */
+const GENERIC_MARK = /^(uv|led|usb|usb-?c|type-?c|bpa\s*free|bpa|free|kc|ce|fda|iso|rohs|haccp|gmp|eco|new|hot|best|sale|premium|original|made\s*in\s*korea|korea|1\+1|2\+1|no\.?\s*1|top|wifi|wi-?fi|bluetooth|5g|4k|hd|full\s*hd|stainless|steel|silicone|pp|pe|abs|tpu|pvc|eva|cotton|100%|100%\s*cotton)$/;
+export function isGenericMark(name: string): boolean {
+  return GENERIC_MARK.test(name.replace(/[™®©]/g, "").normalize("NFKC").trim().toLowerCase());
+}
+
 // ─────────────────────────────────────────────────────────────────────────
 // 사전에 없는 고유명사 — KIPRIS 조회 후보
 // ─────────────────────────────────────────────────────────────────────────
@@ -608,8 +618,8 @@ export function judgeTrademark(c: CompiledBook | null, input: TrademarkInput): T
     if (!img.ok) continue;
     for (const name of img.names) {
       const clean = name.trim();
-      // "unknown"·"로고 없음"·"none" 같은 답은 상표 이름이 아니다
-      if (isNoLogoName(clean)) continue;
+      // "unknown"·"로고 없음"·"none" 같은 답은 상표 이름이 아니다 · UV·LED·BPA FREE 같은 기능·인증 표기도 아니다
+      if (isNoLogoName(clean) || isGenericMark(clean)) continue;
       const m = matchLogoName(c, clean);
       if (m) {
         const b = c.brands[m.brandIdx]!;

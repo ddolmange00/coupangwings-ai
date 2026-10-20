@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { badgeOf, compileBook, judgeTrademark, matchLogoName, normalize, tokenize, unknownProperNouns, type BrandBook, type TrademarkInput } from "../lib/trademark.ts";
+import { badgeOf, compileBook, isGenericMark, judgeTrademark, matchLogoName, normalize, tokenize, unknownProperNouns, type BrandBook, type TrademarkInput } from "../lib/trademark.ts";
 import { TRADEMARK_ACK_MIN, TRADEMARK_ACK_PRESETS, trademarkAckMissing, trademarkBlocks, trademarkGates } from "../ui/src/lib/api/contract/trademark.ts";
 import { parseKiprisXml } from "../lib/kipris.ts";
 import { askLogos, LOGO_MAX_IMAGES } from "../lib/trademarkLogo.ts";
@@ -373,4 +373,13 @@ test("[검수 3] 등록 거절 응답이 상표 항목을 그대로 넘긴다 �
 test("[검수 4] Lee — 홀로 선 '리'는 걸리지 않는다", () => {
   for (const t of ["리 모던 수납함", "스텐 냄비 리 뚜껑", "리 커튼 봉"]) assert.equal(levelOf(t), null, t);
   assert.deepEqual(brandsOf("Lee 청바지 빅로고"), ["lee"]);
+});
+
+test("🔴 로고 판독의 일반 표기(UV·LED·BPA FREE)는 상표 후보가 아니다 — 도시락 대표이미지 'UV'가 등록을 막았다(2026-10-20)", () => {
+  for (const g of ["UV", "uv", "LED", "BPA FREE", "KC", "1+1", "USB-C", "PREMIUM™"]) assert.equal(isGenericMark(g), true, g);
+  for (const b of ["CIMELAX", "m.doll", "UV클린", "짱구"]) assert.equal(isGenericMark(b), false, b);
+  const c = compileBook(book);
+  const v = judgeTrademark(c, { titles: ["보틀 도시락 1.2L"], logo: { checkedAt: "x", model: "m", images: [{ url: "https://img/h.jpg", ok: true, names: ["UV", "CIMELAX"] }] } } as TrademarkInput);
+  assert.ok(!v.hits.some((h) => h.id === "tm-logo-uv"), JSON.stringify(v.hits.map((h) => h.id)));
+  assert.ok(v.hits.some((h) => h.id === "tm-logo-cimelax" && h.level === "GATE"), "업체 로고는 계속 사람이 본다");
 });

@@ -488,10 +488,21 @@ export function cautionLines(ocr: AutofillFacts["ocr"]): string[] {
 
 /** 아이 상품 표지 — 상품명·카테고리 경로에 있으면 어린이제품일 수 있다 */
 const KID_WORD = /유아|아동|키즈|어린이|베이비|아기|유치원|초등|장난감|완구|신생아|출산/;
-/** '기타 재화' 대신 판정할 수 있는 그룹과 그 판정(true = 확실히 아님) */
-const CHECKABLE_GROUPS: Readonly<Record<string, (hay: string, path: string) => boolean>> = {
-  어린이제품: (hay, path) => !KID_WORD.test(hay) && !/출산|유아동|완구/.test(path),
-};
+/**
+ * '기타 재화' 대신 판정할 수 있는 그룹과 그 판정(true = 확실히 아님) — 그룹 이름은 쿠팡 메타 글자 그대로라 이름 패턴으로 찾는다.
+ * 🔴 표지 낱말이 상품명·카테고리 경로에 하나라도 있으면 '아님'이라 하지 않는다(사람이 고른다). 넓게 잡아 '기타 재화'로 잘못 가지 않게.
+ *    2026-10-20 실측: 서랍 칸막이(가구 | 기타 재화)·철제 선반장(가방 | 가구 | 가정용 전기제품 | … | 살생물제품)이 판정 규칙이 어린이제품 하나뿐이라 전부 사람에게 갔다.
+ */
+const CHECKABLE_GROUPS: readonly { name: RegExp; notThis: (hay: string, path: string) => boolean }[] = [
+  { name: /^어린이제품$/, notThis: (hay, path) => !KID_WORD.test(hay) && !/출산|유아동|완구/.test(path) },
+  { name: /^가구/, notThis: (hay) => !/가구|침대|매트리스|소파|싱크대|책상|의자|테이블|식탁|수납장|서랍장|옷장|선반|거실장|화장대|책장|진열장|행거|DIY/i.test(hay) },
+  { name: /^가방/, notThis: (hay) => !/가방|백팩|파우치|지갑|캐리어|토트|크로스백|숄더|클러치|쇼퍼/.test(hay) },
+  { name: /^가정용\s*전기제품|^계절가전|^소형전자/, notThis: (hay) => !/전기|전자|가전|충전|USB|배터리|건전지|전원|어댑터|모터|LED|램프|조명|히터|선풍기|무선|블루투스/i.test(hay) },
+  { name: /^자동차\s*용품/, notThis: (hay) => !CAR_WORD.test(hay) },
+  { name: /^생활화학제품/, notThis: (hay) => !/세제|세정|탈취|방향|코팅|접착|광택|살균|소독|방충|표백|섬유유연|제습|습기제거|스프레이|왁스/.test(hay) },
+  { name: /^살생물제품/, notThis: (hay) => !/살균|소독|방충|살충|방부|항균|항곰팡이|퇴치|기피/.test(hay) },
+];
+const checkerOf = (group: string) => CHECKABLE_GROUPS.find((c) => c.name.test(group.trim()))?.notThis;
 
 // ─────────────────────────────────────────────────────────────────────────
 // 본체
@@ -719,13 +730,13 @@ function chooseGroup(p: RegisterPrepare, title: string, facts: AutofillFacts): {
   const other = groups.find(isOtherGoodsGroup);
   if (!other) return { leave: "고시 그룹을 정할 근거가 없습니다 — 직접 고르십시오" };
   const specific = groups.filter((g) => !isOtherGoodsGroup(g));
-  const unchecked = specific.filter((g) => !CHECKABLE_GROUPS[g]);
+  const unchecked = specific.filter((g) => !checkerOf(g));
   if (unchecked.length) return { leave: `카테고리·상품명과 맞는 그룹이 없지만 '기타 재화'로 정할 수 없습니다 — 후보(${unchecked.join(" · ")})가 아닌지 사람이 보고 고르십시오` };
   const path = p.source.categoryPath.join(">");
   const hay = `${title} ${p.titleCheck.supplier} ${path} ${p.predictedCategory?.name ?? ""}`;
-  const maybe = specific.filter((g) => !CHECKABLE_GROUPS[g]!(hay, path));
+  const maybe = specific.filter((g) => !checkerOf(g)!(hay, path));
   if (maybe.length) return { leave: `${maybe.join(" · ")}일 수 있습니다(상품명·카테고리에 표지가 있음) — 고시 그룹을 직접 고르십시오` };
-  return { group: other, source: `${specific.join(" · ")}이(가) 아님(상품명·카테고리에 아동 표지 없음) — '기타 재화'` };
+  return { group: other, source: `${specific.join(" · ")}이(가) 아님(상품명·카테고리에 그 그룹 표지 없음) — '기타 재화'` };
 }
 
 function fillNotice(

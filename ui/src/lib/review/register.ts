@@ -396,6 +396,13 @@ export function registrationOf(p: RegisterPrepare, f: RegisterForm, auto?: Recor
   return { ...reg, ...(Object.keys(marks).length ? { auto: marks } : {}), ...(autoLeft?.length ? { autoLeft } : {}) };
 }
 
+/**
+ * 동일상품 최저 합계(판매가 상한) — 동일상품 기준 판정일 때만(같은 종류 시세 평균은 상한이 아니다). 등록(create)이 같은 값으로 그보다 비싼 판매가를 거절한다.
+ * 🔴 옵션 기본가 = 추천가 + 추가금이라 추가금 붙은 옵션이 상한을 넘어 등록이 거절됐다(실측 2026-10-20 서랍 칸막이 대형 9,900 > 8,960).
+ */
+export const sameProductCap = (p: Pick<RegisterPrepare, "sale" | "pricing">): number | null =>
+  p.sale.basis === "same" ? (p.pricing?.position.anchor ?? null) : null;
+
 function formFromPrepareOnly(p: RegisterPrepare): RegisterForm {
   const opts = p.options && p.optionsError === null ? p.options : null;
   const metaNames = optionAttrNames(p);
@@ -426,7 +433,13 @@ function formFromPrepareOnly(p: RegisterPrepare): RegisterForm {
       ? {
           picked: opts.items.filter((it) => optionBlockReason(p, it) === null).map((it) => it.key),
           // 판매가 근거가 없는 초안(priceRequired)은 시작값이 0 — 옵션 판매가도 추가금만으로 채우지 않는다(사람이 정한다)
-          prices: Object.fromEntries(opts.items.map((it) => [it.key, p.sellPrice > 0 ? p.sellPrice + it.addPrice : 0])),
+          // 동일상품 상한이 있으면 추가금 붙은 옵션도 상한을 넘기지 않는다 — 넘으면 추천가(상한 바로 아래)로 시작(옵션별 최소마진은 마진 줄이 다시 본다)
+          prices: Object.fromEntries(opts.items.map((it) => {
+            if (!(p.sellPrice > 0)) return [it.key, 0];
+            const cap = sameProductCap(p);
+            const v = p.sellPrice + it.addPrice;
+            return [it.key, cap !== null && v > cap ? p.sellPrice : v];
+          })),
           setAttributes,
         }
       : null,
@@ -436,7 +449,9 @@ function formFromPrepareOnly(p: RegisterPrepare): RegisterForm {
     claimAck: false,
     trademarkAck: {},
     imageRightsAck: false,
-    bundleUnits: [1],
+    // 🔴 단일 상품 불허 카테고리(isAllowSingleItem false)는 아이템 1개짜리 등록을 쿠팡이 거절한다 — 1개·2개 묶음이면 통과했다(실측 2026-10-14).
+    //    옵션이 없고 구매옵션 '수량'이 있는 카테고리만(묶음은 수량 칸으로 나간다 — 묶음 게이트와 같은 조건)
+    bundleUnits: p.meta?.allowSingleItem === false && !opts && (p.meta?.mandatoryAttributes ?? []).some((a) => a.name === "수량") ? [1, 2] : [1],
     // 카테고리를 화면이 골라 다시 불러왔으면 사람이 정한 것 · 저장값에서 왔으면 저장된 how 를 formFromPrepare 가 덮는다
     categoryHow: p.categorySource === "param" ? "human" : "predicted",
     categoryName: p.predictedCategory?.id === p.categoryCode ? p.predictedCategory.name : null,
@@ -675,12 +690,17 @@ function optionGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
   });
   const underResale = resale === null ? [] : picked.filter((it) => (of.prices[it.key] ?? 0) > 0 && of.prices[it.key]! < resale);
   const prices = picked.map((it) => of.prices[it.key] ?? 0).filter((v) => v > 0);
+  const cap = sameProductCap(p);
+  // 등록(create)과 같은 검사 — 한 건 개수가 기본(묶음 아님)인 옵션만 상한과 비교한다
+  const overCap = cap === null || isBundle(f) ? [] : picked.filter((it) => (of.prices[it.key] ?? 0) > cap);
   const pricing: GateItem = {
     id: "optionPrices",
     label: "옵션 판매가",
-    ok: picked.length > 0 && noPrice.length === 0 && underResale.length === 0,
+    ok: picked.length > 0 && noPrice.length === 0 && underResale.length === 0 && overCap.length === 0,
     why: noPrice.length
       ? `판매가를 정하십시오 — ${labelList(noPrice.map((it) => it.label))}`
+      : overCap.length && cap !== null
+        ? `동일상품 최저가 ${cap.toLocaleString("ko-KR")}원보다 비싼 옵션 — 등록이 거절됩니다: ${labelList(overCap.map((it) => it.label))}`
       : underResale.length && resale !== null
         ? `공급사 최소 재판매가 ${resale.toLocaleString("ko-KR")}원 미만 — 등록이 거절됩니다: ${labelList(underResale.map((it) => it.label))}`
         : prices.length
@@ -720,6 +740,8 @@ export function registerGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
   const underResale = resale !== null && f.sellPrice > 0 && f.sellPrice < resale;
   // 근거 없는 초안의 임시값 그대로 — 등록(create untypedPlaceholderPrice)이 거절한다(옵션 상품은 기본 판매가를 옵션마다 + 추가금으로 쓰므로 같이 본다)
   const placeholderPrice = Boolean(p.priceRequired) && f.sellPrice === p.priceRequired?.placeholder;
+  // 단일 상품(옵션·묶음 아님)의 판매가 — 등록(create)이 동일상품 상한으로 다시 본다
+  const overSameCap = !f.options && !isBundle(f) && sameProductCap(p) !== null && f.sellPrice > sameProductCap(p)!;
   const bundleShippingErrors = isBundle(f) && p.source.shippingByUnits ? f.bundleUnits.flatMap((units) => {
     const row = p.source.shippingByUnits!.find((value) => value.units === units);
     return row?.fee != null ? [] : [`${units}개: ${row?.reason ?? "배송비 계산 없음"}`];
@@ -739,9 +761,11 @@ export function registerGate(p: RegisterPrepare, f: RegisterForm): GateItem[] {
     {
       id: "sellPrice",
       label: f.options ? "기본 판매가" : "판매가",
-      ok: Number.isInteger(f.sellPrice) && f.sellPrice > 0 && !underResale && !placeholderPrice,
+      ok: Number.isInteger(f.sellPrice) && f.sellPrice > 0 && !underResale && !placeholderPrice && !overSameCap,
       why: !(f.sellPrice > 0)
         ? p.priceRequired ? `판매가를 직접 정하십시오 — ${p.priceRequired.why}` : "판매가를 정하십시오"
+        : overSameCap
+          ? `동일상품 최저가 ${sameProductCap(p)!.toLocaleString("ko-KR")}원보다 비쌉니다 — 등록이 거절됩니다`
         : placeholderPrice
           ? `${f.sellPrice.toLocaleString("ko-KR")}원은 초안의 임시값 그대로입니다 — 판매가 근거가 없는 초안이라 직접 정한 값으로만 등록됩니다`
         : underResale

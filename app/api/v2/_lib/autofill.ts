@@ -13,11 +13,12 @@ import { readScanLines } from "@/lib/draftDetailContent";
 import { renderDraft } from "@/lib/draftRender";
 import { readScan } from "@/lib/imageClaims";
 import { readLogo } from "@/lib/trademarkLogo";
-import { draftModeOf, draftRegistrationPending, readDraft, searchDrafts, type ProductDraft } from "@/lib/productDraft";
+import { draftModeOf, draftRegistrationPending, readDraft, recordReview, saveSections, searchDrafts, type ProductDraft } from "@/lib/productDraft";
 import { autofillRegistration, gateSummary, summarizeAutofill, type AutofillFacts } from "@/lib/registrationAutofill";
 import { ensureSourcingSchema } from "@/lib/sourcingSchema";
 import { readSupplierRead, runSupplierRead, saveSupplierRead } from "@/lib/supplierRead";
 import { resolveVisionModel, visionAsk } from "@/lib/vision";
+import { editStateOf, withEdit } from "./drafts";
 import { logWrite, message, openReadOnly } from "./http";
 import { runImageScan } from "./imageScan";
 import { writeRegistration } from "./registrationWrite";
@@ -228,6 +229,8 @@ async function batchOne(
   origin: string,
   worker: string | null,
   signal?: AbortSignal,
+  /** 사진 검사 뒤·자동 채우기 전에 할 일(새 초안 준비의 연락처 사진 빼기) */
+  afterScan?: () => unknown,
 ): Promise<AutofillDraftResult> {
   const out = blankResult(d.id, d.title);
   try {
@@ -264,6 +267,7 @@ async function batchOne(
           if (r.ok) logWrite(worker, "draft-image-scan", d.id, `자동 채우기 일괄(${need}) · 확인할 것 ${r.scan.findings.length}건${r.scan.error ? ` · 못 한 부분: ${r.scan.error.slice(0, 120)}` : ""}`);
         }
       }
+      afterScan?.();
       // 공급사 상세 글·사진 전부 읽기 — '공급사 미제공'의 근거(국내만 · 해외는 공급사 상세가 없다)
       if (domestic && !signal?.aborted) readInfo = await readSupplier(draft, signal);
     }
@@ -272,6 +276,73 @@ async function batchOne(
   } catch (error) {
     return { ...out, reason: `이 초안을 처리하지 못했습니다 — ${message(error)} · 다시 시도` };
   }
+}
+
+/**
+ * 다른 업체 연락처(전화번호)가 찍힌 **상세 사진**을 뺀다 — 공급사 광고 사진이다(쿠팡은 상세페이지에 외부 연락처를 금지한다).
+ * 사람이 보기 전(draft·ai_reviewed) 초안만 — 승인된 초안을 고치면 승인이 풀린다. 대표이미지는 빼지 않는다(대체 사진이 없다).
+ * 과장·주장 문구(claim)는 빼지 않는다 — 증빙이 있을 수 있어 사람이 본다.
+ */
+export function dropContactImages(id: string, worker: string | null): { dropped: string[]; reason: string | null } {
+  const db = new DatabaseSync(DB_PATH);
+  try {
+    ensureSourcingSchema(db);
+    const draft = readDraft(db, id);
+    if (!draft) return { dropped: [], reason: "초안을 찾지 못했습니다" };
+    if (draft.status !== "draft" && draft.status !== "ai_reviewed") return { dropped: [], reason: `${draft.status} 초안은 고치지 않습니다` };
+    const scan = readScan(db, id);
+    if (!scan) return { dropped: [], reason: "사진 검사 결과가 없습니다" };
+    const bare = (u: string) => u.replace(/^https?:/i, "");
+    const hero = renderDraft(draft).heroImage;
+    const contact = new Set(scan.findings.filter((f) => f.kind === "contact" && f.url && (!hero || bare(f.url) !== bare(hero))).map((f) => bare(f.url)));
+    if (!contact.size) return { dropped: [], reason: null };
+    const current = editStateOf(draft).images;
+    const keep = current.filter((u) => !contact.has(bare(u)));
+    const dropped = current.filter((u) => contact.has(bare(u)));
+    // 상세 사진이 하나도 안 남으면 빼지 않는다 — 사람이 대체 사진을 정한다
+    if (!dropped.length || !keep.length) return { dropped: [], reason: keep.length ? null : "연락처 사진을 빼면 상세 사진이 남지 않습니다 — 사람이 정합니다" };
+    const next = withEdit(draft, { images: keep });
+    if (!next.ok) return { dropped: [], reason: next.reason };
+    saveSections(db, id, next.draft.sections ?? [], new Date());
+    const prior = draft.reviewNotes ? `${draft.reviewNotes}\n` : "";
+    recordReview(db, id, draft.status, `${prior}🤖 다른 업체 연락처가 찍힌 상세 사진 ${dropped.length}장을 뺐습니다(사진 문구 검사) — 필요하면 상품 사진 칸에서 되살리십시오`);
+    invalidate("sourcing");
+    logWrite(worker, "draft-edit", id, `연락처 사진 ${dropped.length}장 자동 제외`);
+    return { dropped, reason: null };
+  } catch (error) {
+    return { dropped: [], reason: message(error) };
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * 🔴 새 초안 검수 준비 — 매일 소싱이 끝난 뒤 그날 만든 초안마다 차례로: 사진 문구 검사 → 연락처 사진 빼기 → 공급사 상세 사진 읽기 → 빈 칸 채우기.
+ *    예전에는 이것들이 버튼·승인 뒤에만 돌아 사람이 여는 초안이 빈칸투성이였다(대표님 2026-10-20 "ai가 뭐해뒀다 해도 빈칸만 한가득").
+ *    비전(로컬 Ollama)이 초안마다 수 분 — 다른 작업이 돌면 그 단계만 건너뛴다(batchOne). 실패는 처리 기록에 남기고 다음 초안으로 간다.
+ */
+export async function prepareDraftsForReview(ids: readonly string[], origin: string, worker: string | null): Promise<AutofillDraftResult[]> {
+  if (bag[BATCH]) return [];
+  bag[BATCH] = true;
+  const results: AutofillDraftResult[] = [];
+  try {
+    for (const id of ids) {
+      const ro = openReadOnly();
+      let draft: ProductDraft | null = null;
+      try {
+        draft = ro ? readDraft(ro, id) : null;
+      } finally {
+        ro?.close();
+      }
+      if (!draft || (draft.status !== "draft" && draft.status !== "ai_reviewed")) continue;
+      const r = await batchOne({ id, title: draft.title }, draft.status, true, origin, worker, undefined, () => dropContactImages(id, worker));
+      results.push(r);
+      if (!r.ok) logWrite(worker, "draft-autofill", id, `새 초안 검수 준비 못 함 — ${r.reason}`);
+    }
+  } finally {
+    bag[BATCH] = false;
+  }
+  return results;
 }
 
 /** 공급사 상세 원문 읽기 — 이미 끝까지 읽은 사진은 다시 읽지 않는다. 다른 작업이 돌면 건너뛴다(지난 기록 그대로) */
