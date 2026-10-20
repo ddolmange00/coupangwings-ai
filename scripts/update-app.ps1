@@ -171,7 +171,20 @@ try {
   $uiTouched = $true
   Rename-Item -LiteralPath $uiNext -NewName 'build' -ErrorAction Stop
   if (Test-Path $nextPrev) { Remove-Item -LiteralPath $nextPrev -Recurse -Force -ErrorAction Stop }
-  Rename-Item -LiteralPath $next -NewName '.next-prev' -ErrorAction Stop
+  # 🔴 멈춘 Next 가 .next 손잡이를 바로 놓지 않는다 — 멈춘 직후 이름 바꾸기가 '액세스 거부'로 세 번 연속 실패했다(2026-10-20).
+  #    최대 90초 기다리며 다시 시도하고, 끝내 안 되면 .next 를 쓰는 프로세스를 로그에 남긴다(누가 잡았는지 다음에 바로 보이게).
+  $renamed = $false
+  for ($i = 1; $i -le 18 -and -not $renamed; $i++) {
+    try { Rename-Item -LiteralPath $next -NewName '.next-prev' -ErrorAction Stop; $renamed = $true }
+    catch {
+      if ($i -eq 18) {
+        $holders = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match [regex]::Escape($next) } | ForEach-Object { "$($_.Name)#$($_.ProcessId)" })
+        throw "$($_.Exception.Message) (90초 재시도 실패 · .next 를 쓰는 프로세스: $(if ($holders.Count) { $holders -join ', ' } else { '명령줄로는 없음 — 파일 감시·백신 등' }))"
+      }
+      Start-Sleep -Seconds 5
+    }
+  }
+  if ($i -gt 2) { Log "  .next 이름 바꾸기 — $($i - 1)번째에 됨" }
   $nextSwapped = $true
   New-Item -ItemType Directory $next -ErrorAction Stop | Out-Null
   if (Test-Path (Join-Path $nextPrev 'cache')) { Move-Item -LiteralPath (Join-Path $nextPrev 'cache') -Destination (Join-Path $next 'cache') -ErrorAction Stop }
