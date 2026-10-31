@@ -1,6 +1,8 @@
 # 외부 에이전트 검수
 
-주인 화면의 첫 화면은 **오늘 데스크**(`/`)다. 검수 대기(`ai_reviewed`)만 카드로 보이고, 접힌 초안은 `자동 탈락 N건` 한 줄로만 접혀 있다. 화면 글에 '수정 필요'·'수정 요청'은 쓰지 않는다. 1단계에서는 [승인하고 등록]이 기존 `POST …/decision` 승인만 기록하고, 쿠팡 등록은 기존 등록 화면에서 이어 한다. 동일상품 실판매가 목록·가격 근거(exact/median/minmargin)·AI가 고친 회차는 2단계 데이터라, 없으면 빈 상태로 말한다.
+주인 화면의 첫 화면은 **브리핑**(`/`)다. 승인할 상품은 **AI 소싱**(`/sourcing/ai`)의 상위 N건(기본 25, 설정 › 승인 기준)뿐이다. 나머지는 탈락/보류로 접혀 있고 행은 지우지 않는다. 화면 글에 '수정 필요'·'수정 요청'은 쓰지 않는다. [승인하고 등록]은 기존 `POST …/decision` 승인만 기록하고, 쿠팡 등록은 기존 등록 화면에서 이어 한다. 가격 근거 배지는 `동일상품 실판매가` · `중앙값(대체)` · `최소마진가(대체)` 다. 아직 다시 매기지 않았으면 초안에 저장된 기존 근거만 말한다.
+
+작업 목록은 이 문서 아래 `GET /api/v2/agent/tasks` 다. 가격을 매기는 순서와 컷 기준은 `docs/phase2.md` 다.
 
 
 
@@ -74,4 +76,20 @@ curl -sS -X POST 'http://127.0.0.1:3000/api/v2/drafts/DRAFT_ID/agent-review' \
 
 # 그 초안의 외부 검수
 curl -sS 'http://127.0.0.1:3000/api/v2/drafts/DRAFT_ID/agent-review'
+
+# 동일상품 실판매가·문구 판독이 필요한 숏리스트. 승인·등록 필드는 없다
+curl -sS 'http://127.0.0.1:3000/api/v2/agent/tasks'
+
+# 판매처 저장. 판매가·승인은 바꾸지 않는다
+curl -sS -X PUT 'http://127.0.0.1:3000/api/v2/drafts/DRAFT_ID/exact-offers' \
+  -H 'content-type: application/json' \
+  -d '{"offers":[{"url":"https://prod.danawa.com/info/?pcode=1","seller":"판매자 A","price":12900,"shipping":0,"source":"다나와","confidence":"confirmed","matched":{"model":"TG-3","quantity":"3개입"},"checkedAt":"2026-10-31T10:00:00.000Z"}]}'
+
+# 규칙 가격식. 최소마진 미달이면 autoDrop 과 사유만 돌아오고 그 가격으로 내리지 않는다
+curl -sS -X POST 'http://127.0.0.1:3000/api/v2/drafts/DRAFT_ID/reprice'
+
+# 쿠팡에 보내지 않는 등록 검사. markReady 가 통과해도 상태는 ready 까지이고 approved 가 아니다
+curl -sS -X POST 'http://127.0.0.1:3000/api/v2/register/check' \
+  -H 'content-type: application/json' \
+  -d '{"draftId":"DRAFT_ID","markReady":true}'
 ```

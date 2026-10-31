@@ -1,5 +1,15 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { env } from "./env.ts";
+import { readSettings } from "./settings.ts";
+
+/** Ollama 도 Claude 도 없을 때. 호출부는 빈 문장을 만들지 말고 에이전트 작업으로 남긴다 */
+export class LlmPendingError extends Error {
+  readonly code = "llm-pending" as const;
+  constructor(message: string) {
+    super(message);
+    this.name = "LlmPendingError";
+  }
+}
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:11434";
 /**
@@ -95,6 +105,26 @@ function baseUrl(): string {
 
 export async function llmStatus(timeoutMs = 2_000): Promise<LlmStatus> {
   const base = baseUrl();
+  if (readSettings().llmProvider === "agent") {
+    if (env().ANTHROPIC_API_KEY) {
+      return {
+        available: true,
+        provider: "anthropic",
+        model: env().ANTHROPIC_MODEL || "claude-opus-5",
+        baseUrl: base,
+        models: [],
+        reason: "설정이 에이전트 우선입니다. Ollama는 부르지 않고 Claude를 씁니다.",
+      };
+    }
+    return {
+      available: false,
+      provider: "none",
+      model: null,
+      baseUrl: base,
+      models: [],
+      reason: "Ollama를 쓰지 않는 설정입니다. Claude 키도 없어 이 단계는 에이전트 작업으로 남깁니다.",
+    };
+  }
   try {
     const infos = await listOllamaModels(timeoutMs);
     const models = infos.map((m) => m.name);
@@ -220,7 +250,7 @@ export async function llmChat(
 ): Promise<LlmChatResult> {
   const status = await llmStatus();
   if (!status.available || !status.model) {
-    throw new Error(status.reason ?? "사용할 수 있는 LLM이 없습니다");
+    throw new LlmPendingError(status.reason ?? "사용할 수 있는 LLM이 없습니다. 빈 문장으로 채우지 않습니다.");
   }
 
   /**

@@ -220,6 +220,39 @@ const handle: Connect.NextHandleFunction = async (req, res, next) => {
     const hit = handleSetup(method, url, method === "GET" ? "" : await readBody(req));
     if (hit) return send(res, hit.status, hit.body);
   }
+  if (url.pathname === "/api/v2/briefing" && method === "GET") {
+    return send(res, 200, {
+      ok: true,
+      asOf: new Date().toISOString(),
+      limit: 25,
+      approval: { value: 2, reason: null },
+      approved: { value: 1, reason: null },
+      listed: { value: 0, reason: null },
+      held: { value: 1, reason: null },
+      autoDrop: { value: 1, reason: null },
+      keywords: { passed: 12, lastScoredAt: new Date(Date.now() - 6 * 3600_000).toISOString(), reason: null },
+      collection: { startedAt: new Date(Date.now() - 7 * 3600_000).toISOString(), finishedAt: new Date(Date.now() - 6 * 3600_000).toISOString(), error: null, reason: null },
+      llm: { provider: "none", available: false, pending: 1, model: null, reason: "Ollama가 꺼져 있어 에이전트 작업으로 남겼습니다." },
+      attention: [
+        { id: "held-1", title: "메모리폼 경추베개 커버 분리형", reason: "상위 25건 밖 · 기대이익 모름", kind: "held" },
+        { id: "drop-1", title: "라텍스 요가매트 6mm", reason: "기대이익이 최소이익 1,000원보다 낮습니다", kind: "auto_drop" },
+      ],
+    });
+  }
+  if ((method === "GET" || method === "POST") && url.pathname === "/api/v2/drafts/shortlist") {
+    const listed = handleDrafts("GET", new URL("/api/v2/drafts?status=ai_reviewed", "http://mock.local"), "");
+    const rows = ((listed?.body as { rows?: unknown[] } | undefined)?.rows ?? []).slice(0, 2);
+    return send(res, 200, {
+      ok: true,
+      asOf: new Date().toISOString(),
+      persisted: true,
+      limit: 25,
+      rows,
+      held: [{ id: "supply:5002@2026-09-22", title: "메모리폼 경추베개 커버 분리형", reason: "상위 25건 밖 · 기대이익 모름", rank: 3, profitWon: null, status: "held" }],
+      dropped: [{ id: "supply:5004@2026-09-20", title: "라텍스 요가매트 6mm", reason: "기대이익이 최소이익보다 낮습니다", rank: null, profitWon: 410, status: "dropped" }],
+      counts: { shortlist: rows.length, held: 1, autoDrop: 1, approved: 1, listed: 0, ready: 1 },
+    });
+  }
   if (url.pathname.startsWith("/api/v2/drafts") || url.pathname.startsWith("/api/v2/register")) {
     const hit = handleDrafts(method, url, method === "GET" ? "" : await readBody(req));
     if (hit) return send(res, hit.status, hit.body);

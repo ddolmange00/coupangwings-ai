@@ -55,8 +55,17 @@ export async function GET() {
     try {
       const has = (t: string) => db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(t) !== undefined;
       if (has("product_draft")) {
-        const r = db.prepare("SELECT COUNT(*) n, MIN(updated_at) o FROM product_draft WHERE status='ai_reviewed'").get() as { n: number; o: string | null };
-        tallies.review = { count: r.n, oldestAt: oldest([r.o]) };
+        const queued = has("draft_queue")
+          ? (db.prepare(
+              `SELECT COUNT(*) n, MIN(d.updated_at) o FROM draft_queue q
+               JOIN product_draft d ON d.id = q.draft_id
+               WHERE q.disposition='shortlist' AND d.status IN ('ai_reviewed','ready')`,
+            ).get() as { n: number; o: string | null })
+          : null;
+        const r = queued && queued.n > 0
+          ? queued
+          : (db.prepare("SELECT COUNT(*) n, MIN(updated_at) o FROM product_draft WHERE status='ai_reviewed'").get() as { n: number; o: string | null });
+        tallies.review = { count: r.n, oldestAt: oldest([r.o]), ...(queued && queued.n > 0 ? { note: "승인 대기 상위 N건" } : {}) };
       } else tallies.review = { count: 0, oldestAt: null, note: "초안 표 없음(아직 자동 소싱 전)" };
       if (has("keyword_score")) {
         const s = db

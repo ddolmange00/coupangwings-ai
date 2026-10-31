@@ -12,8 +12,9 @@
    */
   let { children }: LayoutProps = $props();
 
+  const path = $derived(appPath(page.url.pathname));
+  const ai = $derived(path === "/sourcing/ai" || path.startsWith("/sourcing/ai/"));
   const here = $derived.by(() => {
-    const path = appPath(page.url.pathname);
     // SKU 상세(/sourcing/sku/…)는 후보 SKU 탭 아래다
     if (path.startsWith("/sourcing/sku/")) return "skus";
     const hit = SOURCING_TABS.filter((t) => t.spa && t.route !== "/sourcing").find((t) => path === t.route || path.startsWith(`${t.route}/`));
@@ -23,6 +24,7 @@
 </script>
 
 <div class="sourcing">
+  {#if !ai}
   <nav class="tabs" aria-label="소싱 구역">
     {#each SOURCING_TABS as t (t.id)}
       {#if t.spa}
@@ -33,6 +35,7 @@
     {/each}
     <span class="ind" style:--i={index} aria-hidden="true"></span>
   </nav>
+  {/if}
   {@render children()}
 </div>
 

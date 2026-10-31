@@ -15,6 +15,8 @@ export const pct = (r: number | null, digits = 1) => (r === null ? "—" : `${(r
  */
 export const STATUS_TABS: readonly { id: DraftStatus; label: string; hint: string }[] = [
   { id: "ai_reviewed", label: "검수할 것", hint: "AI 가 시장가를 다시 대조한 초안 — 내용을 보고 승인하면 쿠팡에 등록할 수 있습니다" },
+  { id: "ready", label: "검사 통과", hint: "로컬 등록 검사를 통과한 초안 — 승인은 아직입니다" },
+  { id: "held", label: "승인 대기 보류", hint: "상위 N건 밖이라 승인 대기에서 빼 둔 초안 — 사유가 있고 되돌릴 수 있습니다" },
   { id: "approved", label: "승인함", hint: "승인한 초안 — 등록하면 검수한 내용 그대로 쿠팡에 올라갑니다" },
   { id: "listed", label: "쿠팡 등록됨", hint: "쿠팡에 올라간 것" },
   { id: "draft", label: "AI 확인 전", hint: "만들어졌지만 AI 재대조가 아직 안 됐거나 실패한 초안" },

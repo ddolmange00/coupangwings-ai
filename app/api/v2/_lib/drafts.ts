@@ -15,6 +15,8 @@ import { applyDraftEdit, draftImagePool, draftSpecValues, type DraftEdit, type E
 import { renderDraft, searchTags, type DraftOverride } from "../../../../lib/draftRender.ts";
 import { draftCounts, draftNeighbors, judgeDraftSale, readDraft, searchDrafts, type ProductDraft } from "../../../../lib/productDraft.ts";
 import { listAgentReviews } from "../../../../lib/agentReview.ts";
+import { SALE_BASIS_LABEL } from "../../../../lib/exactPrice.ts";
+import { readExactOffers, readPriceRule } from "../../../../lib/exactOfferStore.ts";
 import { reviewExcerpt } from "../../../../ui/src/lib/desk/model.ts";
 import { lastAccessByTarget, normalizeWorkerName } from "../../../../lib/worker.ts";
 import { calcMargin, MAX_FEE_CHOICE, type SaleDecision } from "../../../../lib/margin.ts";
@@ -31,7 +33,7 @@ import type { TrademarkBadge } from "../../../../ui/src/lib/api/contract/tradema
  * 🔴 미리보기는 renderDraft 한 함수(쿠팡 등록 /api/products/create 와 같은 것) — 편집 중 미리보기도 편집을 적용한 복사본으로 같은 함수를 부른다.
  */
 
-export const DRAFT_STATUSES: readonly DraftStatus[] = ["ai_reviewed", "approved", "draft", "dropped", "listed", "trashed"];
+export const DRAFT_STATUSES: readonly DraftStatus[] = ["ai_reviewed", "ready", "held", "approved", "draft", "dropped", "listed", "trashed"];
 
 /** access_log action → 화면 말. 모르는 값은 그대로(빈칸으로 숨기지 않는다) — app/sourcing/drafts/page.tsx ACTION_LABEL 계승 */
 const ACTION_LABEL: Record<string, string> = {
@@ -119,7 +121,7 @@ export function buildDraftList(
   status: DraftStatus,
   q: string | null,
 ): { counts: Record<DraftStatus, number>; rows: DraftListRow[]; total: number; truncated: boolean; lastRun: LastRun | null } {
-  const empty = { draft: 0, ai_reviewed: 0, approved: 0, listed: 0, dropped: 0, trashed: 0 };
+  const empty = { draft: 0, ai_reviewed: 0, ready: 0, held: 0, approved: 0, listed: 0, dropped: 0, trashed: 0 };
   if (!hasTable(db, "product_draft")) return { counts: empty, rows: [], total: 0, truncated: false, lastRun: null };
   const LIMIT = 500;
   const { drafts, total } = searchDrafts(db, { status, q, limit: LIMIT });
@@ -324,6 +326,21 @@ export function buildDraftDetail(db: DatabaseSync, id: string) {
     neighbors: draftNeighbors(db, id, draft.status),
     registerHref: registerHref(draft),
     agentReviews: listAgentReviews(db, id, 10),
+    saleBasis: saleBasisOf(db, id),
+    exactOffers: readExactOffers(db, id),
+  };
+}
+
+function saleBasisOf(db: DatabaseSync, id: string) {
+  const rule = readPriceRule(db, id);
+  if (!rule) return null;
+  return {
+    basis: rule.basis,
+    label: rule.basis ? SALE_BASIS_LABEL[rule.basis] : null,
+    note: rule.note,
+    salePrice: rule.salePrice,
+    minMarginPrice: rule.minMarginPrice,
+    autoDrop: rule.autoDrop,
   };
 }
 

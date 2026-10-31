@@ -18,3 +18,22 @@ export function saveOutboundShipping(req: OutboundShippingReq): Promise<Settings
 export function checkConnections(): Promise<CheckRes | CallFail> {
   return sendJson<CheckRes>("POST", "/api/v2/settings/check", undefined);
 }
+
+export interface DeskPolicy {
+  ok: true;
+  asOf: string;
+  shortlistLimit: number;
+  minProfitWon: number;
+  undercutWon: number;
+  priceFreshHours: number;
+  minMarginRate: number;
+  llmProvider: "auto" | "agent";
+}
+
+export function fetchDeskPolicy(fetcher?: Fetcher): Promise<DeskPolicy | CallFail> {
+  return getJson<DeskPolicy>("/api/v2/settings/desk", { fetcher });
+}
+
+export function saveDeskPolicy(body: Partial<Omit<DeskPolicy, "ok" | "asOf">>): Promise<DeskPolicy | CallFail> {
+  return sendJson<DeskPolicy>("PUT", "/api/v2/settings/desk", body);
+}

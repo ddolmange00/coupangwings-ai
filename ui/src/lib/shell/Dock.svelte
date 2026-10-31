@@ -15,10 +15,10 @@
   let { moreOpen, onmore, role }: { moreOpen: boolean; onmore: () => void; role: "owner" | "partner" } = $props();
 
   const here = $derived(dockTabFor(appPath(page.url.pathname), role));
-  const ICON: Record<string, IconName> = { desk: "home" };
+  const ICON: Record<string, IconName> = { briefing: "home" };
   const tabs = $derived(
     dockItemsFor(role).map((d) => {
-      const item = NAV_ITEMS.find((i) => i.id === d.id);
+      const item = NAV_ITEMS.find((i) => i.id === d.id) ?? NAV_ITEMS.find((i) => i.dock === d.id && !i.search);
       return { id: d.id, label: d.label, icon: ICON[d.id] ?? item?.icon ?? "more", href: resolve((item?.route ?? "/") as Pathname) };
     }),
   );

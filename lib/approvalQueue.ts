@@ -366,7 +366,7 @@ export interface SyncResult {
 }
 
 /** 어떤 상태에서 사람 판정을 받을 수 있나 — listed 는 이미 나갔고 dropped 는 접힌 것이다. */
-const DECIDABLE: DraftStatus[] = ["draft", "ai_reviewed", "approved"];
+const DECIDABLE: DraftStatus[] = ["draft", "ai_reviewed", "ready", "held", "approved"];
 
 /**
  * 폴더의 사람 판정을 DB 로 옮긴다. 승인·반려 둘 다 **사유를 남긴다**(어느 파일이 언제).

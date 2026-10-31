@@ -11,12 +11,13 @@ export function uaLabel(ua: string | null): string {
   return [browser, os].filter(Boolean).join(" · ");
 }
 
-export type SettingsTab = "people" | "log" | "keys" | "security";
+export type SettingsTab = "people" | "log" | "keys" | "security" | "queue";
 export const SETTINGS_TABS: readonly { id: SettingsTab; label: string }[] = [
   { id: "people", label: "사람" },
   { id: "log", label: "작업 기록" },
   { id: "keys", label: "연결 · 키" },
   { id: "security", label: "공개 주소 · 보안" },
+  { id: "queue", label: "승인 기준" },
 ];
 
 export function settingsTab(raw: string | null): SettingsTab {

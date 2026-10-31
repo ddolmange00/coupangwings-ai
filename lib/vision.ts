@@ -589,6 +589,14 @@ async function extractClaude(imageUrls: string[], localReason: string): Promise<
 export async function extractSpec(imageUrls: string[]): Promise<VisionOutcome> {
   if (!imageUrls.length) return { ok: false, reason: "분석할 이미지가 없습니다" };
 
+  // 에이전트 우선이면 Ollama를 기다리지 않는다. Claude가 있으면 그것만, 없으면 빈 사양을 만들지 않는다.
+  const { readSettings } = await import("./settings.ts");
+  if (readSettings().llmProvider === "agent") {
+    const cloud = await extractClaude(imageUrls, "설정이 에이전트 우선이라 Ollama 비전을 부르지 않았습니다");
+    if (cloud.ok) return cloud;
+    return { ok: false, reason: `에이전트 대기 — ${cloud.reason}` };
+  }
+
   // 로컬 우선 — 무료이고 실측 정확도가 클라우드와 같았다
   const resolved = await resolveVisionModel();
   let localReason: string;

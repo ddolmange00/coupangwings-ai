@@ -565,6 +565,66 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
     // 기존 중복 행이 있는 구 DB — 기동은 막지 않는다(대조 저장만 upsert 오류로 실패해 사유가 남는다).
     // 조회 계층에 ROW_NUMBER 파티션으로 1건만 고르는 경로가 있어 화면이 곧장 깨지지는 않는다.
   }
+  ensurePhase2Tables(db);
+}
+
+/**
+ * 2단계 — 승인 대기 컷·동일상품 실판매가·가격 근거·에이전트 작업.
+ * 초안 행은 지우지 않는다. 탈락·보류는 상태와 이 표의 사유로만 남긴다.
+ */
+export function ensurePhase2Tables(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS draft_queue (
+      draft_id TEXT PRIMARY KEY,
+      disposition TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      prev_status TEXT,
+      rank INTEGER,
+      profit_won INTEGER,
+      decided_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS draft_exact_offer (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      draft_id TEXT NOT NULL,
+      url TEXT NOT NULL,
+      seller TEXT NOT NULL,
+      price INTEGER NOT NULL,
+      shipping INTEGER NOT NULL,
+      source TEXT NOT NULL,
+      confidence TEXT NOT NULL,
+      matched_json TEXT NOT NULL,
+      exclude_reason TEXT,
+      checked_at TEXT NOT NULL,
+      in_stock INTEGER,
+      overseas INTEGER,
+      saved_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_exact_offer_draft ON draft_exact_offer(draft_id, id);
+
+    CREATE TABLE IF NOT EXISTS draft_price_rule (
+      draft_id TEXT PRIMARY KEY,
+      basis TEXT,
+      sale_price INTEGER,
+      min_margin_price INTEGER,
+      lowest_exact INTEGER,
+      note TEXT NOT NULL,
+      auto_drop INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS agent_task (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      draft_id TEXT,
+      kind TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      title TEXT,
+      payload_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_agent_task_status ON agent_task(status, id);
+  `);
 }
 
 /**

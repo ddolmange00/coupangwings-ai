@@ -46,6 +46,10 @@ export type DraftStatus =
   | "draft"
   /** AI 검수를 거쳤다. 사람이 볼 차례다. */
   | "ai_reviewed"
+  /** 로컬 등록 검사를 통과했다. 아직 승인은 아니다. */
+  | "ready"
+  /** 상위 N건 밖이라 승인 대기에서 빼 둔 것. 행은 남고 사유가 draft_queue 에 있다. */
+  | "held"
   /** 사람이 승인했다. 등록해도 된다. */
   | "approved"
   /** 등록됐다. */
@@ -689,7 +693,7 @@ export function searchDrafts(
 
 /** 상태별 건수 — 없는 상태는 0 */
 export function draftCounts(db: DatabaseSync): Record<DraftStatus, number> {
-  const out: Record<DraftStatus, number> = { draft: 0, ai_reviewed: 0, approved: 0, listed: 0, dropped: 0, trashed: 0 };
+  const out: Record<DraftStatus, number> = { draft: 0, ai_reviewed: 0, ready: 0, held: 0, approved: 0, listed: 0, dropped: 0, trashed: 0 };
   for (const row of db.prepare("SELECT status, COUNT(*) n FROM product_draft GROUP BY status").all() as { status: string; n: number }[]) {
     if (row.status in out) out[row.status as DraftStatus] = row.n;
   }
@@ -718,7 +722,7 @@ export function draftNeighbors(
 export function listRegistrationDrafts(db: DatabaseSync, limit = 100): ProductDraft[] {
   const rows = db
     .prepare(
-      "SELECT * FROM product_draft WHERE status IN ('draft','ai_reviewed','approved') ORDER BY updated_at DESC LIMIT ?",
+      "SELECT * FROM product_draft WHERE status IN ('draft','ai_reviewed','ready','held','approved') ORDER BY updated_at DESC LIMIT ?",
     )
     .all(limit) as unknown as Row[];
   return rows.map(toDraft);
