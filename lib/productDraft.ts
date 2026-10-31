@@ -69,8 +69,10 @@ export interface DraftSection {
   /**
    * 이 문장이 어디서 나왔나. 🔴 **지어낸 문장과 원문에서 온 문장을 구별한다** —
    * 검수 AI 가 "이건 원문 대조 대상"과 "이건 카피라 취향 문제"를 갈라야 하기 때문이다.
+   * human = 검수 화면에서 사람이 고침 · agent = 외부 에이전트가 PATCH 로 고침(사람 수정과 기록에서 구분한다).
+   * 둘 다 다시 만들기가 덮지 않는다.
    */
-  from: "supply" | "market" | "generated" | "human";
+  from: "supply" | "market" | "generated" | "human" | "agent";
   /**
    * 조각이 지닌 **구조화된 값**. body 는 사람이 읽는 문자열이라 등록에 필요한 구조를 잃는다 —
    * "원산지 · 중국 / 제조 · 데몬하우스" 를 다시 쪼개 파싱하는 것은 취약하다.

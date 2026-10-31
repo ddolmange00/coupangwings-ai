@@ -19,13 +19,14 @@ import type {
   RegisterReq,
   RegisterRes,
 } from "../src/lib/api/contract/drafts.ts";
-import type { DraftEditReq, DraftEvidence, DraftSaleView, DraftSectionView, PriceBasis, RegisterPrepare, SpecKey } from "../src/lib/api/contract/drafts.ts";
+import type { AgentReview, DraftEditReq, DraftEvidence, DraftSaleView, DraftSectionView, PriceBasis, RegisterPrepare, SpecKey } from "../src/lib/api/contract/drafts.ts";
 import type { MarketEvidence } from "../src/lib/api/contract/market.ts";
 import type { DraftRegistration } from "../src/lib/api/contract/registration.ts";
 import { DETAIL_BLOCKS, isDetailBlock, type DetailBlock, type DetailContent, type DetailPolicy } from "../src/lib/api/contract/detailContent.ts";
 import { suggestTitle, titleProblems } from "../src/lib/api/contract/listingRules.ts";
 import { judgeOf, mockMarket, mockSupply } from "./mock-skus.ts";
 import { autofillRegistration, gateSummary, summarizeAutofill } from "../../lib/registrationAutofill.ts";
+import { reviewExcerpt } from "../src/lib/desk/model.ts";
 import type { AutofillDraftResult, DraftAutofillRes, DraftsAutofillRes } from "../src/lib/api/contract/drafts.ts";
 
 /**
@@ -95,7 +96,7 @@ function renderDraft(d: ProductDraft, registration?: { saleComposition?: SaleCom
   for (const s of sec) if (s.kind === "detail" && isDetailBlock(s.data?.block)) content[s.data!.block as DetailBlock] = linesOf(s.body);
   const summary = sec.find((s) => s.kind === "hero")?.body ?? null;
   const hl = sec.find((s) => s.kind === "highlight");
-  const highlights = hl ? linesOf(hl.body) : sec.filter((s) => s.kind === "option" || s.kind === "caution").filter((s) => !(s.kind === "option" && s.from !== "human" && /^\d+가지 옵션 중에서 고르실 수 있습니다\.$/.test(s.body.trim()))).map((s) => linesOf(s.body)[0] ?? "").filter(Boolean);
+  const highlights = hl ? linesOf(hl.body) : sec.filter((s) => s.kind === "option" || s.kind === "caution").filter((s) => !(s.kind === "option" && s.from !== "human" && s.from !== "agent" && /^\d+가지 옵션 중에서 고르실 수 있습니다\.$/.test(s.body.trim()))).map((s) => linesOf(s.body)[0] ?? "").filter(Boolean);
   const missing: string[] = [];
   if (!pool.hero) missing.push("대표이미지 — 쿠팡은 대표이미지 없이 등록되지 않습니다");
   if (!spec.modelNo) missing.push("모델명 — 쿠팡 필수 항목(흉내 검사)");
@@ -108,27 +109,28 @@ function renderDraft(d: ProductDraft, registration?: { saleComposition?: SaleCom
 }
 
 function applyDraftEdit(d: ProductDraft, e: Omit<DraftEditReq, "registration">): { ok: true; sections: DraftSection[]; changed: string[] } | { ok: false; reason: string } {
+  const from = e.editor === "agent" ? "agent" as const : "human" as const;
   let sec: DraftSection[] = (d.sections ?? []).map((s) => ({ ...s, data: s.data ? { ...s.data } : undefined }));
   const changed: string[] = [];
   if (e.searchTags) {
     sec = sec.filter((s) => s.kind !== "seo");
-    if (e.searchTags.length) sec.push({ kind: "seo", heading: "검색어", body: e.searchTags.join(", "), from: "human" });
+    if (e.searchTags.length) sec.push({ kind: "seo", heading: "검색어", body: e.searchTags.join(", "), from });
     changed.push(`검색어 ${e.searchTags.length}개`);
   }
   for (const [block, lines] of Object.entries(e.detail ?? {})) {
     sec = sec.filter((s) => !(s.kind === "detail" && s.data?.block === block));
-    if (lines?.length) sec.push({ kind: "detail", heading: block, body: lines.join("\n"), from: "human", data: { block } });
+    if (lines?.length) sec.push({ kind: "detail", heading: block, body: lines.join("\n"), from, data: { block, source: from === "agent" ? "에이전트 수정" : "사람 수정" } });
     changed.push(block);
   }
   if (e.summary !== undefined) {
     if (e.summary.length > 300) return { ok: false, reason: "요약은 300자 이하여야 합니다" };
     sec = sec.filter((s) => s.kind !== "hero");
-    if (e.summary.trim()) sec.push({ kind: "hero", heading: d.title, body: e.summary.trim(), from: "human" });
+    if (e.summary.trim()) sec.push({ kind: "hero", heading: d.title, body: e.summary.trim(), from });
     changed.push("요약");
   }
   if (e.highlights !== undefined) {
     sec = sec.filter((s) => s.kind !== "highlight");
-    sec.push({ kind: "highlight", heading: "강조 문구", body: e.highlights.join("\n"), from: "human" });
+    sec.push({ kind: "highlight", heading: "강조 문구", body: e.highlights.join("\n"), from });
     changed.push("강조 문구");
   }
   if (e.spec) {
@@ -139,7 +141,7 @@ function applyDraftEdit(d: ProductDraft, e: Omit<DraftEditReq, "registration">):
       else delete data[SPEC_LABEL[k as SpecKey]];
     }
     const body = Object.entries(data).map(([k, v]) => `${k} · ${v}`).join("\n");
-    if (at >= 0) sec[at] = { ...sec[at]!, data, body, from: "human" };
+    if (at >= 0) sec[at] = { ...sec[at]!, data, body, from };
     changed.push("사양");
   }
   const pool = draftImagePool(d);
@@ -396,7 +398,7 @@ function row(d: ProductDraft): DraftListRow {
     id: d.id, keyword: d.keyword, title: d.title, supplySource: d.supplySource, supplyNo: d.supplyNo, supplyCost: d.supplyCost,
     price: d.price, marginRate: d.marginRate, priceBasis: d.priceBasis, status: d.status, heroImage: draftImagePool(d).hero,
     blockers: l.filter((x) => x.level === "block").length, warnings: l.filter((x) => x.level === "warn").length,
-    handled: h ? { name: h.name, at: h.at, action: h.action } : null, createdAt: d.createdAt, updatedAt: d.updatedAt,
+    handled: h ? { name: h.name, at: h.at, action: h.action } : null, reviewExcerpt: reviewExcerpt(d.reviewNotes), createdAt: d.createdAt, updatedAt: d.updatedAt,
   };
 }
 
@@ -405,6 +407,24 @@ const ordered = (status: DraftStatus) => drafts.filter((d) => d.status === statu
 function preview(d: ProductDraft, registration?: { saleComposition?: SaleComposition; supplier?: string | null }) {
   const r = renderDraft(d, registration);
   return { html: r.html, htmlDigest: createHash("sha256").update(r.html).digest("hex"), heroImage: r.heroImage, detailImages: r.detailImages, spec: r.spec, summary: r.summary, highlights: r.highlights, missing: r.missing, overriddenSpec: r.overriddenSpec };
+}
+
+/** 개발용 예시 — 첫 검수 초안에 외부 조언 한 건. 승인·판매가는 바꾸지 않은 상태 */
+function agentReviewsOf(id: string): AgentReview[] {
+  if (id !== "supply:5000@2026-09-20") return [];
+  return [{
+    id: 1,
+    draftId: id,
+    reviewer: "grokbot",
+    verdict: "needs_fix",
+    notes: "같은 구성의 판매가가 초안보다 낮게 보입니다. 승인 전에 판매가를 다시 보십시오.",
+    suggestedPrice: 10900,
+    priceRationale: "네이버 쇼핑에서 관측한 가격입니다. 초안 판매가에는 반영하지 않았습니다.",
+    evidence: [{ url: "https://search.shopping.naver.com/x", price: 10900, note: "동일 상품 최저가" }],
+    blockers: ["사양에 모델 번호가 없습니다"],
+    margin: { summary: "제안가 10,900원이면 매입 5,200원 기준으로 최소마진은 넘습니다", supplyCost: 5200, salePrice: 10900, marginRate: 0.18 },
+    createdAt: "2026-09-24T01:00:00.000Z",
+  }];
 }
 
 function detail(d: ProductDraft): DraftRes {
@@ -446,6 +466,7 @@ function detail(d: ProductDraft): DraftRes {
     history: history.get(d.id) ?? [],
     neighbors: { prev: list[at - 1] ?? null, next: list[at + 1] ?? null, index: at, total: list.length },
     registerHref: `/products/new?no=${d.supplyNo}&market=supply&draftId=${encodeURIComponent(d.id)}`,
+    agentReviews: agentReviewsOf(d.id),
   };
 }
 
@@ -718,7 +739,7 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
       { kind: "detail", heading: "구성품", body: "수저통 본체 1개\n벽걸이 브라켓 1개", from: "generated", data: { block: "composition", source: "사진 글자(흉내)", quotes: "본체 1 / 브라켓 1" } },
       { kind: "detail", heading: "사이즈·규격", body: "가로 · 12cm\n세로 · 9cm\n높이 · 15cm", from: "generated", data: { block: "size", source: "사진 글자(흉내)", quotes: "12 x 9 x 15cm" } },
     ];
-    const kept = (d.sections ?? []).filter((s) => !(s.from !== "human" && (s.kind === "highlight" || (s.kind === "detail" && fresh.some((f) => f.data?.block === s.data?.block)))));
+    const kept = (d.sections ?? []).filter((s) => !((s.from !== "human" && s.from !== "agent") && (s.kind === "highlight" || (s.kind === "detail" && fresh.some((f) => f.data?.block === s.data?.block)))));
     d.sections = [...kept, ...fresh.filter((f) => !kept.some((k) => k.kind === f.kind && k.data?.block === f.data?.block))];
     const reopened = d.status === "approved";
     if (reopened) d.status = "ai_reviewed";

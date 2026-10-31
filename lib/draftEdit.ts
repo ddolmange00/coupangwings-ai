@@ -39,6 +39,22 @@ export type EditResult =
   | { ok: true; sections: DraftSection[]; changed: string[] }
   | { ok: false; reason: string };
 
+/**
+ * 이 편집을 누가 썼나. 기본은 human(검수 화면).
+ * agent 는 외부 에이전트 PATCH — 조각 from 이 agent 로 남아 사람 수정과 구분되고, 다시 만들기가 덮지 않는다.
+ */
+export interface EditProvenance {
+  from: "human" | "agent";
+  /** detail 조각 data.source. 비우면 from 에 따라 "사람 수정" · "에이전트 수정" */
+  source?: string;
+}
+
+export function resolveEditProvenance(provenance?: EditProvenance): { from: "human" | "agent"; source: string } {
+  const from = provenance?.from === "agent" ? "agent" : "human";
+  const source = provenance?.source?.trim() || (from === "agent" ? "에이전트 수정" : "사람 수정");
+  return { from, source };
+}
+
 const lines = (body: string) => body.split("\n").map((l) => l.trim()).filter(Boolean);
 
 function imageSection(sections: DraftSection[], heading: string): DraftSection | undefined {
@@ -68,7 +84,8 @@ export function draftSpecValues(draft: ProductDraft): Partial<Record<SpecTextKey
   return out;
 }
 
-export function applyDraftEdit(draft: ProductDraft, edit: DraftEdit): EditResult {
+export function applyDraftEdit(draft: ProductDraft, edit: DraftEdit, provenance?: EditProvenance): EditResult {
+  const who = resolveEditProvenance(provenance);
   let sections: DraftSection[] = (draft.sections ?? []).map((s) => ({ ...s, data: s.data ? { ...s.data } : undefined }));
   const changed: string[] = [];
 
@@ -80,8 +97,8 @@ export function applyDraftEdit(draft: ProductDraft, edit: DraftEdit): EditResult
     const before = at >= 0 ? sections[at]!.body : "";
     if (text !== before) {
       if (!text) sections = sections.filter((s) => s.kind !== "hero");
-      else if (at >= 0) sections[at] = { ...sections[at]!, body: text, from: "human" };
-      else sections.push({ kind: "hero", heading: draft.title, body: text, from: "human" });
+      else if (at >= 0) sections[at] = { ...sections[at]!, body: text, from: who.from };
+      else sections.push({ kind: "hero", heading: draft.title, body: text, from: who.from });
       changed.push("요약");
     }
   }
@@ -97,7 +114,7 @@ export function applyDraftEdit(draft: ProductDraft, edit: DraftEdit): EditResult
     if (body !== before) {
       sections = sections.filter((s) => s.kind !== "highlight");
       // 빈 조각은 명시적으로 지운 상태다. 조각을 없애면 옵션·주의 문구가 되살아난다.
-      sections.push({ kind: "highlight", heading: "강조 문구", body, from: "human" });
+      sections.push({ kind: "highlight", heading: "강조 문구", body, from: who.from });
       changed.push("강조 문구");
     }
   }
@@ -119,8 +136,8 @@ export function applyDraftEdit(draft: ProductDraft, edit: DraftEdit): EditResult
     }
     if (touched.length) {
       const body = Object.entries(data).map(([k, v]) => `${k} · ${v}`).join("\n");
-      if (at >= 0) sections[at] = { ...sections[at]!, body, data, from: "human" };
-      else sections.push({ kind: "spec", heading: "상품 정보", body, from: "human", data });
+      if (at >= 0) sections[at] = { ...sections[at]!, body, data, from: who.from };
+      else sections.push({ kind: "spec", heading: "상품 정보", body, from: who.from, data });
       if (!body) sections = sections.filter((s) => s.kind !== "spec");
       changed.push(`사양(${touched.join("·")})`);
     }
@@ -134,12 +151,12 @@ export function applyDraftEdit(draft: ProductDraft, edit: DraftEdit): EditResult
     const body = tags.join(", ");
     if (body !== before) {
       sections = sections.filter((s) => s.kind !== "seo");
-      if (body) sections.push({ kind: "seo", heading: "검색어", body, from: "human" });
+      if (body) sections.push({ kind: "seo", heading: "검색어", body, from: who.from });
       changed.push(`검색어 ${tags.length}개`);
     }
   }
 
-  // ── 내용 블록(detail 조각) — 사람이 고친 블록은 from human 으로 남아 다시 만들기가 덮지 않는다 ──
+  // ── 내용 블록(detail 조각) — 사람(from human)·외부 에이전트(from agent)가 고친 블록은 다시 만들기가 덮지 않는다 ──
   if (edit.detail) {
     for (const [block, rawLines] of Object.entries(edit.detail)) {
       if (!isDetailBlock(block) || !Array.isArray(rawLines)) continue;
@@ -153,8 +170,8 @@ export function applyDraftEdit(draft: ProductDraft, edit: DraftEdit): EditResult
       const body = list.join("\n");
       if (body === before) continue;
       if (!body) sections = sections.filter((s) => !(s.kind === "detail" && s.data?.block === block));
-      else if (at >= 0) sections[at] = { ...sections[at]!, body, from: "human", data: { ...(sections[at]!.data ?? {}), block, source: "사람 수정" } };
-      else sections.push({ kind: "detail", heading: label, body, from: "human", data: { block, source: "사람 수정" } });
+      else if (at >= 0) sections[at] = { ...sections[at]!, body, from: who.from, data: { ...(sections[at]!.data ?? {}), block, source: who.source } };
+      else sections.push({ kind: "detail", heading: label, body, from: who.from, data: { block, source: who.source } });
       changed.push(label);
     }
   }

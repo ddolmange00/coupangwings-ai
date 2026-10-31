@@ -11,10 +11,12 @@ import type {
   LastRun,
   ReviewLine,
 } from "@/ui/src/lib/api/contract/drafts";
-import { applyDraftEdit, draftImagePool, draftSpecValues, type DraftEdit } from "../../../../lib/draftEdit.ts";
+import { applyDraftEdit, draftImagePool, draftSpecValues, type DraftEdit, type EditProvenance } from "../../../../lib/draftEdit.ts";
 import { renderDraft, searchTags, type DraftOverride } from "../../../../lib/draftRender.ts";
 import { draftCounts, draftNeighbors, judgeDraftSale, readDraft, searchDrafts, type ProductDraft } from "../../../../lib/productDraft.ts";
-import { lastAccessByTarget } from "../../../../lib/worker.ts";
+import { listAgentReviews } from "../../../../lib/agentReview.ts";
+import { reviewExcerpt } from "../../../../ui/src/lib/desk/model.ts";
+import { lastAccessByTarget, normalizeWorkerName } from "../../../../lib/worker.ts";
 import { calcMargin, MAX_FEE_CHOICE, type SaleDecision } from "../../../../lib/margin.ts";
 import { draftMarketEvidence } from "./marketEvidence.ts";
 import { parseSaleComposition } from "../../../../ui/src/lib/api/contract/saleComposition.ts";
@@ -37,6 +39,8 @@ const ACTION_LABEL: Record<string, string> = {
   "draft-reject": "반려",
   "draft-reopen": "다시 열기",
   "draft-edit": "편집",
+  "draft-agent-edit": "에이전트 편집",
+  "draft-agent-review": "외부 검수",
   "draft-rebuild": "다시 읽기",
   "draft-create": "초안 만들기",
   "draft-trash": "휴지통 이동",
@@ -102,6 +106,7 @@ export function listRow(d: ProductDraft, handled: Handled | null, trademark: Tra
     blockers: lines.filter((l) => l.level === "block").length,
     warnings: lines.filter((l) => l.level === "warn").length,
     handled,
+    reviewExcerpt: reviewExcerpt(d.reviewNotes),
     createdAt: d.createdAt,
     updatedAt: d.updatedAt,
     trademark,
@@ -182,8 +187,12 @@ export function contentOf(draft: ProductDraft): DraftEditState["content"] {
 }
 
 /** 편집을 적용한 복사본(저장하지 않는다) — #34 미리보기와 #32 저장이 같은 적용 함수를 쓴다 */
-export function withEdit(draft: ProductDraft, edit: DraftEdit): { ok: true; draft: ProductDraft; changed: string[] } | { ok: false; reason: string } {
-  const r = applyDraftEdit(draft, edit);
+export function withEdit(
+  draft: ProductDraft,
+  edit: DraftEdit,
+  provenance?: EditProvenance,
+): { ok: true; draft: ProductDraft; changed: string[] } | { ok: false; reason: string } {
+  const r = applyDraftEdit(draft, edit, provenance);
   if (!r.ok) return r;
   return { ok: true, draft: { ...draft, sections: r.sections }, changed: r.changed };
 }
@@ -314,6 +323,7 @@ export function buildDraftDetail(db: DatabaseSync, id: string) {
     history,
     neighbors: draftNeighbors(db, id, draft.status),
     registerHref: registerHref(draft),
+    agentReviews: listAgentReviews(db, id, 10),
   };
 }
 
@@ -367,6 +377,55 @@ export function parseEdit(body: unknown): { ok: true; edit: DraftEdit; registrat
     return { ok: true, edit, registration: r.value };
   }
   return { ok: true, edit };
+}
+
+const EDITORS = ["human", "agent"] as const;
+type EditorKind = (typeof EDITORS)[number];
+
+/**
+ * PATCH 본문·헤더의 작성자. 없으면 human(검수 화면과 같다).
+ * 🔴 agent 는 editorName 또는 X-Draft-Editor-Name 이 있어야 한다 — 기록에 사람 이름처럼 빈 줄이 남지 않게.
+ *    헤더와 본문이 서로 다르면 거절한다.
+ */
+export function parseDraftEditor(
+  body: unknown,
+  headerEditor: string | null,
+  headerName: string | null,
+): { ok: true; from: "human"; name: null; source: string } | { ok: true; from: "agent"; name: string; source: string } | { ok: false; reason: string } {
+  const record = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+  const pick = (value: unknown, label: string): { ok: true; value: EditorKind | null } | { ok: false; reason: string } => {
+    if (value === undefined || value === null || value === "") return { ok: true, value: null };
+    if (typeof value !== "string" || !(EDITORS as readonly string[]).includes(value)) {
+      return { ok: false, reason: `${label} 는 human · agent 중 하나여야 합니다 — ${String(value)}` };
+    }
+    return { ok: true, value: value as EditorKind };
+  };
+  const fromBody = pick(record.editor, "editor");
+  if (!fromBody.ok) return fromBody;
+  const header = headerEditor?.trim() ?? "";
+  const fromHeader = pick(header === "" ? undefined : header, "X-Draft-Editor");
+  if (!fromHeader.ok) return fromHeader;
+  if (fromBody.value && fromHeader.value && fromBody.value !== fromHeader.value) {
+    return { ok: false, reason: "editor 와 X-Draft-Editor 가 다릅니다 — 하나만 쓰거나 같은 값으로 보내십시오" };
+  }
+  const from = fromBody.value ?? fromHeader.value ?? "human";
+  const nameOf = (value: unknown, label: string): { ok: true; name: string | null } | { ok: false; reason: string } => {
+    if (value === undefined || value === null || value === "") return { ok: true, name: null };
+    const parsed = normalizeWorkerName(value);
+    if (!parsed.ok) return { ok: false, reason: `${label} — ${parsed.reason}` };
+    return { ok: true, name: parsed.name };
+  };
+  const bodyName = nameOf(record.editorName, "editorName");
+  if (!bodyName.ok) return bodyName;
+  const headerNameParsed = nameOf(headerName?.trim() ? headerName : undefined, "X-Draft-Editor-Name");
+  if (!headerNameParsed.ok) return headerNameParsed;
+  if (bodyName.name && headerNameParsed.name && bodyName.name !== headerNameParsed.name) {
+    return { ok: false, reason: "editorName 과 X-Draft-Editor-Name 이 다릅니다 — 하나만 쓰거나 같은 이름으로 보내십시오" };
+  }
+  const name = bodyName.name ?? headerNameParsed.name;
+  if (from === "human") return { ok: true, from, name: null, source: "사람 수정" };
+  if (!name) return { ok: false, reason: "외부 에이전트 편집은 editorName(또는 헤더 X-Draft-Editor-Name)이 필요합니다 — 사람 수정과 기록에서 구분합니다" };
+  return { ok: true, from, name, source: `에이전트 수정 · ${name}` };
 }
 
 /**

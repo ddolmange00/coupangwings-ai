@@ -5,19 +5,19 @@
   import Icon from "../ui/Icon.svelte";
   import type { IconName } from "../ui/icons";
   import { appPath } from "./appPath";
-  import { DOCK_ITEMS, NAV_ITEMS, dockTabFor } from "./nav";
+  import { NAV_ITEMS, dockItemsFor, dockTabFor } from "./nav";
 
   /**
    * 좁은 화면(<768px) 주 내비 — 화면 아래에 붙은 탭 막대(A-2, 2026-10-10). 홈 · 주문 · 검수 · 상품 + 더보기(나머지는 시트).
    * 엄지가 닿는 자리라 칸마다 높이 56px · 폭은 막대를 5등분. 아이폰 홈 막대 자리(safe-area-inset-bottom)만큼 아래를 띄운다.
    * 지금 화면 = 아이콘 뒤 보라 틴트 알약 + 보라 굵은 글씨(역할 "위치"). 더보기 시트 안 화면(소싱·사입 재고·성과…)이면 더보기가 켜진다.
    */
-  let { moreOpen, onmore }: { moreOpen: boolean; onmore: () => void } = $props();
+  let { moreOpen, onmore, role }: { moreOpen: boolean; onmore: () => void; role: "owner" | "partner" } = $props();
 
-  const here = $derived(dockTabFor(appPath(page.url.pathname)));
-  const ICON: Record<string, IconName> = { today: "home" };
+  const here = $derived(dockTabFor(appPath(page.url.pathname), role));
+  const ICON: Record<string, IconName> = { desk: "home" };
   const tabs = $derived(
-    DOCK_ITEMS.map((d) => {
+    dockItemsFor(role).map((d) => {
       const item = NAV_ITEMS.find((i) => i.id === d.id);
       return { id: d.id, label: d.label, icon: ICON[d.id] ?? item?.icon ?? "more", href: resolve((item?.route ?? "/") as Pathname) };
     }),

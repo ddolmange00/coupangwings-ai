@@ -321,6 +321,20 @@ CREATE TABLE product_draft (
       updated_at TEXT NOT NULL,
       reviewed_at TEXT
     );
+CREATE TABLE draft_agent_review (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      draft_id TEXT NOT NULL,
+      reviewer TEXT NOT NULL,
+      verdict TEXT NOT NULL,
+      notes TEXT NOT NULL,
+      suggested_price INTEGER,
+      price_rationale TEXT,
+      evidence_json TEXT NOT NULL,
+      blockers_json TEXT NOT NULL,
+      margin_json TEXT,
+      created_at TEXT NOT NULL
+    );
+CREATE INDEX idx_draft_agent_review_draft ON draft_agent_review(draft_id, id DESC);
 CREATE TABLE sourcing_attempt (
       keyword TEXT NOT NULL,
       snapshot_date TEXT NOT NULL,

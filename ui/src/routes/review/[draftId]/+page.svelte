@@ -427,6 +427,48 @@
           {/key}
         {/if}
 
+        <section class="block" aria-labelledby="agent-title">
+          <h3 id="agent-title">외부 에이전트 검수 <span class="sub">조언 · 승인·판매가·등록은 바꾸지 않음</span></h3>
+          {#if (ok.agentReviews ?? []).length === 0}
+            <p class="fine">외부 검수 기록이 없습니다.</p>
+          {:else}
+            {#each ok.agentReviews ?? [] as rev (rev.id)}
+              <article class="agent">
+                <p class="agent-head">
+                  <span class="verdict">기록</span>
+                  <b>{rev.reviewer}</b>
+                  <time datetime={rev.createdAt}>{formatAsOf(rev.createdAt).text}</time>
+                </p>
+                <p class="agent-notes">{rev.notes}</p>
+                {#if rev.suggestedPrice !== null}
+                  <p class="fine">제안 판매가 {won(rev.suggestedPrice)} · 지금 초안 {won(d.price.mid)} — 판매가에 반영하지 않았습니다{rev.priceRationale ? ` · ${rev.priceRationale}` : ""}</p>
+                {:else if rev.priceRationale}
+                  <p class="fine">판매가 제안 없음 · {rev.priceRationale}</p>
+                {/if}
+                {#if rev.margin}
+                  <p class="fine">마진 재계산 · {rev.margin.summary}{rev.margin.supplyCost !== null ? ` · 매입 ${won(rev.margin.supplyCost)}` : ""}{rev.margin.salePrice !== null ? ` · 판매 ${won(rev.margin.salePrice)}` : ""}{rev.margin.marginRate !== null ? ` · 마진 ${pct(rev.margin.marginRate)}` : ""}</p>
+                {/if}
+                {#if rev.blockers.length}
+                  <ul class="lines">
+                    {#each rev.blockers as blocker, i (i)}
+                      <li class="lv-block"><span class="lv">막힘</span><span>{blocker}</span></li>
+                    {/each}
+                  </ul>
+                {/if}
+                {#if rev.evidence.length}
+                  <ul class="ev">
+                    {#each rev.evidence as ev, i (`${rev.id}-${i}`)}
+                      <li>
+                        <a href={ev.url} target="_blank" rel="noopener noreferrer">{ev.url}</a>{ev.price !== null ? ` · 관측 ${won(ev.price)}` : ""}{ev.note ? ` · ${ev.note}` : ""}
+                      </li>
+                    {/each}
+                  </ul>
+                {/if}
+              </article>
+            {/each}
+          {/if}
+        </section>
+
         <section class="block" aria-labelledby="ai-title">
           <h3 id="ai-title">AI 재검증</h3>
           {#if d.review.filter((l) => l.level !== "decision").length === 0}
@@ -674,6 +716,39 @@
   }
   .fine {
     margin: 0;
+  }
+  .agent {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border: var(--line);
+    border-radius: var(--radius-sm);
+  }
+  .agent-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px;
+    margin: 0;
+    font-size: 13px;
+  }
+  .agent-notes {
+    margin: 0;
+    white-space: pre-wrap;
+    font-size: 13px;
+  }
+  .verdict {
+    font-weight: 700;
+  }
+  .verdict-recommend_approve {
+    color: var(--ok);
+  }
+  .verdict-recommend_reject {
+    color: var(--danger);
+  }
+  .verdict-needs_fix {
+    color: var(--warn);
   }
   .msg {
     margin: 0;

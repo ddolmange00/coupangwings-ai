@@ -43,7 +43,7 @@ const WORK_ACTION: Readonly<Record<string, string>> = {
 };
 
 const SKIP = new Set(["register", "register-fail", "name-set", "name-change"]);
-const DECISION = new Set(["draft-approve", "draft-reject", "draft-reopen", "draft-edit", "draft-rebuild"]);
+const DECISION = new Set(["draft-approve", "draft-reject", "draft-reopen", "draft-edit", "draft-agent-edit", "draft-agent-review", "draft-rebuild"]);
 
 export function accessKind(action: string): Exclude<ActivityKind, "login" | "account" | "coupang"> | null {
   if (SKIP.has(action)) return null;

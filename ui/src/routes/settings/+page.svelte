@@ -157,6 +157,10 @@
 {/snippet}
 
 <div class="settings">
+  <p class="nest">
+    <a href={resolve("/partner")}>파트너</a>
+    <a href={resolve("/sourcing/setup")}>소싱 기준</a>
+  </p>
   <p class="owner-only"><span class="tag owner">주인 전용</span> 동업자 계정에는 이 메뉴가 없고, 주소로 들어와도 서버가 거부합니다</p>
 
   <nav class="tabs" aria-label="설정 구역">
@@ -343,6 +347,16 @@
 </div>
 
 <style>
+  .nest {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin: 0;
+    font-size: 0.875rem;
+  }
+  .nest a {
+    color: var(--accent-strong);
+  }
   .settings {
     display: flex;
     max-width: 1120px;

@@ -384,6 +384,29 @@ export function ensureSourcingSchema(db: DatabaseSync): void {
     );
 
     /**
+     * 외부 에이전트 검수(POST /api/v2/drafts/{id}/agent-review · lib/agentReview.ts).
+     * 🔴 조언만 남긴다. 이 표에 쓰는 일은 product_draft 의 status·판매가·registration_json·확인 표시를 바꾸지 않는다.
+     *    승인·반려는 decision 라우트만 한다. 이미 승인된 초안에 검수를 남겨도 승인이 풀리지 않는다.
+     * verdict = recommend_approve · recommend_reject · needs_fix
+     * evidence_json = [{url, price, note}] · blockers_json = 문자열 배열
+     * margin_json = {summary, supplyCost, salePrice, marginRate} 또는 NULL(marginRate 는 0~1)
+     */
+    CREATE TABLE IF NOT EXISTS draft_agent_review (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      draft_id TEXT NOT NULL,
+      reviewer TEXT NOT NULL,
+      verdict TEXT NOT NULL,
+      notes TEXT NOT NULL,
+      suggested_price INTEGER,
+      price_rationale TEXT,
+      evidence_json TEXT NOT NULL,
+      blockers_json TEXT NOT NULL,
+      margin_json TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_draft_agent_review_draft ON draft_agent_review(draft_id, id DESC);
+
+    /**
      * KIPRIS 상표 조회 저장(lib/kipris.ts) — 같은 낱말을 30일 동안 다시 묻지 않는다. registered NULL = 조회 실패(error) — '없음' 아님.
      */
     CREATE TABLE IF NOT EXISTS kipris_lookup (
