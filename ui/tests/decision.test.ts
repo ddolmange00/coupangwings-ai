@@ -204,6 +204,6 @@ test("자동 실행 기록 — 한 줄 요약과 고른 이유 목록으로 나�
 
 test("탭 이름 — 할 일로 부르고 내부 말(사람이 볼 차례·검수 전·접음)을 쓰지 않는다", () => {
   const labels = STATUS_TABS.map((t) => t.label);
-  assert.deepEqual(labels, ["검수할 것", "승인함", "쿠팡 등록됨", "AI 확인 전", "보류·접음", "휴지통"]);
+  assert.deepEqual(labels, ["검수할 것", "검사 통과", "승인 대기 보류", "승인함", "쿠팡 등록됨", "AI 확인 전", "보류·접음", "휴지통"]);
   assert.ok(!labels.includes("사람이 볼 차례"));
 });

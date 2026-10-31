@@ -161,6 +161,8 @@ export const VIABILITY_LABEL: Readonly<Record<NewListingViability, string>> = {
 export const DRAFT_STATUS_LABEL: Readonly<Record<DraftStatus, string>> = {
   draft: "AI 확인 전",
   ai_reviewed: "검수할 것",
+  ready: "검사 통과",
+  held: "승인 대기 보류",
   approved: "승인함",
   listed: "쿠팡 등록됨",
   dropped: "보류·접음",

@@ -3,7 +3,8 @@ import { refreshDraftFile } from "@/lib/approvalQueue";
 import { invalidate } from "@/lib/coupangCache";
 import { DB_PATH } from "@/lib/db";
 import { buildDetailContent, mergeContentSections, readScanLines } from "@/lib/draftDetailContent";
-import { llmChat } from "@/lib/llm";
+import { enqueueAgentTask } from "@/lib/agentTasks";
+import { LlmPendingError, llmChat } from "@/lib/llm";
 import { draftRegistrationPending, readDraft, recordReview, saveSections, type DraftStatus } from "@/lib/productDraft";
 import { ensureSourcingSchema } from "@/lib/sourcingSchema";
 import { logWrite } from "./http";
@@ -46,7 +47,11 @@ export async function fillDetailContent(id: string, worker: string | null): Prom
       // 한 번 실패하면 한 번 더 — 코인 봇과 모델을 교대하는 순간 Ollama 상태 조회(2초)가 끊기는 일시 실패가 있다(실측 2026-10-10 첫 호출)
       try {
         return (await ask()).text;
-      } catch {
+      } catch (error) {
+        if (error instanceof LlmPendingError) {
+          enqueueAgentTask(db, { draftId: id, kind: "detail", title: draft.title, payload: { reason: error.message } });
+          throw error;
+        }
         return (await ask()).text;
       }
     });

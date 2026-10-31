@@ -169,6 +169,10 @@ export function realRunDeps(): RunDeps {
     // 사양 판독 — 모델명·KC 가 여기서 나와야 초안이 등록 게이트를 넘는다(lib/vision.ts, 모델은 설정·실측 기준).
     extractSpec: async (urls) => {
       const r = await extractSpec(urls);
+      if (!r.ok) {
+        const { enqueueAgentTaskSafe } = await import("./agentTasks.ts");
+        enqueueAgentTaskSafe({ kind: "vision", title: "사진 판독", payload: { reason: r.reason, images: urls.length } });
+      }
       return r.ok ? { ok: true, spec: r.data.spec } : { ok: false, reason: r.reason };
     },
     /**
@@ -177,22 +181,36 @@ export function realRunDeps(): RunDeps {
      *    밴드 검사 4/4 타임아웃. 60초면 재적재 + 120토큰 생성이 든다.
      */
     write: async (system, user) => {
-      const r = await llmChat(system, [{ role: "user", content: user }], {
-        numPredict: 300,
-        temperature: 0.2,
-        timeoutMs: 60_000,
-      });
-      return r.text;
+      try {
+        const r = await llmChat(system, [{ role: "user", content: user }], {
+          numPredict: 300,
+          temperature: 0.2,
+          timeoutMs: 60_000,
+        });
+        return r.text;
+      } catch (error) {
+        const { enqueueAgentTaskSafe } = await import("./agentTasks.ts");
+        const reason = error instanceof Error ? error.message : String(error);
+        enqueueAgentTaskSafe({ kind: "copy", title: "상세 문구", payload: { reason } });
+        throw error;
+      }
     },
     doubtBand: async (title, samples) => {
       const d = await doubtBand(title, samples, {
         ask: async (system, user) => {
-          const r = await llmChat(system, [{ role: "user", content: user }], {
-            numPredict: 120,
-            temperature: 0,
-            timeoutMs: 60_000,
-          });
-          return r.text;
+          try {
+            const r = await llmChat(system, [{ role: "user", content: user }], {
+              numPredict: 120,
+              temperature: 0,
+              timeoutMs: 60_000,
+            });
+            return r.text;
+          } catch (error) {
+            const { enqueueAgentTaskSafe } = await import("./agentTasks.ts");
+            const reason = error instanceof Error ? error.message : String(error);
+            enqueueAgentTaskSafe({ kind: "adjudicate", title: "시세 밴드 판정", payload: { reason } });
+            throw error;
+          }
         },
       });
       return { suspect: d.suspect, failures: d.failures };

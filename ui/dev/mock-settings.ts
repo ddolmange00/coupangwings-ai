@@ -75,6 +75,12 @@ export function handleSettings(method: string, url: URL, raw: string, role: stri
     outboundShippingFee = n;
     return { status: 200, body: body() };
   }
+  if (p === "/api/v2/settings/desk") {
+    if (method === "GET") {
+      return { status: 200, body: { ok: true, asOf: now(), shortlistLimit: 25, minProfitWon: 1000, undercutWon: 100, priceFreshHours: 24, minMarginRate: 0.1, llmProvider: "auto" } };
+    }
+    if (method === "PUT") return { status: 200, body: { ok: true, asOf: now(), ...(JSON.parse(raw) as object), shortlistLimit: 25, minProfitWon: 1000, undercutWon: 100, priceFreshHours: 24, minMarginRate: 0.1, llmProvider: "auto" } };
+  }
   if (method === "POST" && p === "/api/v2/settings/check") {
     const res: CheckRes = { ok: true, asOf: now(), rows: [
       { id: "coupang", label: "쿠팡", ok: store.has("COUPANG_VENDOR_ID"), detail: store.has("COUPANG_VENDOR_ID") ? "연결됨 · 등록 브랜드 3건" : "HTTP 401 — vendorId 가 없습니다(업체코드 미설정)", ms: 412 },

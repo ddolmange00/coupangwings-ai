@@ -109,7 +109,9 @@ export async function interpretSupplyMatches(
   if (!targetTitle.trim() || !input.length) throw new Error("비교할 판매 상품과 공급 후보가 필요합니다");
 
   const { llmChat } = await import("./llm.ts");
-  const result = await llmChat(
+  let result;
+  try {
+    result = await llmChat(
     "온라인 판매 상품과 도매 공급 후보의 동일도를 판정합니다. " +
       "exact는 제목에 드러난 브랜드·모델·규격·수량·용도가 모순 없이 같은 경우에만 사용합니다. " +
       "핵심 제품은 같아 보이나 규격이나 구성 확인이 더 필요하면 similar, 다른 제품·액세서리·리필이면 different입니다. " +
@@ -126,7 +128,16 @@ export async function interpretSupplyMatches(
       maxTokens: 1_600,
       temperature: 0,
     },
-  );
+    );
+  } catch (error) {
+    const { enqueueAgentTaskSafe } = await import("./agentTasks.ts");
+    enqueueAgentTaskSafe({
+      kind: "adjudicate",
+      title: targetTitle.slice(0, 80),
+      payload: { reason: error instanceof Error ? error.message : String(error) },
+    });
+    throw error;
+  }
   const parsed = JSON.parse(result.text || "{}") as unknown;
   return {
     rows: normalizeSupplyMatches(parsed, new Set(input.map((item) => item.id))),

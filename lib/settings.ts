@@ -50,6 +50,18 @@ export interface Settings {
    * 부재·무효값은 기본 3,000원. 0 ~ 100,000 정수.
    */
   outboundShippingFee: number;
+  /** 승인 대기에 올릴 상품 수. 기본 25. 1~200 */
+  shortlistLimit: number;
+  /** 이 이익(원)보다 낮으면 승인 대기에 올리지 않고 탈락. 기본 1,000 */
+  minProfitWon: number;
+  /** 동일상품 최저 합계에서 내리는 폭(원). 기본 100 */
+  undercutWon: number;
+  /** 실판매가 확인 시각이 이 시간보다 오래되면 가격에 쓰지 않는다. 기본 24 */
+  priceFreshHours: number;
+  /** 숏리스트 최소마진율(0~1). 기대이익 원 하한과 함께 본다. 기본 0.1 */
+  minMarginRate: number;
+  /** auto = Ollama 후 Claude. agent = Ollama를 부르지 않고 Claude 또는 에이전트 대기 */
+  llmProvider: "auto" | "agent";
 }
 
 /** 목표를 아직 정하지 않았을 때의 출발점. 화면은 "설정 전"임을 함께 표시한다. */
@@ -98,6 +110,14 @@ export const DEFAULT_AD_CVR = 0.02;
 export const DEFAULT_OUTBOUND_SHIPPING_FEE = 3_000;
 export const OUTBOUND_SHIPPING_FEE_MAX = 100_000;
 
+/** 승인 대기 기본 칸 수 — 하루 20~30건 중 가운데 */
+export const DEFAULT_SHORTLIST_LIMIT = 25;
+export const DEFAULT_MIN_PROFIT_WON = 1_000;
+export const DEFAULT_UNDERCUT_WON = 100;
+export const DEFAULT_PRICE_FRESH_HOURS = 24;
+export const DEFAULT_MIN_MARGIN_RATE = 0.1;
+export const DEFAULT_LLM_PROVIDER = "auto" as const;
+
 /** 0 ~ 100,000 정수만 값으로 본다. 0 은 "택배비 없음"이라는 사람의 선택이라 기본값으로 바꾸지 않는다 */
 function isOutboundShippingFee(v: unknown): v is number {
   return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= OUTBOUND_SHIPPING_FEE_MAX;
@@ -113,6 +133,24 @@ function normalizedAdCvr(j: Partial<Settings>): number {
   const value = Number(j.adCvr);
   if (!Number.isFinite(value) || value <= 0 || value > 1) return DEFAULT_AD_CVR;
   return value;
+}
+
+function intIn(value: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < min || n > max) return fallback;
+  return n;
+}
+
+export function normalizedDeskPolicy(j: Partial<Settings>): Pick<Settings, "shortlistLimit" | "minProfitWon" | "undercutWon" | "priceFreshHours" | "minMarginRate" | "llmProvider"> {
+  const rate = Number(j.minMarginRate);
+  return {
+    shortlistLimit: intIn(j.shortlistLimit, 1, 200, DEFAULT_SHORTLIST_LIMIT),
+    minProfitWon: intIn(j.minProfitWon, 0, 10_000_000, DEFAULT_MIN_PROFIT_WON),
+    undercutWon: intIn(j.undercutWon, 0, 1_000_000, DEFAULT_UNDERCUT_WON),
+    priceFreshHours: intIn(j.priceFreshHours, 1, 24 * 14, DEFAULT_PRICE_FRESH_HOURS),
+    minMarginRate: Number.isFinite(rate) && rate >= 0 && rate < 1 ? rate : DEFAULT_MIN_MARGIN_RATE,
+    llmProvider: j.llmProvider === "agent" ? "agent" : DEFAULT_LLM_PROVIDER,
+  };
 }
 
 export function readSettings(): Settings {
@@ -134,6 +172,7 @@ export function readSettings(): Settings {
       autoCriteria: j.autoCriteria,
       searchCriteria: j.searchCriteria,
       outboundShippingFee: isOutboundShippingFee(j.outboundShippingFee) ? j.outboundShippingFee : DEFAULT_OUTBOUND_SHIPPING_FEE,
+      ...normalizedDeskPolicy(j),
     };
   } catch {
     // 파일이 없거나 깨졌다 — 기본값으로 가되 updatedAt=null 로 "미설정"임을 알린다
@@ -146,6 +185,7 @@ export function readSettings(): Settings {
       llmClassifyLimit: DEFAULT_LLM_CLASSIFY_LIMIT,
       adCvr: DEFAULT_AD_CVR,
       outboundShippingFee: DEFAULT_OUTBOUND_SHIPPING_FEE,
+      ...normalizedDeskPolicy({}),
     };
   }
 }
@@ -230,6 +270,48 @@ export function writeOutboundShippingFee(fee: number): Settings {
   }
   const current = readSettings();
   const next: Settings = { ...current, outboundShippingFee: fee };
+  const file = FILE();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, "utf-8");
+  return next;
+}
+
+export type DeskPolicyPatch = Partial<Pick<Settings, "shortlistLimit" | "minProfitWon" | "undercutWon" | "priceFreshHours" | "minMarginRate" | "llmProvider">>;
+
+/** 보낸 칸만 검사한다. 빠지면 그대로 두고, 범위 밖이면 거절한다 */
+export function parseDeskPolicy(raw: unknown): { ok: true; value: DeskPolicyPatch } | { ok: false; reason: string } {
+  if (typeof raw !== "object" || raw == null || Array.isArray(raw)) return { ok: false, reason: "JSON 객체 본문이 필요합니다" };
+  const o = raw as Record<string, unknown>;
+  const value: DeskPolicyPatch = {};
+  const integer = (key: keyof DeskPolicyPatch, min: number, max: number, label: string): string | null => {
+    if (o[key] === undefined) return null;
+    const n = o[key];
+    if (typeof n !== "number" || !Number.isInteger(n) || n < min || n > max) return `${label}은 ${min.toLocaleString("ko-KR")}~${max.toLocaleString("ko-KR")} 정수여야 합니다`;
+    (value as Record<string, number>)[key] = n;
+    return null;
+  };
+  const bad = integer("shortlistLimit", 1, 200, "승인 대기 수")
+    ?? integer("minProfitWon", 0, 10_000_000, "최소 이익")
+    ?? integer("undercutWon", 0, 1_000_000, "내리는 폭")
+    ?? integer("priceFreshHours", 1, 24 * 14, "가격 유효 시간");
+  if (bad) return { ok: false, reason: bad };
+  if (o.minMarginRate !== undefined) {
+    const rate = o.minMarginRate;
+    if (typeof rate !== "number" || !Number.isFinite(rate) || rate < 0 || rate >= 1) return { ok: false, reason: "최소마진율은 0 이상 1 미만이어야 합니다" };
+    value.minMarginRate = rate;
+  }
+  if (o.llmProvider !== undefined) {
+    if (o.llmProvider !== "auto" && o.llmProvider !== "agent") return { ok: false, reason: "llmProvider 는 auto 또는 agent 여야 합니다" };
+    value.llmProvider = o.llmProvider;
+  }
+  if (!Object.keys(value).length) return { ok: false, reason: "바꿀 칸이 없습니다 — shortlistLimit · minProfitWon · undercutWon · priceFreshHours · minMarginRate · llmProvider" };
+  return { ok: true, value };
+}
+
+/** 승인 대기 칸 수·최소이익·가격 창·LLM 경로 */
+export function writeDeskPolicy(patch: DeskPolicyPatch): Settings {
+  const current = readSettings();
+  const next: Settings = { ...current, ...normalizedDeskPolicy({ ...current, ...patch }) };
   const file = FILE();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, "utf-8");

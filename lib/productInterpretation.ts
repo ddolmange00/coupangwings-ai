@@ -98,7 +98,9 @@ export async function interpretProductTitles(
   // 정규화·스키마 검증은 LLM 런타임과 독립적으로 테스트할 수 있어야 한다.
   // 실제 해석 요청에서만 모델 모듈을 올려 클라이언트/단위 테스트 경계를 보존한다.
   const { llmChat } = await import("./llm.ts");
-  const result = await llmChat(
+  let result;
+  try {
+    result = await llmChat(
     "쇼핑 검색 결과 해석기입니다. 입력에 있는 상품명만 읽고 같은 기본 상품 유형끼리 묶습니다. " +
       "세트 수량, 규격, 재질, 용도, 호환 모델은 modifiers에 짧게 적습니다. " +
       "가격·마진·인기도·품질을 추측하지 말고, 입력에 없는 상품 ID를 만들지 마십시오. " +
@@ -111,7 +113,16 @@ export async function interpretProductTitles(
       maxTokens: 1_200,
       temperature: 0,
     },
-  );
+    );
+  } catch (error) {
+    const { enqueueAgentTaskSafe } = await import("./agentTasks.ts");
+    enqueueAgentTaskSafe({
+      kind: "classify",
+      title: query,
+      payload: { reason: error instanceof Error ? error.message : String(error) },
+    });
+    throw error;
+  }
   const parsed = JSON.parse(result.text || "{}") as unknown;
   const normalized = normalizeProductInterpretation(parsed, new Set(items.map((item) => item.id)));
   return { ...normalized, provider: result.provider, model: result.model };

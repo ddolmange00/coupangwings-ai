@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { basisView, complianceItems, reasonBullets, reviewExcerpt, storedOffers } from "../src/lib/desk/model.ts";
+import { basisView, complianceItems, reasonBullets, reviewExcerpt, saleBasisLabel, storedOffers } from "../src/lib/desk/model.ts";
 
 test("주인 화면 문구에서 수정 필요·수정 요청을 빼고 이유는 3줄까지", () => {
   assert.equal(reviewExcerpt("🔴 막힘\n수정 필요 — 사진"), "막힘");
@@ -31,6 +31,14 @@ test("저장된 시장 근거만 목록으로 만들고, 없으면 빈 배열", 
   assert.equal(rows[0]?.ship, 0);
   assert.equal(rows[1]?.seller, "판매자 기록 없음");
   assert.deepEqual(storedOffers({ collectedAt: null, matched: null, samples: [] }), []);
+});
+
+test("2단계 가격 배지는 동일상품 · 중앙값 대체 · 최소마진가 대체", () => {
+  assert.equal(saleBasisLabel("exact").label, "동일상품 실판매가");
+  assert.equal(saleBasisLabel("exact").tone, "ok");
+  assert.equal(saleBasisLabel("median").label, "중앙값(대체)");
+  assert.equal(saleBasisLabel("minmargin").label, "최소마진가(대체)");
+  assert.equal(saleBasisLabel("minmargin").tone, "warn");
 });
 
 test("검사 5종은 기록이 없으면 통과라고 하지 않는다", () => {

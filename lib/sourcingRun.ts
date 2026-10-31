@@ -434,7 +434,7 @@ export async function runSourcing(
    */
   const normTitle = (t: string) => t.replace(/\s+/g, " ").trim().toLowerCase();
   const liveTitles = new Set(
-    (db.prepare("SELECT title FROM product_draft WHERE status IN ('draft','ai_reviewed','approved')").all() as { title: string }[]).map((r) => normTitle(r.title)),
+    (db.prepare("SELECT title FROM product_draft WHERE status IN ('draft','ai_reviewed','ready','held','approved')").all() as { title: string }[]).map((r) => normTitle(r.title)),
   );
   for (const row of list.data) {
     if (draftedHere >= take || tried >= maxTries) break;
@@ -1290,7 +1290,7 @@ export async function draftOne(
   if (tm.block) return { ok: false, draftId: null, existing: false, missing: [], failures: tmFailures, note: tm.block };
 
   const live = db
-    .prepare("SELECT id FROM product_draft WHERE supply_no=? AND supply_source=? AND status IN ('draft','ai_reviewed','approved') ORDER BY created_at DESC LIMIT 1")
+    .prepare("SELECT id FROM product_draft WHERE supply_no=? AND supply_source=? AND status IN ('draft','ai_reviewed','ready','held','approved') ORDER BY created_at DESC LIMIT 1")
     .get(input.no, source) as { id: string } | undefined;
   if (live) return { ok: true, draftId: live.id, existing: true, note: "이미 검수 중인 초안이 있습니다 — 그 초안을 엽니다", missing: [], failures: [] };
 

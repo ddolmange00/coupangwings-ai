@@ -2,7 +2,7 @@ import { redirect } from "@sveltejs/kit";
 import { resolve } from "$app/paths";
 import { fetchActivity, fetchPeople, fetchSecurity, fetchWorkLog } from "$lib/api/auth";
 import type { ActivityRow } from "$lib/api/contract/auth";
-import { fetchSettings } from "$lib/api/settings";
+import { fetchDeskPolicy, fetchSettings } from "$lib/api/settings";
 import { isAccountKind, logKind, settingsTab, type LogKind } from "$lib/shell/people";
 import type { PageLoad } from "./$types";
 
@@ -25,6 +25,7 @@ export const load: PageLoad = async ({ parent, url, fetch, depends }) => {
     activity: tab === "log" ? await loadLog(who, kind, fetch) : null,
     security: tab === "security" ? await fetchSecurity(fetch) : null,
     keys: tab === "keys" ? await fetchSettings(fetch) : null,
+    desk: tab === "queue" ? await fetchDeskPolicy(fetch) : null,
   };
 };
 

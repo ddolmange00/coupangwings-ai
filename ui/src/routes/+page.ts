@@ -1,21 +1,42 @@
-import { fetchDrafts } from "$lib/api/drafts";
+import { getJson, sendJson } from "$lib/api/client";
+import type { TodayRes } from "$lib/api/contract/today";
 import type { PageLoad } from "./$types";
 
+export interface BriefCount {
+  value: number | null;
+  reason: string | null;
+}
+
+export interface BriefingRes {
+  ok: true;
+  asOf: string;
+  limit: number;
+  approval: BriefCount;
+  approved: BriefCount;
+  listed: BriefCount;
+  held: BriefCount;
+  autoDrop: BriefCount;
+  keywords: { passed: number | null; lastScoredAt: string | null; reason: string | null };
+  collection: { startedAt: string | null; finishedAt: string | null; error: string | null; reason: string | null };
+  llm: { provider: string; available: boolean; pending: number; model: string | null; reason: string | null };
+  attention: { id: string; title: string; reason: string; kind: string }[];
+}
+
 /**
- * 오늘 데스크 — 검수 대기(ai_reviewed)와 자동 탈락(dropped)만 읽는다. 둘 다 저장분이고 쿠팡을 부르지 않는다.
- * 카드 한 건의 상세·미리보기는 화면에서 그 카드를 연 뒤에 읽는다.
+ * 브리핑 — 숫자와 손볼 목록. 상품 더미를 여기 두지 않는다.
+ * 승인 대기 컷은 이 화면을 열 때 다시 기록한다.
  */
 export const load: PageLoad = async ({ fetch, depends, parent }) => {
   depends("app:desk");
   const { me } = await parent();
   if (!me.ok || me.role === null) {
     const reason = "로그인 전입니다";
-    const no = { ok: false as const, reason, status: null };
-    return { queue: no, dropped: no };
+    return { briefing: { ok: false as const, reason, status: null }, today: { ok: false as const, reason, status: null } };
   }
-  const [queue, dropped] = await Promise.all([
-    fetchDrafts("ai_reviewed", null, fetch),
-    fetchDrafts("dropped", null, fetch),
+  await sendJson<BriefingRes>("POST", "/api/v2/drafts/shortlist", {}, { fetcher: fetch });
+  const [briefing, today] = await Promise.all([
+    getJson<BriefingRes>("/api/v2/briefing", { fetcher: fetch }),
+    getJson<TodayRes>("/api/v2/today", { fetcher: fetch }),
   ]);
-  return { queue, dropped };
+  return { briefing, today };
 };

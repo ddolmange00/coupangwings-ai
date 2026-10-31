@@ -39,7 +39,7 @@ export interface RegisterShippingBasis {
 }
 
 /** lib/productDraft.ts DraftStatus — 화면 말: 검수 전 · 사람이 볼 차례 · 승인됨 · 등록됨 · 접음 */
-export type DraftStatus = "draft" | "ai_reviewed" | "approved" | "listed" | "dropped" | "trashed";
+export type DraftStatus = "draft" | "ai_reviewed" | "ready" | "held" | "approved" | "listed" | "dropped" | "trashed";
 
 /** 가격 근거 — 강한 순. confirmed 같은 상품 · band 동종 시세 밴드 · pool 키워드 표본(약함) · floor 하한만(가장 약함) */
 export type PriceBasis = "confirmed" | "band" | "pool" | "floor";
@@ -289,6 +289,28 @@ export type DraftRes = Res<{
   registerHref: string;
   /** 외부 에이전트 검수(새것 먼저, 최대 10). 조언이며 승인·판매가·등록을 바꾸지 않는다. 옛 서버 응답엔 없다 */
   agentReviews?: AgentReview[];
+  /** 2단계 가격 근거. 아직 다시 매기지 않았으면 null */
+  saleBasis?: {
+    basis: "exact" | "median" | "minmargin" | null;
+    label: string | null;
+    note: string | null;
+    salePrice: number | null;
+    minMarginPrice: number | null;
+    autoDrop: boolean;
+  } | null;
+  exactOffers?: {
+    url: string;
+    seller: string;
+    price: number;
+    shipping: number;
+    source: string;
+    confidence: "confirmed" | "photo_spec" | "similar" | "excluded";
+    matched: { model?: string | null; capacity?: string | null; quantity?: string | null; components?: string | null; options?: string | null };
+    excludeReason?: string | null;
+    checkedAt: string;
+    inStock?: boolean;
+    overseas?: boolean;
+  }[];
 }>;
 
 // ─────────────────────────────────────────────────────────────────────────

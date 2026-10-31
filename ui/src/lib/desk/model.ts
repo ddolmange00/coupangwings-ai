@@ -135,8 +135,17 @@ export function complianceItems(input: {
   ];
 }
 
-export const AI_FIXES_EMPTY = "AI가 고친 목록은 2단계 반복 루프에서 쌓입니다. 이 초안에는 아직 없습니다.";
-export const EXACT_OFFERS_EMPTY = "동일 상품 실판매가 목록(판매자 · 배송비 포함 가격 · 링크 · 확인 시각)은 2단계에서 채워집니다.";
+export const AI_FIXES_EMPTY = "AI가 고친 목록이 이 초안에 없습니다.";
+export const EXACT_OFFERS_EMPTY = "동일 상품 실판매가 목록이 없습니다. 중앙값이나 최소마진가로 대체됐으면 그 배지가 붙습니다.";
+
+export type SaleBasisKind = "exact" | "median" | "minmargin";
+
+/** 2단계 가격 근거 배지. 옛 priceBasis 와 섞지 않는다. */
+export function saleBasisLabel(basis: SaleBasisKind): { label: string; tone: "ok" | "warn" } {
+  if (basis === "exact") return { label: "동일상품 실판매가", tone: "ok" };
+  if (basis === "median") return { label: "중앙값(대체)", tone: "warn" };
+  return { label: "최소마진가(대체)", tone: "warn" };
+}
 
 export function dropHeadline(count: number): string {
   return `자동 탈락 ${count.toLocaleString("ko-KR")}건`;

@@ -399,6 +399,11 @@ fn classify(method: &Method, path: &str) -> Class {
         || under(path, "/settings")
         || under(path, "/api/config")
         || (under(path, "/api/settings") && !read)
+        // 2단계 에이전트 쓰기·작업 큐. 주인 포트(127.0.0.1)는 가드를 타지 않는다.
+        || under(path, "/api/v2/agent")
+        || under(path, "/api/v2/register/check")
+        || (under(path, "/api/v2/drafts/shortlist") && !read)
+        || (!read && (path.contains("/exact-offers") || path.contains("/reprice") || path.contains("/auto-drop")))
     {
         return Class::OwnerOnly;
     }
@@ -1361,6 +1366,13 @@ mod tests {
         assert_eq!(classify(&g, "/api/v2/settingsx"), Class::Member);
         assert_eq!(classify(&g, "/api/v2/activity/work"), Class::OwnerOnly);
         assert_eq!(classify(&g, "/sourcing"), Class::Member);
+        assert_eq!(classify(&g, "/api/v2/agent/tasks"), Class::OwnerOnly);
+        assert_eq!(classify(&p, "/api/v2/register/check"), Class::OwnerOnly);
+        assert_eq!(classify(&p, "/api/v2/drafts/shortlist"), Class::OwnerOnly);
+        assert_eq!(classify(&g, "/api/v2/drafts/shortlist"), Class::Member);
+        assert_eq!(classify(&p, "/api/v2/drafts/x/exact-offers"), Class::OwnerOnly);
+        assert_eq!(classify(&p, "/api/v2/drafts/x/reprice"), Class::OwnerOnly);
+        assert_eq!(classify(&p, "/api/v2/drafts/x/auto-drop"), Class::OwnerOnly);
     }
 
     #[test]

@@ -15,6 +15,7 @@
   import Icon from "$lib/ui/Icon.svelte";
   import InlineConfirm from "$lib/ui/InlineConfirm.svelte";
   import { DUR, easeOut, ms } from "$lib/ui/motion";
+  import { saveDeskPolicy } from "$lib/api/settings";
   import KeysTab from "$lib/settings/KeysTab.svelte";
   import type { PageProps } from "./$types";
 
@@ -39,6 +40,21 @@
 
   // 요청 수(상단 알림)와 이 화면 자료를 함께 다시 읽는다
   const refresh = () => Promise.all([invalidate("app:settings"), invalidate("app:me")]);
+  let queueMsg = $state("");
+  async function saveQueue(form: FormData) {
+    queueMsg = "";
+    const num = (key: string) => Number(form.get(key));
+    const res = await saveDeskPolicy({
+      shortlistLimit: num("shortlistLimit"),
+      minProfitWon: num("minProfitWon"),
+      undercutWon: num("undercutWon"),
+      priceFreshHours: num("priceFreshHours"),
+      minMarginRate: num("minMarginRate"),
+      llmProvider: form.get("llmProvider") === "agent" ? "agent" : "auto",
+    });
+    queueMsg = res.ok ? "저장했습니다. 다음 승인 대기 컷부터 적용됩니다." : res.reason;
+    if (res.ok) await refresh();
+  }
 
   async function act(id: number, action: PeopleAction): Promise<string | null> {
     const res = await actOnPerson(id, action);
@@ -342,6 +358,29 @@
           </div>
         </dl>
       </section>
+    {/if}
+  {:else if data.tab === "queue"}
+    {#if data.desk && !data.desk.ok}
+      <EmptyState kind="fetch-failed" title="승인 기준을 읽지 못했습니다" reason={data.desk.reason} onretry={() => void refresh()} retryLabel="다시 읽기" />
+    {:else if data.desk?.ok}
+      {@const desk = data.desk}
+      <form class="block" onsubmit={(e) => { e.preventDefault(); void saveQueue(new FormData(e.currentTarget)); }}>
+        <h2>승인 대기</h2>
+        <p class="fine">상위 이 건수만 승인 대기에 올립니다. 나머지는 탈락 또는 보류로 남고, 지우지 않습니다.</p>
+        <label>승인 대기 수 <input name="shortlistLimit" type="number" min="1" max="200" value={desk.shortlistLimit} /></label>
+        <label>최소 이익(원) <input name="minProfitWon" type="number" min="0" step="100" value={desk.minProfitWon} /></label>
+        <label>내리는 폭(원) <input name="undercutWon" type="number" min="0" step="10" value={desk.undercutWon} /></label>
+        <label>가격 유효 시간 <input name="priceFreshHours" type="number" min="1" max="336" value={desk.priceFreshHours} /></label>
+        <label>최소마진율 (0.1 = 10%) <input name="minMarginRate" type="number" min="0" max="0.99" step="0.01" value={desk.minMarginRate} /></label>
+        <label>LLM
+          <select name="llmProvider">
+            <option value="auto" selected={desk.llmProvider === "auto"}>자동 (Ollama 후 Claude)</option>
+            <option value="agent" selected={desk.llmProvider === "agent"}>에이전트 (Ollama를 부르지 않음)</option>
+          </select>
+        </label>
+        <button type="submit">저장</button>
+        {#if queueMsg}<p class="fine" role="status">{queueMsg}</p>{/if}
+      </form>
     {/if}
   {/if}
 </div>

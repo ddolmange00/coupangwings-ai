@@ -9,6 +9,17 @@ import { WORKER_COOKIE, recordAccess, workerNameFromCookie } from "@/lib/worker"
 
 export const fail = (reason: string, status = 200) => Response.json({ ok: false, reason } satisfies Fail, { status });
 
+/**
+ * 공개 주소(Tailscale Funnel)에서는 막는다. 주인 포트(127.0.0.1:3000 · Tailscale serve)는 헤더가 없다.
+ * 포트 3000 자체에는 로그인이 없으므로, 새 쓰기는 이 헤더가 없는 요청만 받는다.
+ */
+export function funnelBlocked(req: { headers: { get(name: string): string | null } }): Response | null {
+  if (req.headers.get("tailscale-funnel-request") != null) {
+    return fail("공개 주소에서는 이 작업을 하지 않습니다. 이 PC의 주인 포트에서만 합니다.", 403);
+  }
+  return null;
+}
+
 export const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** 쿠키의 이름 — 규칙을 못 지키면 null(lib/worker.ts workerNameFromCookie) */

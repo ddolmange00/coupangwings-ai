@@ -23,7 +23,7 @@
   }: { collapsed?: boolean; role: "owner" | "partner"; exclude?: readonly string[]; sidebarOnly?: boolean; onnavigate?: () => void } = $props();
 
   const uid = $props.id();
-  const current = $derived(navItemFor(appPath(page.url.pathname)));
+  const current = $derived(navItemFor(appPath(page.url.pathname), page.url.search));
   const sections = $derived(navSections(role, exclude, sidebarOnly));
 
   let box = $state<HTMLElement | null>(null);

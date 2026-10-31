@@ -467,6 +467,12 @@ function detail(d: ProductDraft): DraftRes {
     neighbors: { prev: list[at - 1] ?? null, next: list[at + 1] ?? null, index: at, total: list.length },
     registerHref: `/products/new?no=${d.supplyNo}&market=supply&draftId=${encodeURIComponent(d.id)}`,
     agentReviews: agentReviewsOf(d.id),
+    saleBasis: d.id.endsWith("5000@2026-09-20")
+      ? { basis: "exact" as const, label: "동일상품 실판매가", note: "동일상품 2곳 · 최저 12,900원", salePrice: 12800, minMarginPrice: 10314, autoDrop: false }
+      : { basis: "median" as const, label: "중앙값(대체)", note: "동일 상품 0건 · 유사 중앙값으로 대체", salePrice: d.price.mid, minMarginPrice: 9000, autoDrop: false },
+    exactOffers: d.id.endsWith("5000@2026-09-20")
+      ? [{ url: "https://prod.danawa.com/info/?pcode=1", seller: "판매자 A", price: 12900, shipping: 0, source: "다나와", confidence: "confirmed" as const, matched: { model: "DM-100", quantity: "1개" }, excludeReason: null, checkedAt: new Date().toISOString() }]
+      : [],
   };
 }
 
@@ -492,7 +498,7 @@ export function handleDrafts(method: string, url: URL, body: string): { status: 
     const status = (url.searchParams.get("status") ?? "ai_reviewed") as DraftStatus;
     const q = url.searchParams.get("q");
     const rows = ordered(status).filter((d) => !q || d.title.includes(q) || d.keyword.includes(q) || d.id.includes(q)).map(row);
-    const counts = { draft: 0, ai_reviewed: 0, approved: 0, listed: 0, dropped: 0, trashed: 0 };
+    const counts = { draft: 0, ai_reviewed: 0, ready: 0, held: 0, approved: 0, listed: 0, dropped: 0, trashed: 0 };
     for (const d of drafts) counts[d.status] += 1;
     const res: DraftsRes = { ok: true, asOf: now(), status, q, counts, rows, total: rows.length, truncated: false, lastRun: { snapshotDate: "2026-09-24", startedAt: ago(5), finishedAt: ago(4.5), note: null } };
     return { status: 200, body: res };
