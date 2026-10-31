@@ -504,6 +504,13 @@ const CHECKABLE_GROUPS: readonly { name: RegExp; notThis: (hay: string, path: st
 ];
 const checkerOf = (group: string) => CHECKABLE_GROUPS.find((c) => c.name.test(group.trim()))?.notThis;
 
+/** 상세 내용 블록을 고시 값으로 쓸 때의 출처 말 — 사람·에이전트·생성(사진 글자)을 섞지 않는다 */
+function detailWrote(from: string, label: string): string {
+  if (from === "human") return `상세 내용 · ${label}(사람이 쓴 것)`;
+  if (from === "agent") return `상세 내용 · ${label}(외부 에이전트가 쓴 것)`;
+  return `상세 내용 · ${label}(사진 글자 근거)`;
+}
+
 // ─────────────────────────────────────────────────────────────────────────
 // 본체
 // ─────────────────────────────────────────────────────────────────────────
@@ -829,11 +836,11 @@ function fillNotice(
     }
     const caution = /취급/.test(key);
     if (caution && facts.detail.caution?.lines.length) {
-      set(facts.detail.caution.lines.join(" / ").slice(0, 1000), facts.detail.caution.from === "human" ? "상세 내용 · 주의사항(사람이 쓴 것)" : "상세 내용 · 주의사항(사진 글자 근거)");
+      set(facts.detail.caution.lines.join(" / ").slice(0, 1000), detailWrote(facts.detail.caution.from, "주의사항"));
       continue;
     }
     if (/구성/.test(key) && facts.detail.composition?.lines.length) {
-      set(facts.detail.composition.lines.join(" / ").slice(0, 1000), facts.detail.composition.from === "human" ? "상세 내용 · 구성품(사람이 쓴 것)" : "상세 내용 · 구성품(사진 글자 근거)");
+      set(facts.detail.composition.lines.join(" / ").slice(0, 1000), detailWrote(facts.detail.composition.from, "구성품"));
       continue;
     }
     if (/구성/.test(key) && desc.composition) { set(desc.composition.value, descSource(desc.composition.line)); continue; }

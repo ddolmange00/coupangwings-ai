@@ -1,4 +1,4 @@
-import type { DraftEditReq, DraftEditState, DraftEvidence, DraftListRow, DraftStatus, PriceBasis, ReviewLine, SpecKey } from "../api/contract/drafts";
+import type { AgentVerdict, DraftEditReq, DraftEditState, DraftEvidence, DraftListRow, DraftStatus, PriceBasis, ReviewLine, SpecKey } from "../api/contract/drafts";
 import { PRICE_RATIO_ALERT } from "../sourcing/decision.ts";
 
 /**
@@ -41,6 +41,13 @@ export const BASIS_LABEL: Readonly<Record<PriceBasis, string>> = {
 
 /** 근거가 약한 쪽(pool·floor)은 표에서 경고 글씨 */
 export const weakBasis = (b: PriceBasis) => b === "pool" || b === "floor";
+
+/** 외부 에이전트 판정 권고 — 승인·반려 버튼이 아니다 */
+export const AGENT_VERDICT_LABEL: Readonly<Record<AgentVerdict, string>> = {
+  recommend_approve: "승인 권고",
+  recommend_reject: "반려 권고",
+  needs_fix: "수정 필요",
+};
 
 export const LEVEL_LABEL: Readonly<Record<ReviewLine["level"], string>> = {
   block: "차단",

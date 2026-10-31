@@ -161,7 +161,7 @@ export function renderDraft(draft: ProductDraft, override?: DraftOverride | null
     ? edited.body.split("\n").map((l) => l.trim()).filter(Boolean)
     : sections
         .filter((x) => x.kind === "option" || x.kind === "caution")
-        .filter((x) => !(x.kind === "option" && x.from !== "human" && /^\d+가지 옵션 중에서 고르실 수 있습니다\.$/.test(x.body.trim())))
+        .filter((x) => !(x.kind === "option" && x.from !== "human" && x.from !== "agent" && /^\d+가지 옵션 중에서 고르실 수 있습니다\.$/.test(x.body.trim())))
         .map((x) => x.body.split("\n")[0])
         .filter(Boolean);
   const givenHighlights = (override?.highlights ?? []).map((h) => h.trim()).filter(Boolean);

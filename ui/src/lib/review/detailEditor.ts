@@ -65,5 +65,11 @@ export function previewBlocking(preview: DraftPreview | null): MissingLine[] {
   return (preview?.missing ?? []).map((m) => ({ label: "상세페이지", why: m, anchor: m.startsWith("대표이미지") || m.startsWith("상품 사진") ? "w-photos" : "w-basic" }));
 }
 
-/** 출처 말 — 생성 · 사람 · 원문 */
-export const FROM_WORD: Record<string, string> = { generated: "AI가 원문 근거로 옮김", human: "사람이 고침", supply: "공급사 원문", market: "시장 원문" };
+/** 출처 말 — 생성 · 사람 · 외부 에이전트 · 원문 */
+export const FROM_WORD: Record<string, string> = {
+  generated: "AI가 원문 근거로 옮김",
+  human: "사람이 고침",
+  agent: "외부 에이전트가 고침",
+  supply: "공급사 원문",
+  market: "시장 원문",
+};

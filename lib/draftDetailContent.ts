@@ -21,7 +21,7 @@ import {
  *    (띄어쓰기·문장부호를 뺀 글자 비교) · 줄에 쓴 숫자가 원문에 있는지 본다. 하나라도 어긋나면 그 줄을 뺀다(rejected 에 사유).
  * 🔴 표시광고 규칙(카피 금지어 FORBIDDEN · 사진 문구 규칙 judgeClaims)에 걸리는 줄도 뺀다 — 원문에 있어도 우리 광고다.
  * 🔴 근거가 없는 블록은 비워 두고 missing("채울 것")으로 사람에게 넘긴다 — 빈칸을 채우려고 일반론을 쓰지 않는다.
- * 사람이 고친 블록(from "human")은 다시 만들 때 덮지 않는다.
+ * 사람이 고친 블록(from "human")과 외부 에이전트가 고친 블록(from "agent")은 다시 만들 때 덮지 않는다.
  * 비용: LLM 1회(로컬 Ollama 우선 — lib/llm.ts llmChat). 사진 글자 읽기(비전, 사진 조각마다 1회)는 이미지 문구 검사가 이미 한 것을 다시 쓴다.
  */
 
@@ -141,15 +141,18 @@ const LABEL: Record<BlockKey, string> = {
 
 const SOURCE_TAG = "사진 글자·공급사 원문";
 
+/** 사람·외부 에이전트가 확정한 조각 — 다시 만들기가 덮지 않는다 */
+const authored = (from: DraftSection["from"] | undefined) => from === "human" || from === "agent";
+
 /**
- * 원문 → 내용 조각. 사람이 고친 조각(from human)이 있는 블록은 건드리지 않는다.
+ * 원문 → 내용 조각. 사람이 고친 조각(from human)·에이전트가 고친 조각(from agent)이 있는 블록은 건드리지 않는다.
  * LLM 이 실패하면 던지지 않고 missing 에 사유를 남긴다(초안은 그대로).
  */
 export async function buildDetailContent(draft: Pick<ProductDraft, "title" | "sections">, src: ContentSource, ask: ContentAsk): Promise<ContentResult> {
   const sections = draft.sections ?? [];
   const humanBlocks = new Set<BlockKey>();
-  if (sections.some((s) => s.kind === "highlight" && s.from === "human")) humanBlocks.add("points");
-  for (const s of sections) if (s.kind === "detail" && s.from === "human" && isDetailBlock(s.data?.block)) humanBlocks.add(s.data!.block as DetailBlock);
+  if (sections.some((s) => s.kind === "highlight" && authored(s.from))) humanBlocks.add("points");
+  for (const s of sections) if (s.kind === "detail" && authored(s.from) && isDetailBlock(s.data?.block)) humanBlocks.add(s.data!.block as DetailBlock);
 
   const corpus = contentCorpus(src);
   const ocrLines = src.ocr.reduce((n, p) => n + p.lines.length, 0);
@@ -246,19 +249,19 @@ export async function buildDetailContent(draft: Pick<ProductDraft, "title" | "se
 }
 
 /**
- * 만든 내용 조각을 초안 조각에 끼운다 — 같은 블록의 생성 조각은 바꾸고, 사람이 고친 블록은 그대로 둔다.
- * 셀링포인트(highlight)는 사람이 쓴 것이 있으면 그대로.
+ * 만든 내용 조각을 초안 조각에 끼운다 — 같은 블록의 생성 조각은 바꾸고, 사람·에이전트가 고친 블록은 그대로 둔다.
+ * 셀링포인트(highlight)는 사람·에이전트가 쓴 것이 있으면 그대로.
  */
 export function mergeContentSections(current: DraftSection[], fresh: DraftSection[]): DraftSection[] {
   const freshHighlight = fresh.find((s) => s.kind === "highlight");
   const freshBlocks = new Set(fresh.filter((s) => s.kind === "detail").map((s) => s.data?.block));
   const kept = current.filter((s) => {
-    if (s.kind === "highlight") return !freshHighlight || s.from === "human";
-    if (s.kind === "detail") return !freshBlocks.has(s.data?.block) || s.from === "human";
+    if (s.kind === "highlight") return !freshHighlight || authored(s.from);
+    if (s.kind === "detail") return !freshBlocks.has(s.data?.block) || authored(s.from);
     return true;
   });
-  const humanHighlight = kept.some((s) => s.kind === "highlight" && s.from === "human");
-  const humanBlocks = new Set(kept.filter((s) => s.kind === "detail" && s.from === "human").map((s) => s.data?.block));
+  const humanHighlight = kept.some((s) => s.kind === "highlight" && authored(s.from));
+  const humanBlocks = new Set(kept.filter((s) => s.kind === "detail" && authored(s.from)).map((s) => s.data?.block));
   return [...kept, ...fresh.filter((s) => !(s.kind === "highlight" && humanHighlight) && !(s.kind === "detail" && humanBlocks.has(s.data?.block)))];
 }
 

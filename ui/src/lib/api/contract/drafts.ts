@@ -5,6 +5,8 @@ import type { SaleComposition } from "./saleComposition.ts";
  *   #28 GET   /api/v2/drafts?status=&q=               초안 목록 + 상태별 건수 + 마지막 자동 실행
  *   #29 GET   /api/v2/drafts/{id}                     초안 한 건 + 미리보기(전송 HTML 과 같은 함수) + 앞뒤 초안
  *   #30 POST  /api/v2/drafts/{id}/decision            승인 · 반려 · 다시 열기
+ *   #30b POST /api/v2/drafts/{id}/agent-review        외부 에이전트 검수(조언만 — 승인·판매가·등록을 바꾸지 않음)
+ *   #30b GET  /api/v2/drafts/{id}/agent-review        그 초안의 외부 검수(새것 먼저)
  *   #31 POST  /api/v2/drafts/{id}/rebuild             사진·사양 다시 읽기(수 분 — 끝난 뒤 응답)
  *   #32 PATCH /api/v2/drafts/{id}                     편집 저장(요약 · 강조 문구 · 사양 · 사진 고르기) — C-5 신설
  *   #34 POST  /api/v2/register/preview                편집 중 미리보기(저장 없이 계산만) — C-6 서버 1곳
@@ -195,8 +197,8 @@ export interface DraftSectionView {
   kind: "hero" | "spec" | "option" | "shipping" | "caution" | "seo" | "image" | "highlight" | "detail";
   heading: string;
   body: string;
-  /** supply·market = 원문 사실 · generated = AI 문장 · human = 사람 수정 */
-  from: "supply" | "market" | "generated" | "human";
+  /** supply·market = 원문 사실 · generated = AI 문장 · human = 사람 수정 · agent = 외부 에이전트 수정 */
+  from: "supply" | "market" | "generated" | "human" | "agent";
 }
 
 /** renderDraft 결과(전송 HTML 과 같은 함수) */
@@ -260,7 +262,7 @@ export interface DraftEditState {
   registration: DraftRegistration | null;
   /**
    * 상세페이지 내용 블록 — points(핵심 셀링포인트) · composition · size · options · usage · care · caution 순서.
-   * from: generated = 원문 근거로 AI 가 옮김(quotes = 줄마다 원문 근거) · human = 사람이 고침 · null = 비었음(채울 것)
+   * from: generated = 원문 근거로 AI 가 옮김(quotes = 줄마다 원문 근거) · human = 사람이 고침 · agent = 외부 에이전트가 고침 · null = 비었음(채울 것)
    */
   content: { block: "points" | DetailBlock; label: string; lines: string[]; from: DraftSectionView["from"] | null; source: string | null; quotes: string[] }[];
 }
@@ -283,11 +285,71 @@ export type DraftRes = Res<{
   neighbors: { prev: string | null; next: string | null; index: number; total: number };
   /** 등록 화면(아직 옛 화면 /products/new) — 승인됨일 때만 쓴다 */
   registerHref: string;
+  /** 외부 에이전트 검수(새것 먼저, 최대 10). 조언이며 승인·판매가·등록을 바꾸지 않는다. 옛 서버 응답엔 없다 */
+  agentReviews?: AgentReview[];
 }>;
 
 // ─────────────────────────────────────────────────────────────────────────
 // #30 · #31 · #32 · #34
 // ─────────────────────────────────────────────────────────────────────────
+
+export const AGENT_VERDICTS = ["recommend_approve", "recommend_reject", "needs_fix"] as const;
+/** 외부 에이전트 판정 권고. 승인(approved)·반려(dropped)가 아니다 */
+export type AgentVerdict = (typeof AGENT_VERDICTS)[number];
+
+export interface AgentEvidence {
+  url: string;
+  /** 그 주소에서 본 가격(원). 가격을 못 봤으면 null */
+  price: number | null;
+  note: string | null;
+}
+
+export interface AgentMarginSummary {
+  /** 사람이 읽는 재계산 요약 */
+  summary: string;
+  supplyCost: number | null;
+  salePrice: number | null;
+  /** 0 이상 1 미만. 15% = 0.15. 초안에 반영하지 않는다 */
+  marginRate: number | null;
+}
+
+/** 저장된 외부 검수 한 건 */
+export interface AgentReview {
+  id: number;
+  draftId: string;
+  reviewer: string;
+  verdict: AgentVerdict;
+  notes: string;
+  suggestedPrice: number | null;
+  priceRationale: string | null;
+  evidence: AgentEvidence[];
+  blockers: string[];
+  margin: AgentMarginSummary | null;
+  createdAt: string;
+}
+
+/**
+ * POST /api/v2/drafts/{id}/agent-review
+ * 🔴 조언만 저장한다. status·판매가·등록 입력·legalAck·claimAck·trademarkAck·imageRightsAck 를 바꾸지 않는다.
+ *    이미 승인된 초안도 승인 그대로다. suggestedPrice 는 제안일 뿐 price 에 쓰지 않는다.
+ */
+export interface AgentReviewReq {
+  /** access_log 에 남을 이름(1~20자). 쿠키가 아니다 */
+  reviewer: string;
+  verdict: AgentVerdict;
+  /** 한국어 자유 서술. 4000자까지 */
+  notes: string;
+  /** 제안 판매가(원). 내면 priceRationale 이 필요하다. 초안 가격은 바꾸지 않는다 */
+  suggestedPrice?: number | null;
+  priceRationale?: string | null;
+  evidence?: { url: string; price?: number | null; note?: string | null }[];
+  blockers?: string[];
+  margin?: { summary: string; supplyCost?: number | null; salePrice?: number | null; marginRate?: number | null } | null;
+}
+
+export type AgentReviewRes = Res<{ id: string; status: DraftStatus; review: AgentReview; logReason: string | null }>;
+/** 없는 초안 404. limit 기본 20, 최대 50. 새것 먼저 */
+export type AgentReviewsRes = Res<{ id: string; reviews: AgentReview[] }>;
 
 export type Decision = "approve" | "reject" | "reopen";
 
@@ -325,8 +387,16 @@ export interface DraftEditReq {
   hero?: string;
   /** 쿠팡 검색어 전체(빈 배열 = 지운다) — 쿠팡 규칙(20자·20개·허용 특수문자)에 안 맞으면 400 */
   searchTags?: string[];
-  /** 내용 블록 줄 — 보낸 블록만 바꾼다(빈 배열 = 그 블록을 지운다). 사람이 고친 블록은 다시 만들기가 덮지 않는다 */
+  /** 내용 블록 줄 — 보낸 블록만 바꾼다(빈 배열 = 그 블록을 지운다). 사람·에이전트가 고친 블록은 다시 만들기가 덮지 않는다 */
   detail?: Partial<Record<DetailBlock, string[]>>;
+  /**
+   * 누가 고쳤나. 없으면 human(검수 화면). agent 면 조각 from 이 agent 로 남고 access_log 이름은 editorName.
+   * 헤더 X-Draft-Editor · X-Draft-Editor-Name 과 같으면 된다. 둘이 다르면 400.
+   * 🔴 승인된 초안의 상세 조각을 고치면 지금까지와 같이 승인이 풀린다(agent 도 예외 없음).
+   */
+  editor?: "human" | "agent";
+  /** editor 가 agent 일 때 필수(1~20자). 사람 편집에서는 무시하고 쿠키 이름을 쓴다 */
+  editorName?: string;
   /**
    * 쿠팡 등록 입력 전체(registration.ts DraftRegistration) — 보내면 통째로 바꾼다.
    * 🔴 등록 입력만 바꾼 것은 승인을 풀지 않는다(상세페이지 조각이 아니다 — 등록 직전 미리보기 해시가 최종 확인이다).
