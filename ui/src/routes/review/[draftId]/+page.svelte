@@ -268,7 +268,7 @@
       {@const cur = o.edit.content.find((c) => c.block === b.block)}
       <label class="f">
         <span>{b.label} <span class="opt">{b.hint}{cur?.from ? ` · ${FROM_WORD[cur.from] ?? cur.from}` : ""}</span></span>
-        <textarea rows={b.block === "size" ? 3 : 2} bind:value={contentForm[b.block]} placeholder={b.block === "size" ? "가로 · 39cm" : "원문에 근거가 없으면 비워 둡니다"}></textarea>
+        <textarea rows={b.block === "size" ? 3 : 2} bind:value={contentForm[b.block]} placeholder={b.block === "size" ? "예: 가로 · 39cm (한 줄에 항목 하나)" : "비어 있음 — 공급사 원문에 근거가 있으면 자동으로 채워집니다"}></textarea>
       </label>
       {#if cur?.quotes.length}
         <details class="quotes">

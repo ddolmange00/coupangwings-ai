@@ -20,6 +20,7 @@ import { readSupplierRead, runSupplierRead, saveSupplierRead } from "@/lib/suppl
 import { resolveVisionModel, visionAsk } from "@/lib/vision";
 import { editStateOf, withEdit } from "./drafts";
 import { logWrite, message, openReadOnly } from "./http";
+import { fillDetailContent } from "./detailContentFill";
 import { runImageScan } from "./imageScan";
 import { writeRegistration } from "./registrationWrite";
 
@@ -230,7 +231,7 @@ async function batchOne(
   worker: string | null,
   signal?: AbortSignal,
   /** 사진 검사 뒤·자동 채우기 전에 할 일(새 초안 준비의 연락처 사진 빼기) */
-  afterScan?: () => unknown,
+  afterScan?: () => unknown | Promise<unknown>,
 ): Promise<AutofillDraftResult> {
   const out = blankResult(d.id, d.title);
   try {
@@ -267,7 +268,7 @@ async function batchOne(
           if (r.ok) logWrite(worker, "draft-image-scan", d.id, `자동 채우기 일괄(${need}) · 확인할 것 ${r.scan.findings.length}건${r.scan.error ? ` · 못 한 부분: ${r.scan.error.slice(0, 120)}` : ""}`);
         }
       }
-      afterScan?.();
+      await afterScan?.();
       // 공급사 상세 글·사진 전부 읽기 — '공급사 미제공'의 근거(국내만 · 해외는 공급사 상세가 없다)
       if (domestic && !signal?.aborted) readInfo = await readSupplier(draft, signal);
     }
@@ -317,7 +318,7 @@ export function dropContactImages(id: string, worker: string | null): { dropped:
 }
 
 /**
- * 🔴 새 초안 검수 준비 — 매일 소싱이 끝난 뒤 그날 만든 초안마다 차례로: 사진 문구 검사 → 연락처 사진 빼기 → 공급사 상세 사진 읽기 → 빈 칸 채우기.
+ * 🔴 새 초안 검수 준비 — 매일 소싱이 끝난 뒤 그날 만든 초안마다 차례로: 사진 문구 검사 → 연락처 사진 빼기 → 상세 내용 채우기 → 공급사 상세 사진 읽기 → 빈 칸 채우기.
  *    예전에는 이것들이 버튼·승인 뒤에만 돌아 사람이 여는 초안이 빈칸투성이였다(대표님 2026-10-20 "ai가 뭐해뒀다 해도 빈칸만 한가득").
  *    비전(로컬 Ollama)이 초안마다 수 분 — 다른 작업이 돌면 그 단계만 건너뛴다(batchOne). 실패는 처리 기록에 남기고 다음 초안으로 간다.
  */
@@ -335,7 +336,12 @@ export async function prepareDraftsForReview(ids: readonly string[], origin: str
         ro?.close();
       }
       if (!draft || (draft.status !== "draft" && draft.status !== "ai_reviewed")) continue;
-      const r = await batchOne({ id, title: draft.title }, draft.status, true, origin, worker, undefined, () => dropContactImages(id, worker));
+      const r = await batchOne({ id, title: draft.title }, draft.status, true, origin, worker, undefined, async () => {
+        dropContactImages(id, worker);
+        // 상세 내용 블록(셀링포인트·구성품·사이즈·주의사항 …) — 사진 글자 근거 줄만. 빈 칸 채우기가 구성품·주의사항을 여기서 가져간다
+        const c = await fillDetailContent(id, worker).catch((error: unknown) => ({ ok: false as const, status: 500, reason: message(error) }));
+        if (!c.ok) logWrite(worker, "draft-content", id, `새 초안 검수 준비 — 상세 내용 못 채움: ${c.reason}`);
+      });
       results.push(r);
       if (!r.ok) logWrite(worker, "draft-autofill", id, `새 초안 검수 준비 못 함 — ${r.reason}`);
     }
