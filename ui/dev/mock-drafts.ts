@@ -26,6 +26,7 @@ import { DETAIL_BLOCKS, isDetailBlock, type DetailBlock, type DetailContent, typ
 import { suggestTitle, titleProblems } from "../src/lib/api/contract/listingRules.ts";
 import { judgeOf, mockMarket, mockSupply } from "./mock-skus.ts";
 import { autofillRegistration, gateSummary, summarizeAutofill } from "../../lib/registrationAutofill.ts";
+import { reviewExcerpt } from "../src/lib/desk/model.ts";
 import type { AutofillDraftResult, DraftAutofillRes, DraftsAutofillRes } from "../src/lib/api/contract/drafts.ts";
 
 /**
@@ -397,7 +398,7 @@ function row(d: ProductDraft): DraftListRow {
     id: d.id, keyword: d.keyword, title: d.title, supplySource: d.supplySource, supplyNo: d.supplyNo, supplyCost: d.supplyCost,
     price: d.price, marginRate: d.marginRate, priceBasis: d.priceBasis, status: d.status, heroImage: draftImagePool(d).hero,
     blockers: l.filter((x) => x.level === "block").length, warnings: l.filter((x) => x.level === "warn").length,
-    handled: h ? { name: h.name, at: h.at, action: h.action } : null, createdAt: d.createdAt, updatedAt: d.updatedAt,
+    handled: h ? { name: h.name, at: h.at, action: h.action } : null, reviewExcerpt: reviewExcerpt(d.reviewNotes), createdAt: d.createdAt, updatedAt: d.updatedAt,
   };
 }
 

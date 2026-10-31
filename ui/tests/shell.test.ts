@@ -142,28 +142,30 @@ test("화면 전환 연출은 다른 화면으로 갈 때만 — 같은 라우�
   assert.equal(crossesScreens("/", null), false);
 });
 
-test("내비 묶음 — 오늘 · 찾기 · 올리기 · 팔기 · 보기 · 보조 순서, 동업자에게 설정 없음", async () => {
+test("내비 — 주인 좌측은 오늘 데스크 · 판매 중 · 직접 찾기 · 설정, 동업자는 설정 대신 파트너", async () => {
   const { navSections, navItemFor } = await import("../src/lib/shell/nav.ts");
-  const owner = navSections("owner");
-  assert.deepEqual(owner.map((g) => g.id), ["home", "find", "list", "sell", "see", "aux"]);
-  assert.deepEqual(owner.find((g) => g.id === "sell")?.items.map((i) => i.label), ["내 상품", "주문·발주", "사입 재고"]);
-  assert.deepEqual(navSections("partner").find((g) => g.id === "aux")?.items.map((i) => i.id), ["partner"]);
+  const owner = navSections("owner", [], true);
+  assert.deepEqual(owner.flatMap((g) => g.items.map((i) => i.label)), ["오늘 데스크", "판매 중", "직접 찾기", "설정"]);
+  assert.deepEqual(navSections("partner", [], true).flatMap((g) => g.items.map((i) => i.id)), ["desk", "selling", "find", "partner"]);
   assert.equal(navItemFor("/stock")?.id, "stock");
   assert.equal(navItemFor("/orders")?.id, "orders");
+  assert.equal(navItemFor("/sourcing/setup")?.id, "setup");
 });
 
-test("아래 탭 막대 — 4곳 + 더보기, 시트는 나머지만, 검수 초안 화면에서는 숨김", async () => {
-  const { DOCK_ITEMS, dockTabFor, hidesDock, navSections } = await import("../src/lib/shell/nav.ts");
-  assert.deepEqual(DOCK_ITEMS.map((d) => d.label), ["홈", "주문", "검수", "상품"]);
-  assert.equal(dockTabFor("/"), "today");
-  assert.equal(dockTabFor("/orders"), "orders");
-  assert.equal(dockTabFor("/products/123"), "products");
-  assert.equal(dockTabFor("/review/supply:1@x"), "review");
-  assert.equal(dockTabFor("/sourcing/skus"), "more");
-  assert.equal(dockTabFor("/stock"), "more");
+test("아래 탭 막대 — 데스크 · 판매 · 찾기 · 설정, 검수 초안 화면에서는 숨김", async () => {
+  const { DOCK_ITEMS, dockItemsFor, dockTabFor, hidesDock, navSections } = await import("../src/lib/shell/nav.ts");
+  assert.deepEqual(DOCK_ITEMS.map((d) => d.label), ["데스크", "판매", "찾기", "설정"]);
+  assert.equal(dockTabFor("/"), "desk");
+  assert.equal(dockTabFor("/orders"), "selling");
+  assert.equal(dockTabFor("/products/123"), "selling");
+  assert.equal(dockTabFor("/review/supply:1@x"), "desk");
+  assert.equal(dockTabFor("/sourcing/skus"), "find");
+  assert.equal(dockTabFor("/sourcing/setup"), "settings");
+  assert.equal(dockTabFor("/partner", "owner"), "settings");
+  assert.equal(dockTabFor("/partner", "partner"), "partner");
   assert.equal(dockTabFor("/denied"), null);
-  const rest = navSections("owner", DOCK_ITEMS.map((d) => d.id)).flatMap((g) => g.items.map((i) => i.id));
-  assert.deepEqual(rest, ["sourcing", "stock", "results", "partner", "settings"]);
+  const rest = navSections("owner", dockItemsFor("owner").map((d) => d.id), false).flatMap((g) => g.items.map((i) => i.id));
+  assert.deepEqual(rest, ["review", "orders", "stock", "results", "ops", "setup", "partner"]);
   assert.equal(hidesDock("/review/[draftId]"), true);
   assert.equal(hidesDock("/review"), false);
   assert.equal(hidesDock(null), false);

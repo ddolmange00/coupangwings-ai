@@ -46,7 +46,7 @@
       </button>
     </div>
     <nav aria-label={exclude.length ? "더보기 메뉴" : "주 메뉴"} class="items">
-      <NavList {role} {exclude} onnavigate={() => (open = false)} />
+      <NavList {role} {exclude} sidebarOnly={false} onnavigate={() => (open = false)} />
     </nav>
     <div class="me">
       <WorkerBadge {name} {role} {onsaved} />

@@ -15,6 +15,7 @@ import { applyDraftEdit, draftImagePool, draftSpecValues, type DraftEdit, type E
 import { renderDraft, searchTags, type DraftOverride } from "../../../../lib/draftRender.ts";
 import { draftCounts, draftNeighbors, judgeDraftSale, readDraft, searchDrafts, type ProductDraft } from "../../../../lib/productDraft.ts";
 import { listAgentReviews } from "../../../../lib/agentReview.ts";
+import { reviewExcerpt } from "../../../../ui/src/lib/desk/model.ts";
 import { lastAccessByTarget, normalizeWorkerName } from "../../../../lib/worker.ts";
 import { calcMargin, MAX_FEE_CHOICE, type SaleDecision } from "../../../../lib/margin.ts";
 import { draftMarketEvidence } from "./marketEvidence.ts";
@@ -105,6 +106,7 @@ export function listRow(d: ProductDraft, handled: Handled | null, trademark: Tra
     blockers: lines.filter((l) => l.level === "block").length,
     warnings: lines.filter((l) => l.level === "warn").length,
     handled,
+    reviewExcerpt: reviewExcerpt(d.reviewNotes),
     createdAt: d.createdAt,
     updatedAt: d.updatedAt,
     trademark,

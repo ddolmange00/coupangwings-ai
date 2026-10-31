@@ -12,7 +12,6 @@
   import { setPage } from "$lib/shell/pageMeta.svelte";
   import { formatAsOf } from "$lib/shell/time";
   import {
-    AGENT_VERDICT_LABEL,
     BASIS_LABEL,
     LEVEL_LABEL,
     afterDecision,
@@ -436,7 +435,7 @@
             {#each ok.agentReviews ?? [] as rev (rev.id)}
               <article class="agent">
                 <p class="agent-head">
-                  <span class="verdict verdict-{rev.verdict}">{AGENT_VERDICT_LABEL[rev.verdict]}</span>
+                  <span class="verdict">기록</span>
                   <b>{rev.reviewer}</b>
                   <time datetime={rev.createdAt}>{formatAsOf(rev.createdAt).text}</time>
                 </p>

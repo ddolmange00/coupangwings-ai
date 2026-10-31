@@ -2,7 +2,7 @@
   import { page } from "$app/state";
   import { onMount, type Snippet } from "svelte";
   import Dock from "./Dock.svelte";
-  import { DOCK_ITEMS, hidesDock } from "./nav";
+  import { dockItemsFor, hidesDock } from "./nav";
   import NavSheet from "./NavSheet.svelte";
   import { pageMeta } from "./pageMeta.svelte";
   import SideNav from "./SideNav.svelte";
@@ -41,7 +41,7 @@
   let menuOpen = $state(false);
   const dock = $derived(!hidesDock(page.route.id));
   /** 탭 막대가 있으면 시트는 "나머지"만, 없으면 전체 메뉴 */
-  const sheetExclude = $derived(dock ? DOCK_ITEMS.map((d) => d.id) : []);
+  const sheetExclude = $derived(dock ? dockItemsFor(role).map((d) => d.id) : []);
 
   function readCollapsed(): boolean {
     try {
@@ -84,7 +84,7 @@
       {@render children()}
     </main>
   </div>
-  {#if dock}<Dock moreOpen={menuOpen} onmore={() => (menuOpen = true)} />{/if}
+  {#if dock}<Dock {role} moreOpen={menuOpen} onmore={() => (menuOpen = true)} />{/if}
 </div>
 <NavSheet bind:open={menuOpen} {name} {role} exclude={sheetExclude} {onsaved} />
 

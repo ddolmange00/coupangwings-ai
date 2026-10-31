@@ -83,6 +83,8 @@ export interface DraftListRow {
   blockers: number;
   warnings: number;
   handled: Handled | null;
+  /** review_notes 마지막 줄. 없으면 null. 옛 응답엔 없다 */
+  reviewExcerpt?: string | null;
   createdAt: string;
   updatedAt: string;
   /** 상표 의심(lib/trademarkStore.ts trademarkBadges — 상품명·저장된 사진 글자·로고). 없으면 null · 옛 서버 응답엔 없다 */
